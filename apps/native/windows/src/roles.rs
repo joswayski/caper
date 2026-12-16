@@ -225,6 +225,7 @@ impl View {
                 self.detail
                     .members
                     .iter()
+                    .filter(|m| !m.owner)
                     .map(|m| (OverwriteKind::Member, m.id.clone(), m.display_name.clone())),
             )
             .filter(|(kind, id, _)| !listed.iter().any(|o| o.kind == *kind && o.id == *id))
@@ -1221,7 +1222,18 @@ impl Dialog {
                         dot(role.color, x + 6.0, y + h / 2.0)?;
                         let l = layout(g, &role.name, &g.formats.direct_name, (w - 20.0).max(1.0))?;
                         let lh = height(&l);
-                        crate::text::draw(dc, &l, x + 20.0, y + (h - lh) / 2.0, &g.brushes.text);
+                        if let Some(rgb) = role.color {
+                            let brush = g.solid(rgb)?;
+                            crate::text::draw(dc, &l, x + 20.0, y + (h - lh) / 2.0, &brush);
+                        } else {
+                            crate::text::draw(
+                                dc,
+                                &l,
+                                x + 20.0,
+                                y + (h - lh) / 2.0,
+                                &g.brushes.text,
+                            );
+                        }
                         if let Some(count) = role_count(&v.detail, role) {
                             let tx = x + 20.0 + width(&l) + 10.0;
                             text(

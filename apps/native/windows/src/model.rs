@@ -5,14 +5,53 @@
 //! real account).
 use crate::formatting::{BOLD, CODE, CODE_BLOCK, ITALIC, QUOTE, SPOILER, STRIKETHROUGH, UNDERLINE};
 
+/// Presence state for a listed member.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Presence {
+    Online,
+    Idle,
+    Dnd,
+    Offline,
+    #[default]
+    Unknown,
+}
+
+impl Presence {
+    pub fn from_status(status: &str) -> Self {
+        match status {
+            "online" => Self::Online,
+            "idle" => Self::Idle,
+            "dnd" => Self::Dnd,
+            "offline" => Self::Offline,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Online, Idle, or Do Not Disturb (grouped in the "Online" section).
+    pub fn is_connected(self) -> bool {
+        matches!(self, Self::Online | Self::Idle | Self::Dnd)
+    }
+
+    /// Accessible label for UI Automation.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Idle => "idle",
+            Self::Dnd => "Do Not Disturb",
+            Self::Offline => "offline",
+            Self::Unknown => "status unavailable",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Person {
     pub name: String,
     pub initials: String,
     pub color: u32,
-    pub online: bool,
-    /// Connected with Do Not Disturb on: a moon instead of the dot.
-    pub dnd: bool,
+    pub presence: Presence,
+    /// Highest colored role's RGB color, for member lists.
+    pub role_color: Option<u32>,
     pub avatar: crate::avatars::Avatar,
 }
 
@@ -101,8 +140,16 @@ pub struct Message {
     pub reply: Option<Reply>,
     /// A thread root's reply count, shown under it.
     pub thread_replies: Option<u64>,
+    /// Whether this thread has unread replies for the viewer.
+    pub thread_unread: bool,
     /// A thread reply also sent to the channel: "Replied to a thread".
     pub thread_context: bool,
+    /// Highlights the row when it mentions the viewer (`@you`, `@everyone`, `@here`).
+    pub mentioned: bool,
+    /// Highlights the row when it replies to one of the viewer's messages.
+    pub reply_to_me: bool,
+    /// Renders the `@feedback` confirmation note below the message body.
+    pub team_notice: bool,
     /// Why your last reaction failed, shown with Retry and Dismiss.
     pub reaction_error: Option<String>,
     /// The date divider above the message, when it starts a new local day.
@@ -208,8 +255,12 @@ pub struct Conversation {
     /// The first `listed_members` of `members` are the member list; the
     /// rest are authors who are no longer members.
     pub listed_members: usize,
-    /// Whether `Person::online` is known (the gateway reports presence).
+    /// Whether `Person::presence` is known (the gateway reports presence).
     pub presence: bool,
+    /// Private channel member grouping: `(channel_name, reader_user_ids)`.
+    pub channel_members: Option<(String, std::collections::HashSet<String>)>,
+    /// Whether the viewer can add reactions in this conversation.
+    pub can_add_reactions: bool,
     pub messages: Vec<Message>,
     /// A DM instead of a channel: `channel` is then past `channels` (no
     /// channel row is selected) and there is no member list.
@@ -251,6 +302,8 @@ impl Conversation {
             members,
             listed_members,
             presence: false,
+            channel_members: None,
+            can_add_reactions: false,
             messages,
             direct: None,
             preview: None,
@@ -576,8 +629,14 @@ impl Conversation {
                     name: format!("{first} {last}"),
                     initials: format!("{}{}", &first[..1], &last[..1]),
                     color: AUTHOR_COLORS[i % 6],
-                    online: i % 3 != 0,
-                    dnd: false,
+                    presence: if i % 3 == 0 {
+                        Presence::Offline
+                    } else if i % 5 == 0 {
+                        Presence::Idle
+                    } else {
+                        Presence::Online
+                    },
+                    role_color: None,
                     // The mock shows mascots, as most accounts do.
                     avatar: crate::avatars::Avatar {
                         mascot: Some((i * 37 % 800) as u16),
@@ -643,6 +702,8 @@ impl Conversation {
             members,
             listed_members: AUTHORS,
             presence: true,
+            channel_members: None,
+            can_add_reactions: false,
             messages: Vec::with_capacity(count + 512),
             direct: None,
             preview: None,
@@ -760,7 +821,11 @@ impl Conversation {
             pending: false,
             reply: None,
             thread_replies: None,
+            thread_unread: false,
             thread_context: false,
+            mentioned: false,
+            reply_to_me: false,
+            team_notice: false,
             reaction_error: None,
             date: None,
             pinned_by: None,
@@ -803,7 +868,11 @@ impl Conversation {
             pending: false,
             reply: None,
             thread_replies: None,
+            thread_unread: false,
             thread_context: false,
+            mentioned: false,
+            reply_to_me: false,
+            team_notice: false,
             reaction_error: None,
             date: None,
             pinned_by: None,

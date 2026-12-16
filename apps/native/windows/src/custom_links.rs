@@ -222,7 +222,7 @@ impl Dialog {
                 crate::space_emoji::type_name(f);
             }
             if k as u8 == NAME || k as u8 == EMOJI {
-                f.focused = focus == Some(NAME);
+                f.focused = focus == Some(k as u8);
                 f.caret_on = true;
                 continue;
             }

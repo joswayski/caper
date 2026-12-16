@@ -1980,6 +1980,13 @@ impl App {
     /// Opens "Add a reaction" for row `i` under the Add reaction button
     /// after its chips.
     pub fn open_add_picker(&mut self, i: usize) {
+        if !self
+            .live
+            .as_ref()
+            .is_some_and(live::Live::can_add_reactions)
+        {
+            return;
+        }
         let (_, ry, _, _) = self.row_rect(i);
         let Some((_, r)) = self
             .row_controls(i)

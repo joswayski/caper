@@ -6,7 +6,7 @@
 use crate::composer::{Composer, LINE};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
-use crate::model::Conversation;
+use crate::model::{Conversation, Presence};
 use crate::overlay::Rect;
 use crate::theme::*;
 use crate::{App, EV_FOCUS, EV_SCREEN, EV_TEXT, TIMER_CARET, TIMER_LIVE, live};
@@ -52,6 +52,35 @@ pub fn matches(query: &str, name: &str, username: Option<&str>) -> bool {
 
 fn contains((x, y, w, h): Rect, px: f32, py: f32) -> bool {
     px >= x && px < x + w && py >= y && py < y + h
+}
+
+/// One member row placed inside the members panel.
+pub struct MemberRowItem {
+    /// Index into `Conversation::members`.
+    pub index: usize,
+    /// Quiet styling ("Others in this space" in a private channel).
+    pub quiet: bool,
+    /// Past the watched members ("More members": no presence dot).
+    pub unwatched: bool,
+    /// Row top in panel-local DIPs (already scroll-adjusted).
+    pub top: f32,
+}
+
+/// One section or group heading placed inside the members panel.
+pub struct MemberHeading {
+    pub text: String,
+    /// Primary group heading ("In #channel"): drawn with `text` brush.
+    pub primary: bool,
+    /// Text baseline top in panel-local DIPs (already scroll-adjusted).
+    pub top: f32,
+}
+
+/// Complete laid-out members list (headings, rows, and bottom edge).
+pub struct MemberLayout {
+    pub headings: Vec<MemberHeading>,
+    pub rows: Vec<MemberRowItem>,
+    /// Panel-local top immediately after the last row (already scroll-adjusted).
+    pub end_top: f32,
 }
 
 impl App {
@@ -123,17 +152,193 @@ impl App {
         }
     }
 
-    /// The listed members that show, in order (indices into `c.members`):
-    /// with presence, online ones first, as web's Online and Offline; a
-    /// large space's members nothing watches last, under "More members".
-    pub fn shown_members(&self) -> Vec<usize> {
-        let mut shown = self.matching_members();
-        if self.c.presence {
-            shown.sort_by_key(|&i| (self.unwatched_member(i), !self.c.members[i].online));
-        } else if self.paging.is_some() {
-            shown.sort_by_key(|&i| self.unwatched_member(i));
+    /// The listed members laid out into headings and rows (matching web/Linux):
+    /// private channels group into "In #channel" and "Others in this space",
+    /// each split into Online (online/idle/dnd), Offline, Status unavailable,
+    /// and a large space's unwatched "More members".
+    pub fn member_layout(&self) -> MemberLayout {
+        let matched = self.matching_members();
+        let top0 = self.members_top();
+        let scroll = self.member_scroll;
+        let mut headings = Vec::new();
+        let mut rows = Vec::new();
+        let mut y = SECTION_TOP + top0 - scroll;
+        let mut first_heading = true;
+
+        let push_heading = |headings: &mut Vec<MemberHeading>,
+                            y: &mut f32,
+                            first: &mut bool,
+                            text: String,
+                            primary: bool| {
+            if *first {
+                headings.push(MemberHeading {
+                    text,
+                    primary,
+                    top: *y + 4.0,
+                });
+                *y += MEMBER_TOP - SECTION_TOP;
+                *first = false;
+            } else {
+                headings.push(MemberHeading {
+                    text,
+                    primary,
+                    top: *y + 8.0,
+                });
+                *y += OFFLINE_H;
+            }
+        };
+
+        let mut emit_group =
+            |members: &[usize], quiet: bool, group_title: Option<(String, bool)>| {
+                if members.is_empty() {
+                    return;
+                }
+                if let Some((title, primary)) = group_title {
+                    push_heading(
+                        &mut headings,
+                        &mut y,
+                        &mut first_heading,
+                        format!("{title}  {}", members.len()),
+                        primary,
+                    );
+                }
+                let mut online = Vec::new();
+                let mut offline = Vec::new();
+                let mut unknown = Vec::new();
+                let mut unwatched = Vec::new();
+                for &i in members {
+                    if self.unwatched_member(i) {
+                        unwatched.push(i);
+                    } else if !self.c.presence {
+                        online.push(i);
+                    } else {
+                        match self.c.members[i].presence {
+                            Presence::Online | Presence::Idle | Presence::Dnd => online.push(i),
+                            Presence::Offline => offline.push(i),
+                            Presence::Unknown => unknown.push(i),
+                        }
+                    }
+                }
+                if !self.c.presence {
+                    if !online.is_empty() {
+                        if headings.is_empty() {
+                            push_heading(
+                                &mut headings,
+                                &mut y,
+                                &mut first_heading,
+                                "Everyone".to_owned(),
+                                false,
+                            );
+                        }
+                        for i in online {
+                            rows.push(MemberRowItem {
+                                index: i,
+                                quiet,
+                                unwatched: false,
+                                top: y,
+                            });
+                            y += MEMBER_H;
+                        }
+                    }
+                } else {
+                    for (label, bucket) in [
+                        ("Online", online),
+                        ("Offline", offline),
+                        ("Status unavailable", unknown),
+                    ] {
+                        if bucket.is_empty() {
+                            continue;
+                        }
+                        push_heading(
+                            &mut headings,
+                            &mut y,
+                            &mut first_heading,
+                            format!("{label}  {}", bucket.len()),
+                            false,
+                        );
+                        for i in bucket {
+                            rows.push(MemberRowItem {
+                                index: i,
+                                quiet,
+                                unwatched: false,
+                                top: y,
+                            });
+                            y += MEMBER_H;
+                        }
+                    }
+                }
+                if !unwatched.is_empty() {
+                    push_heading(
+                        &mut headings,
+                        &mut y,
+                        &mut first_heading,
+                        format!(
+                            "{}  {}",
+                            caper_client::member_pages::MORE_MEMBERS,
+                            unwatched.len()
+                        ),
+                        false,
+                    );
+                    for i in unwatched {
+                        rows.push(MemberRowItem {
+                            index: i,
+                            quiet,
+                            unwatched: true,
+                            top: y,
+                        });
+                        y += MEMBER_H;
+                    }
+                }
+            };
+
+        if let Some((channel_name, readers)) = &self.c.channel_members {
+            let mut inside = Vec::new();
+            let mut others = Vec::new();
+            for &i in &matched {
+                if self
+                    .ids
+                    .members
+                    .get(i)
+                    .is_some_and(|id| readers.contains(id))
+                {
+                    inside.push(i);
+                } else {
+                    others.push(i);
+                }
+            }
+            emit_group(&inside, false, Some((format!("In #{channel_name}"), true)));
+            emit_group(
+                &others,
+                true,
+                Some(("Others in this space".to_owned(), false)),
+            );
+        } else {
+            emit_group(&matched, false, None);
         }
-        shown
+
+        if headings.is_empty() {
+            let label = if self.c.presence {
+                "Online  0".to_owned()
+            } else {
+                "Everyone".to_owned()
+            };
+            push_heading(&mut headings, &mut y, &mut first_heading, label, false);
+        }
+
+        MemberLayout {
+            headings,
+            rows,
+            end_top: y,
+        }
+    }
+
+    /// The listed members that show, in visual order (indices into `c.members`).
+    pub fn shown_members(&self) -> Vec<usize> {
+        self.member_layout()
+            .rows
+            .into_iter()
+            .map(|r| r.index)
+            .collect()
     }
 
     /// Whether listed member `i` is past those a large space watches
@@ -147,42 +352,14 @@ impl App {
         })
     }
 
-    /// How many of `shown` (from `shown_members`) are online.
-    pub fn shown_online(&self, shown: &[usize]) -> usize {
-        shown.iter().filter(|&&i| self.c.members[i].online).count()
-    }
-
-    /// Where "More members" starts in `shown` (its length without them).
-    pub fn shown_watched(&self, shown: &[usize]) -> usize {
-        shown.len() - shown.iter().filter(|&&i| self.unwatched_member(i)).count()
-    }
-
-    /// The top of the `slot`th shown member's row in the member list, with
-    /// `online` of them online and "More members" from slot `more`: the
-    /// Offline heading's band sits above the first offline row when online
-    /// ones precede it, and More members' above its first. The list
-    /// scrolls under its heading (`member_scroll`).
-    pub fn member_slot_top(&self, slot: usize, online: usize, more: usize) -> f32 {
-        let mut band = 0.0;
-        if self.c.presence && online > 0 && slot >= online && online < more {
-            band += OFFLINE_H;
-        }
-        if more > 0 && slot >= more {
-            band += OFFLINE_H;
-        }
-        MEMBER_TOP + self.members_top() + MEMBER_H * slot as f32 + band - self.member_scroll
-    }
-
-    /// Who is online in the open space (`live::Update::Presence`). A
-    /// snapshot that changes nobody's dot redraws nothing.
-    pub fn apply_presence(&mut self, online: &std::collections::HashMap<String, bool>) {
+    /// Applies presence statuses for watched members in the open space
+    /// (`live::Update::Presence`). A snapshot that changes nobody's status
+    /// redraws nothing.
+    pub fn apply_presence(&mut self, statuses: &std::collections::HashMap<String, Presence>) {
         let mut changed = !std::mem::replace(&mut self.c.presence, true);
         for (person, id) in self.c.members.iter_mut().zip(&self.ids.members) {
-            let dnd = online.get(id).copied();
-            let now = dnd.is_some();
-            changed |= std::mem::replace(&mut person.online, now) != now;
-            let dnd = dnd.unwrap_or(false);
-            changed |= std::mem::replace(&mut person.dnd, dnd) != dnd;
+            let now = statuses.get(id).copied().unwrap_or(Presence::Unknown);
+            changed |= std::mem::replace(&mut person.presence, now) != now;
         }
         if changed {
             self.dirty.members = true;
@@ -215,8 +392,8 @@ impl App {
         self.member_layouts = members;
         self.c = c;
         self.ids = ids;
-        if let Some(online) = self.live.as_ref().map(live::Live::online) {
-            self.apply_presence(&online);
+        if let Some(statuses) = self.live.as_ref().map(live::Live::presence) {
+            self.apply_presence(&statuses);
         }
         self.hover_member = None;
         self.dirty.members = true;
@@ -248,27 +425,13 @@ impl App {
     /// The listed members' whole height under the heading, unscrolled,
     /// with Show more members after them.
     fn members_content_h(&self) -> f32 {
-        let shown = self.shown_members();
+        let layout = self.member_layout();
         let button = if self.member_more_shown() {
             MEMBER_H
         } else {
             0.0
         };
-        self.members_end_top(&shown) + button + self.member_scroll + 8.0
-    }
-
-    /// The top of the list's end, under the last of `shown`, with the
-    /// headings' bands above it.
-    fn members_end_top(&self, shown: &[usize]) -> f32 {
-        let (online, more) = (self.shown_online(shown), self.shown_watched(shown));
-        let mut band = 0.0;
-        if self.c.presence && online > 0 && online < more {
-            band += OFFLINE_H;
-        }
-        if more > 0 && more < shown.len() {
-            band += OFFLINE_H;
-        }
-        MEMBER_TOP + self.members_top() + MEMBER_H * shown.len() as f32 + band - self.member_scroll
+        layout.end_top + button + self.member_scroll + 8.0
     }
 
     /// The heading's count: everyone in a large space, else those listed.
@@ -312,7 +475,7 @@ impl App {
         if !self.member_more_shown() || self.members_w() <= 0.0 {
             return None;
         }
-        let top = self.members_end_top(&self.shown_members());
+        let top = self.member_layout().end_top;
         Some((
             self.members_x() + 16.0,
             self.members_y() + top + 7.0,

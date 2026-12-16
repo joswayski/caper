@@ -18,6 +18,10 @@ const TIMER_FRAME: usize = 1;
 const BAR: i32 = 48;
 const CLASS: PCWSTR = w!("CaperScreenShare");
 
+fn colorref(rgb: u32) -> COLORREF {
+    COLORREF(((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff))
+}
+
 struct View {
     control: JoinControl,
     participant: String,
@@ -30,6 +34,7 @@ struct View {
     restore: Option<(isize, WINDOWPLACEMENT)>,
     /// Minimized: the frame timer is stopped until the window is restored.
     minimized: bool,
+    light: bool,
     font: HFONT,
     surface_brush: HBRUSH,
     green_brush: HBRUSH,
@@ -135,9 +140,10 @@ impl Viewer {
                 0,
                 w!("Segoe UI"),
             );
-            let surface_brush = CreateSolidBrush(COLORREF(0x00221B19));
-            let green_brush = CreateSolidBrush(COLORREF(0x0070C94C));
-            let chrome_brush = CreateSolidBrush(COLORREF(0x00302A28));
+            let light = crate::theme::is_light();
+            let surface_brush = CreateSolidBrush(colorref(crate::theme::surface_sidebar()));
+            let green_brush = CreateSolidBrush(colorref(crate::theme::voice_green()));
+            let chrome_brush = CreateSolidBrush(colorref(crate::theme::surface_raised()));
             VIEWS.with(|views| {
                 views.borrow_mut().insert(
                     key(hwnd),
@@ -150,6 +156,7 @@ impl Viewer {
                         closed: false,
                         restore: None,
                         minimized: false,
+                        light,
                         font,
                         surface_brush,
                         green_brush,
@@ -298,10 +305,20 @@ unsafe fn paint(hwnd: HWND) {
         let _ = GetClientRect(hwnd, &mut client);
         let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
         VIEWS.with(|views| {
-            let views = views.borrow();
-            let Some(view) = views.get(&key(hwnd)) else {
+            let mut views = views.borrow_mut();
+            let Some(view) = views.get_mut(&key(hwnd)) else {
                 return;
             };
+            let light = crate::theme::is_light();
+            if view.light != light {
+                let _ = DeleteObject(view.surface_brush.into());
+                let _ = DeleteObject(view.green_brush.into());
+                let _ = DeleteObject(view.chrome_brush.into());
+                view.surface_brush = CreateSolidBrush(colorref(crate::theme::surface_sidebar()));
+                view.green_brush = CreateSolidBrush(colorref(crate::theme::voice_green()));
+                view.chrome_brush = CreateSolidBrush(colorref(crate::theme::surface_raised()));
+                view.light = light;
+            }
             let full = view.restore.is_some();
             let area = RECT {
                 bottom: if full {
@@ -401,7 +418,7 @@ unsafe fn paint(hwnd: HWND) {
                     );
                 }
                 None => {
-                    SetTextColor(dc, COLORREF(0x009C918F));
+                    SetTextColor(dc, colorref(crate::theme::text_muted()));
                     let waiting = if view.is_self {
                         "Starting your screen preview\u{2026}".to_owned()
                     } else {
@@ -431,7 +448,7 @@ unsafe fn paint(hwnd: HWND) {
                     bottom: bar.top + BAR / 2 + 4,
                 };
                 FillRect(dc, &dot, view.green_brush);
-                SetTextColor(dc, COLORREF(0x00F6F4F4));
+                SetTextColor(dc, colorref(crate::theme::text()));
                 let (full_button, stop_button) = buttons(&client);
                 let heading = if view.is_self {
                     if view.name.is_empty() {

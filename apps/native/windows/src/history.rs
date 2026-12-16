@@ -151,8 +151,7 @@ impl App {
         // Presence and reaction errors live on the UI's copy.
         c.presence = self.c.presence;
         for (new, old) in c.members.iter_mut().zip(&self.c.members) {
-            new.online = old.online;
-            new.dnd = old.dnd;
+            new.presence = old.presence;
         }
         for (new, old) in c.messages[k..].iter_mut().zip(&self.c.messages) {
             new.reaction_error = old.reaction_error.clone();
@@ -369,8 +368,7 @@ impl App {
                 .eq(self.c.messages.iter().map(|m| &m.id));
         c.presence = self.c.presence;
         for (new, old) in c.members.iter_mut().zip(&self.c.members) {
-            new.online = old.online;
-            new.dnd = old.dnd;
+            new.presence = old.presence;
         }
         if !kept {
             self.ids = ids;

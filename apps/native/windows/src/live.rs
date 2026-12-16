@@ -293,9 +293,8 @@ pub enum Update {
     },
     /// The profile card changed; Some((person, clear_draft)) closes it.
     Profile(Option<(String, bool)>),
-    /// Online account ids in the open space, each with whether they have
-    /// Do Not Disturb on.
-    Presence(HashMap<String, bool>),
+    /// Presence statuses for watched accounts in the open space.
+    Presence(HashMap<String, model::Presence>),
     /// A large space's member list loaded a page or a search answered:
     /// the history rebuilt with them listed (`None` without a channel), and
     /// `Live::paging` changed.
@@ -678,9 +677,16 @@ pub struct Live {
     member_pages: Option<caper_client::member_pages::MemberPages>,
     member_watch: Option<(String, Vec<String>)>,
     member_query: String,
-    online_first: HashMap<String, bool>,
+    presence_first: HashMap<String, model::Presence>,
+    /// The space ID `presence_first` belongs to, so switching spaces never shows stale statuses.
+    presence_space: Option<String>,
     /// True while the gateway connection is live, driving your own online dot in the account bar.
     gateway_online: bool,
+    /// Unread thread roots in the open channel (`root_id -> unread_seq`), synced via `ThreadUnread`.
+    thread_unread: std::collections::BTreeMap<String, String>,
+    thread_unread_revision: u64,
+    thread_unread_busy: bool,
+    thread_unread_dirty: bool,
     /// Older history: whether the server has more, a request in flight,
     /// and why the last one failed.
     pub has_more: bool,
@@ -1165,8 +1171,13 @@ impl Live {
             member_pages: None,
             member_watch: None,
             member_query: String::new(),
-            online_first: HashMap::new(),
+            presence_first: HashMap::new(),
+            presence_space: None,
             gateway_online: false,
+            thread_unread: std::collections::BTreeMap::new(),
+            thread_unread_revision: 0,
+            thread_unread_busy: false,
+            thread_unread_dirty: false,
             has_more: false,
             loading_older: false,
             older_error: None,
@@ -4041,12 +4052,28 @@ impl Live {
     }
 
     /// A message as the viewer sees it: your pending reactions drawn over
-    /// the server's counts.
+    /// the server's counts, and blocked reply quotes redacted.
     fn shown(&self, m: &core::Message) -> core::Message {
         let mut m = self.mutations.project(m).into_owned();
         m.reactions = self
             .reactions
             .projected(&m.reactions, &m.id, self.me.as_deref());
+        if let Some(r) = m.reply_to.as_mut()
+            && self.is_blocked(&r.author.id)
+        {
+            r.author.name = "Blocked message".to_owned();
+            r.author.avatar_id = None;
+            r.author.avatar_asset = None;
+            r.author.avatar_url = None;
+            r.text.clear();
+            r.full_text = None;
+            r.has_attachments = false;
+            r.mentions.clear();
+            r.attachments.clear();
+            r.gif = None;
+            r.embeds.clear();
+            r.deleted = false;
+        }
         m
     }
 
@@ -4211,20 +4238,86 @@ impl Live {
         }
         self.account_id
             .as_deref()
-            .is_some_and(|me| self.online_first.contains_key(me))
+            .and_then(|me| self.presence_first.get(me))
+            .is_some_and(|p| p.is_connected())
     }
 
-    /// Who is online: the first page's presence, and the members watched
-    /// by id that aren't offline, each with whether Do Not Disturb is on.
-    pub fn online(&self) -> HashMap<String, bool> {
-        let mut online = self.online_first.clone();
+    /// Whether thread root `id` has unread replies in the open channel.
+    pub fn thread_is_unread(&self, id: &str) -> bool {
+        self.thread_unread.contains_key(id)
+    }
+
+    /// Applies permission and unread-thread state from `Live` onto a built conversation.
+    fn decorate_conversation(&self, c: &mut Conversation) {
+        c.can_add_reactions = self.can_add_reactions();
+        for m in &mut c.messages {
+            m.thread_unread = self.thread_unread.contains_key(&m.id);
+        }
+    }
+
+    /// Keeps the open channel's thread unread badges current: marks the open
+    /// thread read through its newest reply, else asks for a fresh snapshot.
+    fn sync_thread_unread(&mut self) {
+        if self.thread_unread_busy || self.direct.is_some() {
+            return;
+        }
+        let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) else {
+            return;
+        };
+        let read = self
+            .thread
+            .as_ref()
+            .filter(|thread| !thread.loading)
+            .filter(|thread| {
+                self.marked
+                    .as_ref()
+                    .is_none_or(|(_, root, _)| root.as_ref() != Some(&thread.root))
+            })
+            .and_then(|thread| {
+                let unread = self.thread_unread.get(&thread.root)?.parse::<u64>().ok()?;
+                let newest = self
+                    .timeline
+                    .messages()
+                    .filter(|m| m.thread_root_id.as_deref() == Some(&thread.root))
+                    .filter_map(|m| m.seq.parse::<u64>().ok())
+                    .max()?;
+                (newest >= unread).then(|| (thread.root.clone(), newest.to_string()))
+            });
+        if read.is_none() && !self.thread_unread_dirty {
+            return;
+        }
+        if read.is_none() {
+            self.thread_unread_dirty = false;
+        }
+        self.thread_unread_revision += 1;
+        self.thread_unread_busy = true;
+        self.worker.send(Command::ThreadUnread {
+            scope: (self.account_epoch, self.navigation, channel),
+            revision: self.thread_unread_revision,
+            token,
+            read,
+        });
+    }
+
+    /// Presence for every watched member in the open space: the first page's
+    /// snapshot plus members watched by id.
+    pub fn presence(&self) -> HashMap<String, model::Presence> {
+        let same_space = self
+            .detail
+            .as_ref()
+            .is_some_and(|d| self.presence_space.as_deref() == Some(d.space.id.as_str()));
+        let mut map = if same_space {
+            self.presence_first.clone()
+        } else {
+            HashMap::new()
+        };
         if let (Some(pages), Some((_, watched))) = (&self.member_pages, &self.member_watch) {
-            online.extend(watched.iter().filter_map(|id| {
-                let status = pages.statuses.get(id).filter(|s| *s != "offline")?;
-                Some((id.clone(), status == "dnd"))
+            map.extend(watched.iter().filter_map(|id| {
+                let status = pages.statuses.get(id)?;
+                Some((id.clone(), model::Presence::from_status(status)))
             }));
         }
-        online
+        map
     }
 
     /// A large space's member list for search `query` (`None` for small
@@ -4807,7 +4900,7 @@ impl Live {
             .filter(|m| !self.thread_only.contains(&m.id) && self.in_window(m))
             .map(|m| self.shown(m))
             .collect();
-        Some(conversation(
+        let (mut c, ids) = conversation(
             &spaces,
             self.detail.as_ref(),
             Some(channel),
@@ -4818,7 +4911,9 @@ impl Live {
             self.direct_head(),
             &self.extra_members(),
             &self.hidden_channels(self.detail.as_ref()),
-        ))
+        );
+        self.decorate_conversation(&mut c);
+        Some((c, ids))
     }
 
     /// Preloads `id`'s thread (replies and notification state) on hover so
@@ -5054,7 +5149,7 @@ impl Live {
             })
             .map(|m| self.shown(m))
             .collect();
-        let (c, ids) = conversation(
+        let (mut c, ids) = conversation(
             &spaces,
             self.detail.as_ref(),
             Some(channel),
@@ -5066,6 +5161,7 @@ impl Live {
             &[],
             &self.hidden_channels(self.detail.as_ref()),
         );
+        self.decorate_conversation(&mut c);
         Some((c, ids, count))
     }
 
@@ -6547,11 +6643,19 @@ impl Live {
 
     /// The open space's custom icon link, for its menu's Copy space icon link.
     pub fn space_icon_url(&self, scope: &Scope) -> Option<String> {
-        let d = self.detail.as_ref()?;
-        match scope {
-            Scope::Space(space) if *space == d.space.id => d.space.icon()?.url.map(str::to_owned),
-            _ => None,
+        let Scope::Space(space) = scope else {
+            return None;
+        };
+        if let Some(d) = self.detail.as_ref().filter(|d| d.space.id == *space) {
+            return d.space.icon()?.url.map(str::to_owned);
         }
+        self.spaces
+            .as_ref()?
+            .spaces
+            .iter()
+            .find(|s| s.id == *space)
+            .and_then(|s| s.icon())
+            .and_then(|i| i.url.map(str::to_owned))
     }
 
     /// Whether a menu offers Space settings or Channel settings: the open
@@ -7184,6 +7288,9 @@ impl Live {
                 *self.timeline_mut() = core::Timeline::default();
                 self.thread = None;
                 self.thread_cache.clear();
+                self.thread_unread.clear();
+                self.thread_unread_busy = false;
+                self.thread_unread_dirty = false;
                 self.thread_prefetch.clear();
                 self.thread_subscriptions.clear();
                 self.thread_subscription_prefetch.clear();
@@ -8277,6 +8384,9 @@ impl Live {
                     self.thread = None;
                     self.thread_request += 1;
                     self.thread_cache.clear();
+                    self.thread_unread.clear();
+                    self.thread_unread_busy = false;
+                    self.thread_unread_dirty = !direct;
                     self.thread_prefetch.clear();
                     self.thread_subscriptions.clear();
                     self.thread_subscription_prefetch.clear();
@@ -8343,7 +8453,7 @@ impl Live {
                         },
                         Clone::clone,
                     );
-                    let (conversation, ids) = conversation(
+                    let (mut conversation, ids) = conversation(
                         &spaces,
                         detail.as_ref(),
                         Some(&channel),
@@ -8355,6 +8465,8 @@ impl Live {
                         &self.extra_members(),
                         &self.hidden_channels(detail.as_ref()),
                     );
+                    self.decorate_conversation(&mut conversation);
+                    self.sync_thread_unread();
                     // Whether each joined channel's voice can be joined,
                     // once per account (egui's `refresh_media_status`).
                     if !direct && let (Some(token), Some(detail)) = (self.token.clone(), &detail) {
@@ -8613,6 +8725,9 @@ impl Live {
                                     t.error = Some(e);
                                 }
                             }
+                            if is_open {
+                                self.sync_thread_unread();
+                            }
                         }
                         Ok(_) if is_open => {
                             if let Some(t) = &mut self.thread {
@@ -8762,9 +8877,14 @@ impl Live {
                     out.push(Update::Typing);
                 }
                 let old = self.seq();
+                let is_thread_reply = message.thread_root_id.is_some();
                 let applied = self.timeline_mut().apply(*message);
                 self.publish(old, applied, &id, out);
                 self.mark_read();
+                if is_thread_reply {
+                    self.thread_unread_dirty = true;
+                    self.sync_thread_unread();
+                }
             }
             Event::Gateway(gateway::GatewayEvent::Typing {
                 generation,
@@ -9291,17 +9411,67 @@ impl Live {
                 self.accept_join(request, voice_generation, &space, &channel, result);
                 out.push(Update::Voice);
             }
+            Event::ThreadUnread {
+                scope,
+                revision,
+                read,
+                result,
+            } if scope
+                == (
+                    self.account_epoch,
+                    self.navigation,
+                    self.channel.clone().unwrap_or_default(),
+                )
+                && revision == self.thread_unread_revision =>
+            {
+                self.thread_unread_busy = false;
+                let before = self.thread_unread.clone();
+                match result {
+                    Ok(threads) => {
+                        if let Some((root, seq)) = read {
+                            if self.thread_unread.get(&root).is_some_and(|unread| {
+                                unread.parse::<u64>().unwrap_or(0)
+                                    <= seq.parse::<u64>().unwrap_or(0)
+                            }) {
+                                self.thread_unread.remove(&root);
+                            }
+                            self.thread_unread_dirty = true;
+                            self.sync_thread_unread();
+                        } else {
+                            self.thread_unread = threads;
+                        }
+                    }
+                    Err(_) => self.thread_unread_dirty = true,
+                }
+                if self.thread_unread != before {
+                    let changed: Vec<String> = before
+                        .keys()
+                        .chain(self.thread_unread.keys())
+                        .filter(|id| {
+                            before.contains_key(*id) != self.thread_unread.contains_key(*id)
+                        })
+                        .cloned()
+                        .collect();
+                    for id in changed {
+                        if let Some(m) = self.timeline.get(&id)
+                            && self.in_channel(m)
+                        {
+                            out.push(Update::Message(Box::new(self.shown(m))));
+                        }
+                    }
+                }
+            }
             Event::Gateway(gateway::GatewayEvent::Presence {
                 generation,
                 members,
                 ..
             }) if generation == current => {
-                self.online_first = members
+                self.presence_space = self.detail.as_ref().map(|d| d.space.id.clone());
+                self.presence_first = members
                     .into_iter()
-                    .filter(|p| p.status != "offline")
-                    .map(|p| (p.user_id, p.status == "dnd"))
+                    .map(|p| (p.user_id, model::Presence::from_status(&p.status)))
                     .collect();
-                out.push(Update::Presence(self.online()));
+                out.push(Update::Presence(self.presence()));
             }
             Event::Gateway(gateway::GatewayEvent::ExtraPresence {
                 generation,
@@ -9310,7 +9480,7 @@ impl Live {
             }) if generation == current => {
                 if let Some(pages) = self.member_pages.as_mut().filter(|p| p.space == space) {
                     pages.presence(members);
-                    out.push(Update::Presence(self.online()));
+                    out.push(Update::Presence(self.presence()));
                 }
             }
             Event::Gateway(gateway::GatewayEvent::Status {
@@ -10130,8 +10300,8 @@ pub fn person(id: &str, name: &str, avatar: crate::avatars::Avatar) -> Person {
         name: name.to_owned(),
         initials: initials(name),
         color: color_for(id),
-        online: false,
-        dnd: false,
+        presence: model::Presence::Unknown,
+        role_color: None,
         avatar,
     }
 }
@@ -10194,7 +10364,11 @@ pub fn conversation(
     };
     let mut members: Vec<Person> = order
         .iter()
-        .map(|m| person(&m.id, &m.display_name, m.avatar()))
+        .map(|m| {
+            let mut p = person(&m.id, &m.display_name, m.avatar());
+            p.role_color = detail.and_then(|d| d.member_color(m));
+            p
+        })
         .collect();
     let listed = members.len();
     let mut out = Vec::with_capacity(messages.len());
@@ -10290,6 +10464,20 @@ pub fn conversation(
     let mut c = Conversation::live(spaces, space, channels, selected, members, out);
     c.categories = categories;
     c.listed_members = listed;
+    c.channel_members = if direct.is_none() {
+        detail.and_then(|d| {
+            let cid = channel?;
+            let readers = d.channel_members.get(cid)?;
+            let name = d
+                .channels
+                .iter()
+                .find(|ch| ch.id == cid)
+                .map_or_else(String::new, |ch| ch.name.clone());
+            Some((name, readers.iter().cloned().collect()))
+        })
+    } else {
+        None
+    };
     c.direct = direct;
     c.preview = preview;
     c.no_channels = detail.filter(|d| d.has_no_channels()).map(|d| {
@@ -10508,7 +10696,7 @@ pub fn message(
             id: r.id.clone(),
             thread_root: r.thread_root_id.clone(),
             author: person(&r.author.id, &r.author.name, r.author.avatar()),
-            text: if r.deleted {
+            text: if r.deleted || (r.author.name == "Blocked message" && r.text.is_empty()) {
                 String::new()
             } else {
                 let text = r.full_text.as_deref().unwrap_or(&r.text);
@@ -10539,7 +10727,15 @@ pub fn message(
             .as_ref()
             .map(|t| t.reply_count)
             .filter(|n| *n > 0 && m.thread_root_id.is_none()),
+        thread_unread: false,
         thread_context: m.thread_root_id.is_some() && m.broadcast,
+        mentioned: !deleted
+            && caper_client::mentions::mentions_me(&m.content.mentions, &m.author.id, me),
+        reply_to_me: !deleted
+            && m.reply_to.as_ref().is_some_and(|r| {
+                Some(r.author.id.as_str()) == me && Some(m.author.id.as_str()) != me
+            }),
+        team_notice: !deleted && caper_client::mentions::notifies_team(&m.content.mentions),
         reaction_error: None,
         date: None,
         pinned_by: m.pin.as_ref().filter(|_| !deleted).map(|p| {
@@ -10561,7 +10757,7 @@ pub fn message(
                 .collect()
         },
         revealed: Default::default(),
-        embeds: if deleted {
+        embeds: if deleted || m.content.suppress_embeds {
             Vec::new()
         } else {
             m.content.embeds.clone()
@@ -10603,7 +10799,11 @@ fn call_row(
         pending: false,
         reply: None,
         thread_replies: None,
+        thread_unread: false,
         thread_context: false,
+        mentioned: false,
+        reply_to_me: false,
+        team_notice: false,
         reaction_error: None,
         date: None,
         pinned_by: None,

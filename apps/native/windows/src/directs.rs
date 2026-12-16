@@ -1292,6 +1292,10 @@ impl App {
             pos += 1;
             if invite {
                 items.insert(pos, MenuItem::Invite);
+                pos += 1;
+            }
+            if live.space_icon_url(&m.scope).is_some() {
+                items.insert(pos, MenuItem::CopyIconLink);
             }
             if live.listed_can(id, caper_client::permissions::SETTINGS) == Some(true) {
                 items.push(MenuItem::SpaceSettings);

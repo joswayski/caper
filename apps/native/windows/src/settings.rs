@@ -214,6 +214,8 @@ pub enum SPart {
     DismissStartup,
     /// Keep Caper running when the window closes (`caper_client::background`).
     KeepRunning,
+    /// Quit Caper completely from Settings → System.
+    Quit,
     VoiceSend,
     /// Voice & audio's Input volume and Output volume: the same volumes
     /// as the Audio test's `MicVolume` and `SpeakerVolume`.
@@ -366,6 +368,7 @@ impl SPart {
             Self::ThemePaper => 58,
             Self::KeepRunning => 59,
             Self::EditProfile => 60,
+            Self::Quit => 61,
             Self::TypingStatus => 90,
             Self::Back => 91,
             Self::DndToggle => 92,
@@ -435,6 +438,7 @@ impl SPart {
         matches!(
             self,
             Self::DismissStartup
+                | Self::Quit
                 | Self::AudioTest
                 | Self::CheckUpdates
                 | Self::WhatsNew
@@ -1508,6 +1512,8 @@ impl Builder<'_> {
                 }
                 b.y += 12.0;
                 b.switch_row(SPart::KeepRunning)?;
+                b.y += 16.0;
+                b.button(SPart::Quit, "Quit Caper")?;
             }
             Tab::About | Tab::Notifications | Tab::Privacy => {
                 b.text("About", Style::Section)?;
@@ -3367,6 +3373,10 @@ impl App {
                 }
             }
             SPart::DismissStartup => s.startup_error = None,
+            SPart::Quit => {
+                self.quit = true;
+                return;
+            }
             SPart::Delete => crate::open_link(DELETE_ACCOUNT_URL),
             SPart::Logout => return self.logout(),
             // Closing the dialog comes back here (`dismiss_dialog`).

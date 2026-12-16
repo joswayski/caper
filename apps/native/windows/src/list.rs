@@ -23,6 +23,14 @@ const INLINE_EMOJI_SCALE: f32 = 1.2;
 /// The Add reaction button after the chips.
 const ADD: f32 = 28.0;
 
+/// A thread root's "N replies", optional "Unread" badge, and "View thread".
+pub struct ThreadSummary {
+    pub count: IDWriteTextLayout,
+    pub count_w: f32,
+    pub view: IDWriteTextLayout,
+    pub unread: Option<(IDWriteTextLayout, f32)>,
+}
+
 pub struct Row {
     pub height: f32,
     /// Body width the text layout is currently wrapped at.
@@ -76,9 +84,12 @@ pub struct Row {
     /// "Replied to a thread · View thread" above a thread broadcast's text.
     pub context: Option<IDWriteTextLayout>,
     pub context_y: f32,
-    /// A thread root's "N replies" (and its width) and "View thread".
-    pub thread: Option<(IDWriteTextLayout, f32, IDWriteTextLayout)>,
+    /// A thread root's "N replies", optional "Unread" badge, and "View thread".
+    pub thread: Option<ThreadSummary>,
     pub thread_y: f32,
+    /// "@feedback" confirmation notice ("Caper team has been notified 🫡").
+    pub team_notice: Option<IDWriteTextLayout>,
+    pub team_notice_y: f32,
     /// A failed reaction's error (and its width), then Retry and Dismiss.
     pub error: Option<(IDWriteTextLayout, f32, [(IDWriteTextLayout, f32); 2])>,
     pub error_y: f32,
@@ -1121,6 +1132,8 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
         Some(r) => {
             let (body, format) = if r.deleted {
                 ("Original message was deleted.", &g.formats.quote_deleted)
+            } else if r.author.name == "Blocked message" && r.text.is_empty() {
+                ("Blocked message", &g.formats.quote_deleted)
             } else {
                 (r.text.as_str(), &g.formats.quote)
             };
@@ -1275,13 +1288,32 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 10_000.0,
             )?;
             let view = g.layout(&gfx::wide("View thread"), &g.formats.thread_view, 10_000.0)?;
-            Some((
-                count.clone(),
-                gfx::metrics(&count).widthIncludingTrailingWhitespace,
+            let unread = if m.thread_unread {
+                let l = g.layout(&gfx::wide("Unread"), &g.formats.thread_count, 10_000.0)?;
+                let uw = gfx::metrics(&l).widthIncludingTrailingWhitespace;
+                Some((l, uw))
+            } else {
+                None
+            };
+            Some(ThreadSummary {
+                count_w: gfx::metrics(&count).widthIncludingTrailingWhitespace,
+                count,
                 view,
-            ))
+                unread,
+            })
         }
         None => None,
+    };
+    let team_notice = if m.team_notice {
+        let l = g.layout(
+            &gfx::wide(caper_client::mentions::FEEDBACK_NOTICE),
+            &g.formats.quote_meta,
+            width,
+        )?;
+        emoji::apply(&l, caper_client::mentions::FEEDBACK_NOTICE, 12.0, 1.0)?;
+        Some(l)
+    } else {
+        None
     };
     let error = match &m.reaction_error {
         Some(e) => {
@@ -1326,7 +1358,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             .iter()
             .map(|card| ForwardCard::link(g, card, width))
             .collect::<Result<_>>()?,
-        add: c.is_live() && !m.deleted && !reactions.is_empty(),
+        add: c.is_live() && c.can_add_reactions && !m.deleted && !reactions.is_empty(),
         reactions,
         reactions_y: 0.0,
         edited,
@@ -1336,6 +1368,8 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
         context_y: 0.0,
         thread,
         thread_y: 0.0,
+        team_notice,
+        team_notice_y: 0.0,
         error,
         error_y: 0.0,
         date: match &m.date {
@@ -1548,9 +1582,15 @@ fn place(row: &mut Row, m: &crate::model::Message) {
         card.y = y + 6.0;
         y += 6.0 + card.height;
     }
+    row.team_notice_y = y + 4.0;
+    if let Some(notice) = &row.team_notice {
+        let _ = unsafe { notice.SetMaxWidth(row.width) };
+        y += 4.0 + gfx::metrics(notice).height;
+    }
     row.reactions_y = y + 6.0;
-    if !row.reactions.is_empty() {
-        y += 6.0 + REACTION_H;
+    let (_, reactions_h) = reaction_layout(row);
+    if reactions_h > 0.0 {
+        y += 6.0 + reactions_h;
     }
     row.thread_y = y + 4.0;
     if row.thread.is_some() {
@@ -1567,19 +1607,44 @@ fn place(row: &mut Row, m: &crate::model::Message) {
     row.height = (top + body + bottom + pad).ceil();
 }
 
+/// Wraps reaction chips and the optional Add reaction button to `row.width`,
+/// returning rectangles relative to `(0, row.reactions_y)` and the total height.
+fn reaction_layout(row: &Row) -> (Vec<(Action, Common::D2D_RECT_F)>, f32) {
+    let mut out = Vec::new();
+    if row.reactions.is_empty() {
+        return (out, 0.0);
+    }
+    let max_x = BODY_X + row.width.max(80.0);
+    let mut x = BODY_X;
+    let mut dy = 0.0f32;
+    let pitch = REACTION_H + 6.0;
+    for (k, (_, w, _)) in row.reactions.iter().enumerate() {
+        let chip_w = w + 16.0;
+        if x > BODY_X && x + chip_w > max_x {
+            x = BODY_X;
+            dy += pitch;
+        }
+        out.push((Action::Chip(k), rect(x, dy, x + chip_w, dy + REACTION_H)));
+        x += chip_w + 6.0;
+    }
+    if row.add {
+        if x > BODY_X && x + ADD > max_x {
+            x = BODY_X;
+            dy += pitch;
+        }
+        out.push((Action::Add, rect(x, dy - 2.0, x + ADD, dy - 2.0 + ADD)));
+    }
+    (out, dy + REACTION_H)
+}
+
 /// The row's reaction chips, then its Retry and Dismiss buttons, with the
 /// content top at `top` (list coordinates).
 fn controls(row: &Row, top: f32) -> Vec<(Action, Common::D2D_RECT_F)> {
-    let mut out = Vec::new();
-    let mut x = BODY_X;
-    for (k, (_, w, _)) in row.reactions.iter().enumerate() {
-        let y = top + row.reactions_y;
-        out.push((Action::Chip(k), rect(x, y, x + w + 16.0, y + REACTION_H)));
-        x += w + 16.0 + 6.0;
-    }
-    if row.add {
-        let y = top + row.reactions_y - 2.0;
-        out.push((Action::Add, rect(x, y, x + ADD, y + ADD)));
+    let (mut out, _) = reaction_layout(row);
+    let base_y = top + row.reactions_y;
+    for (_, r) in &mut out {
+        r.top += base_y;
+        r.bottom += base_y;
     }
     if let Some((_, w, buttons)) = &row.error {
         let y = top + row.error_y;
@@ -1616,13 +1681,14 @@ impl Rows {
     pub fn thread_link(&self, i: usize, grouped: bool) -> Option<Common::D2D_RECT_F> {
         let row = self.row(i)?;
         let top = content_top(grouped);
-        if let Some((_, w, view)) = &row.thread {
-            let vw = gfx::metrics(view).widthIncludingTrailingWhitespace;
+        if let Some(t) = &row.thread {
+            let vw = gfx::metrics(&t.view).widthIncludingTrailingWhitespace;
+            let uw = t.unread.as_ref().map_or(0.0, |(_, uw)| 18.0 + uw);
             let y = top + row.thread_y;
             return Some(rect(
                 BODY_X,
                 y,
-                BODY_X + 6.0 + w + 8.0 + vw + 6.0,
+                BODY_X + 6.0 + t.count_w + uw + 8.0 + vw + 6.0,
                 y + THREAD_H,
             ));
         }
@@ -2468,18 +2534,47 @@ fn draw_content(
         if let Some(l) = &row.context {
             crate::text::draw(dc, l, BODY_X, top + row.context_y, &g.brushes.muted);
         }
-        if let Some((count, w, view)) = &row.thread {
+        if let Some(t) = &row.thread {
+            let uw = t.unread.as_ref().map_or(0.0, |(_, uw)| 18.0 + uw);
             // Web's hover: a wash and hairline over the row's own hover.
             if thread_lit {
-                let vw = gfx::metrics(view).widthIncludingTrailingWhitespace;
+                let vw = gfx::metrics(&t.view).widthIncludingTrailingWhitespace;
                 let y = top + row.thread_y;
-                let r = rect(BODY_X, y, BODY_X + 6.0 + w + 8.0 + vw + 6.0, y + THREAD_H);
+                let r = rect(
+                    BODY_X,
+                    y,
+                    BODY_X + 6.0 + t.count_w + uw + 8.0 + vw + 6.0,
+                    y + THREAD_H,
+                );
                 fill_round(dc, r, RADIUS, &g.brushes.hover);
                 stroke_round(dc, r, RADIUS, &g.brushes.border);
             }
             let ty = top + row.thread_y + 3.0;
-            crate::text::draw(dc, count, BODY_X + 6.0, ty, &g.brushes.terracotta_bright);
-            crate::text::draw(dc, view, BODY_X + 6.0 + w + 8.0, ty, &g.brushes.muted);
+            crate::text::draw(dc, &t.count, BODY_X + 6.0, ty, &g.brushes.terracotta_bright);
+            let mut next_x = BODY_X + 6.0 + t.count_w;
+            if let Some((ul, _)) = &t.unread {
+                let dot = D2D1_ELLIPSE {
+                    point: windows_numerics::Vector2 {
+                        X: next_x + 10.0,
+                        Y: top + row.thread_y + THREAD_H / 2.0,
+                    },
+                    radiusX: 2.5,
+                    radiusY: 2.5,
+                };
+                dc.FillEllipse(&dot, &g.brushes.terracotta_bright);
+                crate::text::draw(dc, ul, next_x + 18.0, ty, &g.brushes.terracotta_bright);
+                next_x += uw;
+            }
+            crate::text::draw(dc, &t.view, next_x + 8.0, ty, &g.brushes.muted);
+        }
+        if let Some(notice) = &row.team_notice {
+            crate::text::draw(
+                dc,
+                notice,
+                BODY_X,
+                top + row.team_notice_y,
+                &g.brushes.muted,
+            );
         }
         let ty = top + row.text_y;
         let tx = row.text_x();

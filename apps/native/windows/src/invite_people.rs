@@ -1368,7 +1368,7 @@ impl Dialog {
             Part::Invitee(k) => {
                 if let Some(m) = ip.invitations.get(k) {
                     let sub = format!("@{} \u{b7} Invited", m.username);
-                    crate::space_settings::draw_person(g, dc, m, &sub, (x, y, w, h))?;
+                    crate::space_settings::draw_person(g, dc, m, &sub, None, (x, y, w, h))?;
                 }
             }
             Part::CancelInvite(_) => {

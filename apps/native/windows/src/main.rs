@@ -1549,9 +1549,18 @@ impl App {
                     self.composer.set_text(text);
                     self.composer_changed();
                     self.member_search_follow();
-                    // Another space's member list starts at its top.
+                    // Another space's member list starts at its top; staying in
+                    // the same space re-applies known presence right away so
+                    // switching channels doesn't flash "Everyone".
                     if self.ids.spaces.get(self.c.space) != space.as_ref() {
                         self.member_scroll = 0.0;
+                    } else if let Some(statuses) = self
+                        .live
+                        .as_ref()
+                        .map(live::Live::presence)
+                        .filter(|p| !p.is_empty())
+                    {
+                        self.apply_presence(&statuses);
                     }
                     self.refresh_paging();
                     self.bar_changed();
@@ -1564,8 +1573,7 @@ impl App {
                     let (mut c, ids) = *context;
                     c.presence = self.c.presence;
                     for (new, old) in c.members.iter_mut().zip(&self.c.members) {
-                        new.online = old.online;
-                        new.dnd = old.dnd;
+                        new.presence = old.presence;
                     }
                     self.ids = ids;
                     self.set_conversation(c)?;
@@ -1579,8 +1587,7 @@ impl App {
                     let (mut c, ids) = *history;
                     c.presence = self.c.presence;
                     for (new, old) in c.members.iter_mut().zip(&self.c.members) {
-                        new.online = old.online;
-                        new.dnd = old.dnd;
+                        new.presence = old.presence;
                     }
                     self.ids = ids;
                     self.set_conversation(c)?;
@@ -1674,6 +1681,10 @@ impl App {
                         .live
                         .as_ref()
                         .and_then(|l| l.reactions.error(&m.id).map(str::to_owned));
+                    let thread_unread = self
+                        .live
+                        .as_ref()
+                        .is_some_and(|l| l.thread_is_unread(&m.id));
                     // Your sent message takes over the row it showed in
                     // while sending: its entrance carries on, not again.
                     if self.ids.confirm(&m.client_message_id, &m.id) {
@@ -1691,6 +1702,7 @@ impl App {
                             self.reaction_alert = Some(i);
                         }
                         new.reaction_error = error;
+                        new.thread_unread = thread_unread;
                         new.date = old.date.clone();
                         new.unread = old.unread;
                         new.revealed = old.revealed.clone();
@@ -1733,6 +1745,7 @@ impl App {
                         && self.chat_shown()
                         && self.live.as_ref().is_some_and(|l| !l.has_newer());
                     let mut new = live::message(&m, author, grouped, me.as_deref());
+                    new.thread_unread = thread_unread;
                     new.reaction_error = error;
                     new.date = date;
                     if caper_client::joins::is_join(&m) && !m.is_deleted() {
@@ -2212,30 +2225,18 @@ impl App {
     /// Member `i`'s row, at its place among the shown members; empty
     /// while a search hides it.
     pub fn member_rect(&self, i: usize) -> (f32, f32, f32, f32) {
-        let shown = self.shown_members();
-        let (online, more) = (self.shown_online(&shown), self.shown_watched(&shown));
-        shown
-            .iter()
-            .position(|&k| k == i)
-            .map_or((0.0, 0.0, 0.0, 0.0), |slot| {
-                self.member_slot_rect(slot, online, more)
+        self.member_layout()
+            .rows
+            .into_iter()
+            .find(|r| r.index == i)
+            .map_or((0.0, 0.0, 0.0, 0.0), |r| {
+                (
+                    self.members_x() + 8.0,
+                    self.members_y() + r.top,
+                    self.member_width() - 16.0,
+                    MEMBER_H,
+                )
             })
-    }
-
-    /// The `slot`th shown member's row, with `online` of them online and
-    /// "More members" from slot `more`.
-    pub fn member_slot_rect(
-        &self,
-        slot: usize,
-        online: usize,
-        more: usize,
-    ) -> (f32, f32, f32, f32) {
-        (
-            self.members_x() + 8.0,
-            self.members_y() + self.member_slot_top(slot, online, more),
-            self.member_width() - 16.0,
-            MEMBER_H,
-        )
     }
 
     /// Top of row `i`'s hover toolbar in row-local DIPs.
@@ -3020,7 +3021,9 @@ impl App {
         match vk {
             VK_K if ctrl && !alt && !shift && !covered && !other_dialog => self.open_switcher(),
             VK_F if ctrl && !alt && !covered && !other_dialog => self.open_search(),
-            VK_OEM_2 if ctrl && !alt && !covered && !other_dialog => self.open_shortcut_help(),
+            VK_OEM_2 | VK_DIVIDE if ctrl && !alt && !covered && !other_dialog => {
+                self.open_shortcut_help()
+            }
             VK_UP | VK_DOWN if alt && !ctrl && !covered && self.dialog.is_none() => {
                 if let Some(live) = &mut self.live {
                     live.step_conversation(vk == VK_DOWN, shift);
@@ -3469,11 +3472,17 @@ impl App {
             // A hidden member list leaves its column to the conversation.
             // Rows scrolled under its heading aren't there.
             if self.members_w() > 0.0 && x >= self.members_x() && y >= self.members_list_top() {
-                let shown = self.shown_members();
-                let (online, more) = (self.shown_online(&shown), self.shown_watched(&shown));
-                member = (0..shown.len())
-                    .find(|&k| inside(self.member_slot_rect(k, online, more), x, y))
-                    .map(|k| shown[k]);
+                let (mx, my, mw) = (
+                    self.members_x() + 8.0,
+                    self.members_y(),
+                    self.member_width() - 16.0,
+                );
+                member = self
+                    .member_layout()
+                    .rows
+                    .into_iter()
+                    .find(|r| inside((mx, my + r.top, mw, MEMBER_H), x, y))
+                    .map(|r| r.index);
             }
         }
         if !nav {
@@ -5954,9 +5963,16 @@ impl App {
                         .row(i)
                         .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
                     let pinned = c.messages[i].pinned_by.is_some();
+                    let reply_to_me = !c.messages[i].pending && c.messages[i].reply_to_me;
+                    let mentioned = !c.messages[i].pending && !pinned && c.messages[i].mentioned;
                     if pinned {
                         let (rgb, alpha) = theme::pin_wash();
                         let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
+                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                    } else if reply_to_me || mentioned {
+                        let alpha = if reply_to_me { 0.12 } else { 0.08 };
+                        let wash = dc
+                            .CreateSolidColorBrush(&gfx::color(theme::terracotta(), alpha), None)?;
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
                     }
                     if focused == Some(i) {
@@ -5974,6 +5990,8 @@ impl App {
                     } else if pinned {
                         let gold = g.solid(theme::pin_gold())?;
                         dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &gold);
+                    } else if reply_to_me || mentioned {
+                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.terracotta);
                     }
                     list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
                     if hover == Some(i) || focused == Some(i) {
@@ -6814,13 +6832,9 @@ impl App {
                 text::draw(dc, &label, 18.0, SECTION_TOP + 4.0, &g.brushes.muted);
                 let list = self.channel_layout();
                 self.draw_category_headings(g, dc, &list, invite_hover)?;
-                // Every row's "#" or "🔒", laid out once per draw.
-                let channel_mark = |mark: &str| -> Result<IDWriteTextLayout> {
-                    let layout = g.layout(&gfx::wide(mark), &g.formats.channel, 40.0)?;
-                    emoji::apply(&layout, mark, 15.0, 0.9)?;
-                    Ok(layout)
-                };
-                let (hash_mark, lock_mark) = (channel_mark("#")?, channel_mark("🔒")?);
+                // Every public channel's "#", laid out once per draw; private
+                // channels draw monochrome Icon::Lock tinted terracotta when active.
+                let hash_mark = g.layout(&gfx::wide("#"), &g.formats.channel, 40.0)?;
                 for (i, l) in layouts.iter().enumerate() {
                     let Some(y) = list.rows.get(i).copied().flatten() else {
                         continue;
@@ -6899,23 +6913,34 @@ impl App {
                     } else {
                         (&g.brushes.text, &g.brushes.muted)
                     };
-                    let mark = if c.channels[i].private {
-                        &lock_mark
-                    } else {
-                        &hash_mark
-                    };
                     // 6 DIPs in from the highlight on every side.
-                    text::draw(
-                        dc,
-                        mark,
-                        18.0,
-                        y + 6.0,
-                        if i == c.channel && !*muted {
-                            &g.brushes.terracotta
+                    if c.channels[i].private {
+                        let lock_color = if i == c.channel && !*muted {
+                            theme::terracotta()
                         } else {
-                            quiet
-                        },
-                    );
+                            theme::text_muted()
+                        };
+                        let lock_alpha = if *muted { 0.45 } else { 1.0 };
+                        icons::draw(
+                            dc,
+                            icons::Icon::Lock,
+                            rect(18.0, cy - 7.0, 32.0, cy + 7.0),
+                            lock_color,
+                            lock_alpha,
+                        );
+                    } else {
+                        text::draw(
+                            dc,
+                            &hash_mark,
+                            18.0,
+                            y + 6.0,
+                            if i == c.channel && !*muted {
+                                &g.brushes.terracotta
+                            } else {
+                                quiet
+                            },
+                        );
+                    }
                     dc.PushAxisAlignedClip(
                         &rect(40.0, y, right.max(40.0), y + h),
                         D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -7289,7 +7314,8 @@ impl App {
             avatars::take_due();
             let mw = self.member_width();
             let (hover, layouts) = (self.hover_member, &self.member_layouts);
-            let (shown, top0) = (self.shown_members(), self.members_top());
+            let (member_layout, top0) = (self.member_layout(), self.members_top());
+            let shown: Vec<usize> = member_layout.rows.iter().map(|r| r.index).collect();
             let x0 = self.members_x();
             let this = &*self;
             self.members.draw(s, |dc| unsafe {
@@ -7324,51 +7350,24 @@ impl App {
                     &rect(0.0, HEADER_H + top0, mw, self.members_h()),
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
-                let scroll = this.member_scroll;
-                // As web: Online, then Offline under its own heading, then
-                // a large space's More members without a status. Each
-                // heading's text starts on the avatars' 16 DIP edge.
-                let online = this.shown_online(&shown);
-                let more = this.shown_watched(&shown);
-                let offline = more - online;
-                let label = if more == 0 && !shown.is_empty() {
-                    format!("{}  {}", member_pages::MORE_MEMBERS, shown.len())
-                } else if !c.presence {
-                    "Everyone".to_owned()
-                } else if online > 0 || offline == 0 {
-                    format!("Online  {online}")
-                } else {
-                    format!("Offline  {offline}")
-                };
-                let o = g.layout(&gfx::wide(&label), &g.formats.section, 10_000.0)?;
-                text::draw(
-                    dc,
-                    &o,
-                    16.0,
-                    SECTION_TOP + top0 + 4.0 - scroll,
-                    &g.brushes.muted,
-                );
-                if c.presence && online > 0 && offline > 0 {
-                    let o = g.layout(
-                        &gfx::wide(&format!("Offline  {offline}")),
-                        &g.formats.section,
-                        10_000.0,
-                    )?;
-                    let top = this.member_slot_top(online, online, more) - OFFLINE_H;
-                    text::draw(dc, &o, 16.0, top + 8.0, &g.brushes.muted);
-                }
-                if more > 0 && more < shown.len() {
-                    let o = g.layout(
-                        &gfx::wide(&format!(
-                            "{}  {}",
-                            member_pages::MORE_MEMBERS,
-                            shown.len() - more
-                        )),
-                        &g.formats.section,
-                        10_000.0,
-                    )?;
-                    let top = this.member_slot_top(more, online, more) - OFFLINE_H;
-                    text::draw(dc, &o, 16.0, top + 8.0, &g.brushes.muted);
+                // Section and private-channel group headings, starting on the
+                // avatars' 16 DIP edge.
+                for h in &member_layout.headings {
+                    if h.top + OFFLINE_H < HEADER_H || h.top > self.members_h() {
+                        continue;
+                    }
+                    let o = g.layout(&gfx::wide(&h.text), &g.formats.section, 10_000.0)?;
+                    text::draw(
+                        dc,
+                        &o,
+                        16.0,
+                        h.top,
+                        if h.primary {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
                 }
                 if let Some(note) = this.members_note(&shown) {
                     let l = g.layout(&gfx::wide(note), &g.formats.quote, mw - 32.0)?;
@@ -7409,14 +7408,17 @@ impl App {
                         },
                     );
                 }
-                for (slot, &i) in shown.iter().enumerate() {
+                let sidebar_ring = g.solid(theme::surface_sidebar())?;
+                let idle_brush = g.solid(theme::idle())?;
+                for row in &member_layout.rows {
+                    let i = row.index;
                     let Some(l) = layouts.get(i) else { continue };
-                    let top = this.member_slot_top(slot, online, more);
+                    let top = row.top;
                     // Only the rows in view are drawn.
                     if top + MEMBER_H < HEADER_H || top > self.members_h() {
                         continue;
                     }
-                    // 8 DIPs around the avatar on every side.
+                    // 8 DIPs around the avatar on every side (un-dimmed hover).
                     if hover == Some(i) {
                         fill_round(
                             dc,
@@ -7426,63 +7428,93 @@ impl App {
                         );
                     }
                     let m = &c.members[i];
-                    let av = rect(16.0, top + 8.0, 46.0, top + 38.0);
-                    if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
-                        fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
-                    }
-                    if m.online && m.dnd {
-                        // Do Not Disturb's moon, as on your own avatar.
-                        let e = D2D1_ELLIPSE {
-                            point: windows_numerics::Vector2 {
-                                X: av.right - 2.0,
-                                Y: av.bottom - 2.0,
+                    let offline =
+                        c.presence && !row.unwatched && m.presence == model::Presence::Offline;
+                    if offline {
+                        dc.PushLayer(
+                            &D2D1_LAYER_PARAMETERS1 {
+                                contentBounds: rect(8.0, top, mw - 8.0, top + MEMBER_H),
+                                opacity: 0.6,
+                                maskTransform: Matrix3x2::identity(),
+                                ..Default::default()
                             },
-                            radiusX: 7.5,
-                            radiusY: 7.5,
-                        };
-                        dc.FillEllipse(&e, &g.brushes.blackout);
-                        let e = D2D1_ELLIPSE {
-                            radiusX: 6.0,
-                            radiusY: 6.0,
-                            ..e
-                        };
-                        dc.FillEllipse(&e, &g.brushes.raised);
-                        let (x, y) = (e.point.X, e.point.Y);
-                        icons::draw(
-                            dc,
-                            icons::Icon::Moon,
-                            rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5),
-                            theme::text(),
-                            1.0,
+                            None,
                         );
-                    } else if m.online {
-                        let e = D2D1_ELLIPSE {
-                            point: windows_numerics::Vector2 {
-                                X: av.right - 3.0,
-                                Y: av.bottom - 3.0,
-                            },
-                            radiusX: 4.5,
-                            radiusY: 4.5,
-                        };
-                        dc.FillEllipse(&e, &g.brushes.blackout);
-                        let e = D2D1_ELLIPSE {
-                            radiusX: 3.5,
-                            radiusY: 3.5,
-                            ..e
-                        };
-                        dc.FillEllipse(&e, &g.brushes.caper);
                     }
-                    text::draw(
-                        dc,
-                        l,
-                        56.0,
-                        top + 14.0,
-                        if m.online {
-                            &g.brushes.text
+                    let draw_row_content = (|| -> Result<()> {
+                        let av = rect(16.0, top + 8.0, 46.0, top + 38.0);
+                        if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
+                            fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
+                        }
+                        if c.presence && !row.unwatched {
+                            match m.presence {
+                                model::Presence::Dnd => {
+                                    // Do Not Disturb's moon, as on your own avatar.
+                                    let e = D2D1_ELLIPSE {
+                                        point: windows_numerics::Vector2 {
+                                            X: av.right - 2.0,
+                                            Y: av.bottom - 2.0,
+                                        },
+                                        radiusX: 7.5,
+                                        radiusY: 7.5,
+                                    };
+                                    unsafe { dc.FillEllipse(&e, &sidebar_ring) };
+                                    let e = D2D1_ELLIPSE {
+                                        radiusX: 6.0,
+                                        radiusY: 6.0,
+                                        ..e
+                                    };
+                                    unsafe { dc.FillEllipse(&e, &g.brushes.raised) };
+                                    let (x, y) = (e.point.X, e.point.Y);
+                                    icons::draw(
+                                        dc,
+                                        icons::Icon::Moon,
+                                        rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5),
+                                        theme::text(),
+                                        1.0,
+                                    );
+                                }
+                                status => {
+                                    let e = D2D1_ELLIPSE {
+                                        point: windows_numerics::Vector2 {
+                                            X: av.right - 3.0,
+                                            Y: av.bottom - 3.0,
+                                        },
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    };
+                                    unsafe { dc.FillEllipse(&e, &sidebar_ring) };
+                                    let e = D2D1_ELLIPSE {
+                                        radiusX: 3.5,
+                                        radiusY: 3.5,
+                                        ..e
+                                    };
+                                    let dot_brush = match status {
+                                        model::Presence::Online => &g.brushes.caper,
+                                        model::Presence::Idle => &idle_brush,
+                                        model::Presence::Offline => &g.brushes.muted,
+                                        model::Presence::Unknown | model::Presence::Dnd => {
+                                            &sidebar_ring
+                                        }
+                                    };
+                                    unsafe { dc.FillEllipse(&e, dot_brush) };
+                                }
+                            }
+                        }
+                        if let Some(rgb) = m.role_color {
+                            let brush = g.solid(rgb)?;
+                            text::draw(dc, l, 56.0, top + 14.0, &brush);
+                        } else if row.quiet && !offline {
+                            text::draw(dc, l, 56.0, top + 14.0, &g.brushes.muted);
                         } else {
-                            &g.brushes.muted
-                        },
-                    );
+                            text::draw(dc, l, 56.0, top + 14.0, &g.brushes.text);
+                        }
+                        Ok(())
+                    })();
+                    if offline {
+                        dc.PopLayer();
+                    }
+                    draw_row_content?;
                 }
                 dc.PopAxisAlignedClip();
                 Ok(())

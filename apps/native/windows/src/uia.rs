@@ -1069,12 +1069,10 @@ fn name(a: &App, id: Id) -> String {
         Id::Member(i) => format!(
             "{}, {}",
             c.members[i].name,
-            if c.members[i].online && c.members[i].dnd {
-                "Do Not Disturb"
-            } else if c.members[i].online {
-                "online"
+            if c.presence {
+                c.members[i].presence.label()
             } else {
-                "offline"
+                "status unavailable"
             }
         ),
         Id::MemberMore => if a.paging.as_ref().is_some_and(|p| p.more == Some(true)) {

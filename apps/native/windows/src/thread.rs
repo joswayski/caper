@@ -695,10 +695,24 @@ impl Pane {
                 let bounds = rect(0.0, y + off, w, y + off + h);
                 crate::motion::recede(dc, bounds, t, || {
                     let pinned = self.c.messages[i].pinned_by.is_some();
+                    let reply_to_me = !self.c.messages[i].pending && self.c.messages[i].reply_to_me;
+                    let mentioned =
+                        !self.c.messages[i].pending && !pinned && self.c.messages[i].mentioned;
                     if pinned {
                         let (rgb, alpha) = crate::theme::pin_wash();
                         let wash =
                             unsafe { dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)? };
+                        unsafe {
+                            dc.FillRectangle(&rect(0.0, y + off + top, w, y + off + h), &wash);
+                        }
+                    } else if reply_to_me || mentioned {
+                        let alpha = if reply_to_me { 0.12 } else { 0.08 };
+                        let wash = unsafe {
+                            dc.CreateSolidColorBrush(
+                                &gfx::color(crate::theme::terracotta(), alpha),
+                                None,
+                            )?
+                        };
                         unsafe {
                             dc.FillRectangle(&rect(0.0, y + off + top, w, y + off + h), &wash);
                         }
@@ -715,6 +729,13 @@ impl Pane {
                         let gold = g.solid(crate::theme::pin_gold())?;
                         unsafe {
                             dc.FillRectangle(&rect(0.0, y + off + top, 3.0, y + off + h), &gold);
+                        }
+                    } else if reply_to_me || mentioned {
+                        unsafe {
+                            dc.FillRectangle(
+                                &rect(0.0, y + off + top, 3.0, y + off + h),
+                                &g.brushes.terracotta,
+                            );
                         }
                     }
                     list::draw_row(
@@ -1639,6 +1660,34 @@ impl App {
         ))
     }
 
+    /// Viewable media attachment under client point `(x, y)` in the thread pane,
+    /// so right-clicking it offers Copy / Download / Copy link / Open in browser.
+    pub fn thread_media_at(&self, x: f32, y: f32) -> Option<caper_client::model::Attachment> {
+        let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            return None;
+        };
+        let t = self.thread.as_ref()?;
+        let m = t.c.messages.get(i)?;
+        let ry = y - (HEADER_H + t.row_y(i)? - t.scroll);
+        let (k, _) = t.rows.file_at(i, m.grouped, x - self.thread_x(), ry)?;
+        let a = m.attachments.get(k)?;
+        (crate::viewer::viewable(a) && !crate::files::hidden(a, &m.revealed)).then(|| a.clone())
+    }
+
+    /// The thread row whose `(edited)` marker is under client point `(x, y)`.
+    pub fn thread_edited_at(&self, x: f32, y: f32) -> Option<usize> {
+        let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            return None;
+        };
+        let t = self.thread.as_ref()?;
+        let m = t.c.messages.get(i)?;
+        let r = t.rows.edited_marker(i, m.time.ends_with("(edited)"))?;
+        let top = HEADER_H + t.row_y(i)? - t.scroll;
+        let (l, tp) = (self.thread_x() + r.left, top + r.top);
+        (x >= l && x < l + (r.right - r.left) && y >= tp && y < tp + (r.bottom - r.top))
+            .then_some(i)
+    }
+
     /// The live thread changed (opened, loaded, a reply arrived, closed):
     /// the pane follows it.
     pub fn thread_refresh(&mut self) -> Result<()> {
@@ -2279,6 +2328,13 @@ impl App {
                 }
             }
             Part::Add(i) => {
+                if !self
+                    .live
+                    .as_ref()
+                    .is_some_and(live::Live::can_add_reactions)
+                {
+                    return;
+                }
                 let Some(id) = self
                     .thread
                     .as_ref()
@@ -2416,6 +2472,17 @@ impl App {
                     {
                         self.set_thread_focus(false);
                         self.open_profile(id, entry, author, x, y);
+                    }
+                    Some(Part::Row(_)) if let Some(i) = self.thread_edited_at(x, y) => {
+                        if let Some(id) = self
+                            .thread
+                            .as_ref()
+                            .and_then(|t| t.c.messages.get(i))
+                            .map(|m| m.id.clone())
+                            && let Some(m) = self.live.as_ref().and_then(|l| l.message(&id))
+                        {
+                            self.open_history(m);
+                        }
                     }
                     Some(Part::Row(_)) => {
                         if let Some(hit) = self.thread_msg_hit(x, y) {
@@ -2563,7 +2630,8 @@ impl App {
                     _ if self.thread.as_ref()?.history_drag => IDC_IBEAM,
                     Some(Part::Row(_))
                         if self.thread_person_at(px, py).is_some()
-                            || self.thread_text_link_at(px, py).is_some() =>
+                            || self.thread_text_link_at(px, py).is_some()
+                            || self.thread_edited_at(px, py).is_some() =>
                     {
                         IDC_HAND
                     }
@@ -2652,8 +2720,11 @@ impl App {
                     }
                     return done;
                 }
+                if ctrl && vk == VIRTUAL_KEY('V' as u16) && self.paste_thread_files() {
+                    return done;
+                }
                 if vk == VK_UP && !ctrl && !shift {
-                    let root = t.root.clone();
+                    let root = self.thread.as_ref()?.root.clone();
                     if self.edit_last(Some(root.as_str())) {
                         return done;
                     }

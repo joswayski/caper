@@ -31,18 +31,24 @@ pub struct Card {
 }
 
 impl App {
-    /// The chip the card belongs to: the one under the pointer, else the
-    /// keyboard-focused one (as row and reaction index).
-    fn card_chip(&self) -> Option<(usize, usize, bool)> {
+    /// The chip the card belongs to: the one under the pointer (in the thread
+    /// pane or main history), else the keyboard-focused one:
+    /// `(in_thread, row, reaction_index, focused)`.
+    fn card_chip(&self) -> Option<(bool, usize, usize, bool)> {
+        if let Some((x, y)) = self.pointer
+            && let Some(crate::thread::Part::Chip(i, k)) = self.thread_hit(x, y)
+        {
+            return Some((true, i, k, false));
+        }
         let hovered = self
             .pointer
             .and_then(|(x, y)| self.action_at(x, y))
             .and_then(|(i, a)| match a {
-                list::Action::Chip(k) => Some((i, k, false)),
+                list::Action::Chip(k) => Some((false, i, k, false)),
                 _ => None,
             });
         hovered.or_else(|| match self.kb_control()? {
-            (i, list::Action::Chip(k)) => Some((i, k, true)),
+            (i, list::Action::Chip(k)) => Some((false, i, k, true)),
             _ => None,
         })
     }
@@ -54,9 +60,14 @@ impl App {
         if self.live.is_none() || self.dialog.is_some() || self.menu.is_some() {
             return self.hide_card();
         }
-        let target = self.card_chip().map(|(i, k, focused)| {
-            let m = &self.c.messages[i];
-            ((m.id.clone(), m.reactions[k].emoji.clone()), focused)
+        let target = self.card_chip().and_then(|(in_thread, i, k, focused)| {
+            let m = if in_thread {
+                self.thread.as_ref()?.c.messages.get(i)?
+            } else {
+                self.c.messages.get(i)?
+            };
+            let r = m.reactions.get(k)?;
+            Some(((m.id.clone(), r.emoji.clone()), focused))
         });
         let key = target.as_ref().map(|(t, _)| t.clone());
         if key == self.card_target {
@@ -113,6 +124,7 @@ impl App {
             .c
             .messages
             .iter()
+            .chain(self.thread.iter().flat_map(|t| t.c.messages.iter()))
             .find(|m| m.id == id)
             .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
             .and_then(|r| r.custom.clone());
@@ -158,25 +170,37 @@ impl App {
     /// Puts the card above its chip (below when there is no room), inside
     /// the window, as egui's tooltip aligns; true when it moved.
     fn place_card(&mut self) -> bool {
-        let Some((i, k, _)) = self.card_chip() else {
+        let Some((in_thread, i, k, _)) = self.card_chip() else {
             return false;
         };
-        let Some((_, r)) = self
-            .row_controls(i)
-            .into_iter()
-            .find(|(a, _)| *a == list::Action::Chip(k))
-        else {
-            return false;
+        let (cx, ct, cb, min_y) = if in_thread {
+            let Some((x, y, _, h)) = self.thread_part_rect(crate::thread::Part::Chip(i, k)) else {
+                return false;
+            };
+            (x, y, y + h, crate::theme::HEADER_H)
+        } else {
+            let Some((_, r)) = self
+                .row_controls(i)
+                .into_iter()
+                .find(|(a, _)| *a == list::Action::Chip(k))
+            else {
+                return false;
+            };
+            let history_y = self.history_y();
+            let top = history_y + (self.rows.top[i] - self.scroll_top) as f32;
+            (
+                self.list_x() + r.left,
+                top + r.top,
+                top + r.bottom,
+                history_y,
+            )
         };
-        let history_y = self.history_y();
-        let top = history_y + (self.rows.top[i] - self.scroll_top) as f32;
-        let (cx, ct, cb) = (self.list_x() + r.left, top + r.top, top + r.bottom);
         let (w, wh) = (self.w, self.h);
         let Some(card) = &mut self.card else {
             return false;
         };
         let x = cx.min(w - card.w - 8.0).max(8.0);
-        let y = if ct - GAP - card.h >= history_y {
+        let y = if ct - GAP - card.h >= min_y {
             ct - GAP - card.h
         } else {
             (cb + GAP).min(wh - card.h - 8.0)

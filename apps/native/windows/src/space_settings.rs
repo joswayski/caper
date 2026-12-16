@@ -590,12 +590,17 @@ impl Dialog {
                 let Some(m) = self.inviting.as_deref().and_then(|ip| ip.members.get(k)) else {
                     return Ok(());
                 };
-                let sub = self
+                let (sub, color) = self
                     .inviting
                     .as_deref()
-                    .map(|ip| ip.member_detail(m))
+                    .map(|ip| {
+                        (
+                            ip.member_detail(m),
+                            ip.detail.as_ref().and_then(|d| d.member_color(m)),
+                        )
+                    })
                     .unwrap_or_default();
-                draw_person(g, dc, m, &sub, (x, y, w, h))?;
+                draw_person(g, dc, m, &sub, color, (x, y, w, h))?;
             }
             Part::Unsaved => {
                 // A rule across the card above the bar, as web's footer.
@@ -1300,12 +1305,13 @@ fn save_name_w(g: &Gfx) -> Result<f32> {
     Ok(width(&layout(g, "Save name", &g.formats.button, 1e6)?) + 24.0)
 }
 
-/// A person's row: their avatar, name, and `sub` under it.
+/// A person's row: their avatar, name (tinted by role color when set), and `sub` under it.
 pub(crate) fn draw_person(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
     m: &Member,
     sub: &str,
+    name_color: Option<u32>,
     (x, y, w, h): Rect,
 ) -> Result<()> {
     let face = crate::live::person(&m.id, &m.display_name, crate::avatars::Face::avatar(m));
@@ -1321,7 +1327,12 @@ pub(crate) fn draw_person(
     let tx = x + 30.0 + 12.0;
     let tw = (w - (tx - x)).max(1.0);
     let name = layout(g, &m.display_name, &g.formats.direct_name, tw)?;
-    text::draw(dc, &name, tx, y + 6.0, &g.brushes.text);
+    if let Some(rgb) = name_color {
+        let brush = g.solid(rgb)?;
+        text::draw(dc, &name, tx, y + 6.0, &brush);
+    } else {
+        text::draw(dc, &name, tx, y + 6.0, &g.brushes.text);
+    }
     let sub = layout(g, sub, &g.formats.direct_note, tw)?;
     text::draw(dc, &sub, tx, y + 26.0, &g.brushes.muted);
     Ok(())

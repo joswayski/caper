@@ -74,6 +74,9 @@ pub enum Item {
     CopyMessageLink,
     /// Moves the read position to just before this message.
     MarkUnread,
+    /// Block or unblock the message's author.
+    Block,
+    Unblock,
     /// Composer attach menu items (`+`).
     AttachFile,
     AttachVoiceNote,
@@ -106,6 +109,8 @@ impl Item {
             Self::CopyText => "Copy text",
             Self::CopyMessageLink => "Copy link",
             Self::MarkUnread => "Mark unread",
+            Self::Block => "Block user",
+            Self::Unblock => "Unblock user",
             Self::AttachFile => "Upload a file",
             Self::AttachVoiceNote => "Voice note",
             Self::ScheduleMessage => "Schedule message",
@@ -136,6 +141,7 @@ impl Item {
             Self::CopyText => Icon::Copy,
             Self::CopyMessageLink => Icon::Link,
             Self::MarkUnread => Icon::EyeOff,
+            Self::Block | Self::Unblock => Icon::Ban,
             Self::AttachFile => Icon::FileText,
             Self::AttachVoiceNote => Icon::AudioLines,
             Self::ScheduleMessage => Icon::Clock,
@@ -308,7 +314,7 @@ impl Menu {
                 }
                 let (color, alpha) = match item {
                     _ if !item.enabled() => (crate::theme::text(), 0.5),
-                    Item::Delete => (crate::theme::error(), 1.0),
+                    Item::Delete | Item::Block => (crate::theme::error(), 1.0),
                     _ => (crate::theme::text(), 1.0),
                 };
                 let cy = iy + ih / 2.0;
@@ -2420,6 +2426,14 @@ impl App {
         if live.can_mark_unread(&m, in_thread) {
             items.push(Item::MarkUnread);
         }
+        if !m.author.is_guest && !m.author.admin && live.me.as_deref() != Some(m.author.id.as_str())
+        {
+            items.push(if live.is_blocked(&m.author.id) {
+                Item::Unblock
+            } else {
+                Item::Block
+            });
+        }
         if live.can_delete(&m) {
             items.push(Item::Delete);
         }
@@ -2435,6 +2449,9 @@ impl App {
     /// The toolbar and keyboard always open message actions, even when
     /// their anchor happens to cover a link in another row.
     pub fn open_thread_menu(&mut self, i: usize, x: f32, y: f32, links: bool) {
+        if links && let Some(media) = self.thread_media_at(x, y) {
+            return self.open_image_menu(media, x, y);
+        }
         let Some(row) = self.thread.as_ref().and_then(|t| t.c.messages.get(i)) else {
             return;
         };
@@ -2673,6 +2690,28 @@ impl App {
                 &gfx::wide(&caper_client::message_links::url(&m.channel_id, &m.id)),
             ),
             Item::MarkUnread => live.mark_unread(&m, menu.in_thread),
+            Item::Block | Item::Unblock => {
+                let username = live
+                    .member_usernames()
+                    .get(m.author.id.as_str())
+                    .copied()
+                    .unwrap_or_default()
+                    .to_owned();
+                let account = core::BlockedAccount {
+                    id: m.author.id.clone(),
+                    username,
+                    display_name: m.author.name.clone(),
+                    avatar_id: m.author.avatar_id,
+                    avatar_asset: m.author.avatar_asset.clone(),
+                    avatar_url: m.author.avatar_url.clone(),
+                };
+                if item == Item::Unblock {
+                    live.unblock_account(account);
+                } else {
+                    self.open_dialog(Dialog::block(account, None));
+                    return;
+                }
+            }
             Item::CopySelection => crate::set_clipboard(self.hwnd, &menu.selection),
             Item::OpenLink => crate::open_link(&menu.link),
             Item::CopyLink => crate::set_clipboard(self.hwnd, &gfx::wide(&menu.link)),

@@ -1464,6 +1464,26 @@ impl App {
         true
     }
 
+    /// Ctrl+V in the thread composer: copied files or a picture attach to
+    /// the open thread; text pastes as usual (false).
+    pub fn paste_thread_files(&mut self) -> bool {
+        let Some(root) = self.thread.as_ref().map(|t| t.root.clone()) else {
+            return false;
+        };
+        if !self.live.as_ref().is_some_and(|l| l.can_attach()) {
+            return false;
+        }
+        let files = clipboard_files(self.hwnd);
+        if files.is_empty() {
+            return false;
+        }
+        if let Some(live) = &mut self.live {
+            self.attach_error = live.add_files(files, Some(root));
+        }
+        self.drafts_changed();
+        true
+    }
+
     fn attach(&mut self, files: Vec<(PathBuf, Option<Arc<Scratch>>)>) {
         if files.is_empty() {
             return;
