@@ -363,11 +363,6 @@ impl Voice {
                 if speed_btn.label().as_deref() != Some(label) {
                     speed_btn.set_label(label);
                 }
-                if (speed - 1.0).abs() > 0.01 {
-                    speed_btn.add_css_class("active");
-                } else {
-                    speed_btn.remove_css_class("active");
-                }
             }
             if let Some(error_label) = card.error.as_ref().and_then(glib::WeakRef::upgrade) {
                 error_label.set_label(error.as_deref().unwrap_or_default());
@@ -427,11 +422,8 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
     speed.set_tooltip_text(Some("Playback speed"));
     speed.add_css_class("flat");
     speed.add_css_class("voice-speed");
-    if (voice.speed.get() - 1.0).abs() > 0.01 {
-        speed.add_css_class("active");
-    }
     speed.set_valign(gtk::Align::Center);
-    speed.set_size_request(38, -1);
+    speed.set_size_request(44, -1);
     {
         let voice_ref = Rc::downgrade(&voice);
         speed.connect_clicked(move |_| {

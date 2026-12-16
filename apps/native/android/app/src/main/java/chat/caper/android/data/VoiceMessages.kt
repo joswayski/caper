@@ -2,6 +2,7 @@ package chat.caper.android.data
 
 import chat.caper.android.model.ChatAttachment
 import java.util.Base64
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -165,6 +166,22 @@ object VoiceMessages {
     fun clock(ms: Long): String {
         val seconds = ms.coerceAtLeast(0) / 1000
         return "%d:%02d".format(java.util.Locale.US, seconds / 60, seconds % 60)
+    }
+
+    /** Playback speeds offered on voice messages, matching web, Apple, and desktop. */
+    val PLAYBACK_SPEEDS = floatArrayOf(0.5f, 0.75f, 1f, 1.5f, 2f)
+
+    fun playbackSpeedLabel(speed: Float): String = when {
+        abs(speed - 0.5f) < 0.01f -> "0.5×"
+        abs(speed - 0.75f) < 0.01f -> "0.75×"
+        abs(speed - 1.5f) < 0.01f -> "1.5×"
+        abs(speed - 2f) < 0.01f -> "2×"
+        else -> "1×"
+    }
+
+    fun nextPlaybackSpeed(current: Float): Float {
+        val index = PLAYBACK_SPEEDS.indexOfFirst { abs(it - current) < 0.01f }.let { if (it >= 0) it else 2 }
+        return PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.size]
     }
 
     /** What the player shows: the whole duration while idle, the time left while it plays or is paused part way. */

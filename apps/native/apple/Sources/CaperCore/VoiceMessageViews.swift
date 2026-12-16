@@ -49,8 +49,8 @@ struct VoiceMessageView: View {
                 Button(action: SwipeTapGuard.unlessSwiping { player.cyclePlaybackSpeed() }) {
                     Text(player.playbackSpeedLabel)
                         .font(CaperTheme.font(11, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(player.playbackSpeed != 1.0 ? CaperTheme.text : CaperTheme.muted)
-                        .frame(width: 38, height: 22)
+                        .foregroundStyle(CaperTheme.muted)
+                        .frame(width: 44, height: 22)
                         .overlay(Capsule().stroke(CaperTheme.border))
                 }
                 .buttonStyle(.plain)

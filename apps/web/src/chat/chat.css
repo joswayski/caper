@@ -8054,8 +8054,8 @@ a.chat-draft-preview {
 }
 .chat-voice-speed {
   flex: 0 0 auto;
-  width: 38px;
-  min-width: 38px;
+  width: 44px;
+  min-width: 44px;
   padding: 2px 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
@@ -8069,7 +8069,6 @@ a.chat-draft-preview {
   text-align: center;
   cursor: pointer;
 }
-.chat-voice-speed[data-active],
 .chat-voice-speed:hover {
   color: var(--text);
   border-color: var(--border-strong, var(--border));

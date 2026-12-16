@@ -2149,7 +2149,7 @@ button.voice-play.pause image {
 
 button.voice-speed {
   min-height: 22px;
-  min-width: 38px;
+  min-width: 44px;
   padding: 0 4px;
   border-radius: 999px;
   font-size: 11px;
@@ -2158,7 +2158,6 @@ button.voice-speed {
   background: @caper_hover;
 }
 
-button.voice-speed.active,
 button.voice-speed:hover {
   color: @caper_text_primary;
 }

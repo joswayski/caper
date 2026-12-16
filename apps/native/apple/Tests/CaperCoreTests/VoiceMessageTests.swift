@@ -203,6 +203,20 @@ final class VoiceMessageTests: XCTestCase {
         XCTAssertEqual(VoiceDuration.playerLabel(durationMs: nil, elapsedMs: 2_000), "0:02")
     }
 
+    func testPlaybackSpeedsCycleAndLabel() {
+        XCTAssertEqual(VoiceMessagePlayer.playbackSpeeds, [0.5, 0.75, 1.0, 1.5, 2.0])
+        XCTAssertEqual(VoiceMessagePlayer.nextPlaybackSpeed(after: 1.0), 1.5)
+        XCTAssertEqual(VoiceMessagePlayer.nextPlaybackSpeed(after: 1.5), 2.0)
+        XCTAssertEqual(VoiceMessagePlayer.nextPlaybackSpeed(after: 2.0), 0.5)
+        XCTAssertEqual(VoiceMessagePlayer.nextPlaybackSpeed(after: 0.5), 0.75)
+        XCTAssertEqual(VoiceMessagePlayer.nextPlaybackSpeed(after: 0.75), 1.0)
+        XCTAssertEqual(VoiceMessagePlayer.speedLabel(for: 0.5), "0.5×")
+        XCTAssertEqual(VoiceMessagePlayer.speedLabel(for: 0.75), "0.75×")
+        XCTAssertEqual(VoiceMessagePlayer.speedLabel(for: 1.0), "1×")
+        XCTAssertEqual(VoiceMessagePlayer.speedLabel(for: 1.5), "1.5×")
+        XCTAssertEqual(VoiceMessagePlayer.speedLabel(for: 2.0), "2×")
+    }
+
     func testSendabilityAndProfileRetryRules() {
         XCTAssertTrue(VoiceMessage.sendable(durationMs: 1_000, byteSize: 1))
         XCTAssertTrue(VoiceMessage.sendable(durationMs: 600_000, byteSize: 9_000))

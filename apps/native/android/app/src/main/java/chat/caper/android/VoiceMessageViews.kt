@@ -225,16 +225,13 @@ internal object VoicePreferences {
 internal object VoicePlayback {
     data class Status(val id: String? = null, val playing: Boolean = false, val failed: Boolean = false, val speed: Float = 1f)
 
-    private val speeds = floatArrayOf(1f, 1.5f, 2f)
-
     var status by mutableStateOf(Status())
         private set
 
-    fun speedLabel(speed: Float = status.speed): String = if (speed == 1.5f) "1.5×" else "${speed.toInt()}×"
+    fun speedLabel(speed: Float = status.speed): String = VoiceMessages.playbackSpeedLabel(speed)
 
     fun cycleSpeed() {
-        val index = speeds.indexOfFirst { it == status.speed }.coerceAtLeast(0)
-        val next = speeds[(index + 1) % speeds.size]
+        val next = VoiceMessages.nextPlaybackSpeed(status.speed)
         status = status.copy(speed = next)
         player?.setPlaybackSpeed(next)
     }
@@ -532,7 +529,7 @@ private fun Modifier.waveform(
             val label = VoicePlayback.speedLabel(status.speed)
             Box(
                 Modifier
-                    .width(40.dp)
+                    .width(46.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .border(1.dp, Border, RoundedCornerShape(999.dp))
                     .clickable(role = Role.Button, onClickLabel = "Change playback speed") {
@@ -545,7 +542,7 @@ private fun Modifier.waveform(
             ) {
                 Text(
                     label,
-                    color = if (status.speed != 1f) Text else TextMuted,
+                    color = TextMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     style = TabularNumbers,

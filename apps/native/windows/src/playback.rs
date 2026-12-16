@@ -145,7 +145,7 @@ pub enum Part {
     Play,
     /// How far along the waveform (0–1).
     Seek(f32),
-    /// Cycles playback rate (`1×`, `1.5×`, `2×`).
+    /// Cycles playback rate (`0.5×`, `0.75×`, `1×`, `1.5×`, `2×`).
     Speed,
     Toggle,
 }
@@ -155,8 +155,8 @@ fn play_rect(r: D2D_RECT_F) -> D2D_RECT_F {
     rect(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0)
 }
 
-/// Compact speed toggle pill (`1×` / `1.5×` / `2×`) at the right end of the bar.
-const SPEED_W: f32 = 34.0;
+/// Compact speed toggle pill (`0.5×` / `0.75×` / `1×` / `1.5×` / `2×`) at the right end of the bar.
+const SPEED_W: f32 = 44.0;
 const SPEED_H: f32 = 22.0;
 
 fn speed_rect(r: D2D_RECT_F) -> D2D_RECT_F {
@@ -217,7 +217,7 @@ pub struct View {
     pub error: Option<String>,
     /// A drag across its waveform, shown instead of the position.
     pub scrub: Option<f32>,
-    /// Selected voice playback speed (`1.0`, `1.5`, `2.0`).
+    /// Selected voice playback speed (`0.5`, `0.75`, `1.0`, `1.5`, `2.0`).
     pub speed: f32,
 }
 
@@ -304,11 +304,7 @@ pub fn draw(
         &speed_text,
         speed_box.left + (SPEED_W - sm.widthIncludingTrailingWhitespace) / 2.0,
         speed_box.top + (SPEED_H - sm.height) / 2.0,
-        if (speed - 1.0).abs() > 0.01 {
-            &g.brushes.text
-        } else {
-            &g.brushes.muted
-        },
+        &g.brushes.muted,
     );
     let wave = wave_rect(r, TIME_W);
     match view.and_then(|v| v.error.as_deref()) {
@@ -731,7 +727,7 @@ impl App {
         }
     }
 
-    /// Cycles voice message playback speed (`1×`, `1.5×`, `2×`) across cards.
+    /// Cycles voice message playback speed (`0.5×`, `0.75×`, `1×`, `1.5×`, `2×`) across cards.
     pub fn cycle_voice_speed(&mut self) {
         self.playback.cycle_speed();
         self.drawn = None;

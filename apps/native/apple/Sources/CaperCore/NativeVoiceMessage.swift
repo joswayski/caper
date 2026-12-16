@@ -88,7 +88,7 @@ import AppKit
         time.setAccessibilityLabel(elapsed == nil ? "Duration \(time.stringValue)" : "\(time.stringValue) remaining")
         speed.isHidden = false
         speed.title = player.playbackSpeedLabel
-        speed.contentTintColor = player.playbackSpeed != 1.0 ? AppKitKit.text : AppKitKit.muted
+        speed.contentTintColor = AppKitKit.muted
         speed.setAccessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
         speed.toolTip = "Playback speed"
         waveform.file = file; waveform.needsLayout = true
@@ -114,7 +114,7 @@ import AppKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 44)
         play.frame = CGRect(x: 8, y: 6, width: 32, height: 32); play.layer?.cornerRadius = 16
         let timeWidth = max(30, time.fittingSize.width)
-        let speedWidth: CGFloat = 38
+        let speedWidth: CGFloat = 44
         let rightReserve = timeWidth + speedWidth + 6
         speed.frame = CGRect(x: width - speedWidth - 10, y: 11, width: speedWidth, height: 22)
         speed.layer?.cornerRadius = 11
@@ -238,7 +238,7 @@ import UIKit
         time.accessibilityLabel = elapsed == nil ? "Duration \(time.text ?? "")" : "\(time.text ?? "") remaining"
         speed.isHidden = false
         speed.setTitle(player.playbackSpeedLabel, for: .normal)
-        speed.tintColor = UIColor(player.playbackSpeed != 1.0 ? CaperTheme.text : CaperTheme.muted)
+        speed.tintColor = UIColor(CaperTheme.muted)
         speed.accessibilityLabel = "Playback speed \(player.playbackSpeedLabel)"
         waveform.file = file; waveform.setNeedsLayout()
         let text: String
@@ -267,7 +267,7 @@ import UIKit
         panel.frame = CGRect(x: 0, y: 0, width: width, height: 56)
         play.frame = CGRect(x: 8, y: 6, width: 44, height: 44)
         let timeWidth = max(30, time.sizeThatFits(bounds.size).width)
-        let speedWidth: CGFloat = 40
+        let speedWidth: CGFloat = 46
         let rightReserve = timeWidth + speedWidth + 6
         speed.frame = CGRect(x: width - speedWidth - 10, y: 17, width: speedWidth, height: 22)
         time.frame = CGRect(x: width - rightReserve - 10, y: 19, width: timeWidth, height: 18)

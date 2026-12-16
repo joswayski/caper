@@ -29,12 +29,17 @@ export function VoiceMessage({ attachment, onError }: { attachment: ChatAttachme
 }
 
 /** Playback speeds offered on voice messages; shared across players in this tab. */
-const PLAYBACK_SPEEDS = [1, 1.5, 2] as const;
-let preferredSpeed: (typeof PLAYBACK_SPEEDS)[number] = 1;
+export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
+export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
+const DEFAULT_SPEED_INDEX = PLAYBACK_SPEEDS.indexOf(1);
+export function nextPlaybackSpeed(current: PlaybackSpeed): PlaybackSpeed {
+  const index = PLAYBACK_SPEEDS.indexOf(current);
+  return PLAYBACK_SPEEDS[((index === -1 ? DEFAULT_SPEED_INDEX : index) + 1) % PLAYBACK_SPEEDS.length];
+}
+let preferredSpeed: PlaybackSpeed = 1;
 const speedListeners = new Set<() => void>();
 function cyclePreferredSpeed() {
-  const index = PLAYBACK_SPEEDS.indexOf(preferredSpeed);
-  preferredSpeed = PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.length];
+  preferredSpeed = nextPlaybackSpeed(preferredSpeed);
   for (const listener of speedListeners) listener();
 }
 
@@ -253,7 +258,6 @@ export function VoicePlayer({
         <button
           type="button"
           className="chat-voice-speed"
-          data-active={speed !== 1 || undefined}
           aria-label={`Playback speed ${speed}x, change speed`}
           onClick={() => {
             haptics.tap();
