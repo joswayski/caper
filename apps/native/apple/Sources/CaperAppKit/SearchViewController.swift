@@ -1257,7 +1257,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         guard hits.indices.contains(row) else { return 58 }
         let hit = hits[row]
         let text = hit.displayText
-        let hasFiles = hit.message.content.attachments.contains { $0.kind == .file || $0.kind == .audio }
+        let hasFiles = (hit.message.content.attachments ?? []).contains { $0.kind == .file || $0.kind == .audio }
         var h: CGFloat = 32
         if !text.main.isEmpty { h += 26 }
         if let thumb = hit.thumbnail { h += thumb.isEmoji ? 52 : 74 }
@@ -1383,7 +1383,7 @@ private final class SearchHitRowView: NSView {
             stack.addArrangedSubview(imageView)
         }
 
-        let fileAttachments = hit.message.content.attachments.filter { $0.kind == .file || $0.kind == .audio }.prefix(3)
+        let fileAttachments = (hit.message.content.attachments ?? []).filter { $0.kind == .file || $0.kind == .audio }.prefix(3)
         if !fileAttachments.isEmpty {
             let filesRow = NSStackView()
             filesRow.orientation = .horizontal

@@ -405,7 +405,7 @@ impl App {
     /// The description (naming the space with its icon when known), the
     /// space chooser (shown only when the space isn't known and more than
     /// one allows adding), and what can be pressed now.
-    pub(super) fn render_add_emoji(&self) {
+    pub(super) fn render_add_emoji(self: &Rc<Self>) {
         let mut ui = self.emoji_ui.borrow_mut();
         let Some(add) = ui.add.as_mut() else { return };
         let spaces = custom::catalog().unwrap_or_default();
