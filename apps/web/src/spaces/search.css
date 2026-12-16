@@ -790,15 +790,13 @@
   cursor: pointer;
   transition:
     background 100ms ease-out,
-    border-color 100ms ease-out,
-    box-shadow 100ms ease-out;
+    border-color 100ms ease-out;
 }
 
 .search-hit:hover,
 .search-hit[aria-selected="true"] {
   background: var(--surface-hover);
-  border-color: var(--accent-border);
-  box-shadow: inset 2px 0 0 var(--accent-bright);
+  border-color: var(--border-solid, var(--border));
 }
 
 .search-hit-meta {

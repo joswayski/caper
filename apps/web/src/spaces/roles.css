@@ -411,7 +411,6 @@
 }
 .member-manager .overwrite-targets li > button[aria-pressed="true"] {
   background: var(--accent-surface);
-  box-shadow: inset 2px 0 0 var(--accent-bright);
 }
 .overwrite-member {
   flex: 0 0 auto;

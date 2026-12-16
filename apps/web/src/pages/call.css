@@ -4129,20 +4129,17 @@ svg.status-icon[data-status="dnd"] {
   gap: 7px;
   min-width: 0;
   margin: 1px 4px 4px 16px;
-  padding: 4px 6px 4px 9px;
-  border-left: 1.5px solid var(--border);
-  border-radius: 0 var(--radius-item) var(--radius-item) 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-item);
   cursor: pointer;
   transition: background-color var(--motion-hover) var(--ease-hover);
 }
 .channel-voice-sub[data-own] {
   --live-face-gap: color-mix(in srgb, var(--voice-session-green) 7%, var(--surface-sidebar));
-  border-left-color: var(--voice-session-green);
   background: color-mix(in srgb, var(--voice-session-green) 7%, transparent);
 }
 .channel-voice-sub[data-own][data-pending] {
   --live-face-gap: color-mix(in srgb, #d8a64f 7.5%, var(--surface-sidebar));
-  border-left-color: #d8a64f;
   background: color-mix(in srgb, #d8a64f 7.5%, transparent);
 }
 @media (hover: hover) {

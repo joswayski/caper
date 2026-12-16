@@ -3672,7 +3672,6 @@ html[data-resizing-sections] * {
 }
 .quick-switcher-results li[aria-selected="true"] {
   background: var(--surface-hover);
-  box-shadow: inset 2px 0 0 var(--accent-bright);
 }
 .quick-switcher-icon {
   flex: 0 0 22px;
