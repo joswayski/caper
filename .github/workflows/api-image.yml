@@ -31,9 +31,13 @@ jobs:
       - uses: actions/checkout@v4
       # GitHub-hosted runners start empty, so they build in a BuildKit container
       # backed by GitHub's layer cache. Self-hosted runners use their own Docker
-      # daemon, whose layer cache stays on the machine.
+      # daemon, whose layer cache stays on the machine. Images come from
+      # Google's Docker Hub mirror: Docker Hub refuses GitHub-hosted runners'
+      # built-in login at times, which fails the build before it starts.
       - if: runner.environment == 'github-hosted'
         uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
       - uses: docker/build-push-action@v6
         with:
           context: .

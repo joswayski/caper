@@ -1,4 +1,4 @@
-FROM rust:1.99-bookworm AS builder
+FROM mirror.gcr.io/library/rust:1.99-bookworm AS builder
 
 WORKDIR /build
 
@@ -23,7 +23,7 @@ COPY shared/permissions shared/permissions
 
 RUN cargo build --locked --release --package caper-api
 
-FROM debian:bookworm-slim AS api
+FROM mirror.gcr.io/library/debian:bookworm-slim AS api
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends ca-certificates ffmpeg libimage-exiftool-perl util-linux \
