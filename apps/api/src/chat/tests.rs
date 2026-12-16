@@ -2624,8 +2624,11 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
     .await
     .unwrap();
     // No publish call: periodic authoritative head repair must deliver the final
-    // missed message even without any later message to expose the gap.
-    assert_eq!(event(&mut socket).await["message"], fourth);
+    // missed message even without any later message to expose the gap. The
+    // gateway reads channel heads every 15 seconds, so allow a full interval
+    // plus slack.
+    let repaired = crate::gateway::testing::chat_event(&mut socket, Duration::from_secs(20)).await;
+    assert_eq!(repaired["message"], fourth);
     assert_eq!(event(&mut socket).await["type"], "ready");
     old.begin_shutdown();
     assert_eq!(event(&mut socket).await["type"], "migrating");
