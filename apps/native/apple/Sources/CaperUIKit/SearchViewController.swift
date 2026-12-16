@@ -3,53 +3,97 @@ import UIKit
 
 @MainActor
 final class SearchViewController: UIViewController, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
+    private enum ScopePreset: Equatable {
+        case all
+        case space
+        case channel
+        case currentDm
+        case direct
+    }
+
     private let model: AppModel
     private var scope: SearchScope = .all
     private var sort: SearchSort = .relevant
     private var sortTouched = false
-    private var hasTags: Set<String> = []
+    private var filters = SearchFilters()
+    private var draftFilters = SearchFilters()
+    private var filtersOpen = false
+    private var typeaheadGroup: SearchSuggestionGroup?
+    private var typeaheadDismissed = false
+    private var history: [SearchHistoryItem] = []
     private var hits: [SearchHit] = []
     private var hasMore = false
     private var nextOffset: Int?
     private var loading = false
     private var errorText: String?
     private var searchTask: Task<Void, Never>?
+    private var historyTask: Task<Void, Never>?
 
+    private let mainStack = UIStackView()
     private let searchBox = UIView()
     private let searchField = UITextField()
     private let clearButton = UIButton(type: .system)
+    private let filtersButton = UIButton(type: .system)
     private let cancelButton = UIButton(type: .system)
     private let scopeButton = UIButton(type: .system)
-    private let sortButton = UIButton(type: .system)
+    private let sortControl = UISegmentedControl(items: ["Relevant", "Newest", "Oldest"])
+
+    private let activeChipsScroll = UIScrollView()
+    private let activeChipsStack = UIStackView()
+
+    private let filtersScroll = UIScrollView()
+    private let filtersStack = UIStackView()
+    private var fromButtons: [String: UIButton] = [:]
+    private var inButtons: [String: UIButton] = [:]
     private var hasButtons: [String: UIButton] = [:]
+    private var authorButtons: [String: UIButton] = [:]
+    private var pinnedButtons: [String: UIButton] = [:]
+    private let dateStatusLabel = UILabel()
+
+    private let typeaheadBox = UIView()
+    private let typeaheadStack = UIStackView()
+
+    private let emptyScroll = UIScrollView()
+    private let emptyStack = UIStackView()
+    private let historySection = UIStackView()
+    private let historyListStack = UIStackView()
+
     private let statusLabel = UILabel()
-    private let emptyTipsContainer = UIView()
     private let tableView = UITableView(frame: .zero, style: .plain)
-
-    private static let hasOptions: [(tag: String, label: String)] = [
-        ("image", "Image"),
-        ("video", "Video"),
-        ("voice", "Voice"),
-        ("emoji", "Emoji"),
-        ("file", "File"),
-        ("link", "Link"),
-        ("pin", "Pinned"),
-    ]
-
-    private static let quickTokens: [(token: String, label: String)] = [
-        ("from:", "from:"),
-        ("in:#", "in:#channel"),
-        ("in:dms ", "in:dms"),
-        ("has:image ", "has:image"),
-        ("has:emoji ", "has:emoji"),
-        ("has:voice ", "has:voice"),
-        ("is:pinned ", "is:pinned"),
-    ]
 
     private var activeSpaceID: String? { model.conversationSpaceID }
     private var activeSpaceName: String? {
         guard activeSpaceID != nil else { return nil }
         return model.detail?.space.name
+    }
+    private var activeChannelName: String? {
+        guard model.selectedDirectMessageID == nil, let cid = model.selectedChannelID else { return nil }
+        return model.detail?.channels.first(where: { $0.id == cid })?.name
+    }
+    private var activeDirect: (id: String, label: String, username: String?, isGroup: Bool)? {
+        guard let did = model.selectedDirectMessageID,
+              let dm = model.directMessages.first(where: { $0.id == did }) else { return nil }
+        if let g = dm.group { return (dm.id, g.title, nil, true) }
+        if let p = dm.peer { return (dm.id, p.displayName, p.username, false) }
+        return nil
+    }
+    private var activeDirectToken: String? {
+        guard let dm = activeDirect else { return nil }
+        if let u = dm.username, !u.isEmpty { return "@\(u)" }
+        return dm.label
+    }
+    private var suggestionMembers: [(username: String, displayName: String)] {
+        (model.detail?.members ?? []).map { ($0.username, $0.displayName) }
+    }
+    private var suggestionChannels: [String] {
+        (model.detail?.channels ?? []).map(\.name)
+    }
+    private var suggestionDirects: [(id: String, label: String, username: String?, isGroup: Bool)] {
+        model.directMessages.compactMap { dm in
+            if let g = dm.group { return (dm.id, g.title, nil, true) }
+            if let p = dm.peer { return (dm.id, p.displayName, p.username, false) }
+            return nil
+        }
     }
 
     init(model: AppModel) {
@@ -59,19 +103,30 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
 
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        searchTask?.cancel()
+        historyTask?.cancel()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         navigationController?.setNavigationBarHidden(true, animated: false)
         view.backgroundColor = UIKitStyle.conversation
 
-        // Slack-style top search bar: sleek rounded input + Cancel button.
-        let topBar = UIView()
-        topBar.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.axis = .vertical
+        mainStack.spacing = 0
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(mainStack)
+
+        // 1. Header bar: [Search field + clear] [Filters] [Cancel]
+        let headerBar = UIView()
+        headerBar.backgroundColor = UIKitStyle.raised
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
 
         searchBox.backgroundColor = UIKitStyle.composer
         searchBox.layer.cornerRadius = CaperTheme.Radius.control
         searchBox.layer.borderWidth = 1
-        searchBox.layer.borderColor = UIKitStyle.border.cgColor
+        searchBox.layer.borderColor = UIKitStyle.terracottaBright.cgColor
         searchBox.translatesAutoresizingMaskIntoConstraints = false
 
         let searchIcon = UIImageView(image: UIImage(systemName: "magnifyingglass"))
@@ -79,9 +134,8 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         searchIcon.contentMode = .scaleAspectFit
         searchIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        searchField.placeholder = "Search messages, photos, emoji…"
         searchField.attributedPlaceholder = NSAttributedString(
-            string: "Search messages, photos, emoji…",
+            string: "Search everywhere — words, photos, videos, emoji",
             attributes: [.foregroundColor: UIKitStyle.muted]
         )
         searchField.font = .systemFont(ofSize: 15)
@@ -100,8 +154,10 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         clearButton.accessibilityLabel = "Clear search"
         clearButton.addTarget(self, action: #selector(clearQuery), for: .touchUpInside)
         clearButton.translatesAutoresizingMaskIntoConstraints = false
-
         [searchIcon, searchField, clearButton].forEach(searchBox.addSubview)
+
+        filtersButton.addTarget(self, action: #selector(toggleFilters), for: .touchUpInside)
+        filtersButton.translatesAutoresizingMaskIntoConstraints = false
 
         cancelButton.setTitle("Cancel", for: .normal)
         cancelButton.setTitleColor(UIKitStyle.text, for: .normal)
@@ -109,82 +165,109 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         cancelButton.addTarget(self, action: #selector(closeSheet), for: .touchUpInside)
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
-        [searchBox, cancelButton].forEach(topBar.addSubview)
-
-        // Single sleek horizontal filter strip: Scope menu + Sort menu + quick has: pills.
-        let chipScroll = UIScrollView()
-        chipScroll.showsHorizontalScrollIndicator = false
-        chipScroll.alwaysBounceHorizontal = true
-        chipScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        let chipStack = UIStackView()
-        chipStack.axis = .horizontal
-        chipStack.alignment = .center
-        chipStack.spacing = 6
-        chipStack.translatesAutoresizingMaskIntoConstraints = false
-
-        configurePillButton(scopeButton, title: "Everywhere ▾", active: false)
-        scopeButton.showsMenuAsPrimaryAction = true
-        scopeButton.menu = buildScopeMenu()
-        chipStack.addArrangedSubview(scopeButton)
-
-        configurePillButton(sortButton, title: "Relevant ▾", active: false)
-        sortButton.showsMenuAsPrimaryAction = true
-        sortButton.menu = buildSortMenu()
-        chipStack.addArrangedSubview(sortButton)
-
-        let divider = UIView()
-        divider.backgroundColor = UIKitStyle.border
-        divider.translatesAutoresizingMaskIntoConstraints = false
+        [searchBox, filtersButton, cancelButton].forEach(headerBar.addSubview)
         NSLayoutConstraint.activate([
-            divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.heightAnchor.constraint(equalToConstant: 16),
+            headerBar.heightAnchor.constraint(equalToConstant: 56),
+            searchBox.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
+            searchBox.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            searchBox.heightAnchor.constraint(equalToConstant: 38),
+            searchBox.trailingAnchor.constraint(equalTo: filtersButton.leadingAnchor, constant: -8),
+
+            searchIcon.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor, constant: 10),
+            searchIcon.centerYAnchor.constraint(equalTo: searchBox.centerYAnchor),
+            searchIcon.widthAnchor.constraint(equalToConstant: 16),
+            searchIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            searchField.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 8),
+            searchField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -4),
+            searchField.topAnchor.constraint(equalTo: searchBox.topAnchor),
+            searchField.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor),
+
+            clearButton.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor, constant: -6),
+            clearButton.centerYAnchor.constraint(equalTo: searchBox.centerYAnchor),
+            clearButton.widthAnchor.constraint(equalToConstant: 24),
+            clearButton.heightAnchor.constraint(equalToConstant: 24),
+
+            filtersButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            filtersButton.heightAnchor.constraint(equalToConstant: 38),
+            filtersButton.trailingAnchor.constraint(equalTo: cancelButton.leadingAnchor, constant: -8),
+
+            cancelButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
+            cancelButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
         ])
-        chipStack.addArrangedSubview(divider)
 
-        for (idx, opt) in Self.hasOptions.enumerated() {
-            let btn = UIButton(type: .system)
-            configurePillButton(btn, title: opt.label, active: false)
-            btn.tag = idx
-            btn.addTarget(self, action: #selector(toggleHasTag(_:)), for: .touchUpInside)
-            hasButtons[opt.tag] = btn
-            chipStack.addArrangedSubview(btn)
-        }
-        chipScroll.addSubview(chipStack)
+        // 2. Controls row: [Scope dropdown menu] [Relevant | Newest | Oldest]
+        let controlsBar = UIView()
+        controlsBar.backgroundColor = UIKitStyle.surface
+        controlsBar.translatesAutoresizingMaskIntoConstraints = false
 
-        let hairline = UIView()
-        hairline.backgroundColor = UIKitStyle.border
-        hairline.translatesAutoresizingMaskIntoConstraints = false
+        scopeButton.showsMenuAsPrimaryAction = true
+        scopeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        // Empty state with Slack-like quick filter chips.
-        emptyTipsContainer.translatesAutoresizingMaskIntoConstraints = false
-        let tipsTitle = UILabel()
-        tipsTitle.text = "Try a phrase, describe a photo (like “red car”), or tap a filter:"
-        tipsTitle.font = .systemFont(ofSize: 13)
-        tipsTitle.textColor = UIKitStyle.muted
-        tipsTitle.numberOfLines = 0
-        tipsTitle.translatesAutoresizingMaskIntoConstraints = false
+        sortControl.selectedSegmentIndex = 1
+        sortControl.backgroundColor = UIKitStyle.sidebar
+        sortControl.selectedSegmentTintColor = UIKitStyle.raised
+        sortControl.setTitleTextAttributes([.foregroundColor: UIKitStyle.muted, .font: UIFont.systemFont(ofSize: 12, weight: .medium)], for: .normal)
+        sortControl.setTitleTextAttributes([.foregroundColor: UIKitStyle.text, .font: UIFont.systemFont(ofSize: 12, weight: .semibold)], for: .selected)
+        sortControl.addTarget(self, action: #selector(sortChanged), for: .valueChanged)
+        sortControl.translatesAutoresizingMaskIntoConstraints = false
 
-        let tipsScroll = UIScrollView()
-        tipsScroll.showsHorizontalScrollIndicator = false
-        tipsScroll.translatesAutoresizingMaskIntoConstraints = false
-        let tipsStack = UIStackView()
-        tipsStack.axis = .horizontal
-        tipsStack.spacing = 6
-        tipsStack.translatesAutoresizingMaskIntoConstraints = false
-        for (idx, item) in Self.quickTokens.enumerated() {
-            let btn = UIButton(type: .system)
-            configurePillButton(btn, title: item.label, active: false)
-            btn.tag = idx
-            btn.addTarget(self, action: #selector(insertQuickToken(_:)), for: .touchUpInside)
-            tipsStack.addArrangedSubview(btn)
-        }
-        tipsScroll.addSubview(tipsStack)
-        [tipsTitle, tipsScroll].forEach(emptyTipsContainer.addSubview)
+        [scopeButton, sortControl].forEach(controlsBar.addSubview)
+        NSLayoutConstraint.activate([
+            controlsBar.heightAnchor.constraint(equalToConstant: 46),
+            scopeButton.leadingAnchor.constraint(equalTo: controlsBar.leadingAnchor, constant: 12),
+            scopeButton.centerYAnchor.constraint(equalTo: controlsBar.centerYAnchor),
+            scopeButton.heightAnchor.constraint(equalToConstant: 30),
+
+            sortControl.trailingAnchor.constraint(equalTo: controlsBar.trailingAnchor, constant: -12),
+            sortControl.centerYAnchor.constraint(equalTo: controlsBar.centerYAnchor),
+            sortControl.heightAnchor.constraint(equalToConstant: 30),
+        ])
+
+        // 3. Inline Typeahead suggestions
+        typeaheadBox.backgroundColor = UIKitStyle.raised
+        typeaheadBox.isHidden = true
+        typeaheadStack.axis = .vertical
+        typeaheadStack.spacing = 2
+        typeaheadStack.translatesAutoresizingMaskIntoConstraints = false
+        typeaheadBox.addSubview(typeaheadStack)
+        NSLayoutConstraint.activate([
+            typeaheadStack.topAnchor.constraint(equalTo: typeaheadBox.topAnchor, constant: 6),
+            typeaheadStack.bottomAnchor.constraint(equalTo: typeaheadBox.bottomAnchor, constant: -6),
+            typeaheadStack.leadingAnchor.constraint(equalTo: typeaheadBox.leadingAnchor, constant: 12),
+            typeaheadStack.trailingAnchor.constraint(equalTo: typeaheadBox.trailingAnchor, constant: -12),
+        ])
+
+        // 4. Active Filter Chips
+        activeChipsScroll.showsHorizontalScrollIndicator = false
+        activeChipsScroll.backgroundColor = UIKitStyle.surface
+        activeChipsScroll.isHidden = true
+        activeChipsScroll.heightAnchor.constraint(equalToConstant: 38).isActive = true
+        activeChipsStack.axis = .horizontal
+        activeChipsStack.alignment = .center
+        activeChipsStack.spacing = 6
+        activeChipsStack.translatesAutoresizingMaskIntoConstraints = false
+        activeChipsScroll.addSubview(activeChipsStack)
+        NSLayoutConstraint.activate([
+            activeChipsStack.topAnchor.constraint(equalTo: activeChipsScroll.contentLayoutGuide.topAnchor),
+            activeChipsStack.bottomAnchor.constraint(equalTo: activeChipsScroll.contentLayoutGuide.bottomAnchor),
+            activeChipsStack.leadingAnchor.constraint(equalTo: activeChipsScroll.contentLayoutGuide.leadingAnchor, constant: 12),
+            activeChipsStack.trailingAnchor.constraint(equalTo: activeChipsScroll.contentLayoutGuide.trailingAnchor, constant: -12),
+            activeChipsStack.heightAnchor.constraint(equalTo: activeChipsScroll.frameLayoutGuide.heightAnchor),
+        ])
+
+        // 5. Collapsible Filters panel
+        buildFiltersPanel()
+
+        // 6. Body container (Empty state + Recent searches OR Results table + status)
+        let bodyContainer = UIView()
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+        buildEmptyState()
 
         statusLabel.font = .systemFont(ofSize: 13)
         statusLabel.textColor = UIKitStyle.muted
         statusLabel.textAlignment = .center
+        statusLabel.numberOfLines = 0
         statusLabel.isHidden = true
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -199,84 +282,36 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         tableView.register(SearchHitCell.self, forCellReuseIdentifier: SearchHitCell.reuseID)
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
-        [topBar, chipScroll, hairline, tableView, emptyTipsContainer, statusLabel].forEach(view.addSubview)
+        [tableView, emptyScroll, statusLabel].forEach(bodyContainer.addSubview)
+        NSLayoutConstraint.activate([
+            tableView.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            tableView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            tableView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+
+            emptyScroll.topAnchor.constraint(equalTo: bodyContainer.topAnchor),
+            emptyScroll.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor),
+            emptyScroll.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor),
+            emptyScroll.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor),
+
+            statusLabel.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 32),
+            statusLabel.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 24),
+            statusLabel.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -24),
+        ])
+
+        [headerBar, makeHairline(), typeaheadBox, controlsBar, makeHairline(), activeChipsScroll, filtersScroll, bodyContainer].forEach(mainStack.addArrangedSubview)
 
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 8),
-            topBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 14),
-            topBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -14),
-            topBar.heightAnchor.constraint(equalToConstant: 40),
-
-            searchBox.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
-            searchBox.topAnchor.constraint(equalTo: topBar.topAnchor),
-            searchBox.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-            searchBox.trailingAnchor.constraint(equalTo: cancelButton.leadingAnchor, constant: -10),
-
-            cancelButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
-            cancelButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            searchIcon.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor, constant: 10),
-            searchIcon.centerYAnchor.constraint(equalTo: searchBox.centerYAnchor),
-            searchIcon.widthAnchor.constraint(equalToConstant: 16),
-            searchIcon.heightAnchor.constraint(equalToConstant: 16),
-
-            searchField.leadingAnchor.constraint(equalTo: searchIcon.trailingAnchor, constant: 8),
-            searchField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -4),
-            searchField.topAnchor.constraint(equalTo: searchBox.topAnchor),
-            searchField.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor),
-
-            clearButton.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor, constant: -8),
-            clearButton.centerYAnchor.constraint(equalTo: searchBox.centerYAnchor),
-            clearButton.widthAnchor.constraint(equalToConstant: 24),
-            clearButton.heightAnchor.constraint(equalToConstant: 24),
-
-            chipScroll.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 10),
-            chipScroll.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            chipScroll.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            chipScroll.heightAnchor.constraint(equalToConstant: 32),
-
-            chipStack.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
-            chipStack.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
-            chipStack.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor, constant: 14),
-            chipStack.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor, constant: -14),
-            chipStack.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
-
-            hairline.topAnchor.constraint(equalTo: chipScroll.bottomAnchor, constant: 10),
-            hairline.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            hairline.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            hairline.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
-
-            tableView.topAnchor.constraint(equalTo: hairline.bottomAnchor),
-            tableView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            emptyTipsContainer.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 24),
-            emptyTipsContainer.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            emptyTipsContainer.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-
-            tipsTitle.topAnchor.constraint(equalTo: emptyTipsContainer.topAnchor),
-            tipsTitle.leadingAnchor.constraint(equalTo: emptyTipsContainer.leadingAnchor),
-            tipsTitle.trailingAnchor.constraint(equalTo: emptyTipsContainer.trailingAnchor),
-
-            tipsScroll.topAnchor.constraint(equalTo: tipsTitle.bottomAnchor, constant: 12),
-            tipsScroll.leadingAnchor.constraint(equalTo: emptyTipsContainer.leadingAnchor),
-            tipsScroll.trailingAnchor.constraint(equalTo: emptyTipsContainer.trailingAnchor),
-            tipsScroll.heightAnchor.constraint(equalToConstant: 32),
-            tipsScroll.bottomAnchor.constraint(equalTo: emptyTipsContainer.bottomAnchor),
-
-            tipsStack.topAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.topAnchor),
-            tipsStack.bottomAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.bottomAnchor),
-            tipsStack.leadingAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.leadingAnchor),
-            tipsStack.trailingAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.trailingAnchor),
-            tipsStack.heightAnchor.constraint(equalTo: tipsScroll.frameLayoutGuide.heightAnchor),
-
-            statusLabel.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 32),
-            statusLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            statusLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
+            mainStack.topAnchor.constraint(equalTo: guide.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+
+        refreshChrome()
         refreshEmptyAndStatus()
+        loadHistory()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -284,10 +319,17 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         searchField.becomeFirstResponder()
     }
 
+    private func makeHairline() -> UIView {
+        let v = UIView()
+        v.backgroundColor = UIKitStyle.border
+        v.heightAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+        return v
+    }
+
     private func configurePillButton(_ button: UIButton, title: String, active: Bool) {
         var config = UIButton.Configuration.plain()
         config.title = title
-        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -295,102 +337,644 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         }
         button.configuration = config
         button.tintColor = active ? UIKitStyle.terracottaBright : UIKitStyle.muted
-        button.backgroundColor = active ? UIKitStyle.terracotta.withAlphaComponent(0.18) : UIKitStyle.composer
-        button.layer.cornerRadius = 15
+        button.backgroundColor = active ? UIKitStyle.terracotta.withAlphaComponent(0.18) : UIKitStyle.raised
+        button.layer.cornerRadius = CaperTheme.Radius.item
         button.layer.borderWidth = 1
         button.layer.borderColor = (active ? UIKitStyle.terracotta : UIKitStyle.border).cgColor
         button.clipsToBounds = true
     }
 
+    private func buildFiltersPanel() {
+        filtersScroll.backgroundColor = UIKitStyle.sidebar
+        filtersScroll.isHidden = true
+        filtersScroll.heightAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
+
+        filtersStack.axis = .vertical
+        filtersStack.spacing = 10
+        filtersStack.layoutMargins = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        filtersStack.isLayoutMarginsRelativeArrangement = true
+        filtersStack.translatesAutoresizingMaskIntoConstraints = false
+
+        func sectionTitle(_ text: String) -> UILabel {
+            let l = UILabel()
+            l.text = text
+            l.font = .systemFont(ofSize: 12, weight: .semibold)
+            l.textColor = UIKitStyle.text
+            return l
+        }
+        func horizontalScroll(views: [UIView]) -> UIScrollView {
+            let s = UIScrollView()
+            s.showsHorizontalScrollIndicator = false
+            s.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            let st = UIStackView(arrangedSubviews: views)
+            st.axis = .horizontal
+            st.spacing = 6
+            st.translatesAutoresizingMaskIntoConstraints = false
+            s.addSubview(st)
+            NSLayoutConstraint.activate([
+                st.topAnchor.constraint(equalTo: s.contentLayoutGuide.topAnchor),
+                st.bottomAnchor.constraint(equalTo: s.contentLayoutGuide.bottomAnchor),
+                st.leadingAnchor.constraint(equalTo: s.contentLayoutGuide.leadingAnchor),
+                st.trailingAnchor.constraint(equalTo: s.contentLayoutGuide.trailingAnchor),
+                st.heightAnchor.constraint(equalTo: s.frameLayoutGuide.heightAnchor),
+            ])
+            return s
+        }
+
+        if !suggestionMembers.isEmpty {
+            filtersStack.addArrangedSubview(sectionTitle("From"))
+            let btns: [UIButton] = suggestionMembers.prefix(10).map { m in
+                let b = UIButton(type: .system)
+                configurePillButton(b, title: "@\(m.username)", active: false)
+                b.accessibilityIdentifier = m.username
+                b.addTarget(self, action: #selector(toggleFromFilter(_:)), for: .touchUpInside)
+                fromButtons[m.username] = b
+                return b
+            }
+            filtersStack.addArrangedSubview(horizontalScroll(views: btns))
+        }
+
+        if !suggestionChannels.isEmpty || !suggestionDirects.isEmpty {
+            filtersStack.addArrangedSubview(sectionTitle("In"))
+            var btns: [UIButton] = suggestionChannels.prefix(8).map { ch in
+                let b = UIButton(type: .system)
+                configurePillButton(b, title: "#\(ch)", active: false)
+                b.accessibilityIdentifier = ch
+                b.addTarget(self, action: #selector(toggleInFilter(_:)), for: .touchUpInside)
+                inButtons[ch] = b
+                return b
+            }
+            if !suggestionDirects.isEmpty {
+                let dmBtn = UIButton(type: .system)
+                configurePillButton(dmBtn, title: "All DMs", active: false)
+                dmBtn.accessibilityIdentifier = "dms"
+                dmBtn.addTarget(self, action: #selector(toggleInFilter(_:)), for: .touchUpInside)
+                inButtons["dms"] = dmBtn
+                btns.append(dmBtn)
+            }
+            filtersStack.addArrangedSubview(horizontalScroll(views: btns))
+        }
+
+        filtersStack.addArrangedSubview(sectionTitle("Has"))
+        let hasBtns: [UIButton] = searchHasOptions.map { opt in
+            let b = UIButton(type: .system)
+            configurePillButton(b, title: opt.label, active: false)
+            b.accessibilityIdentifier = opt.value
+            b.addTarget(self, action: #selector(toggleHasFilter(_:)), for: .touchUpInside)
+            hasButtons[opt.value] = b
+            return b
+        }
+        filtersStack.addArrangedSubview(horizontalScroll(views: hasBtns))
+
+        filtersStack.addArrangedSubview(sectionTitle("Date"))
+        let d7 = UIButton(type: .system)
+        configurePillButton(d7, title: "Last 7 days", active: false)
+        d7.addTarget(self, action: #selector(setDate7d), for: .touchUpInside)
+        let d30 = UIButton(type: .system)
+        configurePillButton(d30, title: "Last 30 days", active: false)
+        d30.addTarget(self, action: #selector(setDate30d), for: .touchUpInside)
+        let dClr = UIButton(type: .system)
+        configurePillButton(dClr, title: "Clear dates", active: false)
+        dClr.addTarget(self, action: #selector(clearDates), for: .touchUpInside)
+        dateStatusLabel.font = .systemFont(ofSize: 12)
+        dateStatusLabel.textColor = UIKitStyle.muted
+        filtersStack.addArrangedSubview(horizontalScroll(views: [d7, d30, dClr, dateStatusLabel]))
+
+        filtersStack.addArrangedSubview(sectionTitle("Author Type"))
+        let aBtns: [UIButton] = [("", "Any"), ("user", "Member"), ("guest", "Guest"), ("bot", "Bot")].map { val, title in
+            let b = UIButton(type: .system)
+            configurePillButton(b, title: title, active: val.isEmpty)
+            b.accessibilityIdentifier = val
+            b.addTarget(self, action: #selector(pickAuthor(_:)), for: .touchUpInside)
+            authorButtons[val] = b
+            return b
+        }
+        filtersStack.addArrangedSubview(horizontalScroll(views: aBtns))
+
+        filtersStack.addArrangedSubview(sectionTitle("Pinned"))
+        let pBtns: [UIButton] = [("", "Any"), ("true", "Pinned"), ("false", "Not pinned")].map { val, title in
+            let b = UIButton(type: .system)
+            configurePillButton(b, title: title, active: val.isEmpty)
+            b.accessibilityIdentifier = val
+            b.addTarget(self, action: #selector(pickPinned(_:)), for: .touchUpInside)
+            pinnedButtons[val] = b
+            return b
+        }
+        filtersStack.addArrangedSubview(horizontalScroll(views: pBtns))
+
+        let clearBtn = UIButton(type: .system)
+        clearBtn.setTitle("Clear Filters", for: .normal)
+        clearBtn.setTitleColor(UIKitStyle.muted, for: .normal)
+        clearBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        clearBtn.addTarget(self, action: #selector(clearAllFilters), for: .touchUpInside)
+
+        let applyBtn = UIButton(type: .system)
+        var applyCfg = UIButton.Configuration.filled()
+        applyCfg.title = "Apply Filters"
+        applyCfg.baseBackgroundColor = UIKitStyle.action
+        applyCfg.baseForegroundColor = UIKitStyle.onAction
+        applyCfg.cornerStyle = .medium
+        applyCfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14)
+        applyCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            return out
+        }
+        applyBtn.configuration = applyCfg
+        applyBtn.addTarget(self, action: #selector(applyFilters), for: .touchUpInside)
+
+        let foot = UIStackView(arrangedSubviews: [clearBtn, UIView(), applyBtn])
+        foot.axis = .horizontal
+        foot.alignment = .center
+        filtersStack.addArrangedSubview(foot)
+
+        filtersScroll.addSubview(filtersStack)
+        NSLayoutConstraint.activate([
+            filtersStack.topAnchor.constraint(equalTo: filtersScroll.contentLayoutGuide.topAnchor),
+            filtersStack.bottomAnchor.constraint(equalTo: filtersScroll.contentLayoutGuide.bottomAnchor),
+            filtersStack.leadingAnchor.constraint(equalTo: filtersScroll.contentLayoutGuide.leadingAnchor),
+            filtersStack.trailingAnchor.constraint(equalTo: filtersScroll.contentLayoutGuide.trailingAnchor),
+            filtersStack.widthAnchor.constraint(equalTo: filtersScroll.frameLayoutGuide.widthAnchor),
+        ])
+    }
+
+    private func buildEmptyState() {
+        emptyScroll.translatesAutoresizingMaskIntoConstraints = false
+        emptyStack.axis = .vertical
+        emptyStack.spacing = 14
+        emptyStack.layoutMargins = UIEdgeInsets(top: 14, left: 16, bottom: 24, right: 16)
+        emptyStack.isLayoutMarginsRelativeArrangement = true
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        historySection.axis = .vertical
+        historySection.spacing = 6
+        historySection.isHidden = true
+        let hTitle = UILabel()
+        hTitle.text = "Recent searches"
+        hTitle.font = .systemFont(ofSize: 12, weight: .semibold)
+        hTitle.textColor = UIKitStyle.muted
+        let hClear = UIButton(type: .system)
+        hClear.setTitle("Clear", for: .normal)
+        hClear.setTitleColor(UIKitStyle.muted, for: .normal)
+        hClear.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        hClear.addTarget(self, action: #selector(clearAllHistory), for: .touchUpInside)
+        let hHead = UIStackView(arrangedSubviews: [hTitle, UIView(), hClear])
+        hHead.axis = .horizontal
+        historyListStack.axis = .vertical
+        historyListStack.spacing = 4
+        historySection.addArrangedSubview(hHead)
+        historySection.addArrangedSubview(historyListStack)
+        historySection.addArrangedSubview(makeHairline())
+        emptyStack.addArrangedSubview(historySection)
+
+        let title = UILabel()
+        title.text = "Search messages, photos, videos, voice notes, and emoji"
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        title.textColor = UIKitStyle.text
+        title.textAlignment = .center
+        title.numberOfLines = 0
+
+        let sub = UILabel()
+        sub.text = "Try a phrase, describe a photo or emoji (like “red car”), or tap a filter:"
+        sub.font = .systemFont(ofSize: 13)
+        sub.textColor = UIKitStyle.muted
+        sub.textAlignment = .center
+        sub.numberOfLines = 0
+
+        let chTip: (String, String) = activeChannelName.map { ("in:#\($0) ", "in:#\($0)") } ?? ("in:", "in:")
+        let tips: [(String, String)] = [
+            ("from:", "from:"), chTip, ("in:dms ", "in:dms"),
+            ("has:image ", "has:image"), ("has:emoji ", "has:emoji"),
+            ("has:voice ", "has:voice"), ("is:pinned ", "is:pinned"),
+        ]
+        let tipsScroll = UIScrollView()
+        tipsScroll.showsHorizontalScrollIndicator = false
+        tipsScroll.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let tipsStack = UIStackView(arrangedSubviews: tips.map { token, lbl in
+            let b = UIButton(type: .system)
+            configurePillButton(b, title: lbl, active: false)
+            b.accessibilityIdentifier = token
+            b.addTarget(self, action: #selector(insertQuickToken(_:)), for: .touchUpInside)
+            return b
+        })
+        tipsStack.axis = .horizontal
+        tipsStack.spacing = 6
+        tipsStack.translatesAutoresizingMaskIntoConstraints = false
+        tipsScroll.addSubview(tipsStack)
+        NSLayoutConstraint.activate([
+            tipsStack.topAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.topAnchor),
+            tipsStack.bottomAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.bottomAnchor),
+            tipsStack.leadingAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.leadingAnchor),
+            tipsStack.trailingAnchor.constraint(equalTo: tipsScroll.contentLayoutGuide.trailingAnchor),
+            tipsStack.heightAnchor.constraint(equalTo: tipsScroll.frameLayoutGuide.heightAnchor),
+        ])
+
+        [title, sub, tipsScroll].forEach(emptyStack.addArrangedSubview)
+        emptyScroll.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            emptyStack.topAnchor.constraint(equalTo: emptyScroll.contentLayoutGuide.topAnchor),
+            emptyStack.bottomAnchor.constraint(equalTo: emptyScroll.contentLayoutGuide.bottomAnchor),
+            emptyStack.leadingAnchor.constraint(equalTo: emptyScroll.contentLayoutGuide.leadingAnchor),
+            emptyStack.trailingAnchor.constraint(equalTo: emptyScroll.contentLayoutGuide.trailingAnchor),
+            emptyStack.widthAnchor.constraint(equalTo: emptyScroll.frameLayoutGuide.widthAnchor),
+        ])
+    }
+
+    private var activeScopePreset: ScopePreset {
+        if let ch = activeChannelName, filters.inChannels.contains(ch) { return .channel }
+        if let dm = activeDirectToken, filters.inChannels.contains(dm) { return .currentDm }
+        if scope == .space, activeSpaceID != nil { return .space }
+        if scope == .direct { return .direct }
+        return .all
+    }
+
     private func buildScopeMenu() -> UIMenu {
+        let active = activeScopePreset
+        let allSub = activeSpaceName.map { "\($0) ranked first" } ?? activeDirect.map { "\($0.label) ranked first" } ?? "All spaces & DMs"
         var actions: [UIAction] = [
-            UIAction(title: "Everywhere", state: scope == .all ? .on : .off) { [weak self] _ in
-                self?.setScope(.all)
+            UIAction(title: "Everywhere", subtitle: allSub, image: UIImage(systemName: "globe"), state: active == .all ? .on : .off) { [weak self] _ in
+                self?.selectScopePreset(.all)
             },
         ]
         if let name = activeSpaceName, !name.isEmpty {
-            actions.append(
-                UIAction(title: "Only in \(name)", state: scope == .space ? .on : .off) { [weak self] _ in
-                    self?.setScope(.space)
-                }
-            )
+            actions.append(UIAction(title: name, subtitle: "Only this space", image: UIImage(systemName: "magnifyingglass"), state: active == .space ? .on : .off) { [weak self] _ in
+                self?.selectScopePreset(.space)
+            })
         }
-        actions.append(
-            UIAction(title: "Direct messages", state: scope == .direct ? .on : .off) { [weak self] _ in
-                self?.setScope(.direct)
-            }
-        )
+        if let ch = activeChannelName {
+            actions.append(UIAction(title: "#\(ch)", subtitle: "Only this channel", image: UIImage(systemName: "number"), state: active == .channel ? .on : .off) { [weak self] _ in
+                self?.selectScopePreset(.channel)
+            })
+        }
+        if let dm = activeDirect {
+            actions.append(UIAction(title: dm.label, subtitle: "Only this DM", image: UIImage(systemName: "bubble.left"), state: active == .currentDm ? .on : .off) { [weak self] _ in
+                self?.selectScopePreset(.currentDm)
+            })
+        }
+        actions.append(UIAction(title: "Direct messages", subtitle: "All 1:1 and group DMs", image: UIImage(systemName: "bubble.left.and.bubble.right"), state: active == .direct ? .on : .off) { [weak self] _ in
+            self?.selectScopePreset(.direct)
+        })
         return UIMenu(children: actions)
     }
 
-    private func buildSortMenu() -> UIMenu {
-        let q = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
-        let items: [(SearchSort, String)] = [(.relevant, "Relevant"), (.newest, "Newest"), (.oldest, "Oldest")]
-        return UIMenu(children: items.map { mode, title in
-            UIAction(title: title, state: activeSort == mode ? .on : .off) { [weak self] _ in
-                self?.setSort(mode)
+    private func selectScopePreset(_ preset: ScopePreset) {
+        let quick = Set([activeChannelName, activeDirectToken].compactMap { $0 })
+        filters.inChannels.removeAll { quick.contains($0) }
+        switch preset {
+        case .all: scope = .all
+        case .space where activeSpaceID != nil: scope = .space
+        case .channel:
+            if let ch = activeChannelName {
+                scope = activeSpaceID != nil ? .space : .all
+                filters.inChannels.append(ch)
             }
-        })
-    }
-
-    private func setScope(_ next: SearchScope) {
-        scope = next
-        let title: String
-        switch next {
-        case .all: title = "Everywhere ▾"
-        case .space: title = activeSpaceName.map { "Only in \($0) ▾" } ?? "This space ▾"
-        case .direct: title = "DMs ▾"
+        case .currentDm:
+            if let tok = activeDirectToken {
+                scope = .direct
+                filters.inChannels.append(tok)
+            }
+        case .direct: scope = .direct
+        default: break
         }
-        configurePillButton(scopeButton, title: title, active: next != .all)
-        scopeButton.menu = buildScopeMenu()
+        draftFilters = filters
+        refreshChrome()
+        loadHistory()
         scheduleSearch(append: false)
     }
 
-    private func setSort(_ next: SearchSort) {
-        sort = next
+    private func refreshChrome() {
+        let scopeTitle: String
+        switch activeScopePreset {
+        case .channel: scopeTitle = activeChannelName.map { "#\($0) ⌄" } ?? "Everywhere ⌄"
+        case .currentDm: scopeTitle = (activeDirect?.label ?? "DMs") + " ⌄"
+        case .space: scopeTitle = (activeSpaceName ?? "This space") + " ⌄"
+        case .direct: scopeTitle = "Direct messages ⌄"
+        case .all: scopeTitle = "Everywhere ⌄"
+        }
+        configurePillButton(scopeButton, title: scopeTitle, active: activeScopePreset != .all)
+        scopeButton.menu = buildScopeMenu()
+
+        let count = filters.activeCount
+        let fTitle = count > 0 ? "Filters (\(count))" : "Filters"
+        configurePillButton(filtersButton, title: fTitle, active: filtersOpen || count > 0)
+
+        activeChipsStack.arrangedSubviews.forEach { activeChipsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let showChips = count > 0 && !filtersOpen
+        activeChipsScroll.isHidden = !showChips
+        if showChips {
+            for token in filters.describeTokens() {
+                let chip = UIButton(type: .system)
+                configurePillButton(chip, title: "\(token) ×", active: true)
+                chip.accessibilityIdentifier = token
+                chip.addTarget(self, action: #selector(removeActiveChip(_:)), for: .touchUpInside)
+                activeChipsStack.addArrangedSubview(chip)
+            }
+            let clr = UIButton(type: .system)
+            clr.setTitle("Clear all", for: .normal)
+            clr.setTitleColor(UIKitStyle.muted, for: .normal)
+            clr.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+            clr.addTarget(self, action: #selector(clearAllFilters), for: .touchUpInside)
+            activeChipsStack.addArrangedSubview(clr)
+        }
+        syncDrawer()
+    }
+
+    private func syncDrawer() {
+        for (u, b) in fromButtons { configurePillButton(b, title: "@\(u)", active: draftFilters.from.contains(u)) }
+        for (c, b) in inButtons { configurePillButton(b, title: c == "dms" ? "All DMs" : "#\(c)", active: draftFilters.inChannels.contains(c)) }
+        for (h, b) in hasButtons {
+            let lbl = searchHasOptions.first(where: { $0.value == h })?.label ?? h
+            configurePillButton(b, title: lbl, active: draftFilters.has.contains(h))
+        }
+        for (a, b) in authorButtons {
+            let lbl = a.isEmpty ? "Any" : (a == "user" ? "Member" : a.capitalized)
+            configurePillButton(b, title: lbl, active: draftFilters.authorType == a)
+        }
+        for (p, b) in pinnedButtons {
+            let lbl = p.isEmpty ? "Any" : (p == "true" ? "Pinned" : "Not pinned")
+            configurePillButton(b, title: lbl, active: draftFilters.pinned == p)
+        }
+        dateStatusLabel.text = draftFilters.after.isEmpty ? "" : "After \(draftFilters.after)"
+    }
+
+    private func renderHistory() {
+        historyListStack.arrangedSubviews.forEach { historyListStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        historySection.isHidden = history.isEmpty
+        for (idx, item) in history.prefix(6).enumerated() {
+            let tokens = (item.filters ?? SearchFilters()).describeTokens()
+            let mainTxt = item.query.isEmpty ? tokens.joined(separator: " ") : item.query
+            let btn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.plain()
+            cfg.title = mainTxt
+            cfg.image = UIImage(systemName: "clock")
+            cfg.imagePadding = 8
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 2, bottom: 6, trailing: 4)
+            btn.configuration = cfg
+            btn.tintColor = UIKitStyle.text
+            btn.contentHorizontalAlignment = .leading
+            btn.tag = idx
+            btn.addTarget(self, action: #selector(applyHistoryItem(_:)), for: .touchUpInside)
+
+            let del = UIButton(type: .system)
+            del.setImage(UIImage(systemName: "xmark"), for: .normal)
+            del.tintColor = UIKitStyle.muted
+            del.tag = idx
+            del.addTarget(self, action: #selector(deleteHistoryItem(_:)), for: .touchUpInside)
+            del.widthAnchor.constraint(equalToConstant: 28).isActive = true
+
+            let row = UIStackView(arrangedSubviews: [btn, del])
+            row.axis = .horizontal
+            row.alignment = .center
+            historyListStack.addArrangedSubview(row)
+        }
+    }
+
+    private func loadHistory() {
+        historyTask?.cancel()
+        let sc = scope
+        let sid = sc == .space ? activeSpaceID : nil
+        historyTask = Task { [weak self] in
+            guard let self else { return }
+            if let items = try? await model.api.searchHistory(scope: sc, spaceId: sid), !Task.isCancelled {
+                self.history = items
+                self.renderHistory()
+            }
+        }
+    }
+
+    private func recordCurrentHistory() {
+        let q = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 || !filters.isEmpty else { return }
+        let sc = scope
+        let sid = sc == .space ? activeSpaceID : nil
+        let f = filters
+        let so: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
+        Task { [weak self] in
+            guard let self else { return }
+            if let saved = try? await model.api.recordSearchHistory(scope: sc, spaceId: sid, query: q, filters: f, sort: so) {
+                self.history.removeAll { $0.id == saved.id }
+                self.history.insert(saved, at: 0)
+                if self.history.count > 12 { self.history = Array(self.history.prefix(12)) }
+                self.renderHistory()
+            }
+        }
+    }
+
+    private func updateTypeahead() {
+        typeaheadStack.arrangedSubviews.forEach { typeaheadStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        guard !typeaheadDismissed, !filtersOpen,
+              let group = searchSuggestions(
+                  query: searchField.text ?? "",
+                  members: suggestionMembers,
+                  channels: suggestionChannels,
+                  directs: suggestionDirects,
+                  currentChannelName: activeChannelName,
+                  currentDirectID: activeDirect?.id
+              ), !group.items.isEmpty else {
+            typeaheadGroup = nil
+            typeaheadBox.isHidden = true
+            return
+        }
+        typeaheadGroup = group
+        let head = UILabel()
+        head.text = group.heading
+        head.font = .systemFont(ofSize: 11, weight: .semibold)
+        head.textColor = UIKitStyle.muted
+        typeaheadStack.addArrangedSubview(head)
+        for (idx, item) in group.items.prefix(6).enumerated() {
+            let btn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.plain()
+            cfg.title = item.detail.map { "\(item.label)   \($0)" } ?? item.label
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
+            btn.configuration = cfg
+            btn.tintColor = UIKitStyle.text
+            btn.contentHorizontalAlignment = .leading
+            btn.tag = idx
+            btn.addTarget(self, action: #selector(pickSuggestion(_:)), for: .touchUpInside)
+            typeaheadStack.addArrangedSubview(btn)
+        }
+        typeaheadBox.isHidden = false
+    }
+
+    // MARK: - Actions
+
+    @objc private func toggleFilters() {
+        if !filtersOpen { draftFilters = filters }
+        filtersOpen.toggle()
+        if filtersOpen {
+            typeaheadGroup = nil
+            typeaheadBox.isHidden = true
+        }
+        let apply = {
+            self.filtersScroll.isHidden = !self.filtersOpen
+            self.refreshChrome()
+            self.view.layoutIfNeeded()
+        }
+        if UIKitStyle.reduceMotion {
+            apply()
+        } else {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut], animations: apply)
+        }
+    }
+
+    @objc private func toggleFromFilter(_ sender: UIButton) {
+        guard let u = sender.accessibilityIdentifier else { return }
+        if let idx = draftFilters.from.firstIndex(of: u) { draftFilters.from.remove(at: idx) } else { draftFilters.from.append(u) }
+        syncDrawer()
+    }
+
+    @objc private func toggleInFilter(_ sender: UIButton) {
+        guard let c = sender.accessibilityIdentifier else { return }
+        if let idx = draftFilters.inChannels.firstIndex(of: c) { draftFilters.inChannels.remove(at: idx) } else { draftFilters.inChannels.append(c) }
+        syncDrawer()
+    }
+
+    @objc private func toggleHasFilter(_ sender: UIButton) {
+        guard let h = sender.accessibilityIdentifier else { return }
+        draftFilters.toggleHas(h)
+        syncDrawer()
+    }
+
+    @objc private func setDate7d() {
+        draftFilters.after = isoDateDaysAgo(7)
+        draftFilters.before = ""
+        syncDrawer()
+    }
+
+    @objc private func setDate30d() {
+        draftFilters.after = isoDateDaysAgo(30)
+        draftFilters.before = ""
+        syncDrawer()
+    }
+
+    @objc private func clearDates() {
+        draftFilters.after = ""
+        draftFilters.before = ""
+        syncDrawer()
+    }
+
+    @objc private func pickAuthor(_ sender: UIButton) {
+        draftFilters.authorType = sender.accessibilityIdentifier ?? ""
+        syncDrawer()
+    }
+
+    @objc private func pickPinned(_ sender: UIButton) {
+        draftFilters.pinned = sender.accessibilityIdentifier ?? ""
+        syncDrawer()
+    }
+
+    @objc private func applyFilters() {
+        filters = draftFilters
+        filtersOpen = false
+        filtersScroll.isHidden = true
+        refreshChrome()
+        scheduleSearch(append: false)
+        recordCurrentHistory()
+    }
+
+    @objc private func clearAllFilters() {
+        filters = SearchFilters()
+        draftFilters = SearchFilters()
+        refreshChrome()
+        scheduleSearch(append: false)
+    }
+
+    @objc private func removeActiveChip(_ sender: UIButton) {
+        guard let token = sender.accessibilityIdentifier else { return }
+        if token.hasPrefix("from:@") { filters.from.removeAll { $0 == String(token.dropFirst(6)) } }
+        else if token.hasPrefix("mentions:@") { filters.mentions.removeAll { $0 == String(token.dropFirst(10)) } }
+        else if token.hasPrefix("has:") { filters.has.removeAll { $0 == String(token.dropFirst(4)) } }
+        else if token.hasPrefix("in:") { filters.inChannels.removeAll { formatInFilterToken($0) == token } }
+        else if token.hasPrefix("after:") { filters.after = "" }
+        else if token.hasPrefix("before:") { filters.before = "" }
+        else if token.hasPrefix("author:") { filters.authorType = "" }
+        else if token == "is:pinned" || token == "pinned:false" { filters.pinned = "" }
+        draftFilters = filters
+        refreshChrome()
+        scheduleSearch(append: false)
+    }
+
+    @objc private func sortChanged() {
         sortTouched = true
-        let title = next == .relevant ? "Relevant ▾" : (next == .newest ? "Newest ▾" : "Oldest ▾")
-        configurePillButton(sortButton, title: title, active: false)
-        sortButton.menu = buildSortMenu()
+        switch sortControl.selectedSegmentIndex {
+        case 0: sort = .relevant
+        case 2: sort = .oldest
+        default: sort = .newest
+        }
         scheduleSearch(append: false)
     }
 
     @objc private func queryDidChange() {
-        let hasText = !(searchField.text ?? "").isEmpty
-        clearButton.isHidden = !hasText
+        clearButton.isHidden = (searchField.text ?? "").isEmpty
+        typeaheadDismissed = false
+        updateTypeahead()
         scheduleSearch(append: false)
     }
 
     @objc private func clearQuery() {
         searchField.text = ""
         clearButton.isHidden = true
+        typeaheadDismissed = false
+        updateTypeahead()
         scheduleSearch(append: false)
         searchField.becomeFirstResponder()
     }
 
-    @objc private func toggleHasTag(_ sender: UIButton) {
-        guard Self.hasOptions.indices.contains(sender.tag) else { return }
-        let opt = Self.hasOptions[sender.tag]
-        if hasTags.contains(opt.tag) {
-            hasTags.remove(opt.tag)
-            configurePillButton(sender, title: opt.label, active: false)
-        } else {
-            hasTags.insert(opt.tag)
-            configurePillButton(sender, title: opt.label, active: true)
-        }
-        scheduleSearch(append: false)
-    }
-
     @objc private func insertQuickToken(_ sender: UIButton) {
-        guard Self.quickTokens.indices.contains(sender.tag) else { return }
-        let token = Self.quickTokens[sender.tag].token
+        guard let token = sender.accessibilityIdentifier else { return }
         let current = searchField.text ?? ""
         let sep = !current.isEmpty && !current.hasSuffix(" ") ? " " : ""
         searchField.text = current + sep + token
         clearButton.isHidden = false
+        typeaheadDismissed = false
+        updateTypeahead()
         searchField.becomeFirstResponder()
         scheduleSearch(append: false)
+    }
+
+    @objc private func pickSuggestion(_ sender: UIButton) {
+        guard let group = typeaheadGroup, group.items.indices.contains(sender.tag) else { return }
+        var q = searchField.text ?? ""
+        q.replaceSubrange(group.tokenRange, with: group.items[sender.tag].insertText)
+        searchField.text = q
+        clearButton.isHidden = q.isEmpty
+        updateTypeahead()
+        scheduleSearch(append: false)
+    }
+
+    @objc private func applyHistoryItem(_ sender: UIButton) {
+        guard history.indices.contains(sender.tag) else { return }
+        let item = history[sender.tag]
+        scope = (item.scope == "space" && activeSpaceID == nil) ? .all : (SearchScope(rawValue: item.scope) ?? .all)
+        filters = item.filters ?? SearchFilters()
+        draftFilters = filters
+        if let so = SearchSort(rawValue: item.sort) {
+            sort = so
+            sortTouched = true
+            sortControl.selectedSegmentIndex = so == .relevant ? 0 : (so == .newest ? 1 : 2)
+        }
+        filtersOpen = false
+        filtersScroll.isHidden = true
+        typeaheadDismissed = true
+        typeaheadBox.isHidden = true
+        searchField.text = item.query
+        clearButton.isHidden = item.query.isEmpty
+        refreshChrome()
+        scheduleSearch(append: false)
+    }
+
+    @objc private func deleteHistoryItem(_ sender: UIButton) {
+        guard history.indices.contains(sender.tag) else { return }
+        let removed = history.remove(at: sender.tag)
+        renderHistory()
+        Task { [model] in try? await model.api.deleteSearchHistoryItem(id: removed.id) }
+    }
+
+    @objc private func clearAllHistory() {
+        history = []
+        renderHistory()
+        let sid = scope == .space ? activeSpaceID : nil
+        Task { [model] in try? await model.api.clearSearchHistory(spaceId: sid) }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -406,8 +990,8 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
 
     private func refreshEmptyAndStatus() {
         let q = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasCriteria = !q.isEmpty || !hasTags.isEmpty
-        emptyTipsContainer.isHidden = hasCriteria
+        let hasCriteria = !q.isEmpty || !filters.isEmpty
+        emptyScroll.isHidden = hasCriteria
         if !hasCriteria {
             statusLabel.isHidden = true
             tableView.isHidden = true
@@ -422,7 +1006,9 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             statusLabel.isHidden = false
             tableView.isHidden = true
         } else if hits.isEmpty {
-            statusLabel.text = "No matches."
+            statusLabel.text = activeScopePreset != .all
+                ? "No matches. Switch scope to Everywhere or clear a filter."
+                : "No matches. Try different words or clear a filter."
             statusLabel.textColor = UIKitStyle.muted
             statusLabel.isHidden = false
             tableView.isHidden = true
@@ -435,7 +1021,9 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     private func scheduleSearch(append: Bool, immediate: Bool = false) {
         searchTask?.cancel()
         let q = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty && hasTags.isEmpty {
+        let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
+        sortControl.selectedSegmentIndex = effectiveSort == .relevant ? 0 : (effectiveSort == .newest ? 1 : 2)
+        if q.isEmpty && filters.isEmpty {
             hits = []
             hasMore = false
             nextOffset = nil
@@ -446,12 +1034,11 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             return
         }
         let offset = append ? (nextOffset ?? 0) : 0
-        let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
         let currentScope = scope
         let spaceId = currentScope == .space ? activeSpaceID : nil
         let preferSpaceId = currentScope == .all ? activeSpaceID : nil
         let preferChannelId = currentScope == .all ? (model.selectedDirectMessageID ?? model.selectedChannelID) : nil
-        let activeHas = Array(hasTags).sorted()
+        let activeFilters = filters
         if !append {
             loading = true
             errorText = nil
@@ -469,7 +1056,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
                         spaceId: spaceId,
                         preferSpaceId: preferSpaceId,
                         preferChannelId: preferChannelId,
-                        has: activeHas,
+                        filters: activeFilters,
                         sort: effectiveSort,
                         limit: 25,
                         offset: offset
@@ -520,6 +1107,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             return
         }
         let hit = hits[indexPath.row]
+        recordCurrentHistory()
         searchTask?.cancel()
         dismiss(animated: true) { [model] in
             if let url = URL(string: "caper://m/\(hit.channelId)/\(hit.message.id)") {
@@ -539,6 +1127,7 @@ private final class SearchHitCell: UITableViewCell {
     private let locationLabel = UILabel()
     private let badgeContainer = UIView()
     private let badgeLabel = UILabel()
+    private let dateLabel = UILabel()
     private let bodyLabel = UILabel()
     private let thumbView = UIImageView()
     private let filenameLabel = UILabel()
@@ -589,9 +1178,15 @@ private final class SearchHitCell: UITableViewCell {
             badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -6),
         ])
 
+        dateLabel.font = .systemFont(ofSize: 11)
+        dateLabel.textColor = UIKitStyle.muted
+        dateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         metaStack.addArrangedSubview(authorLabel)
         metaStack.addArrangedSubview(locationLabel)
         metaStack.addArrangedSubview(badgeContainer)
+        metaStack.addArrangedSubview(UIView())
+        metaStack.addArrangedSubview(dateLabel)
 
         bodyLabel.font = .systemFont(ofSize: 14)
         bodyLabel.textColor = UIKitStyle.body
@@ -604,8 +1199,8 @@ private final class SearchHitCell: UITableViewCell {
         thumbView.layer.cornerRadius = CaperTheme.Radius.item
         thumbView.layer.borderWidth = 1
         thumbView.translatesAutoresizingMaskIntoConstraints = false
-        thumbWidthConstraint = thumbView.widthAnchor.constraint(equalToConstant: 120)
-        thumbHeightConstraint = thumbView.heightAnchor.constraint(equalToConstant: 78)
+        thumbWidthConstraint = thumbView.widthAnchor.constraint(equalToConstant: 84)
+        thumbHeightConstraint = thumbView.heightAnchor.constraint(equalToConstant: 64)
         NSLayoutConstraint.activate([thumbWidthConstraint, thumbHeightConstraint])
 
         filenameLabel.font = .systemFont(ofSize: 11)
@@ -619,6 +1214,7 @@ private final class SearchHitCell: UITableViewCell {
             stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
             stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            metaStack.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
     }
 
@@ -638,6 +1234,7 @@ private final class SearchHitCell: UITableViewCell {
 
         authorLabel.text = hit.message.author.name
         locationLabel.text = "in \(hit.locationLabel(inSpace: currentSpaceID))"
+        dateLabel.text = formatSearchHitDate(hit.message.createdAt)
 
         if let badge = hit.matchBadge {
             badgeLabel.text = badge
@@ -652,8 +1249,8 @@ private final class SearchHitCell: UITableViewCell {
 
         if let thumb = hit.thumbnail {
             thumbView.isHidden = false
-            thumbWidthConstraint.constant = thumb.isEmoji ? 44 : 120
-            thumbHeightConstraint.constant = thumb.isEmoji ? 44 : 78
+            thumbWidthConstraint.constant = thumb.isEmoji ? 44 : 84
+            thumbHeightConstraint.constant = thumb.isEmoji ? 44 : 64
             thumbView.layer.borderColor = (thumb.isMatched ? UIKitStyle.terracottaBright : UIKitStyle.border).cgColor
             currentThumbKey = thumb.key
             if let cached = SearchThumbnailLoader.cached(key: thumb.key) {

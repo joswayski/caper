@@ -214,6 +214,7 @@ pub enum Update {
     /// Another space's channels loaded for the open quick switcher.
     Switcher,
     Search,
+    SearchHistory,
     /// Dictation `key`'s words, or the HTTP status of its failure.
     Dictated {
         key: u64,
@@ -855,6 +856,8 @@ pub struct Live {
     search_hits: Vec<caper_client::search::SearchHit>,
     search_has_more: bool,
     search_next_offset: Option<usize>,
+    search_error: Option<String>,
+    search_history: Vec<caper_client::search::SearchHistoryItem>,
     /// The notification inbox, as every client keeps it.
     pub activity: caper_client::activity::Inbox,
     /// Where an opened notification points: its navigation, the message
@@ -1130,6 +1133,8 @@ impl Live {
             search_hits: Vec::new(),
             search_has_more: false,
             search_next_offset: None,
+            search_error: None,
+            search_history: Vec::new(),
             input_reported: std::time::Instant::now(),
             media,
             media_ready,
@@ -5758,13 +5763,7 @@ impl Live {
                 .collect(),
             switcher: false,
             help: false,
-            search: false,
-            searching: false,
-            search_scope: caper_client::search::SearchScope::All,
-            search_sort: caper_client::search::SearchSort::Relevant,
-            search_sort_touched: false,
-            search_has: Vec::new(),
-            search_has_more: false,
+            search_state: None,
         })
     }
 
@@ -5891,17 +5890,23 @@ impl Live {
             rows,
             switcher: true,
             help: false,
-            search: false,
-            searching: false,
-            search_scope: caper_client::search::SearchScope::All,
-            search_sort: caper_client::search::SearchSort::Relevant,
-            search_sort_touched: false,
-            search_has: Vec::new(),
-            search_has_more: false,
+            search_state: None,
         }
     }
 
-    pub fn search_context(&self) -> (String, String) {
+    #[allow(clippy::type_complexity)]
+    pub fn search_context_full(
+        &self,
+    ) -> (
+        String,
+        String,
+        Option<String>,
+        Option<caper_client::search::SearchSuggestionDirect>,
+        Vec<caper_client::search::SearchSuggestionMember>,
+        Vec<caper_client::search::SearchSuggestionChannel>,
+        Vec<caper_client::search::SearchSuggestionDirect>,
+        Vec<caper_client::search::SearchHistoryItem>,
+    ) {
         let space_id = if self.direct.is_some() {
             String::new()
         } else {
@@ -5915,17 +5920,173 @@ impl Live {
                 .map(|d| d.space.name.clone())
                 .unwrap_or_default()
         };
-        (space_id, space_name)
+        let channel_name = if self.direct.is_some() {
+            None
+        } else {
+            self.channel.as_deref().and_then(|cid| {
+                self.detail
+                    .as_ref()?
+                    .channels
+                    .iter()
+                    .find(|c| c.id == cid)
+                    .map(|c| c.name.clone())
+            })
+        };
+        let to_direct =
+            |d: &core::DirectConversation| -> Option<caper_client::search::SearchSuggestionDirect> {
+                if let Some(group) = &d.group {
+                    Some(caper_client::search::SearchSuggestionDirect {
+                        id: d.id.clone(),
+                        label: group.title.clone(),
+                        username: None,
+                        is_group: true,
+                    })
+                } else {
+                    d.peer
+                        .as_ref()
+                        .map(|p| caper_client::search::SearchSuggestionDirect {
+                            id: d.id.clone(),
+                            label: p.display_name.clone(),
+                            username: Some(p.username.clone()),
+                            is_group: false,
+                        })
+                }
+            };
+        let current_direct = self
+            .direct
+            .as_deref()
+            .and_then(|did| self.directs.iter().find(|d| d.id == did))
+            .and_then(to_direct);
+        let members = self
+            .detail
+            .as_ref()
+            .map(|d| {
+                d.members
+                    .iter()
+                    .map(|m| caper_client::search::SearchSuggestionMember {
+                        username: m.username.clone(),
+                        display_name: m.display_name.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let channels = self
+            .detail
+            .as_ref()
+            .map(|d| {
+                d.channels
+                    .iter()
+                    .map(|c| caper_client::search::SearchSuggestionChannel {
+                        name: c.name.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let directs = self.directs.iter().filter_map(to_direct).collect();
+        (
+            space_id,
+            space_name,
+            channel_name,
+            current_direct,
+            members,
+            channels,
+            directs,
+            self.search_history.clone(),
+        )
     }
 
     pub fn clear_search(&mut self) {
         self.search_hits.clear();
         self.search_has_more = false;
         self.search_next_offset = None;
+        self.search_error = None;
     }
 
     pub fn search_has_more(&self) -> bool {
         self.search_has_more
+    }
+
+    pub fn search_error(&self) -> Option<String> {
+        self.search_error.clone()
+    }
+
+    pub fn search_history(&self) -> Vec<caper_client::search::SearchHistoryItem> {
+        self.search_history.clone()
+    }
+
+    pub fn load_search_history(&mut self, scope: caper_client::search::SearchScope) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let space_id = if scope == caper_client::search::SearchScope::Space && self.direct.is_none()
+        {
+            self.space.clone()
+        } else {
+            None
+        };
+        self.worker.send(Command::LoadSearchHistory {
+            epoch: self.account_epoch,
+            token,
+            scope,
+            space_id,
+        });
+    }
+
+    pub fn record_search_history(
+        &mut self,
+        scope: caper_client::search::SearchScope,
+        query: &str,
+        filters: &caper_client::search::SearchFilters,
+        sort: caper_client::search::SearchSort,
+    ) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let space_id = if scope == caper_client::search::SearchScope::Space && self.direct.is_none()
+        {
+            self.space.clone()
+        } else {
+            None
+        };
+        self.worker.send(Command::RecordSearchHistory {
+            epoch: self.account_epoch,
+            token,
+            scope,
+            space_id,
+            query: query.to_owned(),
+            filters: Box::new(filters.clone()),
+            sort,
+        });
+    }
+
+    pub fn delete_search_history(&mut self, id: &str) {
+        self.search_history.retain(|item| item.id != id);
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.worker.send(Command::DeleteSearchHistory {
+            epoch: self.account_epoch,
+            token,
+            id: id.to_owned(),
+        });
+    }
+
+    pub fn clear_search_history(&mut self, scope: caper_client::search::SearchScope) {
+        self.search_history.clear();
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let space_id = if scope == caper_client::search::SearchScope::Space && self.direct.is_none()
+        {
+            self.space.clone()
+        } else {
+            None
+        };
+        self.worker.send(Command::ClearSearchHistory {
+            epoch: self.account_epoch,
+            token,
+            space_id,
+        });
     }
 
     pub fn run_search(
@@ -5934,11 +6095,11 @@ impl Live {
         scope: caper_client::search::SearchScope,
         sort: caper_client::search::SearchSort,
         sort_touched: bool,
-        has: &[String],
+        filters: &caper_client::search::SearchFilters,
         append: bool,
     ) {
         let trimmed = query.trim();
-        if trimmed.is_empty() && has.is_empty() {
+        if trimmed.is_empty() && filters.is_empty() {
             self.clear_search();
             return;
         }
@@ -5967,7 +6128,8 @@ impl Live {
         };
         let current_channel = self.direct.clone().or_else(|| self.channel.clone());
         self.search_request = self.search_request.wrapping_add(1);
-        let req = caper_client::search::SearchQuery {
+        self.search_error = None;
+        let mut req = caper_client::search::SearchQuery {
             q: trimmed.to_owned(),
             scope: Some(scope),
             space_id: if scope == caper_client::search::SearchScope::Space {
@@ -5985,12 +6147,12 @@ impl Live {
             } else {
                 None
             },
-            has: has.to_vec(),
             sort: Some(effective_sort),
             limit: Some(25),
             offset: Some(offset),
             ..Default::default()
         };
+        filters.apply_to(&mut req);
         self.worker.send(Command::Search {
             epoch: self.account_epoch,
             request: self.search_request,
@@ -6013,6 +6175,30 @@ impl Live {
                 let loc = hit.location_label_for(current_space_id);
                 let badge = hit.match_badge();
                 let thumb = hit.thumbnail();
+                let date = caper_client::search::format_hit_date(&hit.message.created_at);
+                let files: Vec<(bool, String)> = hit
+                    .message
+                    .content
+                    .attachments
+                    .iter()
+                    .filter(|a| {
+                        matches!(
+                            a.kind,
+                            core::AttachmentKind::File | core::AttachmentKind::Audio
+                        )
+                    })
+                    .take(3)
+                    .map(|a| {
+                        (
+                            a.voice,
+                            if a.voice {
+                                "Voice message".to_owned()
+                            } else {
+                                a.name.clone()
+                            },
+                        )
+                    })
+                    .collect();
                 let detail = match badge.as_deref() {
                     Some(b) => format!("{} in {loc} · {b}", hit.message.author.name),
                     None => format!("{} in {loc}", hit.message.author.name),
@@ -6036,10 +6222,12 @@ impl Live {
                     search: Some(crate::browse::SearchMeta {
                         author: hit.message.author.name.clone(),
                         location: loc,
+                        date,
                         badge,
                         snippet: main_snippet,
                         filename,
                         thumb,
+                        files,
                     }),
                 }
             })
@@ -9633,14 +9821,29 @@ impl Live {
                     }
                     self.search_has_more = page.has_more;
                     self.search_next_offset = page.next_offset;
+                    self.search_error = None;
                     out.push(Update::Search);
                 }
                 Err(error) => {
                     self.clear_search();
+                    self.search_error = Some(error);
                     out.push(Update::Search);
-                    out.push(Update::Warning(error));
                 }
             },
+            Event::SearchHistoryLoaded { epoch, result } if epoch == self.account_epoch => {
+                if let Ok(page) = result {
+                    self.search_history = page.items;
+                    out.push(Update::SearchHistory);
+                }
+            }
+            Event::SearchHistoryRecorded { epoch, result } if epoch == self.account_epoch => {
+                if let Ok(saved) = result {
+                    self.search_history.retain(|item| item.id != saved.id);
+                    self.search_history.insert(0, saved);
+                    self.search_history.truncate(12);
+                    out.push(Update::SearchHistory);
+                }
+            }
             Event::ActivityLoaded {
                 epoch,
                 request,

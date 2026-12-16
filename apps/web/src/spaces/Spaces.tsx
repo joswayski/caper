@@ -6516,6 +6516,7 @@ export default function Spaces({
         }}
         headerMenuItems={visitView ? undefined : directMenuItems}
         onOpenSearch={account && !embedded && !visitView ? () => setSearchOpen(true) : undefined}
+        searchOpen={searchOpen}
         onGroupSettings={!visitView && currentGroup ? () => setGroupSettings(currentGroup) : undefined}
         channelActions={
           visitView ? undefined : currentDirect ? (

@@ -1,5 +1,12 @@
 package chat.caper.android
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,17 +19,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -50,26 +58,39 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import chat.caper.android.data.SEARCH_HAS_OPTIONS
+import chat.caper.android.data.SearchFilters
+import chat.caper.android.data.SearchHistoryItem
 import chat.caper.android.data.SearchHit
 import chat.caper.android.data.SearchQuery
 import chat.caper.android.data.SearchScope
 import chat.caper.android.data.SearchSort
+import chat.caper.android.data.formatInFilterToken
+import chat.caper.android.data.formatSearchHitDate
+import chat.caper.android.data.getSearchSuggestions
+import chat.caper.android.data.isoDateDaysAgo
 import chat.caper.android.model.AppUiState
+import chat.caper.android.ui.Action
 import chat.caper.android.ui.Border
 import chat.caper.android.ui.ControlShape
 import chat.caper.android.ui.ErrorText
 import chat.caper.android.ui.ItemShape
 import chat.caper.android.ui.MessageText
+import chat.caper.android.ui.OnAction
 import chat.caper.android.ui.PillShape
 import chat.caper.android.ui.SmallShape
+import chat.caper.android.ui.Surface
 import chat.caper.android.ui.SurfaceComposer
 import chat.caper.android.ui.SurfaceConversation
 import chat.caper.android.ui.SurfaceRaised
+import chat.caper.android.ui.SurfaceSidebar
+import chat.caper.android.ui.Terracotta
 import chat.caper.android.ui.TerracottaBorder
 import chat.caper.android.ui.TerracottaBright
 import chat.caper.android.ui.TerracottaLight
@@ -80,25 +101,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val HAS_FILTERS = listOf(
-    "image" to "Image",
-    "video" to "Video",
-    "voice" to "Voice",
-    "emoji" to "Emoji",
-    "file" to "File",
-    "link" to "Link",
-    "pin" to "Pinned",
-)
-
-private val QUICK_TOKENS = listOf(
-    "from:" to "from:",
-    "in:#" to "in:#channel",
-    "in:dms " to "in:dms",
-    "has:image " to "has:image",
-    "has:emoji " to "has:emoji",
-    "has:voice " to "has:voice",
-    "is:pinned " to "is:pinned",
-)
+private enum class ScopePreset { ALL, SPACE, CHANNEL, CURRENT_DM, DIRECT }
 
 @Composable
 internal fun SearchDialog(
@@ -108,26 +111,143 @@ internal fun SearchDialog(
     opened: () -> Unit,
 ) {
     val currentSpace = if (state.selectedDirectId == null) state.selectedSpace?.space else null
+    val currentChannel = if (state.selectedDirectId == null) state.selectedChannel else null
+    val currentDirect = state.selectedDirect
+    val currentDirectLabel = currentDirect?.let { it.group?.title ?: it.peer?.displayName ?: it.title }
+    val currentDirectToken = currentDirect?.let { dm -> dm.peer?.username?.let { "@$it" } ?: currentDirectLabel }
     val currentChannelId = state.selectedDirectId ?: state.selectedChannel?.id
+
+    val members = remember(state.selectedSpace) {
+        state.selectedSpace?.members?.map { it.username to it.displayName }.orEmpty()
+    }
+    val channels = remember(state.selectedSpace) {
+        state.selectedSpace?.channels?.map { it.name }.orEmpty()
+    }
+    val directs = remember(state.directConversations) {
+        state.directConversations.mapNotNull { dm ->
+            val label = dm.group?.title ?: dm.peer?.displayName ?: return@mapNotNull null
+            Triple(dm.id, label, dm.peer?.username)
+        }
+    }
+
     var query by remember { mutableStateOf("") }
     var scope by remember { mutableStateOf(SearchScope.ALL) }
     var sort by remember { mutableStateOf(SearchSort.RELEVANT) }
     var sortTouched by remember { mutableStateOf(false) }
-    var hasTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filters by remember { mutableStateOf(SearchFilters()) }
+    var draftFilters by remember { mutableStateOf(SearchFilters()) }
+    var filtersOpen by remember { mutableStateOf(false) }
+    var typeaheadDismissed by remember { mutableStateOf(false) }
+    var scopeMenuOpen by remember { mutableStateOf(false) }
+
+    var history by remember { mutableStateOf<List<SearchHistoryItem>>(emptyList()) }
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var nextOffset by remember { mutableStateOf<Int?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var scopeMenuOpen by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
 
     val effectiveSort = if (sortTouched) sort else if (query.isBlank()) SearchSort.NEWEST else SearchSort.RELEVANT
+    val hasCriteria = query.isNotBlank() || !filters.isEmpty
 
-    LaunchedEffect(query, scope, currentSpace?.id, currentChannelId, hasTags, effectiveSort) {
-        if (query.isBlank() && hasTags.isEmpty()) {
+    val activePreset = when {
+        currentChannel != null && currentChannel.name in filters.inChannels -> ScopePreset.CHANNEL
+        currentDirectToken != null && currentDirectToken in filters.inChannels -> ScopePreset.CURRENT_DM
+        scope == SearchScope.SPACE && currentSpace != null -> ScopePreset.SPACE
+        scope == SearchScope.DIRECT -> ScopePreset.DIRECT
+        else -> ScopePreset.ALL
+    }
+
+    val scopeTriggerLabel = when (activePreset) {
+        ScopePreset.CHANNEL -> "#${currentChannel?.name}"
+        ScopePreset.CURRENT_DM -> currentDirectLabel ?: "Direct messages"
+        ScopePreset.SPACE -> currentSpace?.name ?: "This space"
+        ScopePreset.DIRECT -> "Direct messages"
+        ScopePreset.ALL -> "Everywhere"
+    }
+
+    val suggestionGroup = remember(query, typeaheadDismissed, filtersOpen, members, channels, directs) {
+        if (typeaheadDismissed || filtersOpen) null
+        else getSearchSuggestions(
+            query = query,
+            members = members,
+            channels = channels,
+            directs = directs,
+            currentChannelName = currentChannel?.name,
+            currentDirectId = currentDirect?.id,
+        )
+    }
+
+    fun selectScopePreset(preset: ScopePreset) {
+        val quick = setOfNotNull(currentChannel?.name, currentDirectToken)
+        val stripped = filters.inChannels.filterNot { it in quick }
+        when (preset) {
+            ScopePreset.ALL -> {
+                scope = SearchScope.ALL
+                filters = filters.copy(inChannels = stripped)
+            }
+            ScopePreset.SPACE -> if (currentSpace != null) {
+                scope = SearchScope.SPACE
+                filters = filters.copy(inChannels = stripped)
+            }
+            ScopePreset.CHANNEL -> if (currentChannel != null) {
+                scope = if (currentSpace != null) SearchScope.SPACE else SearchScope.ALL
+                filters = filters.copy(inChannels = stripped + currentChannel.name)
+            }
+            ScopePreset.CURRENT_DM -> if (currentDirectToken != null) {
+                scope = SearchScope.DIRECT
+                filters = filters.copy(inChannels = stripped + currentDirectToken)
+            }
+            ScopePreset.DIRECT -> {
+                scope = SearchScope.DIRECT
+                filters = filters.copy(inChannels = stripped)
+            }
+        }
+        draftFilters = filters
+        scopeMenuOpen = false
+    }
+
+    fun buildQuery(offset: Int = 0) = SearchQuery(
+        q = query,
+        scope = scope,
+        spaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
+        preferSpaceId = if (scope == SearchScope.ALL) currentSpace?.id else null,
+        preferChannelId = if (scope == SearchScope.ALL) currentChannelId else null,
+        from = filters.from,
+        inChannels = filters.inChannels,
+        mentions = filters.mentions,
+        has = filters.has,
+        authorType = filters.authorType.ifEmpty { null },
+        pinned = filters.pinnedBool,
+        after = filters.after.ifEmpty { null },
+        before = filters.before.ifEmpty { null },
+        sort = effectiveSort,
+        limit = 25,
+        offset = offset,
+    )
+
+    fun persistHistory() {
+        val q = query.trim()
+        if (q.length < 2 && filters.isEmpty) return
+        val sc = scope
+        val sid = if (sc == SearchScope.SPACE) currentSpace?.id else null
+        val f = filters
+        val so = effectiveSort
+        coroutineScope.launch {
+            viewModel.recordSearchHistory(sc, sid, q, f, so)?.let { saved ->
+                history = (listOf(saved) + history.filterNot { it.id == saved.id }).take(12)
+            }
+        }
+    }
+
+    LaunchedEffect(scope, currentSpace?.id) {
+        history = viewModel.searchHistory(scope, if (scope == SearchScope.SPACE) currentSpace?.id else null)
+    }
+
+    LaunchedEffect(query, scope, currentSpace?.id, currentChannelId, filters, effectiveSort) {
+        if (!hasCriteria) {
             hits = emptyList()
             hasMore = false
             nextOffset = null
@@ -139,19 +259,7 @@ internal fun SearchDialog(
         loading = true
         error = null
         try {
-            val page = viewModel.searchMessages(
-                SearchQuery(
-                    q = query,
-                    scope = scope,
-                    spaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
-                    preferSpaceId = if (scope == SearchScope.ALL) currentSpace?.id else null,
-                    preferChannelId = if (scope == SearchScope.ALL) currentChannelId else null,
-                    has = hasTags.toList(),
-                    sort = effectiveSort,
-                    limit = 25,
-                    offset = 0,
-                )
-            )
+            val page = viewModel.searchMessages(buildQuery(0))
             hits = page.results
             hasMore = page.hasMore
             nextOffset = page.nextOffset
@@ -173,24 +281,25 @@ internal fun SearchDialog(
                 .statusBarsPadding()
                 .imePadding(),
         ) {
-            // Slack-clean top search bar: sleek input + Cancel.
+            // 1. Header bar: [Search input + clear] [Filters (count)] [Cancel]
             val fieldFocus = remember { FocusRequester() }
             LaunchedEffect(Unit) { runCatching { fieldFocus.requestFocus() } }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .background(SurfaceRaised)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(40.dp)
                         .clip(ControlShape)
                         .background(SurfaceComposer)
-                        .border(1.dp, Border, ControlShape)
-                        .padding(horizontal = 12.dp),
+                        .border(1.dp, TerracottaBright, ControlShape)
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -203,21 +312,24 @@ internal fun SearchDialog(
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                "Search messages, photos, emoji…",
+                                "Search everywhere — words, photos, emoji…",
                                 color = TextMuted,
-                                fontSize = 15.sp,
+                                fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         BasicTextField(
                             value = query,
-                            onValueChange = { query = it },
+                            onValueChange = {
+                                query = it
+                                typeaheadDismissed = false
+                            },
                             singleLine = true,
                             textStyle = TextStyle(color = Text, fontSize = 15.sp),
                             cursorBrush = SolidColor(TerracottaBright),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); persistHistory() }),
                             modifier = Modifier.fillMaxWidth().focusRequester(fieldFocus),
                         )
                     }
@@ -226,7 +338,10 @@ internal fun SearchDialog(
                             modifier = Modifier
                                 .size(24.dp)
                                 .clip(PillShape)
-                                .clickable(role = Role.Button, onClickLabel = "Clear search") { query = "" },
+                                .clickable(role = Role.Button, onClickLabel = "Clear search") {
+                                    query = ""
+                                    typeaheadDismissed = false
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -238,10 +353,50 @@ internal fun SearchDialog(
                         }
                     }
                 }
+
+                // Filters toggle button with active count badge
+                val filterActive = filtersOpen || filters.activeCount > 0
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(ControlShape)
+                        .background(if (filterActive) TerracottaWash else SurfaceComposer)
+                        .border(1.dp, if (filterActive) TerracottaBorder else Border, ControlShape)
+                        .clickable(role = Role.Button) {
+                            if (!filtersOpen) draftFilters = filters
+                            filtersOpen = !filtersOpen
+                        }
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        "Filters",
+                        color = if (filterActive) TerracottaLight else Text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (filters.activeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(PillShape)
+                                .background(Terracotta)
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                filters.activeCount.toString(),
+                                color = Text,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     "Cancel",
                     color = Text,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(ItemShape)
@@ -249,131 +404,468 @@ internal fun SearchDialog(
                         .padding(horizontal = 4.dp, vertical = 8.dp),
                 )
             }
+            HorizontalDivider(thickness = 1.dp, color = Border)
 
-            // Single horizontal filter strip: Scope menu + Sort menu + quick has: pills.
+            // Inline Typeahead Suggestions (animated)
+            AnimatedVisibility(
+                visible = suggestionGroup != null,
+                enter = fadeIn(tween(140, easing = FastOutSlowInEasing)) + expandVertically(tween(140, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(80)) + shrinkVertically(tween(80)),
+            ) {
+                suggestionGroup?.let { group ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SurfaceRaised)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(group.heading, color = TextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        group.items.take(6).forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(ItemShape)
+                                    .clickable {
+                                        val before = query.substring(0, group.tokenStart)
+                                        val after = query.substring(group.tokenEnd)
+                                        query = before + item.insertText + after
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(item.label, color = Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                item.detail?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = Border)
+                }
+            }
+
+            // 2. Controls Row: Scope dropdown on left + Segmented Sort on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 10.dp),
+                    .background(Surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val scopeLabel = when (scope) {
-                    SearchScope.ALL -> "Everywhere ▾"
-                    SearchScope.SPACE -> currentSpace?.let { "Only in ${it.name} ▾" } ?: "This space ▾"
-                    SearchScope.DIRECT -> "DMs ▾"
-                }
                 Box {
-                    SearchPill(
-                        label = scopeLabel,
-                        active = scope != SearchScope.ALL,
-                        onClick = { scopeMenuOpen = true },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .clip(ControlShape)
+                            .background(if (activePreset != ScopePreset.ALL) TerracottaWash else SurfaceSidebar)
+                            .border(1.dp, if (activePreset != ScopePreset.ALL) TerracottaBorder else Border, ControlShape)
+                            .clickable(role = Role.Button) { scopeMenuOpen = true }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            scopeTriggerLabel,
+                            color = if (activePreset != ScopePreset.ALL) TerracottaLight else Text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            painterResource(R.drawable.lucide_chevron_down),
+                            contentDescription = null,
+                            tint = if (activePreset != ScopePreset.ALL) TerracottaLight else TextMuted,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                     DropdownMenu(
                         expanded = scopeMenuOpen,
                         onDismissRequest = { scopeMenuOpen = false },
                         containerColor = SurfaceRaised,
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Everywhere", color = if (scope == SearchScope.ALL) TerracottaLight else Text) },
-                            onClick = { scope = SearchScope.ALL; scopeMenuOpen = false },
-                        )
+                        val allSub = currentSpace?.let { "${it.name} ranked first" }
+                            ?: currentDirectLabel?.let { "$it ranked first" }
+                            ?: "All spaces & DMs"
+                        ScopeMenuItem("Everywhere", allSub, activePreset == ScopePreset.ALL) {
+                            selectScopePreset(ScopePreset.ALL)
+                        }
                         if (currentSpace != null) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "Only in ${currentSpace.name}",
-                                        color = if (scope == SearchScope.SPACE) TerracottaLight else Text,
-                                    )
-                                },
-                                onClick = { scope = SearchScope.SPACE; scopeMenuOpen = false },
-                            )
+                            ScopeMenuItem(currentSpace.name, "Only this space", activePreset == ScopePreset.SPACE) {
+                                selectScopePreset(ScopePreset.SPACE)
+                            }
                         }
-                        DropdownMenuItem(
-                            text = { Text("Direct messages", color = if (scope == SearchScope.DIRECT) TerracottaLight else Text) },
-                            onClick = { scope = SearchScope.DIRECT; scopeMenuOpen = false },
-                        )
-                    }
-                }
-
-                val sortLabel = when (effectiveSort) {
-                    SearchSort.RELEVANT -> "Relevant ▾"
-                    SearchSort.NEWEST -> "Newest ▾"
-                    SearchSort.OLDEST -> "Oldest ▾"
-                }
-                Box {
-                    SearchPill(
-                        label = sortLabel,
-                        active = false,
-                        onClick = { sortMenuOpen = true },
-                    )
-                    DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                        containerColor = SurfaceRaised,
-                    ) {
-                        listOf(
-                            SearchSort.RELEVANT to "Relevant",
-                            SearchSort.NEWEST to "Newest",
-                            SearchSort.OLDEST to "Oldest",
-                        ).forEach { (mode, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label, color = if (effectiveSort == mode) TerracottaLight else Text) },
-                                onClick = { sort = mode; sortTouched = true; sortMenuOpen = false },
-                            )
+                        if (currentChannel != null) {
+                            ScopeMenuItem("#${currentChannel.name}", "Only this channel", activePreset == ScopePreset.CHANNEL) {
+                                selectScopePreset(ScopePreset.CHANNEL)
+                            }
+                        }
+                        if (currentDirectLabel != null) {
+                            ScopeMenuItem(currentDirectLabel, "Only this DM", activePreset == ScopePreset.CURRENT_DM) {
+                                selectScopePreset(ScopePreset.CURRENT_DM)
+                            }
+                        }
+                        ScopeMenuItem("Direct messages", "All 1:1 and group DMs", activePreset == ScopePreset.DIRECT) {
+                            selectScopePreset(ScopePreset.DIRECT)
                         }
                     }
                 }
 
-                Box(
+                // Segmented Sort Control
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = 2.dp)
-                        .width(1.dp)
-                        .height(16.dp)
-                        .background(Border),
-                )
-
-                HAS_FILTERS.forEach { (tag, label) ->
-                    val active = tag in hasTags
-                    SearchPill(
-                        label = label,
-                        active = active,
-                        onClick = { hasTags = if (active) hasTags - tag else hasTags + tag },
-                    )
+                        .clip(ControlShape)
+                        .background(SurfaceSidebar)
+                        .border(1.dp, Border, ControlShape)
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        SearchSort.RELEVANT to "Relevant",
+                        SearchSort.NEWEST to "Newest",
+                        SearchSort.OLDEST to "Oldest",
+                    ).forEach { (mode, label) ->
+                        val active = effectiveSort == mode
+                        Box(
+                            modifier = Modifier
+                                .clip(ItemShape)
+                                .background(if (active) SurfaceRaised else SurfaceSidebar)
+                                .clickable(role = Role.Button) {
+                                    sort = mode
+                                    sortTouched = true
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) Text else TextMuted,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 }
             }
-
             HorizontalDivider(thickness = 1.dp, color = Border)
 
-            when {
-                query.isBlank() && hasTags.isEmpty() -> {
-                    Column(
+            // 3. Active Filter Chips bar
+            if (filters.activeCount > 0 && !filtersOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    filters.describeTokens().forEach { token ->
+                        SearchPill(label = "$token ×", active = true) {
+                            filters = removeTokenFromFilters(filters, token)
+                            draftFilters = filters
+                        }
+                    }
+                    Text(
+                        "Clear all",
+                        color = TextMuted,
+                        fontSize = 12.sp,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "Try a phrase, describe a photo (like “red car”), or tap a filter:",
-                            color = TextMuted,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(4.dp))
+                            .clip(ItemShape)
+                            .clickable {
+                                filters = SearchFilters()
+                                draftFilters = SearchFilters()
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
+                HorizontalDivider(thickness = 1.dp, color = Border)
+            }
+
+            // 4. Collapsible Filters Panel (animated)
+            AnimatedVisibility(
+                visible = filtersOpen,
+                enter = fadeIn(tween(160, easing = FastOutSlowInEasing)) + expandVertically(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(100)) + shrinkVertically(tween(120)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .background(SurfaceSidebar)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (members.isNotEmpty()) {
+                        Text("From", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            QUICK_TOKENS.forEach { (token, label) ->
-                                SearchPill(
-                                    label = label,
-                                    active = false,
-                                    onClick = {
+                            members.take(10).forEach { (u, _) ->
+                                val active = u in draftFilters.from
+                                SearchPill(label = "@$u", active = active) {
+                                    draftFilters = if (active) draftFilters.copy(from = draftFilters.from - u) else draftFilters.addFrom(u)
+                                }
+                            }
+                        }
+                    }
+
+                    if (channels.isNotEmpty() || directs.isNotEmpty()) {
+                        Text("In", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            channels.take(8).forEach { ch ->
+                                val active = ch in draftFilters.inChannels
+                                SearchPill(label = "#$ch", active = active) {
+                                    draftFilters = if (active) draftFilters.copy(inChannels = draftFilters.inChannels - ch) else draftFilters.addIn(ch)
+                                }
+                            }
+                            if (directs.isNotEmpty()) {
+                                val active = "dms" in draftFilters.inChannels
+                                SearchPill(label = "All DMs", active = active) {
+                                    draftFilters = if (active) draftFilters.copy(inChannels = draftFilters.inChannels - "dms") else draftFilters.addIn("dms")
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Has", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SEARCH_HAS_OPTIONS.forEach { opt ->
+                            SearchPill(label = opt.label, active = opt.value in draftFilters.has) {
+                                draftFilters = draftFilters.toggleHas(opt.value)
+                            }
+                        }
+                    }
+
+                    Text("Date", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val d7 = isoDateDaysAgo(7)
+                        val d30 = isoDateDaysAgo(30)
+                        SearchPill(label = "Last 7 days", active = draftFilters.after == d7) {
+                            draftFilters = draftFilters.copy(after = d7, before = "")
+                        }
+                        SearchPill(label = "Last 30 days", active = draftFilters.after == d30) {
+                            draftFilters = draftFilters.copy(after = d30, before = "")
+                        }
+                        if (draftFilters.after.isNotEmpty() || draftFilters.before.isNotEmpty()) {
+                            SearchPill(label = "Clear dates", active = false) {
+                                draftFilters = draftFilters.copy(after = "", before = "")
+                            }
+                        }
+                    }
+
+                    Text("Author Type", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Any", "user" to "Member", "guest" to "Guest", "bot" to "Bot").forEach { (v, lbl) ->
+                            SearchPill(label = lbl, active = draftFilters.authorType == v) {
+                                draftFilters = draftFilters.copy(authorType = v)
+                            }
+                        }
+                    }
+
+                    Text("Pinned", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Any", "true" to "Pinned", "false" to "Not pinned").forEach { (v, lbl) ->
+                            SearchPill(label = lbl, active = draftFilters.pinned == v) {
+                                draftFilters = draftFilters.copy(pinned = v)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = Border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Clear Filters",
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(ItemShape)
+                                .clickable {
+                                    draftFilters = SearchFilters()
+                                    filters = SearchFilters()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(ControlShape)
+                                    .background(SurfaceRaised)
+                                    .border(1.dp, Border, ControlShape)
+                                    .clickable { filtersOpen = false }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Text("Cancel", color = Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(ControlShape)
+                                    .background(Action)
+                                    .clickable {
+                                        filters = draftFilters
+                                        filtersOpen = false
+                                        persistHistory()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text("Apply Filters", color = OnAction, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = Border)
+            }
+
+            // 5. Body: Empty State (Recent searches + Quick tips) OR Results
+            when {
+                !hasCriteria -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (history.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Recent searches", color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Clear",
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier
+                                        .clip(ItemShape)
+                                        .clickable {
+                                            val sid = if (scope == SearchScope.SPACE) currentSpace?.id else null
+                                            history = emptyList()
+                                            coroutineScope.launch { viewModel.clearSearchHistory(sid) }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            history.take(8).forEach { item ->
+                                val tokens = item.filters.describeTokens()
+                                val mainTxt = item.query.ifEmpty { tokens.joinToString(" ") }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(ItemShape)
+                                        .clickable {
+                                            scope = if (item.scope == "space" && currentSpace == null) SearchScope.ALL else SearchScope.fromWire(item.scope)
+                                            filters = item.filters
+                                            draftFilters = item.filters
+                                            SearchSort.fromWire(item.sort)?.let { sort = it; sortTouched = true }
+                                            filtersOpen = false
+                                            typeaheadDismissed = true
+                                            query = item.query
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.lucide_clock),
+                                        contentDescription = null,
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        mainTxt,
+                                        color = Text,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (item.query.isNotEmpty() && tokens.isNotEmpty()) {
+                                        Text(
+                                            tokens.joinToString(" "),
+                                            color = TerracottaLight,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(ItemShape)
+                                            .clickable(role = Role.Button, onClickLabel = "Remove recent search") {
+                                                history = history.filterNot { it.id == item.id }
+                                                coroutineScope.launch { viewModel.deleteSearchHistoryItem(item.id) }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painterResource(R.drawable.lucide_x),
+                                            contentDescription = "Remove",
+                                            tint = TextMuted,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(thickness = 1.dp, color = Border)
+                        }
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Search messages, photos, videos, voice notes, and emoji",
+                                color = Text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                "Try a phrase, describe a photo or emoji (like “red car”), or tap a filter:",
+                                color = TextMuted,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            val chTip = currentChannel?.let { "in:#${it.name} " to "in:#${it.name}" } ?: ("in:" to "in:")
+                            val tips = listOf(
+                                "from:" to "from:",
+                                chTip,
+                                "in:dms " to "in:dms",
+                                "has:image " to "has:image",
+                                "has:emoji " to "has:emoji",
+                                "has:voice " to "has:voice",
+                                "is:pinned " to "is:pinned",
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tips.forEach { (token, label) ->
+                                    SearchPill(label = label, active = false) {
                                         val sep = if (query.isNotEmpty() && !query.endsWith(" ")) " " else ""
                                         query = query + sep + token
-                                    },
-                                )
+                                        typeaheadDismissed = false
+                                    }
+                                }
                             }
                         }
                     }
@@ -389,8 +881,20 @@ internal fun SearchDialog(
                     }
                 }
                 hits.isEmpty() -> {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text("No matches.", color = TextMuted, fontSize = 14.sp)
+                    Column(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("No matches", color = Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (activePreset != ScopePreset.ALL)
+                                "Try different words, switch scope back to Everywhere, or clear a filter."
+                            else "Try different words or clear a filter.",
+                            color = TextMuted,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
                 else -> {
@@ -400,6 +904,7 @@ internal fun SearchDialog(
                                 hit = hit,
                                 currentSpaceId = currentSpace?.id,
                                 onClick = {
+                                    persistHistory()
                                     close()
                                     viewModel.openMessageLink("caper://m/${hit.channelId}/${hit.message.id}")
                                     opened()
@@ -418,27 +923,15 @@ internal fun SearchDialog(
                                         val offset = nextOffset ?: return@TextButton
                                         coroutineScope.launch {
                                             loading = true
-                                            runCatching {
-                                                viewModel.searchMessages(
-                                                    SearchQuery(
-                                                        q = query,
-                                                        scope = scope,
-                                                        spaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
-                                                        preferSpaceId = if (scope == SearchScope.ALL) currentSpace?.id else null,
-                                                        preferChannelId = if (scope == SearchScope.ALL) currentChannelId else null,
-                                                        has = hasTags.toList(),
-                                                        sort = effectiveSort,
-                                                        limit = 25,
-                                                        offset = offset,
-                                                    )
-                                                )
-                                            }.onSuccess { page ->
-                                                hits = hits + page.results
-                                                hasMore = page.hasMore
-                                                nextOffset = page.nextOffset
-                                            }.onFailure { err ->
-                                                error = err.message ?: "Couldn’t load more results."
-                                            }
+                                            runCatching { viewModel.searchMessages(buildQuery(offset)) }
+                                                .onSuccess { page ->
+                                                    hits = hits + page.results
+                                                    hasMore = page.hasMore
+                                                    nextOffset = page.nextOffset
+                                                }
+                                                .onFailure { err ->
+                                                    error = err.message ?: "Couldn’t load more results."
+                                                }
                                             loading = false
                                         }
                                     },
@@ -456,6 +949,50 @@ internal fun SearchDialog(
 }
 
 @Composable
+private fun ScopeMenuItem(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, color = if (selected) TerracottaLight else Text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(subtitle, color = TextMuted, fontSize = 11.sp)
+                }
+                if (selected) {
+                    Icon(
+                        painterResource(R.drawable.lucide_check),
+                        contentDescription = null,
+                        tint = TerracottaBright,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+private fun removeTokenFromFilters(filters: SearchFilters, token: String): SearchFilters = when {
+    token.startsWith("from:@") -> filters.copy(from = filters.from - token.removePrefix("from:@"))
+    token.startsWith("mentions:@") -> filters.copy(mentions = filters.mentions - token.removePrefix("mentions:@"))
+    token.startsWith("has:") -> filters.copy(has = filters.has - token.removePrefix("has:"))
+    token.startsWith("in:") -> filters.copy(inChannels = filters.inChannels.filterNot { formatInFilterToken(it) == token })
+    token.startsWith("after:") -> filters.copy(after = "")
+    token.startsWith("before:") -> filters.copy(before = "")
+    token.startsWith("author:") -> filters.copy(authorType = "")
+    token == "is:pinned" || token == "pinned:false" -> filters.copy(pinned = "")
+    else -> filters
+}
+
+@Composable
 private fun SearchPill(
     label: String,
     active: Boolean,
@@ -463,18 +1000,18 @@ private fun SearchPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(PillShape)
-            .background(if (active) TerracottaWash else SurfaceComposer)
-            .border(1.dp, if (active) TerracottaBorder else Border, PillShape)
+            .clip(ItemShape)
+            .background(if (active) TerracottaWash else SurfaceRaised)
+            .border(1.dp, if (active) TerracottaBorder else Border, ItemShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = if (active) TerracottaLight else TextMuted,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }
@@ -490,6 +1027,10 @@ private fun SearchHitRow(
     val (mainText, subtleFilename) = remember(hit) { hit.displayText() }
     val thumb = remember(hit) { hit.thumbnail() }
     val loc = remember(hit, currentSpaceId) { hit.locationLabel(currentSpaceId) }
+    val date = remember(hit) { formatSearchHitDate(hit.message.createdAt) }
+    val fileAttachments = remember(hit) {
+        hit.message.content.attachments.filter { it.kind == "file" || it.kind == "audio" }.take(3)
+    }
 
     Column(
         modifier = Modifier
@@ -499,6 +1040,7 @@ private fun SearchHitRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -535,6 +1077,10 @@ private fun SearchHitRow(
                     )
                 }
             }
+            Spacer(Modifier.weight(1f))
+            if (date.isNotEmpty()) {
+                Text(date, color = TextMuted, fontSize = 11.sp, maxLines = 1)
+            }
         }
 
         if (mainText.isNotEmpty()) {
@@ -548,8 +1094,8 @@ private fun SearchHitRow(
         }
 
         if (thumb != null) {
-            val w = if (thumb.isEmoji) 44.dp else 120.dp
-            val h = if (thumb.isEmoji) 44.dp else 78.dp
+            val w = if (thumb.isEmoji) 44.dp else 84.dp
+            val h = if (thumb.isEmoji) 44.dp else 64.dp
             AsyncImage(
                 model = thumb.url,
                 contentDescription = subtleFilename ?: hit.matchBadge ?: "Search thumbnail",
@@ -561,6 +1107,36 @@ private fun SearchHitRow(
                     .background(SurfaceComposer)
                     .border(1.dp, if (thumb.isMatched) TerracottaBright else Border, ItemShape),
             )
+        }
+
+        if (fileAttachments.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                fileAttachments.forEach { att ->
+                    Row(
+                        modifier = Modifier
+                            .clip(ItemShape)
+                            .background(SurfaceSidebar)
+                            .border(1.dp, Border, ItemShape)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            painterResource(if (att.voice) R.drawable.lucide_mic else R.drawable.lucide_file_text),
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            if (att.voice) "Voice message" else att.name,
+                            color = TextMuted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
 
         if (subtleFilename != null) {

@@ -219,6 +219,61 @@ class CaperApi(
     }
     suspend fun search(token: String, query: SearchQuery): SearchPage = get(query.requestPath(), token)
 
+    suspend fun searchHistory(token: String, scope: SearchScope, spaceId: String?): List<SearchHistoryItem> {
+        val qs = buildList {
+            add("scope=${scope.wire}")
+            if (scope == SearchScope.SPACE && !spaceId.isNullOrBlank()) {
+                add("spaceId=${java.net.URLEncoder.encode(spaceId, "UTF-8")}")
+            }
+        }.joinToString("&")
+        return get<SearchHistoryPage>("/api/search/history?$qs", token).items
+    }
+
+    suspend fun recordSearchHistory(
+        token: String,
+        scope: SearchScope,
+        spaceId: String?,
+        query: String,
+        filters: SearchFilters,
+        sort: SearchSort,
+    ): SearchHistoryItem = post(
+        "/api/search/history",
+        buildJsonObject {
+            put("scope", scope.wire)
+            if (scope == SearchScope.SPACE && !spaceId.isNullOrBlank()) put("spaceId", spaceId)
+            put("query", query.trim())
+            put("sort", sort.wire)
+            put(
+                "filters",
+                buildJsonObject {
+                    if (filters.from.isNotEmpty()) putJsonArray("from") { filters.from.forEach { add(it) } }
+                    if (filters.inChannels.isNotEmpty()) putJsonArray("inChannels") { filters.inChannels.forEach { add(it) } }
+                    if (filters.mentions.isNotEmpty()) putJsonArray("mentions") { filters.mentions.forEach { add(it) } }
+                    if (filters.has.isNotEmpty()) putJsonArray("has") { filters.has.forEach { add(it) } }
+                    if (filters.authorType.isNotEmpty()) put("authorType", filters.authorType)
+                    if (filters.pinned.isNotEmpty()) put("pinned", filters.pinned)
+                    if (filters.after.isNotEmpty()) put("after", filters.after)
+                    if (filters.before.isNotEmpty()) put("before", filters.before)
+                },
+            )
+        },
+        token,
+    )
+
+    suspend fun deleteSearchHistoryItem(token: String, id: String) {
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        request<Unit>("/api/search/history/$encoded", "DELETE", token)
+    }
+
+    suspend fun clearSearchHistory(token: String, spaceId: String?) {
+        val path = if (!spaceId.isNullOrBlank()) {
+            "/api/search/history?spaceId=${java.net.URLEncoder.encode(spaceId, "UTF-8")}"
+        } else {
+            "/api/search/history"
+        }
+        request<Unit>(path, "DELETE", token)
+    }
+
     suspend fun space(token: String, id: String): SpaceDetail = get("/api/spaces/${id.pathId()}", token)
     /** Where "joined the space" messages go (owner only): a public channel, or null to turn them off. */
     suspend fun setJoinChannel(token: String, space: String, channelId: String?): JoinChannel = request(

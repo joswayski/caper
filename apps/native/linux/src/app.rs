@@ -6199,6 +6199,8 @@ impl App {
                     | Event::ActivityRead { .. }
                     | Event::SwitcherSpace { .. }
                     | Event::SearchCompleted { .. }
+                    | Event::SearchHistoryLoaded { .. }
+                    | Event::SearchHistoryRecorded { .. }
                     | Event::Dictated { .. }
                     | Event::DraftsLoaded { .. }
                     | Event::SignedInDrafts { .. }
@@ -6269,6 +6271,16 @@ impl App {
                     result,
                 } if epoch == self.state.borrow().epoch => {
                     self.on_search_completed(request, append, result)
+                }
+                Event::SearchHistoryLoaded { epoch, result }
+                    if epoch == self.state.borrow().epoch =>
+                {
+                    self.on_search_history_loaded(result)
+                }
+                Event::SearchHistoryRecorded { epoch, result }
+                    if epoch == self.state.borrow().epoch =>
+                {
+                    self.on_search_history_recorded(result)
                 }
                 Event::ActivityRead {
                     epoch,

@@ -20,6 +20,8 @@ pub enum Kind {
     Fade,
     Menu,
     Dialog,
+    /// Anchored search panel unfolding downward from the header search bar.
+    Dropdown,
     Thread,
     /// A tooltip above its control rises 4 from it; one below drops 4.
     TipAbove,
@@ -32,6 +34,7 @@ impl Kind {
             Self::Fade => (0.0, 0.0, FAST),
             Self::Menu => (0.0, 4.0, FAST),
             Self::Dialog => (0.0, 8.0, BASE),
+            Self::Dropdown => (0.0, -6.0, BASE),
             Self::Thread => (8.0, 0.0, FAST),
             Self::TipAbove => (0.0, 4.0, FAST),
             Self::TipBelow => (0.0, -4.0, FAST),

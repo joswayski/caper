@@ -1800,6 +1800,7 @@ impl App {
                 live::Update::Inbox => self.inbox_changed(),
                 live::Update::Switcher => self.switcher_changed(),
                 live::Update::Search => self.search_changed(),
+                live::Update::SearchHistory => self.search_history_changed(),
                 live::Update::Typing => {
                     self.dirty.typing = true;
                     self.need = true;
@@ -7003,12 +7004,16 @@ impl App {
                     self.call_button_enabled(),
                 )
             });
-            let search = self.search_button_rect().map(|(x, y, w, h)| {
-                (
-                    rect(x - lx, y, x - lx + w, y + h),
-                    self.dialog.as_ref().is_some_and(|d| d.is_search()) || self.search_hover,
-                )
-            });
+            let search = if self.dialog.as_ref().is_some_and(|d| d.is_search_anchored()) {
+                None
+            } else {
+                self.search_button_rect().map(|(x, y, w, h)| {
+                    (
+                        rect(x - lx, y, x - lx + w, y + h),
+                        self.dialog.as_ref().is_some_and(|d| d.is_search()) || self.search_hover,
+                    )
+                })
+            };
             let dm_title = self.dm_title_rect().map(|(x, y, w, h)| {
                 (
                     rect(x - lx, y, x - lx + w, y + h),

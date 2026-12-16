@@ -568,6 +568,72 @@ impl Api {
         self.request(Method::GET, &query.path(), Some(token), None, None)
     }
 
+    pub fn search_history(
+        &self,
+        token: &str,
+        scope: crate::search::SearchScope,
+        space_id: Option<&str>,
+    ) -> Result<crate::search::SearchHistoryPage, ApiError> {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("scope", scope.as_str());
+        if scope == crate::search::SearchScope::Space
+            && let Some(sid) = space_id.filter(|s| !s.is_empty())
+        {
+            ser.append_pair("spaceId", sid);
+        }
+        let path = format!("api/search/history?{}", ser.finish());
+        self.request(Method::GET, &path, Some(token), None, None)
+    }
+
+    pub fn record_search_history(
+        &self,
+        token: &str,
+        scope: crate::search::SearchScope,
+        space_id: Option<&str>,
+        query: &str,
+        filters: &crate::search::SearchFilters,
+        sort: crate::search::SearchSort,
+    ) -> Result<crate::search::SearchHistoryItem, ApiError> {
+        let body = json!({
+            "scope": scope.as_str(),
+            "spaceId": if scope == crate::search::SearchScope::Space { space_id } else { None },
+            "query": query.trim(),
+            "filters": filters,
+            "sort": sort.as_str(),
+        });
+        self.request(
+            Method::POST,
+            "api/search/history",
+            Some(token),
+            None,
+            Some(body),
+        )
+    }
+
+    pub fn delete_search_history_item(&self, token: &str, id: &str) -> Result<(), ApiError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let path = format!("api/search/history/{encoded}");
+        let _: Value = self.request(Method::DELETE, &path, Some(token), None, None)?;
+        Ok(())
+    }
+
+    pub fn clear_search_history(
+        &self,
+        token: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        let path = match space_id.filter(|s| !s.is_empty()) {
+            Some(sid) => {
+                let mut ser = url::form_urlencoded::Serializer::new(String::new());
+                ser.append_pair("spaceId", sid);
+                format!("api/search/history?{}", ser.finish())
+            }
+            None => "api/search/history".to_owned(),
+        };
+        let _: Value = self.request(Method::DELETE, &path, Some(token), None, None)?;
+        Ok(())
+    }
+
     pub fn feedback(
         &self,
         token: &str,

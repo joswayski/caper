@@ -290,6 +290,31 @@ pub enum Command {
         query: Box<crate::search::SearchQuery>,
         append: bool,
     },
+    LoadSearchHistory {
+        epoch: u64,
+        token: String,
+        scope: crate::search::SearchScope,
+        space_id: Option<String>,
+    },
+    RecordSearchHistory {
+        epoch: u64,
+        token: String,
+        scope: crate::search::SearchScope,
+        space_id: Option<String>,
+        query: String,
+        filters: Box<crate::search::SearchFilters>,
+        sort: crate::search::SearchSort,
+    },
+    DeleteSearchHistory {
+        epoch: u64,
+        token: String,
+        id: String,
+    },
+    ClearSearchHistory {
+        epoch: u64,
+        token: String,
+        space_id: Option<String>,
+    },
     /// A message link: where its message is, if this account may see it.
     /// `open`: to go there; otherwise for its card (`link_cards`).
     ResolveMessageLink {
@@ -987,6 +1012,14 @@ pub enum Event {
         request: u64,
         append: bool,
         result: Result<crate::search::SearchPage, String>,
+    },
+    SearchHistoryLoaded {
+        epoch: u64,
+        result: Result<crate::search::SearchHistoryPage, String>,
+    },
+    SearchHistoryRecorded {
+        epoch: u64,
+        result: Result<crate::search::SearchHistoryItem, String>,
     },
     ActivityLoaded {
         epoch: u64,
@@ -3054,6 +3087,49 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                 .search(&token, &query)
                 .map_err(|error| error.to_string()),
         },
+        Command::LoadSearchHistory {
+            epoch,
+            token,
+            scope,
+            space_id,
+        } => Event::SearchHistoryLoaded {
+            epoch,
+            result: api
+                .search_history(&token, scope, space_id.as_deref())
+                .map_err(|error| error.to_string()),
+        },
+        Command::RecordSearchHistory {
+            epoch,
+            token,
+            scope,
+            space_id,
+            query,
+            filters,
+            sort,
+        } => Event::SearchHistoryRecorded {
+            epoch,
+            result: api
+                .record_search_history(&token, scope, space_id.as_deref(), &query, &filters, sort)
+                .map_err(|error| error.to_string()),
+        },
+        Command::DeleteSearchHistory { epoch, token, id } => {
+            let _ = api.delete_search_history_item(&token, &id);
+            Event::SearchHistoryLoaded {
+                epoch,
+                result: Err(String::new()),
+            }
+        }
+        Command::ClearSearchHistory {
+            epoch,
+            token,
+            space_id,
+        } => {
+            let _ = api.clear_search_history(&token, space_id.as_deref());
+            Event::SearchHistoryLoaded {
+                epoch,
+                result: Err(String::new()),
+            }
+        }
         Command::ResolveMessageLink {
             epoch,
             token,

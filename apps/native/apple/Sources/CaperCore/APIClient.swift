@@ -1266,6 +1266,63 @@ public actor APIClient {
         try await request(query.requestPath)
     }
 
+    public func searchHistory(scope: SearchScope, spaceId: String? = nil) async throws -> [SearchHistoryItem] {
+        var items = [URLQueryItem(name: "scope", value: scope.rawValue)]
+        if scope == .space, let spaceId, !spaceId.isEmpty {
+            items.append(URLQueryItem(name: "spaceId", value: spaceId))
+        }
+        var components = URLComponents()
+        components.path = "api/search/history"
+        components.queryItems = items
+        let page: SearchHistoryPage = try await request(components.string ?? "api/search/history")
+        return page.items
+    }
+
+    public func recordSearchHistory(
+        scope: SearchScope,
+        spaceId: String?,
+        query: String,
+        filters: SearchFilters,
+        sort: SearchSort
+    ) async throws -> SearchHistoryItem {
+        struct Body: Encodable {
+            let scope: String
+            let spaceId: String?
+            let query: String
+            let filters: SearchFilters
+            let sort: String
+        }
+        return try await request(
+            "api/search/history",
+            method: "POST",
+            body: Body(
+                scope: scope.rawValue,
+                spaceId: scope == .space ? spaceId : nil,
+                query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                filters: filters,
+                sort: sort.rawValue
+            )
+        )
+    }
+
+    public func deleteSearchHistoryItem(id: String) async throws {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: Empty = try await request("api/search/history/\(encoded)", method: "DELETE")
+    }
+
+    public func clearSearchHistory(spaceId: String? = nil) async throws {
+        let path: String
+        if let spaceId, !spaceId.isEmpty {
+            var components = URLComponents()
+            components.path = "api/search/history"
+            components.queryItems = [URLQueryItem(name: "spaceId", value: spaceId)]
+            path = components.string ?? "api/search/history"
+        } else {
+            path = "api/search/history"
+        }
+        let _: Empty = try await request(path, method: "DELETE")
+    }
+
     public func media<T: Decodable, B: Encodable>(channelID: String?, operation: String, token mediaToken: String? = nil, body: B) async throws -> T {
         let root = channelID.map { "api/channels/\($0)/media" } ?? "api/media"
         return try await request("\(root)/\(operation)", method: "POST", body: body, extraHeaders: mediaToken.map { ["x-caper-media-token": $0] } ?? [:])

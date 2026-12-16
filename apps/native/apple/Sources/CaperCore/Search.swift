@@ -13,6 +13,288 @@ public enum SearchSort: String, Sendable, CaseIterable {
     case oldest
 }
 
+public struct SearchHasOption: Equatable, Sendable {
+    public let value: String
+    public let label: String
+    public let detail: String
+
+    public init(value: String, label: String, detail: String) {
+        self.value = value
+        self.label = label
+        self.detail = detail
+    }
+}
+
+public let searchHasOptions: [SearchHasOption] = [
+    SearchHasOption(value: "image", label: "Image", detail: "Photos and screenshots"),
+    SearchHasOption(value: "video", label: "Video", detail: "Uploaded videos"),
+    SearchHasOption(value: "voice", label: "Voice note", detail: "Recorded voice messages"),
+    SearchHasOption(value: "audio", label: "Audio", detail: "Audio files"),
+    SearchHasOption(value: "file", label: "File / PDF", detail: "Documents and attachments"),
+    SearchHasOption(value: "gif", label: "GIF", detail: "GIFs and stickers"),
+    SearchHasOption(value: "link", label: "Link", detail: "Messages with URLs"),
+    SearchHasOption(value: "embed", label: "Embed", detail: "Link previews"),
+    SearchHasOption(value: "reaction", label: "Reaction", detail: "Messages with reactions"),
+    SearchHasOption(value: "emoji", label: "Custom emoji", detail: "Messages with custom emojis"),
+    SearchHasOption(value: "pin", label: "Pinned", detail: "Pinned messages"),
+]
+
+public struct SearchFilters: Codable, Equatable, Sendable {
+    public var from: [String]
+    public var inChannels: [String]
+    public var mentions: [String]
+    public var has: [String]
+    public var authorType: String
+    public var pinned: String
+    public var after: String
+    public var before: String
+
+    public init(
+        from: [String] = [],
+        inChannels: [String] = [],
+        mentions: [String] = [],
+        has: [String] = [],
+        authorType: String = "",
+        pinned: String = "",
+        after: String = "",
+        before: String = ""
+    ) {
+        self.from = from
+        self.inChannels = inChannels
+        self.mentions = mentions
+        self.has = has
+        self.authorType = authorType
+        self.pinned = pinned
+        self.after = after
+        self.before = before
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.from = (try? c.decode([String].self, forKey: .from)) ?? []
+        self.inChannels = (try? c.decode([String].self, forKey: .inChannels)) ?? []
+        self.mentions = (try? c.decode([String].self, forKey: .mentions)) ?? []
+        self.has = (try? c.decode([String].self, forKey: .has)) ?? []
+        self.authorType = (try? c.decode(String.self, forKey: .authorType)) ?? ""
+        self.pinned = (try? c.decode(String.self, forKey: .pinned)) ?? ""
+        self.after = (try? c.decode(String.self, forKey: .after)) ?? ""
+        self.before = (try? c.decode(String.self, forKey: .before)) ?? ""
+    }
+
+    public var activeCount: Int {
+        from.count + inChannels.count + mentions.count + has.count
+            + (authorType.isEmpty ? 0 : 1)
+            + (pinned.isEmpty ? 0 : 1)
+            + (after.isEmpty ? 0 : 1)
+            + (before.isEmpty ? 0 : 1)
+    }
+
+    public var isEmpty: Bool { activeCount == 0 }
+
+    public var pinnedBool: Bool? {
+        switch pinned {
+        case "true": return true
+        case "false": return false
+        default: return nil
+        }
+    }
+
+    public mutating func toggleHas(_ tag: String) {
+        if let idx = has.firstIndex(of: tag) {
+            has.remove(at: idx)
+        } else {
+            has.append(tag)
+        }
+    }
+
+    public mutating func addFrom(_ raw: String) {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@#"))
+        if !cleaned.isEmpty, !from.contains(cleaned) { from.append(cleaned) }
+    }
+
+    public mutating func addIn(_ raw: String) {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        if !cleaned.isEmpty, !inChannels.contains(cleaned) { inChannels.append(cleaned) }
+    }
+
+    public mutating func addMention(_ raw: String) {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@#"))
+        if !cleaned.isEmpty, !mentions.contains(cleaned) { mentions.append(cleaned) }
+    }
+
+    public func describeTokens() -> [String] {
+        var parts: [String] = []
+        for u in from { parts.append("from:@\(u)") }
+        for ch in inChannels { parts.append(formatInFilterToken(ch)) }
+        for h in has { parts.append("has:\(h)") }
+        for m in mentions { parts.append("mentions:@\(m)") }
+        if !after.isEmpty { parts.append("after:\(after)") }
+        if !before.isEmpty { parts.append("before:\(before)") }
+        if !authorType.isEmpty { parts.append("author:\(authorType)") }
+        if pinned == "true" { parts.append("is:pinned") }
+        else if pinned == "false" { parts.append("pinned:false") }
+        return parts
+    }
+}
+
+public func formatInFilterToken(_ value: String) -> String {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let lower = trimmed.lowercased()
+    if lower == "dm" || lower == "dms" || lower == "direct" || lower == "directs" {
+        return "in:dms"
+    }
+    if trimmed.hasPrefix("@") { return "in:\(trimmed)" }
+    if trimmed.contains(" ") { return "in:\"\(trimmed)\"" }
+    let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+    return "in:#\(stripped)"
+}
+
+public func isoDateDaysAgo(_ days: Int) -> String {
+    let date = Date().addingTimeInterval(TimeInterval(-days * 86_400))
+    let f = DateFormatter()
+    f.calendar = Calendar(identifier: .gregorian)
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = TimeZone(secondsFromGMT: 0)
+    f.dateFormat = "yyyy-MM-dd"
+    return f.string(from: date)
+}
+
+public func formatSearchHitDate(_ iso: String) -> String {
+    let parser = ISO8601DateFormatter()
+    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let fallback = ISO8601DateFormatter()
+    guard let date = parser.date(from: iso) ?? fallback.date(from: iso) else { return "" }
+    let sameYear = Calendar.current.component(.year, from: date) == Calendar.current.component(.year, from: Date())
+    let fmt = DateFormatter()
+    fmt.dateFormat = sameYear ? "MMM d" : "MMM d, yyyy"
+    return fmt.string(from: date)
+}
+
+public struct SearchSuggestion: Equatable, Sendable {
+    public let label: String
+    public let detail: String?
+    public let insertText: String
+
+    public init(label: String, detail: String? = nil, insertText: String) {
+        self.label = label
+        self.detail = detail
+        self.insertText = insertText
+    }
+}
+
+public struct SearchSuggestionGroup: Equatable, Sendable {
+    public let tokenRange: Range<String.Index>
+    public let heading: String
+    public let items: [SearchSuggestion]
+}
+
+public func searchSuggestions(
+    query: String,
+    members: [(username: String, displayName: String)],
+    channels: [String],
+    directs: [(id: String, label: String, username: String?, isGroup: Bool)],
+    currentChannelName: String? = nil,
+    currentDirectID: String? = nil
+) -> SearchSuggestionGroup? {
+    guard !query.isEmpty else { return nil }
+    let end = query.endIndex
+    var start = end
+    while start > query.startIndex {
+        let prev = query.index(before: start)
+        if query[prev].isWhitespace { break }
+        start = prev
+    }
+    let token = String(query[start..<end])
+    guard !token.isEmpty else { return nil }
+    let lower = token.lowercased()
+    let range = start..<end
+
+    func matchMembers(_ partial: String, prefix: String) -> [SearchSuggestion] {
+        members.filter {
+            partial.isEmpty || $0.username.lowercased().contains(partial) || $0.displayName.lowercased().contains(partial)
+        }.prefix(7).map {
+            SearchSuggestion(label: $0.displayName, detail: "@\($0.username)", insertText: "\(prefix)\($0.username) ")
+        }
+    }
+
+    func matchChannels(_ partial: String) -> [SearchSuggestion] {
+        let cur = currentChannelName?.lowercased()
+        let filtered = channels.filter { partial.isEmpty || $0.lowercased().contains(partial) }
+            .sorted { ($0.lowercased() == cur ? 0 : 1) < ($1.lowercased() == cur ? 0 : 1) }
+        return filtered.prefix(8).map {
+            SearchSuggestion(label: "#\($0)", detail: $0.lowercased() == cur ? "Current channel" : nil, insertText: "in:#\($0) ")
+        }
+    }
+
+    if token.hasPrefix("@"), !token.contains(":") {
+        let items = matchMembers(String(lower.dropFirst()), prefix: "from:@")
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "From user", items: items)
+    }
+    if token.hasPrefix("#"), !token.contains(":") {
+        let items = matchChannels(String(lower.dropFirst()))
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "In channel", items: items)
+    }
+    guard let colon = token.firstIndex(of: ":"), colon > token.startIndex else { return nil }
+    let prefix = String(lower[..<colon])
+    let rawVal = String(token[token.index(after: colon)...])
+    let val = rawVal.lowercased()
+
+    switch prefix {
+    case "from":
+        let items = matchMembers(val.hasPrefix("@") ? String(val.dropFirst()) : val, prefix: "from:@")
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "From user", items: items)
+    case "author" where rawVal.hasPrefix("@"):
+        let items = matchMembers(String(val.dropFirst()), prefix: "from:@")
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "From user", items: items)
+    case "mentions", "mention":
+        let items = matchMembers(val.hasPrefix("@") ? String(val.dropFirst()) : val, prefix: "mentions:@")
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "Mentions user", items: items)
+    case "in", "channel":
+        let dmOnly = rawVal.hasPrefix("@")
+        let partial = val.trimmingCharacters(in: CharacterSet(charactersIn: "#@"))
+        var out: [SearchSuggestion] = dmOnly ? [] : matchChannels(partial)
+        if !directs.isEmpty, !dmOnly, partial.isEmpty || "dms".contains(partial) || "direct messages".contains(partial) {
+            out.append(SearchSuggestion(label: "All DMs", detail: "in:dms", insertText: "in:dms "))
+        }
+        let dms = directs.filter {
+            partial.isEmpty || $0.label.lowercased().contains(partial) || ($0.username?.lowercased().contains(partial) ?? false)
+        }.sorted { ($0.id == currentDirectID ? 0 : 1) < ($1.id == currentDirectID ? 0 : 1) }
+        for d in dms.prefix(6) {
+            let insert = d.username.map { "in:@\($0) " } ?? (d.label.contains(" ") ? "in:\"\(d.label)\" " : "in:\(d.label) ")
+            let detail = d.id == currentDirectID ? "Current DM" : (d.username.map { "@\($0)" } ?? (d.isGroup ? "Group DM" : "Direct message"))
+            out.append(SearchSuggestion(label: d.label, detail: detail, insertText: insert))
+        }
+        let limited = Array(out.prefix(10))
+        return limited.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: directs.isEmpty ? "In channel" : "In channel or DM", items: limited)
+    case "has":
+        let items = searchHasOptions.filter {
+            val.isEmpty || $0.value.contains(val) || $0.label.lowercased().contains(val)
+        }.prefix(8).map {
+            SearchSuggestion(label: "has:\($0.value)", detail: $0.detail, insertText: "has:\($0.value) ")
+        }
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "Contains", items: items)
+    case "is":
+        let items = [("pinned", "Pinned messages"), ("thread", "Messages in threads")]
+            .filter { val.isEmpty || $0.0.contains(val) }
+            .map { SearchSuggestion(label: "is:\($0.0)", detail: $0.1, insertText: "is:\($0.0) ") }
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "Message state", items: items)
+    case "author":
+        let items = [("user", "Member", "Signed-in account"), ("guest", "Guest", "Guest sender"), ("bot", "Bot", "Automated sender")]
+            .filter { val.isEmpty || $0.0.contains(val) || $0.1.lowercased().contains(val) }
+            .map { SearchSuggestion(label: "author:\($0.0)", detail: $0.2, insertText: "author:\($0.0) ") }
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "Author type", items: items)
+    case "after", "before", "during":
+        let presets = [(isoDateDaysAgo(0), "Today"), (isoDateDaysAgo(1), "Yesterday"), (isoDateDaysAgo(7), "7 days ago"), (isoDateDaysAgo(30), "30 days ago")]
+        let items = presets.filter { val.isEmpty || $0.0.contains(val) || $0.1.lowercased().contains(val) }
+            .map { SearchSuggestion(label: "\(prefix):\($0.0)", detail: $0.1, insertText: "\(prefix):\($0.0) ") }
+        return items.isEmpty ? nil : SearchSuggestionGroup(tokenRange: range, heading: "Date", items: items)
+    default:
+        return nil
+    }
+}
+
 public struct SearchQuery: Sendable, Equatable {
     public var q: String
     public var scope: SearchScope
@@ -65,6 +347,37 @@ public struct SearchQuery: Sendable, Equatable {
         self.sort = sort
         self.limit = limit
         self.offset = offset
+    }
+
+    public init(
+        q: String,
+        scope: SearchScope,
+        spaceId: String?,
+        preferSpaceId: String?,
+        preferChannelId: String?,
+        filters: SearchFilters,
+        sort: SearchSort?,
+        limit: Int = 25,
+        offset: Int = 0
+    ) {
+        self.init(
+            q: q,
+            scope: scope,
+            spaceId: spaceId,
+            preferSpaceId: preferSpaceId,
+            preferChannelId: preferChannelId,
+            from: filters.from,
+            inChannels: filters.inChannels,
+            mentions: filters.mentions,
+            has: filters.has,
+            authorType: filters.authorType.isEmpty ? nil : filters.authorType,
+            pinned: filters.pinnedBool,
+            after: filters.after.isEmpty ? nil : filters.after,
+            before: filters.before.isEmpty ? nil : filters.before,
+            sort: sort,
+            limit: limit,
+            offset: offset
+        )
     }
 
     public var requestPath: String {
@@ -153,6 +466,11 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
             }
             return "Video match"
         case "transcript":
+            if let assetId = matchedAssetId,
+               let att = (message.content.attachments ?? []).first(where: { $0.id == assetId }) {
+                if att.kind == .video { return "Video transcript" }
+                if att.voice { return "Voice transcript" }
+            }
             return "Transcript"
         case "document":
             return "Document match"
@@ -268,6 +586,7 @@ public struct SearchHistoryItem: Codable, Equatable, Identifiable, Sendable {
     public let scope: String
     public let spaceId: String?
     public let query: String
+    public let filters: SearchFilters?
     public let sort: String
     public let lastUsedAt: String
 }

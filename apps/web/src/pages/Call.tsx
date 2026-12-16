@@ -727,6 +727,7 @@ interface CallProps {
   headerMenuItems?: ReactNode;
   /** Opens message/media search from the channel header bar. */
   onOpenSearch?: () => void;
+  searchOpen?: boolean;
   /** Opens a group DM's settings from the wide header; phones use `headerMenuItems`. */
   onGroupSettings?: () => void;
   membersPanel?: (onClose: () => void) => ReactNode;
@@ -806,6 +807,7 @@ export default function Call({
   channelActions,
   headerMenuItems,
   onOpenSearch,
+  searchOpen,
   onGroupSettings,
   voiceChannels,
   spaceRail,
@@ -2860,6 +2862,7 @@ export default function Call({
         className="channel-search-trigger"
         aria-label={`Search messages, media, and files (${shortcut})`}
         aria-haspopup="dialog"
+        aria-expanded={searchOpen ? "true" : undefined}
         onClick={onOpenSearch}
       >
         <Search aria-hidden="true" />
@@ -2869,7 +2872,7 @@ export default function Call({
         <kbd aria-hidden="true">{shortcut}</kbd>
       </button>
     );
-  }, [onOpenSearch, channel?.direct, space?.name]);
+  }, [onOpenSearch, searchOpen, channel?.direct, space?.name]);
 
   const chatHeaderActions = useMemo(
     () => (

@@ -1,5 +1,6 @@
 import AppKit
 import CaperCore
+import QuartzCore
 
 @MainActor final class WorkspaceController: NSViewController, NSTextViewDelegate {
     private let model: AppModel
@@ -99,6 +100,8 @@ import CaperCore
         button.layer?.borderColor = NativeStyle.border.cgColor
         return button
     }()
+    private var searchBackdrop: NSButton?
+    private var searchController: SearchViewController?
     private lazy var pinsButton: NativeButton = NativeButton.icon("Pins", symbol: "pin") { [weak self] in
         guard let self else { return }
         self.picker.close(restoringFocus: false)
@@ -882,6 +885,11 @@ import CaperCore
             searchButton.layer?.backgroundColor = NSColor.clear.cgColor
             searchButton.layer?.borderWidth = 0
             searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 8, width: searchWidth, height: 32)
+        }
+        searchButton.alphaValue = searchController == nil ? 1 : 0
+        if let backdrop = searchBackdrop, let panel = searchController?.view {
+            backdrop.frame = stage.bounds
+            layoutSearchPanel(panel)
         }
         header.frame = NSRect(x: headerLeft, y: 14, width: headerAvailable, height: 26)
         let menuWidth = min(headerAvailable + 16, ceil(headerMenuButton.fittingSize.width))
@@ -1890,16 +1898,85 @@ import CaperCore
 
     func toggleQuickSwitcher() { dialogs.toggleQuickSwitcher(in: presentationParent) }
     func toggleSearch() {
-        if let presented = presentedViewControllers?.first(where: { $0 is SearchViewController }) {
-            dismiss(presented)
+        if searchController != nil {
+            dismissSearch()
             return
         }
+        let backdrop = NSButton(frame: stage.bounds)
+        backdrop.title = ""
+        backdrop.isBordered = false
+        backdrop.wantsLayer = true
+        backdrop.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.32).cgColor
+        backdrop.target = self
+        backdrop.action = #selector(dismissSearchAction)
+        stage.addSubview(backdrop)
+
         let controller = SearchViewController(model: model) { [weak self] in
-            if let shown = self?.presentedViewControllers?.first(where: { $0 is SearchViewController }) {
-                self?.dismiss(shown)
+            self?.dismissSearch()
+        }
+        addChild(controller)
+        let panel = controller.view
+        panel.wantsLayer = true
+        panel.shadow = {
+            let s = NSShadow()
+            s.shadowBlurRadius = 28
+            s.shadowOffset = NSSize(width: 0, height: -8)
+            s.shadowColor = NSColor.black.withAlphaComponent(0.52)
+            return s
+        }()
+        stage.addSubview(panel)
+        searchBackdrop = backdrop
+        searchController = controller
+        layoutSearchPanel(panel)
+        searchButton.alphaValue = 0
+
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let finalFrame = panel.frame
+            panel.alphaValue = 0
+            panel.frame = finalFrame.offsetBy(dx: 0, dy: -6)
+            backdrop.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
+                panel.animator().alphaValue = 1
+                panel.animator().frame = finalFrame
+                backdrop.animator().alphaValue = 1
             }
         }
-        presentAsSheet(controller)
+        controller.focusInput()
+    }
+
+    @objc private func dismissSearchAction() {
+        dismissSearch()
+    }
+
+    private func dismissSearch() {
+        searchController?.view.removeFromSuperview()
+        searchController?.removeFromParent()
+        searchController = nil
+        searchBackdrop?.removeFromSuperview()
+        searchBackdrop = nil
+        searchButton.alphaValue = 1
+    }
+
+    private func layoutSearchPanel(_ panel: NSView) {
+        let bounds = stage.bounds
+        let pad: CGFloat = 12
+        let anchor = searchButton.frame
+        let width: CGFloat
+        let x: CGFloat
+        let y: CGFloat
+        if anchor.width >= 120 {
+            width = min(max(anchor.width + 24, 660), min(760, bounds.width - pad * 2))
+            x = max(pad, min(anchor.minX - 12, bounds.width - width - pad))
+            y = max(4, anchor.minY - 6)
+        } else {
+            width = min(720, bounds.width - pad * 2)
+            x = max(pad, (bounds.width - width) / 2)
+            y = 14
+        }
+        let maxH = max(320, min(bounds.height - y - 16, 620))
+        panel.frame = NSRect(x: round(x), y: round(y), width: round(width), height: round(maxH))
     }
     func toggleShortcutHelp() { dialogs.toggleShortcutHelp(in: presentationParent) }
     var canStepConversations: Bool { !dialogs.isShowingDialog }

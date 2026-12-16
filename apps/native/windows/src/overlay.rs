@@ -1303,6 +1303,9 @@ impl Dialog {
         if self.roles.is_some() {
             return self.roles_hit(x, y);
         }
+        if self.is_search() {
+            return self.search_hit(x, y);
+        }
         self.parts
             .iter()
             .find(|(p, r)| {
@@ -2749,6 +2752,9 @@ impl App {
             self.close_picker();
         }
         if let Some(d) = self.dialog.take() {
+            if d.is_search() {
+                self.dirty.header = true;
+            }
             if matches!(d.kind, Kind::Profile | Kind::TypingStatus) {
                 self.settings_back = None;
             }
@@ -2806,43 +2812,62 @@ impl App {
         if let Some(d) = &mut self.dialog {
             if d.is_search() {
                 let query = d.draft();
-                if query != d.resolved {
+                let caret_u16 = d.field.caret.min(d.field.text.len());
+                let cursor_bytes = String::from_utf16_lossy(&d.field.text[..caret_u16]).len();
+                let query_changed = query != d.resolved;
+                if let Some(st) = d.browse.as_mut().and_then(|b| b.search_state.as_mut()) {
+                    if query_changed {
+                        st.typeahead_dismissed = false;
+                        st.typeahead_idx = 0;
+                    }
+                    st.refresh_typeahead(&query, cursor_bytes);
+                }
+                if query_changed {
                     d.resolved = query.clone();
                     let trimmed = query.trim();
-                    let (has_filters, scope, sort, sort_touched, has_tags) = d
-                        .browse
-                        .as_ref()
-                        .map(|b| {
-                            (
-                                !b.search_has.is_empty(),
-                                b.search_scope,
-                                b.search_sort,
-                                b.search_sort_touched,
-                                b.search_has.clone(),
-                            )
-                        })
-                        .unwrap_or((
-                            false,
-                            caper_client::search::SearchScope::All,
-                            caper_client::search::SearchSort::Relevant,
-                            false,
-                            Vec::new(),
-                        ));
-                    if trimmed.is_empty() && !has_filters {
-                        if let Some(b) = d.browse.as_mut() {
-                            b.rows.clear();
-                            b.searching = false;
-                            b.search_has_more = false;
-                        }
-                        if let Some(live) = &mut self.live {
-                            live.clear_search();
-                        }
-                    } else {
-                        if let Some(b) = d.browse.as_mut() {
-                            b.searching = true;
-                        }
-                        if let Some(live) = &mut self.live {
-                            live.run_search(trimmed, scope, sort, sort_touched, &has_tags, false);
+                    let run_info =
+                        d.browse
+                            .as_ref()
+                            .and_then(|b| b.search_state.as_ref())
+                            .map(|st| {
+                                (
+                                    st.has_criteria(trimmed),
+                                    st.scope,
+                                    st.sort,
+                                    st.sort_touched,
+                                    st.filters.clone(),
+                                )
+                            });
+                    if let Some((has_criteria, scope, sort, sort_touched, filters)) = run_info {
+                        if !has_criteria {
+                            if let Some(b) = d.browse.as_mut() {
+                                b.rows.clear();
+                                if let Some(st) = b.search_state.as_mut() {
+                                    st.searching = false;
+                                    st.has_more = false;
+                                    st.error = None;
+                                }
+                            }
+                            if let Some(live) = &mut self.live {
+                                live.clear_search();
+                            }
+                        } else {
+                            if let Some(st) =
+                                d.browse.as_mut().and_then(|b| b.search_state.as_mut())
+                            {
+                                st.searching = true;
+                                st.error = None;
+                            }
+                            if let Some(live) = &mut self.live {
+                                live.run_search(
+                                    trimmed,
+                                    scope,
+                                    sort,
+                                    sort_touched,
+                                    &filters,
+                                    false,
+                                );
+                            }
                         }
                     }
                 }
@@ -3615,6 +3640,58 @@ impl App {
                         }
                         self.dialog_changed();
                     }
+                    // Open Search inline typeahead suggestions take navigation keys first.
+                    VK_DOWN | VK_UP | VK_RETURN | VK_TAB | VK_ESCAPE
+                        if d.is_search()
+                            && !ctrl
+                            && d.browse
+                                .as_ref()
+                                .and_then(|b| b.search_state.as_ref())
+                                .is_some_and(crate::browse::SearchState::showing_typeahead) =>
+                    {
+                        let mut accept_idx: Option<usize> = None;
+                        if let Some(st) = d.browse.as_mut().and_then(|b| b.search_state.as_mut()) {
+                            let n = st.typeahead.as_ref().map_or(0, |g| g.items.len());
+                            match vk {
+                                VK_DOWN if n > 0 => {
+                                    st.typeahead_idx = (st.typeahead_idx + 1) % n;
+                                }
+                                VK_UP if n > 0 => {
+                                    st.typeahead_idx = (st.typeahead_idx + n - 1) % n;
+                                }
+                                VK_RETURN | VK_TAB if n > 0 => {
+                                    accept_idx = Some(st.typeahead_idx.min(n - 1));
+                                }
+                                VK_ESCAPE => {
+                                    st.typeahead_dismissed = true;
+                                    st.typeahead = None;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(idx) = accept_idx {
+                            self.search_control(crate::browse::SEARCH_SUGGEST_BASE + idx as u8);
+                            return done;
+                        }
+                        self.dialog_changed();
+                    }
+                    // Escape closes Search's open Scope dropdown or Filters drawer before closing Search.
+                    VK_ESCAPE
+                        if d.is_search()
+                            && d.browse
+                                .as_ref()
+                                .and_then(|b| b.search_state.as_ref())
+                                .is_some_and(|st| st.scope_menu_open || st.filters_open) =>
+                    {
+                        if let Some(st) = d.browse.as_mut().and_then(|b| b.search_state.as_mut()) {
+                            if st.scope_menu_open {
+                                st.scope_menu_open = false;
+                            } else {
+                                st.filters_open = false;
+                            }
+                        }
+                        self.dialog_changed();
+                    }
                     // The quick switcher's highlight follows Up and Down;
                     // Enter opens it.
                     VK_DOWN | VK_UP | VK_RETURN if d.switcher() && !ctrl => {
@@ -3866,8 +3943,13 @@ impl App {
                 } else {
                     self.dialog_p.offset(0.0, 0.0)?;
                 }
-                // The scrim: one colour stretched over the window.
-                let (scrim, scrim_alpha) = crate::theme::scrim();
+                // The scrim: one colour stretched over the window (softer when Search anchors to header).
+                let (scrim, base_alpha) = crate::theme::scrim();
+                let scrim_alpha = if d.is_search_anchored() {
+                    base_alpha.min(0.32)
+                } else {
+                    base_alpha
+                };
                 self.dialog_p.fill(
                     g,
                     s,
@@ -3875,6 +3957,13 @@ impl App {
                     gfx::color(scrim, scrim_alpha),
                 )?;
                 let settle_card = modal_open_before && self.dialog_card_p.surface.is_none();
+                if let Some(ent) = &self.dialog_card_p.entrance {
+                    ent.set_kind(if d.is_search_anchored() {
+                        crate::motion::Kind::Dropdown
+                    } else {
+                        crate::motion::Kind::Dialog
+                    });
+                }
                 self.dialog_card_p.ensure(g, px(self.w), px(self.h))?;
                 if settle_card {
                     self.dialog_card_p.offset_settled(0.0, 0.0)?;

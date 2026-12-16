@@ -688,7 +688,7 @@ button.dm-title-button:hover {
 button.header-search-bar {
   min-height: 30px;
   padding: 0 10px;
-  border-radius: @caper_radius;
+  border-radius: 10px;
   background: @caper_surface_composer;
   border: 1px solid @caper_border;
 }
@@ -730,12 +730,268 @@ button.header-search-bar:hover {
 }
 
 .search-hit-thumb.matched {
-  border-color: @caper_accent_bright;
+  border-color: @caper_terracotta_bright;
 }
 
 .search-hit-filename {
   font-size: 11px;
   opacity: 0.75;
+}
+
+.search-hit-date {
+  font-size: 11px;
+}
+
+.search-hit-file {
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: @caper_surface_sidebar;
+  border: 1px solid @caper_border;
+  color: @caper_text_muted;
+}
+
+@keyframes caper-search-open {
+  from {
+    opacity: 0;
+    margin-top: -6px;
+  }
+  to {
+    opacity: 1;
+    margin-top: 0;
+  }
+}
+
+popover.search-popover > contents {
+  padding: 0;
+  border-radius: 16px;
+  background: @caper_surface;
+  border: 1px solid @caper_border_solid;
+  box-shadow: 0 20px 56px alpha(#000000, 0.56);
+  animation: caper-search-open 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.search-header {
+  padding: 10px 12px;
+  background: @caper_surface_raised;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-filter-toggle {
+  padding: 0 12px;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_composer;
+}
+
+.search-filter-toggle:checked,
+.search-filter-toggle.has-active {
+  background: @caper_accent_surface;
+  border-color: @caper_accent_border;
+  color: @caper_accent_soft_text;
+}
+
+.search-filter-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: @caper_terracotta;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.search-controls {
+  padding: 8px 12px;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-scope-trigger > button {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_sidebar;
+}
+
+.search-scope-trigger.narrowed > button {
+  background: @caper_accent_surface;
+  border-color: @caper_accent_border;
+  color: @caper_accent_soft_text;
+}
+
+popover.search-scope-menu > contents {
+  padding: 4px;
+  min-width: 240px;
+  border-radius: 13px;
+  background: @caper_surface_raised;
+  border: 1px solid @caper_border_solid;
+}
+
+.search-scope-option {
+  padding: 6px 9px;
+  border-radius: 8px;
+}
+
+.search-scope-option.active {
+  background: @caper_surface_hover;
+}
+
+.search-scope-title {
+  font-weight: 500;
+}
+
+.search-scope-sub {
+  font-size: 11px;
+}
+
+.search-scope-check {
+  color: @caper_terracotta_bright;
+}
+
+.search-segmented {
+  padding: 2px;
+  border-radius: 10px;
+  background: @caper_surface_sidebar;
+  border: 1px solid @caper_border;
+}
+
+.search-seg-btn {
+  min-height: 24px;
+  padding: 2px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: @caper_text_muted;
+  font-size: 12px;
+}
+
+.search-seg-btn:checked {
+  background: @caper_surface_raised;
+  color: @caper_text;
+}
+
+.search-active-chips {
+  padding: 8px 12px;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-chip {
+  padding: 2px 9px;
+  min-height: 22px;
+  border-radius: 999px;
+  background: @caper_accent_surface;
+  border: 1px solid @caper_accent_border;
+  color: @caper_accent_soft_text;
+  font-size: 12px;
+}
+
+.search-filters-panel {
+  padding: 12px 14px;
+  background: @caper_surface_sidebar;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-filter-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: @caper_text;
+}
+
+.search-has-pill {
+  padding: 3px 10px;
+  min-height: 24px;
+  border-radius: 8px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_raised;
+  color: @caper_text_muted;
+  font-size: 12px;
+}
+
+.search-has-pill:checked {
+  background: @caper_accent_surface;
+  border-color: @caper_accent_border;
+  color: @caper_accent_soft_text;
+}
+
+.search-filters-footer {
+  padding-top: 8px;
+  border-top: 1px solid @caper_border;
+}
+
+.search-typeahead {
+  padding: 6px;
+  background: @caper_surface_raised;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-typeahead-head {
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: @caper_text_muted;
+}
+
+.search-typeahead-item {
+  padding: 5px 8px;
+  border-radius: 8px;
+}
+
+.search-empty {
+  padding: 10px 12px 20px;
+}
+
+.search-history {
+  padding-bottom: 10px;
+  border-bottom: 1px solid @caper_border;
+}
+
+.search-history-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: @caper_text_muted;
+}
+
+.search-history-tokens {
+  font-size: 11px;
+  color: @caper_accent_soft_text;
+  font-family: monospace;
+}
+
+.search-empty-prompt {
+  padding: 20px 12px 10px;
+}
+
+.search-empty-title {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.search-tips {
+  margin-top: 8px;
+}
+
+.search-tip-btn {
+  padding: 4px 10px;
+  min-height: 26px;
+  border-radius: 8px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_raised;
+  color: @caper_text_muted;
+  font-size: 12px;
+  font-family: monospace;
+}
+
+.search-status {
+  padding: 24px 16px;
+}
+
+.search-footer {
+  padding: 8px 14px;
+  background: @caper_surface_sidebar;
+  border-top: 1px solid @caper_border;
+  font-size: 11px;
 }
 
 .banner {

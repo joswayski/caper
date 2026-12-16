@@ -2771,6 +2771,26 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun searchMessages(query: chat.caper.android.data.SearchQuery): chat.caper.android.data.SearchPage =
         api.search(requireAccountToken(), query)
 
+    internal suspend fun searchHistory(scope: chat.caper.android.data.SearchScope, spaceId: String?): List<chat.caper.android.data.SearchHistoryItem> =
+        runCatching { api.searchHistory(requireAccountToken(), scope, spaceId) }.getOrDefault(emptyList())
+
+    internal suspend fun recordSearchHistory(
+        scope: chat.caper.android.data.SearchScope,
+        spaceId: String?,
+        query: String,
+        filters: chat.caper.android.data.SearchFilters,
+        sort: chat.caper.android.data.SearchSort,
+    ): chat.caper.android.data.SearchHistoryItem? =
+        runCatching { api.recordSearchHistory(requireAccountToken(), scope, spaceId, query, filters, sort) }.getOrNull()
+
+    internal suspend fun deleteSearchHistoryItem(id: String) {
+        runCatching { api.deleteSearchHistoryItem(requireAccountToken(), id) }
+    }
+
+    internal suspend fun clearSearchHistory(spaceId: String?) {
+        runCatching { api.clearSearchHistory(requireAccountToken(), spaceId) }
+    }
+
     /** Message links resolve here: `{spaceId, message}`, or null when this account can't see it. */
     suspend fun resolveMessageLink(channel: String, message: String): ForwardSource? =
         api.resolveMessageLink(requireAccountToken(), channel, message)
