@@ -1931,7 +1931,7 @@ impl App {
                         let sz = unsafe { b.GetPixelSize() };
                         let dims = (sz.width as f32, sz.height as f32);
                         if current.animated {
-                            fit(v.natural(Some(dims)).unwrap_or(dims), (sw, sh))
+                            fit(v.natural(Some(dims)), (sw, sh))
                         } else {
                             fit_fill(dims, (sw, sh))
                         }
@@ -2436,10 +2436,10 @@ mod tests {
         let mut v = Viewer::open(vec![gif], 0);
         v.layout(1200.0, 800.0);
         // Animation frames downscaled for budget must keep the stated size instead of shrinking.
-        assert_eq!(v.natural(Some((400.0, 300.0))), Some((800.0, 600.0)));
+        assert_eq!(v.natural(Some((400.0, 300.0))), (800.0, 600.0));
         assert_eq!(v.base(Some((400.0, 300.0))), v.base(None));
         // EXIF-rotated decoded bitmap swaps axes while staying at the stated scale.
-        assert_eq!(v.natural(Some((300.0, 400.0))), Some((600.0, 800.0)));
+        assert_eq!(v.natural(Some((300.0, 400.0))), (600.0, 800.0));
 
         // Non-animated videos fill the stage (like web), rather than staying tiny at inline size.
         let mut video = attachment("clip", AttachmentKind::Video);
