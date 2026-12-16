@@ -1378,7 +1378,18 @@ impl Dialog {
 
     /// Whether (x, y) is on the card (clicks outside close it, as on web).
     pub fn on_card(&self, x: f32, y: f32) -> bool {
-        contains(self.card, x, y)
+        if contains(self.card, x, y) {
+            return true;
+        }
+        if let Some(st) = self.browse.as_ref().and_then(|b| b.search_state.as_ref()) {
+            if st.scope_menu_open && st.scope_menu_rect.is_some_and(|r| contains(r, x, y)) {
+                return true;
+            }
+            if st.showing_typeahead() && st.typeahead_rect.is_some_and(|r| contains(r, x, y)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The field's caret position for a point.
@@ -3536,10 +3547,27 @@ impl App {
                     let hover = d.hit(x, y);
                     if hover != d.hover {
                         d.hover = hover;
-                        // Moving over a suggestion selects it, as web's
-                        // `onMouseMove`, so Enter takes what it shows.
+                        // Moving over a suggestion or Search hit selects it, as web's
+                        // `onMouseMove`, so only one row is highlighted and Enter opens it.
                         if let Some(Part::Suggest(k)) = hover {
                             d.selected = k;
+                        } else if d.is_search() {
+                            match hover {
+                                Some(Part::Channel(k)) => d.selected = k,
+                                Some(Part::SearchControl(slot))
+                                    if (crate::browse::SEARCH_SUGGEST_BASE
+                                        ..crate::browse::SEARCH_SUGGEST_BASE + 16)
+                                        .contains(&slot) =>
+                                {
+                                    if let Some(st) =
+                                        d.browse.as_mut().and_then(|b| b.search_state.as_mut())
+                                    {
+                                        st.typeahead_idx =
+                                            (slot - crate::browse::SEARCH_SUGGEST_BASE) as usize;
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                         self.dirty.overlay = true;
                         self.need = true;
@@ -3730,6 +3758,26 @@ impl App {
                             }
                         }
                         self.dialog_changed();
+                    }
+                    // While Search's Filters drawer or Scope dropdown is open, don't let
+                    // arrows/Enter fall through to hidden result rows behind it.
+                    VK_DOWN | VK_UP | VK_RETURN
+                        if d.is_search()
+                            && !ctrl
+                            && d.browse
+                                .as_ref()
+                                .and_then(|b| b.search_state.as_ref())
+                                .is_some_and(|st| st.filters_open || st.scope_menu_open) =>
+                    {
+                        let apply_filters = vk == VK_RETURN
+                            && d.browse
+                                .as_ref()
+                                .and_then(|b| b.search_state.as_ref())
+                                .is_some_and(|st| st.filters_open);
+                        if apply_filters {
+                            self.search_control(crate::browse::SEARCH_FILTERS_APPLY);
+                            return done;
+                        }
                     }
                     // The quick switcher's highlight follows Up and Down;
                     // Enter opens it.

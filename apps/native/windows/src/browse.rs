@@ -481,6 +481,10 @@ fn single_line(
 ) -> Result<IDWriteTextLayout> {
     let l = layout(g, text, format, w)?;
     unsafe {
+        // Guard against centered formats (e.g. `formats.badge`) whose
+        // paragraph alignment would place glyphs at y = 50_000 in `g.layout`.
+        l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
         l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
         let sign = DWRITE_TRIMMING {
             granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -937,7 +941,7 @@ impl Dialog {
                 |s| s.scope_trigger_label(&space_id, &space_name),
             );
         let scope_l = single_line(g, &scope_label, &g.formats.direct_note, inner * 0.45)?;
-        let scope_w = (width_of(&scope_l) + 46.0).clamp(108.0, inner * 0.5);
+        let scope_w = (width_of(&scope_l) + 58.0).clamp(116.0, inner * 0.5);
         parts.push((Part::SearchControl(SEARCH_SCOPE), (pad_x, y, scope_w, 30.0)));
 
         let mut sort_widths = Vec::with_capacity(SEARCH_SORTS.len());
@@ -1304,8 +1308,8 @@ impl Dialog {
             }
         };
 
-        let max_body = (max_card_h - body_top - FOOTER_H).max(120.0);
-        let min_body: f32 = if filters_open { 100.0 } else { 180.0 };
+        let max_body = (max_card_h - body_top - FOOTER_H).max(0.0);
+        let min_body: f32 = if filters_open { 0.0 } else { 180.0 };
         let view = content_h.min(max_body).max(min_body.min(max_body));
         self.scroll = self.scroll.clamp(0.0, (content_h - view).max(0.0));
         let card_h = body_top + view + FOOTER_H;
@@ -1826,7 +1830,7 @@ impl Dialog {
                 fill_round(dc, box_r, RADIUS, &fill);
                 stroke_round(dc, box_r, RADIUS, &border);
                 let fg_color = if active {
-                    crate::theme::terracotta_bright()
+                    crate::theme::palette().accent_soft_text
                 } else {
                     crate::theme::text()
                 };
@@ -1881,7 +1885,7 @@ impl Dialog {
                 fill_round(dc, box_r, RADIUS, &fill);
                 stroke_round(dc, box_r, RADIUS, &border);
                 let fg_color = if narrowed {
-                    crate::theme::terracotta_bright()
+                    crate::theme::palette().accent_soft_text
                 } else {
                     crate::theme::text()
                 };
@@ -1897,21 +1901,21 @@ impl Dialog {
                     icon,
                     rect(x + 9.0, icy - 6.5, x + 22.0, icy + 6.5),
                     if narrowed {
-                        crate::theme::terracotta_bright()
+                        crate::theme::palette().accent_soft_text
                     } else {
                         crate::theme::text_muted()
                     },
                     1.0,
                 );
                 let label = st.scope_trigger_label(&b.space, &b.space_name);
-                let l = single_line(g, &label, &g.formats.direct_note, (w - 46.0).max(24.0))?;
+                let l = single_line(g, &label, &g.formats.direct_note, (w - 56.0).max(24.0))?;
                 crate::text::draw(dc, &l, x + 28.0, y + (h - height(&l)) / 2.0, &fg_brush);
                 icons::draw(
                     dc,
                     Icon::ChevronDown,
-                    rect(x + w - 20.0, icy - 6.0, x + w - 8.0, icy + 6.0),
+                    rect(x + w - 21.0, icy - 6.0, x + w - 9.0, icy + 6.0),
                     if narrowed {
-                        crate::theme::terracotta_bright()
+                        crate::theme::palette().accent_soft_text
                     } else {
                         crate::theme::text_muted()
                     },
@@ -2090,13 +2094,7 @@ impl Dialog {
                     &g.solid(crate::theme::terracotta())?,
                 );
                 let l = single_line(g, label, &g.formats.time, w - 22.0)?;
-                crate::text::draw(
-                    dc,
-                    &l,
-                    x + 9.0,
-                    y + (h - height(&l)) / 2.0,
-                    &g.solid(crate::theme::terracotta_bright())?,
-                );
+                crate::text::draw(dc, &l, x + 9.0, y + (h - height(&l)) / 2.0, &g.brushes.own);
                 let icy = y + h * 0.5;
                 icons::draw(
                     dc,
@@ -2105,7 +2103,7 @@ impl Dialog {
                     if hovered {
                         crate::theme::text()
                     } else {
-                        crate::theme::terracotta_bright()
+                        crate::theme::palette().accent_soft_text
                     },
                     1.0,
                 );
@@ -2143,7 +2141,7 @@ impl Dialog {
         let l = single_line(g, label, &g.formats.time, (w - 10.0).max(12.0))?;
         let tw = width_of(&l);
         let brush = if active {
-            g.solid(crate::theme::terracotta_bright())?
+            g.brushes.own.clone()
         } else if hovered {
             g.brushes.text.clone()
         } else {
@@ -2250,7 +2248,7 @@ impl Dialog {
                                 &tl,
                                 tx,
                                 row_r.1 + (row_r.3 - height(&tl)) / 2.0,
-                                &g.solid(crate::theme::terracotta_bright())?,
+                                &g.brushes.own,
                             );
                         }
                     }
@@ -2417,11 +2415,12 @@ impl Dialog {
         (mx, my, mw, mh): Rect,
     ) -> Result<()> {
         let menu_r = rect(mx, my, mx + mw, my + mh);
+        let shadow = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x00_00_00, 0.28), None)? };
         fill_round(
             dc,
             rect(mx + 2.0, my + 4.0, mx + mw + 2.0, my + mh + 6.0),
             crate::theme::RADIUS_POPOVER,
-            &g.solid(0x00_00_00)?,
+            &shadow,
         );
         fill_round(dc, menu_r, crate::theme::RADIUS_POPOVER, &g.brushes.raised);
         stroke_round(dc, menu_r, crate::theme::RADIUS_POPOVER, &g.brushes.border);
@@ -2489,6 +2488,13 @@ impl Dialog {
             return Ok(());
         };
         let box_r = rect(tx, ty, tx + tw, ty + th);
+        let shadow = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x00_00_00, 0.28), None)? };
+        fill_round(
+            dc,
+            rect(tx + 2.0, ty + 4.0, tx + tw + 2.0, ty + th + 6.0),
+            crate::theme::RADIUS_POPOVER,
+            &shadow,
+        );
         fill_round(dc, box_r, crate::theme::RADIUS_POPOVER, &g.brushes.raised);
         stroke_round(dc, box_r, crate::theme::RADIUS_POPOVER, &g.brushes.border);
 
@@ -2745,13 +2751,15 @@ impl Dialog {
         crate::text::draw(dc, &author_l, mx, cy, &g.brushes.text);
         mx += author_w + 5.0;
 
-        let badge_w = if let Some(badge) = meta.badge.as_deref() {
-            let bl = single_line(g, badge, &g.formats.badge, 160.0)?;
-            width_of(&bl) + 14.0
+        let badge_layout = if let Some(badge) = meta.badge.as_deref() {
+            let bl = single_line(g, badge, &g.formats.badge, 180.0)?;
+            let bw = width_of(&bl) + 12.0;
+            Some((bl, bw))
         } else {
-            0.0
+            None
         };
-        let loc_max = (right_edge - mx - if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 }).max(24.0);
+        let badge_reserve = badge_layout.as_ref().map_or(0.0, |(_, bw)| *bw + 8.0);
+        let loc_max = (right_edge - mx - badge_reserve).max(24.0);
         let loc_text = format!("in {}", meta.location);
         let loc_l = single_line(g, &loc_text, &g.formats.direct_note, loc_max)?;
         let loc_w = width_of(&loc_l).min(loc_max);
@@ -2764,11 +2772,9 @@ impl Dialog {
         );
         mx += loc_w + 8.0;
 
-        if let Some(badge) = meta.badge.as_deref() {
-            let bl = single_line(g, badge, &g.formats.badge, 160.0)?;
-            let bw = width_of(&bl) + 12.0;
+        if let Some((bl, bw)) = badge_layout {
             let bh = 18.0;
-            if mx + bw <= right_edge + 1.0 {
+            if mx + bw <= right_edge + 2.0 {
                 let br = rect(
                     mx,
                     cy + (meta_h - bh) / 2.0,
@@ -2787,7 +2793,7 @@ impl Dialog {
                     &bl,
                     br.left + 6.0,
                     br.top + (bh - height(&bl)) / 2.0,
-                    &g.solid(crate::theme::terracotta_bright())?,
+                    &g.brushes.own,
                 );
             }
         }
@@ -3150,8 +3156,11 @@ impl App {
                         };
                         let next = format!("{cur_draft}{sep}{token}");
                         st.typeahead_dismissed = false;
+                        // Incomplete prefixes like `from:` / `in:` open typeahead without
+                        // immediately replacing the empty state with "No matches".
+                        let incomplete_prefix = token.ends_with(':');
                         set_query_text = Some((next, true));
-                        run_query = true;
+                        run_query = !incomplete_prefix;
                     }
                     s if (SEARCH_HISTORY_ROW_BASE
                         ..SEARCH_HISTORY_ROW_BASE + st.history.len() as u8)

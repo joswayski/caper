@@ -163,6 +163,8 @@ impl App {
         let scope = Rc::new(Cell::new(SearchScope::All));
         let sort = Rc::new(Cell::new(SearchSort::Relevant));
         let sort_touched = Rc::new(Cell::new(false));
+        let syncing_sort = Rc::new(Cell::new(false));
+        let syncing_drawer = Rc::new(Cell::new(false));
         let filters: Rc<RefCell<SearchFilters>> = Rc::new(RefCell::new(SearchFilters::default()));
         let draft_filters: Rc<RefCell<SearchFilters>> =
             Rc::new(RefCell::new(SearchFilters::default()));
@@ -559,6 +561,7 @@ impl App {
         let load_more_for_run = load_more.clone();
         let sort_buttons_rc = Rc::new(sort_buttons);
         let sort_btns_for_run = sort_buttons_rc.clone();
+        let syncing_sort_for_run = syncing_sort.clone();
 
         let run_query: Rc<dyn Fn(bool, bool)> = Rc::new(move |append: bool, record: bool| {
             let text = entry_for_run.text().to_string();
@@ -571,11 +574,13 @@ impl App {
             } else {
                 SearchSort::Relevant
             };
+            syncing_sort_for_run.set(true);
             for (m, btn) in sort_btns_for_run.iter() {
                 if btn.is_active() != (*m == effective_sort) {
                     btn.set_active(*m == effective_sort);
                 }
             }
+            syncing_sort_for_run.set(false);
             if trimmed.is_empty() && active_filters.is_empty() {
                 while let Some(child) = list_for_run.first_child() {
                     list_for_run.remove(&child);
@@ -1062,6 +1067,7 @@ impl App {
 
         let sync_drawer_widgets: Rc<dyn Fn()> = {
             let draft = draft_filters.clone();
+            let syncing_drawer = syncing_drawer.clone();
             let from_pills = from_pills_rc.clone();
             let in_pills = in_pills_rc.clone();
             let has_pills = has_pills_rc.clone();
@@ -1069,7 +1075,10 @@ impl App {
             let pin_pills = pin_pills_rc.clone();
             let date_status = date_status.clone();
             Rc::new(move || {
-                let d = draft.borrow();
+                // Clone before calling `set_active` so `draft` is not borrowed while
+                // GTK emits `toggled` signals, and suppress re-entrant handlers.
+                let d = draft.borrow().clone();
+                syncing_drawer.set(true);
                 for (u, b) in from_pills.iter() {
                     b.set_active(d.from.iter().any(|x| x == u));
                 }
@@ -1085,6 +1094,7 @@ impl App {
                 for (p, b) in pin_pills.iter() {
                     b.set_active(&d.pinned == p);
                 }
+                syncing_drawer.set(false);
                 if !d.after.is_empty() {
                     date_status.set_text(&format!("After {}", d.after));
                 } else {
@@ -1115,7 +1125,11 @@ impl App {
         for (u, btn) in from_pills_rc.iter() {
             let u = u.clone();
             let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 let mut d = draft.borrow_mut();
                 if b.is_active() {
                     d.add_from(&u);
@@ -1127,7 +1141,11 @@ impl App {
         for (c, btn) in in_pills_rc.iter() {
             let c = c.clone();
             let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 let mut d = draft.borrow_mut();
                 if b.is_active() {
                     d.add_in(&c);
@@ -1139,7 +1157,11 @@ impl App {
         for (tag, btn) in has_pills_rc.iter() {
             let tag = tag.clone();
             let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 let mut d = draft.borrow_mut();
                 if b.is_active() {
                     if !d.has.contains(&tag) {
@@ -1187,32 +1209,54 @@ impl App {
             let val = val.clone();
             let draft = draft_filters.clone();
             let all = author_pills_rc.clone();
+            let syncing = syncing_drawer.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 if !b.is_active() {
+                    if draft.borrow().author_type == val {
+                        syncing.set(true);
+                        b.set_active(true);
+                        syncing.set(false);
+                    }
                     return;
                 }
                 draft.borrow_mut().author_type = val.clone();
+                syncing.set(true);
                 for (other_v, other_b) in all.iter() {
                     if other_v != &val && other_b.is_active() {
                         other_b.set_active(false);
                     }
                 }
+                syncing.set(false);
             });
         }
         for (val, btn) in pin_pills_rc.iter() {
             let val = val.clone();
             let draft = draft_filters.clone();
             let all = pin_pills_rc.clone();
+            let syncing = syncing_drawer.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 if !b.is_active() {
+                    if draft.borrow().pinned == val {
+                        syncing.set(true);
+                        b.set_active(true);
+                        syncing.set(false);
+                    }
                     return;
                 }
                 draft.borrow_mut().pinned = val.clone();
+                syncing.set(true);
                 for (other_v, other_b) in all.iter() {
                     if other_v != &val && other_b.is_active() {
                         other_b.set_active(false);
                     }
                 }
+                syncing.set(false);
             });
         }
         {
@@ -1484,12 +1528,18 @@ impl App {
             let m = *target_sort;
             let sort_cell = sort.clone();
             let touched = sort_touched.clone();
+            let syncing = syncing_sort.clone();
             let all = sort_buttons_rc.clone();
             let run = run_query.clone();
             btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
                 if !b.is_active() {
                     if sort_cell.get() == m && touched.get() {
+                        syncing.set(true);
                         b.set_active(true);
+                        syncing.set(false);
                     }
                     return;
                 }
@@ -1498,11 +1548,13 @@ impl App {
                 }
                 sort_cell.set(m);
                 touched.set(true);
+                syncing.set(true);
                 for (other_m, other_btn) in all.iter() {
                     if *other_m != m && other_btn.is_active() {
                         other_btn.set_active(false);
                     }
                 }
+                syncing.set(false);
                 run(false, false);
             });
         }
@@ -1580,7 +1632,8 @@ impl App {
             });
         }
 
-        // Keyboard handling (Tab/Enter accepts typeahead, Esc closes sub-panel or popover)
+        // Keyboard handling (Tab/Enter accepts typeahead, Up/Down/Enter navigates hits,
+        // Esc closes sub-panel or popover)
         let keys = gtk::EventControllerKey::new();
         {
             let app = self.clone();
@@ -1589,6 +1642,7 @@ impl App {
             let dismissed = typeahead_dismissed.clone();
             let filters_btn = filters_btn.clone();
             let entry = entry.clone();
+            let list = list.clone();
             keys.connect_key_pressed(move |_, key, _, _| {
                 if (key == gdk::Key::Tab || key == gdk::Key::Return)
                     && ta_rev.reveals_child()
@@ -1613,6 +1667,40 @@ impl App {
                     }
                     app.close_search();
                     return glib::Propagation::Stop;
+                }
+                dismissed.set(false);
+                if !filters_btn.is_active() && !ta_rev.reveals_child() {
+                    let count = app
+                        .search
+                        .borrow()
+                        .as_ref()
+                        .map_or(0, |v| v.hits.borrow().len());
+                    if count > 0 {
+                        if key == gdk::Key::Down || key == gdk::Key::Up {
+                            let cur = list.selected_row().map_or(-1, |r| r.index());
+                            let next = if key == gdk::Key::Down {
+                                if cur < 0 || (cur + 1) as usize >= count {
+                                    0
+                                } else {
+                                    cur + 1
+                                }
+                            } else if cur <= 0 {
+                                (count - 1) as i32
+                            } else {
+                                cur - 1
+                            };
+                            if let Some(row) = list.row_at_index(next) {
+                                list.select_row(Some(&row));
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                        if key == gdk::Key::Return
+                            && let Some(row) = list.selected_row().or_else(|| list.row_at_index(0))
+                        {
+                            row.emit_by_name::<()>("activate", &[]);
+                            return glib::Propagation::Stop;
+                        }
+                    }
                 }
                 glib::Propagation::Proceed
             });
@@ -1816,6 +1904,9 @@ impl App {
                     view.status.set_visible(true);
                 } else {
                     view.status.set_visible(false);
+                    if !append && let Some(first) = view.list.row_at_index(0) {
+                        view.list.select_row(Some(&first));
+                    }
                 }
                 view.next_offset.set(page.next_offset);
                 view.load_more.set_visible(page.has_more);

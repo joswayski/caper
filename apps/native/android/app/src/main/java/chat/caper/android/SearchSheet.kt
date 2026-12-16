@@ -1042,42 +1042,47 @@ private fun SearchHitRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                hit.message.author.name,
-                color = Text,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "in $loc",
-                color = TextMuted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            hit.matchBadge?.let { badge ->
-                Box(
-                    modifier = Modifier
-                        .clip(SmallShape)
-                        .background(TerracottaWash)
-                        .border(1.dp, TerracottaBorder, SmallShape)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        badge,
-                        color = TerracottaLight,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    hit.message.author.name,
+                    color = Text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "in $loc",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                hit.matchBadge?.let { badge ->
+                    Box(
+                        modifier = Modifier
+                            .clip(SmallShape)
+                            .background(TerracottaWash)
+                            .border(1.dp, TerracottaBorder, SmallShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            badge,
+                            color = TerracottaLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
             if (date.isNotEmpty()) {
                 Text(date, color = TextMuted, fontSize = 11.sp, maxLines = 1)
             }

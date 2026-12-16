@@ -287,6 +287,9 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             activeChipsScroll.trailingAnchor.constraint(equalTo: activeChipsContainer.trailingAnchor, constant: -12),
             activeChipsScroll.topAnchor.constraint(equalTo: activeChipsContainer.topAnchor, constant: 6),
             activeChipsScroll.bottomAnchor.constraint(equalTo: activeChipsContainer.bottomAnchor, constant: -6),
+            activeChipsStack.leadingAnchor.constraint(equalTo: activeChipsScroll.contentView.leadingAnchor),
+            activeChipsStack.centerYAnchor.constraint(equalTo: activeChipsScroll.contentView.centerYAnchor),
+            activeChipsStack.heightAnchor.constraint(equalTo: activeChipsScroll.contentView.heightAnchor),
             chipsHairline.leadingAnchor.constraint(equalTo: activeChipsContainer.leadingAnchor),
             chipsHairline.trailingAnchor.constraint(equalTo: activeChipsContainer.trailingAnchor),
             chipsHairline.bottomAnchor.constraint(equalTo: activeChipsContainer.bottomAnchor),
@@ -423,6 +426,12 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
 
     func focusInput() {
         view.window?.makeFirstResponder(searchField)
+    }
+
+    private func focusInputAtEnd() {
+        view.window?.makeFirstResponder(searchField)
+        let len = (searchField.stringValue as NSString).length
+        searchField.currentEditor()?.selectedRange = NSRange(location: len, length: 0)
     }
 
     private func makeHairline() -> NSView {
@@ -742,7 +751,14 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         historySection.isHidden = history.isEmpty
         for (idx, item) in history.prefix(6).enumerated() {
             let tokens = (item.filters ?? SearchFilters()).describeTokens()
-            let mainText = item.query.isEmpty ? tokens.joined(separator: " ") : item.query
+            let mainText: String
+            if item.query.isEmpty {
+                mainText = tokens.joined(separator: " ")
+            } else if tokens.isEmpty {
+                mainText = item.query
+            } else {
+                mainText = "\(item.query)   \(tokens.joined(separator: " "))"
+            }
             let btn = NSButton(title: mainText, target: self, action: #selector(applyHistoryItem(_:)))
             btn.isBordered = false
             btn.alignment = .left
@@ -751,7 +767,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             btn.contentTintColor = NativeStyle.muted
             btn.font = NativeStyle.font(13)
             btn.tag = idx
-            let del = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Remove")!, target: self, action: #selector(deleteHistoryItem(_:)))
+            let del = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Remove") ?? NSImage(), target: self, action: #selector(deleteHistoryItem(_:)))
             del.isBordered = false
             del.contentTintColor = NativeStyle.muted
             del.tag = idx
@@ -1001,8 +1017,10 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         clearQueryButton.isHidden = false
         typeaheadDismissed = false
         updateTypeahead()
-        scheduleSearch(append: false)
-        focusInput()
+        if !token.hasSuffix(":") {
+            scheduleSearch(append: false)
+        }
+        focusInputAtEnd()
     }
 
     @objc private func pickSuggestion(_ sender: NSButton) {
@@ -1019,7 +1037,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         typeaheadIndex = 0
         updateTypeahead()
         scheduleSearch(append: false)
-        focusInput()
+        focusInputAtEnd()
     }
 
     @objc private func applyHistoryItem(_ sender: NSButton) {
@@ -1040,7 +1058,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         clearQueryButton.isHidden = item.query.isEmpty
         refreshChrome()
         scheduleSearch(append: false)
-        focusInput()
+        focusInputAtEnd()
     }
 
     @objc private func deleteHistoryItem(_ sender: NSButton) {
@@ -1143,7 +1161,8 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             return true
         }
         if commandSelector == #selector(NSResponder.moveUp(_:)), !hits.isEmpty {
-            let prev = (tableView.selectedRow - 1 + hits.count) % hits.count
+            let cur = tableView.selectedRow
+            let prev = cur <= 0 ? hits.count - 1 : cur - 1
             tableView.selectRowIndexes(IndexSet(integer: prev), byExtendingSelection: false)
             tableView.scrollRowToVisible(prev)
             return true
@@ -1238,9 +1257,11 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         guard hits.indices.contains(row) else { return 58 }
         let hit = hits[row]
         let text = hit.displayText
+        let hasFiles = hit.message.content.attachments.contains { $0.kind == .file || $0.kind == .audio }
         var h: CGFloat = 32
         if !text.main.isEmpty { h += 26 }
         if let thumb = hit.thumbnail { h += thumb.isEmoji ? 52 : 74 }
+        if hasFiles { h += 28 }
         if text.subtleFilename != nil { h += 18 }
         return max(58, h + 10)
     }
@@ -1277,11 +1298,13 @@ private final class SearchHitRowView: NSView {
         author.font = NativeStyle.font(12.5, bold: true)
         author.textColor = NativeStyle.text
         author.lineBreakMode = .byTruncatingTail
+        author.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         let loc = NSTextField(labelWithString: "in \(hit.locationLabel(inSpace: currentSpaceID))")
         loc.font = NativeStyle.font(12)
         loc.textColor = NativeStyle.muted
         loc.lineBreakMode = .byTruncatingTail
+        loc.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         metaStack.addArrangedSubview(author)
         metaStack.addArrangedSubview(loc)
@@ -1294,10 +1317,12 @@ private final class SearchHitRowView: NSView {
             badgeBox.layer?.borderWidth = 1
             badgeBox.layer?.borderColor = CaperThemeStore.accentColor.cgColor
             badgeBox.translatesAutoresizingMaskIntoConstraints = false
+            badgeBox.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             let badgeLabel = NSTextField(labelWithString: badgeText)
             badgeLabel.font = NativeStyle.font(11, bold: true)
             badgeLabel.textColor = CaperThemeStore.accentBrightColor
+            badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
             badgeLabel.translatesAutoresizingMaskIntoConstraints = false
             badgeBox.addSubview(badgeLabel)
             NSLayoutConstraint.activate([
@@ -1314,6 +1339,7 @@ private final class SearchHitRowView: NSView {
             let dateLbl = NSTextField(labelWithString: dateStr)
             dateLbl.font = NativeStyle.font(11)
             dateLbl.textColor = NativeStyle.muted
+            dateLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
             metaStack.addArrangedSubview(dateLbl)
         }
         stack.addArrangedSubview(metaStack)
@@ -1355,6 +1381,36 @@ private final class SearchHitRowView: NSView {
                 }
             }
             stack.addArrangedSubview(imageView)
+        }
+
+        let fileAttachments = hit.message.content.attachments.filter { $0.kind == .file || $0.kind == .audio }.prefix(3)
+        if !fileAttachments.isEmpty {
+            let filesRow = NSStackView()
+            filesRow.orientation = .horizontal
+            filesRow.spacing = 6
+            for att in fileAttachments {
+                let chip = NSView()
+                chip.wantsLayer = true
+                chip.layer?.cornerRadius = CaperTheme.Radius.item
+                chip.layer?.backgroundColor = NativeStyle.sidebar.cgColor
+                chip.layer?.borderWidth = 1
+                chip.layer?.borderColor = NativeStyle.border.cgColor
+                chip.translatesAutoresizingMaskIntoConstraints = false
+                let lbl = NSTextField(labelWithString: att.voice ? "Voice message" : att.name)
+                lbl.font = NativeStyle.font(11.5)
+                lbl.textColor = NativeStyle.muted
+                lbl.lineBreakMode = .byTruncatingMiddle
+                lbl.translatesAutoresizingMaskIntoConstraints = false
+                chip.addSubview(lbl)
+                NSLayoutConstraint.activate([
+                    lbl.topAnchor.constraint(equalTo: chip.topAnchor, constant: 3),
+                    lbl.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -3),
+                    lbl.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 8),
+                    lbl.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -8),
+                ])
+                filesRow.addArrangedSubview(chip)
+            }
+            stack.addArrangedSubview(filesRow)
         }
 
         if let fname = display.subtleFilename {
