@@ -89,7 +89,7 @@ uv run --locked python -m unittest discover -s tests -p 'test_*.py' -v
 
 ## Documentation
 
-- [Product limits & permissions docs](https://caper.chat/docs) (`GET /api/limits`)
+- [Docs & public API](https://caper.chat/docs) (`GET /api`, `GET /api/openapi.json`, `GET /llms.txt`)
 - [Configuration, deployment, and testing](docs/media.md)
 - [Notifications](docs/notifications.md)
 - [Native builds and installs](apps/native/README.md)

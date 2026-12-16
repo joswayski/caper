@@ -1,0 +1,779 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Caper Public API",
+    "version": "1",
+    "description": "Unauthenticated read-only HTTP endpoints served by Caper. No API key or sign-in is required. Account, messaging, and bot APIs are not publicly exposed yet."
+  },
+  "servers": [
+    {
+      "url": "https://caper.chat",
+      "description": "Primary host"
+    },
+    {
+      "url": "https://api.caper.chat",
+      "description": "Direct API host"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Discovery",
+      "description": "Machine-readable API index, OpenAPI specification, and concise summaries for agents."
+    },
+    {
+      "name": "Platform",
+      "description": "Live product limits, aggregate usage totals, and service health."
+    },
+    {
+      "name": "Invites",
+      "description": "Public previews for space invite codes and vanity invite links."
+    },
+    {
+      "name": "Releases",
+      "description": "Revision-bound release highlights and signed update metadata for desktop and mobile apps."
+    }
+  ],
+  "paths": {
+    "/api": {
+      "get": {
+        "operationId": "getApiIndex",
+        "tags": ["Discovery"],
+        "summary": "Public API index",
+        "description": "Negotiates format from the Accept header or ?format query parameter. Returns a compact JSON index by default, Markdown when Accept prefers text/markdown (or ?format=md), and redirects browsers requesting text/html to /docs/api.",
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "Override Accept header negotiation: json, md (or markdown), or openapi.",
+            "schema": {
+              "type": "string",
+              "enum": ["json", "md", "markdown", "openapi"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Compact discovery index in JSON or Markdown.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Content-negotiated responses are never cached by shared proxies.",
+                "schema": { "type": "string", "const": "no-store" }
+              },
+              "Vary": {
+                "description": "Indicates response varies by Accept header.",
+                "schema": { "type": "string", "const": "Accept" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiIndex" },
+                "example": {
+                  "name": "Caper Public API",
+                  "version": "1",
+                  "description": "Unauthenticated read-only HTTP endpoints served by Caper.",
+                  "baseUrl": "https://caper.chat",
+                  "docsUrl": "https://caper.chat/docs/api",
+                  "openApiUrl": "https://caper.chat/api/openapi.json",
+                  "llmsTxtUrl": "https://caper.chat/api/llms.txt",
+                  "authentication": "none",
+                  "endpoints": [
+                    {
+                      "method": "GET",
+                      "path": "/api/limits",
+                      "tag": "Platform",
+                      "summary": "Live product limits and quotas",
+                      "cacheControl": "public, max-age=300"
+                    }
+                  ]
+                }
+              },
+              "text/markdown": {
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "303": {
+            "description": "Redirects browser navigations (Accept: text/html) to the human-readable documentation at /docs/api."
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "tags": ["Discovery"],
+        "summary": "OpenAPI 3.1 specification",
+        "description": "Returns this OpenAPI 3.1 JSON document describing every public Caper endpoint, parameter, and response schema.",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 5 minutes.",
+                "schema": { "type": "string", "const": "public, max-age=300" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["openapi", "info", "paths"],
+                  "properties": {
+                    "openapi": { "type": "string", "example": "3.1.0" },
+                    "info": { "type": "object" },
+                    "servers": { "type": "array", "items": { "type": "object" } },
+                    "paths": { "type": "object" },
+                    "components": { "type": "object" }
+                  }
+                },
+                "example": {
+                  "openapi": "3.1.0",
+                  "info": { "title": "Caper Public API", "version": "1" },
+                  "servers": [{ "url": "https://caper.chat" }],
+                  "paths": { "/api/limits": { "get": { "summary": "Live product limits and quotas" } } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/llms.txt": {
+      "get": {
+        "operationId": "getApiLlmsTxt",
+        "tags": ["Discovery"],
+        "summary": "Agent-friendly Markdown summary",
+        "description": "Returns a concise plain-text Markdown overview of all public API routes, parameters, caching, and curl examples designed for LLMs and coding agents.",
+        "responses": {
+          "200": {
+            "description": "Plain-text Markdown summary of the public API.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 5 minutes.",
+                "schema": { "type": "string", "const": "public, max-age=300" }
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": { "type": "string" },
+                "example": "# Caper Public API\n\n> Unauthenticated read-only HTTP endpoints served by Caper.\n\n- Docs: https://caper.chat/docs/api\n- OpenAPI: https://caper.chat/api/openapi.json"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/limits": {
+      "get": {
+        "operationId": "getLimits",
+        "tags": ["Platform"],
+        "summary": "Live product limits and quotas",
+        "description": "Returns the active numeric limits enforced across messages, files, storage quotas, voice calls, screen shares, spaces, channels, invites, and profiles.",
+        "responses": {
+          "200": {
+            "description": "Active limit values keyed by dot-separated limit identifier.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 5 minutes.",
+                "schema": { "type": "string", "const": "public, max-age=300" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LimitsResponse" },
+                "example": {
+                  "schemaVersion": 1,
+                  "values": {
+                    "messages.maxCharacters": 4000,
+                    "messages.attachmentsPerMessage": 10,
+                    "files.maxFileBytes": 104857600,
+                    "files.storageQuotaBytes": 5368709120,
+                    "voice.maxParticipants": 25,
+                    "spaces.channelsPerSpace": 100
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "operationId": "getStats",
+        "tags": ["Platform"],
+        "summary": "Aggregate platform totals",
+        "description": "Returns anonymized platform-wide counts refreshed every 10 minutes: accounts, spaces, channels, messages, reactions, voice calls, screen shares, and Caper squish stats. Never includes personal or space-identifying data.",
+        "responses": {
+          "200": {
+            "description": "Aggregate totals snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 5 minutes.",
+                "schema": { "type": "string", "const": "public, max-age=300" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StatsResponse" },
+                "example": {
+                  "accounts": 420,
+                  "spaces": 85,
+                  "channels": 310,
+                  "messages": 48200,
+                  "reactions": 6140,
+                  "customEmojis": 195,
+                  "voiceMessages": 430,
+                  "attachments": 2890,
+                  "voiceMinutes": 18400,
+                  "voiceCalls": 640,
+                  "voiceCallMinutes": 9120,
+                  "longestVoiceCallMinutes": 245,
+                  "screenShares": 210,
+                  "screenShareMinutes": 3180,
+                  "screenWatchMinutes": 5420,
+                  "longestScreenShareMinutes": 132,
+                  "caperSquishes": 15240,
+                  "caperFlings": 890,
+                  "caperMoods": [
+                    { "mood": "happy", "count": 4120 },
+                    { "mood": "giggle", "count": 2980 }
+                  ],
+                  "caperCountries": [
+                    { "country": "US", "squishes": 9410 }
+                  ],
+                  "topReactions": [
+                    { "emoji": "👍", "count": 1240 }
+                  ],
+                  "updatedAt": "2026-12-16T08:00:00Z"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Stats are temporarily unavailable.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": ["Platform"],
+        "summary": "Service liveness check",
+        "description": "Lightweight health check returning 204 No Content when the API process is reachable.",
+        "responses": {
+          "204": {
+            "description": "API process is up.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cached.",
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/invites/{code}": {
+      "get": {
+        "operationId": "previewInvite",
+        "tags": ["Invites"],
+        "summary": "Preview an invite or vanity link",
+        "description": "Looks up a live space invite code or vanity name and returns public metadata about the space, landing channel, inviter, and member count. Does not consume a use.",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "description": "Random invite code or space vanity name (for example, caper).",
+            "example": "caper",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public invite preview.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Never cached.",
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/InvitePreview" },
+                "example": {
+                  "code": "caper",
+                  "space": {
+                    "name": "Caper",
+                    "official": true
+                  },
+                  "channel": {
+                    "name": "general"
+                  },
+                  "inviter": {
+                    "username": "jose",
+                    "displayName": "Jose",
+                    "admin": true,
+                    "avatarId": 0
+                  },
+                  "memberCount": 42,
+                  "expiresAt": null,
+                  "alreadyMember": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Invite link does not exist, was revoked, reached its use limit, or expired.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" },
+                "example": {
+                  "error": "invite link is invalid or has expired"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/whats-new": {
+      "get": {
+        "operationId": "getWhatsNew",
+        "tags": ["Releases"],
+        "summary": "Revision-bound release highlights",
+        "description": "Returns release highlights up to a specific 40-character commit SHA for a given client platform. Never substitutes a newer revision.",
+        "parameters": [
+          {
+            "name": "platform",
+            "in": "query",
+            "required": true,
+            "description": "Target client platform.",
+            "example": "web",
+            "schema": {
+              "type": "string",
+              "enum": ["web", "android", "ios", "macos", "windows", "linux"]
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "description": "40-character lowercase hexadecimal Git commit SHA.",
+            "example": "0123456789abcdef0123456789abcdef01234567",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ordered release highlights ending at the requested revision.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 1 minute.",
+                "schema": { "type": "string", "const": "public, max-age=60" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WhatsNewFeed" },
+                "example": {
+                  "schema": 1,
+                  "platform": "web",
+                  "revision": "0123456789abcdef0123456789abcdef01234567",
+                  "sequence": 12,
+                  "releases": [
+                    {
+                      "sequence": 12,
+                      "revision": "0123456789abcdef0123456789abcdef01234567",
+                      "version": "2026.12.16",
+                      "publishedAt": "2026-12-16T00:00:00Z",
+                      "highlights": [
+                        {
+                          "title": "Public API docs",
+                          "body": "Browse Caper's public endpoints or fetch the OpenAPI schema directly."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid platform or malformed revision SHA.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" },
+                "example": { "error": "invalid release query" }
+              }
+            }
+          },
+          "502": {
+            "description": "Release highlights are not available for that revision yet.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" },
+                "example": { "error": "release highlights are not available yet" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/updates/native": {
+      "get": {
+        "operationId": "getNativeUpdate",
+        "tags": ["Releases"],
+        "summary": "Signed desktop update manifest",
+        "description": "Returns the base64-encoded desktop update manifest along with its detached cryptographic signatures. Desktop clients verify signatures against compiled-in public keys.",
+        "responses": {
+          "200": {
+            "description": "Signed desktop update envelope.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 1 minute.",
+                "schema": { "type": "string", "const": "public, max-age=60" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NativeUpdateEnvelope" },
+                "example": {
+                  "manifest": "eyJ2ZXJzaW9uIjoiMjAyNi4xMi4xNiIsImJ1aWxkIjoxMjB9",
+                  "signature": "base64-ed25519-signature",
+                  "mldsa65_signature": "base64-mldsa65-signature"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Update metadata could not be fetched from upstream.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" },
+                "example": { "error": "update metadata unavailable" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/updates/ios": {
+      "get": {
+        "operationId": "getIosUpdate",
+        "tags": ["Releases"],
+        "summary": "Latest iOS build metadata",
+        "description": "Returns the newest iOS TestFlight build number and version string so the app can indicate when an update is available.",
+        "responses": {
+          "200": {
+            "description": "Latest iOS release version and build number.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 1 minute.",
+                "schema": { "type": "string", "const": "public, max-age=60" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PhoneRelease" },
+                "example": {
+                  "build": 120,
+                  "version": "2026.12.16"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Update metadata unavailable.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/updates/android": {
+      "get": {
+        "operationId": "getAndroidUpdate",
+        "tags": ["Releases"],
+        "summary": "Latest Android build metadata",
+        "description": "Returns the newest Android build number and version string so the app can indicate when an update is available.",
+        "responses": {
+          "200": {
+            "description": "Latest Android release version and build number.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Cached up to 1 minute.",
+                "schema": { "type": "string", "const": "public, max-age=60" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PhoneRelease" },
+                "example": {
+                  "build": 120,
+                  "version": "2026.12.16"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Update metadata unavailable.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiError" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "description": "Human-readable error message." },
+          "code": { "type": "string", "description": "Optional machine-readable error code." },
+          "retryAfterSeconds": { "type": "integer", "description": "Seconds to wait before retrying when rate-limited." }
+        }
+      },
+      "ApiIndex": {
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "description",
+          "baseUrl",
+          "docsUrl",
+          "openApiUrl",
+          "llmsTxtUrl",
+          "authentication",
+          "endpoints"
+        ],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "description": { "type": "string" },
+          "baseUrl": { "type": "string", "format": "uri" },
+          "docsUrl": { "type": "string", "format": "uri" },
+          "openApiUrl": { "type": "string", "format": "uri" },
+          "llmsTxtUrl": { "type": "string", "format": "uri" },
+          "authentication": { "type": "string", "const": "none" },
+          "endpoints": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["method", "path", "tag", "summary", "cacheControl"],
+              "properties": {
+                "method": { "type": "string" },
+                "path": { "type": "string" },
+                "tag": { "type": "string" },
+                "summary": { "type": "string" },
+                "cacheControl": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "LimitsResponse": {
+        "type": "object",
+        "required": ["schemaVersion", "values"],
+        "properties": {
+          "schemaVersion": { "type": "integer", "description": "Schema version of the limits payload (currently 1)." },
+          "values": {
+            "type": "object",
+            "description": "Map of dot-separated limit keys to their active integer values.",
+            "additionalProperties": { "type": "integer" }
+          }
+        }
+      },
+      "StatsResponse": {
+        "type": "object",
+        "required": [
+          "accounts",
+          "spaces",
+          "channels",
+          "messages",
+          "reactions",
+          "customEmojis",
+          "voiceMessages",
+          "attachments",
+          "voiceMinutes",
+          "voiceCalls",
+          "voiceCallMinutes",
+          "longestVoiceCallMinutes",
+          "screenShares",
+          "screenShareMinutes",
+          "screenWatchMinutes",
+          "longestScreenShareMinutes",
+          "caperSquishes",
+          "caperFlings",
+          "caperMoods",
+          "caperCountries",
+          "topReactions",
+          "updatedAt"
+        ],
+        "properties": {
+          "accounts": { "type": "integer" },
+          "spaces": { "type": "integer" },
+          "channels": { "type": "integer" },
+          "messages": { "type": "integer" },
+          "reactions": { "type": "integer" },
+          "customEmojis": { "type": "integer" },
+          "voiceMessages": { "type": "integer" },
+          "attachments": { "type": "integer" },
+          "voiceMinutes": { "type": "integer" },
+          "voiceCalls": { "type": "integer" },
+          "voiceCallMinutes": { "type": "integer" },
+          "longestVoiceCallMinutes": { "type": "integer" },
+          "screenShares": { "type": "integer" },
+          "screenShareMinutes": { "type": "integer" },
+          "screenWatchMinutes": { "type": "integer" },
+          "longestScreenShareMinutes": { "type": "integer" },
+          "caperSquishes": { "type": "integer" },
+          "caperFlings": { "type": "integer" },
+          "caperMoods": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["mood", "count"],
+              "properties": {
+                "mood": { "type": "string" },
+                "count": { "type": "integer" }
+              }
+            }
+          },
+          "caperCountries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["country", "squishes"],
+              "properties": {
+                "country": { "type": "string", "description": "ISO 3166-1 alpha-2 country code." },
+                "squishes": { "type": "integer" }
+              }
+            }
+          },
+          "topReactions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["emoji", "count"],
+              "properties": {
+                "emoji": { "type": "string" },
+                "count": { "type": "integer" }
+              }
+            }
+          },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "InvitePreview": {
+        "type": "object",
+        "required": ["code", "space", "channel", "inviter", "memberCount", "expiresAt", "alreadyMember"],
+        "properties": {
+          "code": { "type": "string" },
+          "space": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string" },
+              "iconAsset": { "type": "string" },
+              "iconUrl": { "type": "string", "format": "uri" },
+              "official": { "type": "boolean" }
+            }
+          },
+          "channel": {
+            "type": ["object", "null"],
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string" }
+            }
+          },
+          "inviter": {
+            "type": "object",
+            "required": ["username", "displayName", "admin", "avatarId"],
+            "properties": {
+              "username": { "type": "string" },
+              "displayName": { "type": "string" },
+              "admin": { "type": "boolean" },
+              "avatarId": { "type": "integer" },
+              "avatarAsset": { "type": "string" },
+              "avatarUrl": { "type": "string", "format": "uri" }
+            }
+          },
+          "memberCount": { "type": "integer" },
+          "expiresAt": { "type": ["string", "null"], "format": "date-time" },
+          "alreadyMember": { "type": "boolean" }
+        }
+      },
+      "WhatsNewFeed": {
+        "type": "object",
+        "required": ["schema", "platform", "revision", "sequence", "releases"],
+        "properties": {
+          "schema": { "type": "integer", "const": 1 },
+          "platform": { "type": "string", "enum": ["web", "android", "ios", "macos", "windows", "linux"] },
+          "revision": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "sequence": { "type": "integer" },
+          "releases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["sequence", "revision", "publishedAt", "highlights"],
+              "properties": {
+                "sequence": { "type": "integer" },
+                "revision": { "type": "string" },
+                "version": { "type": "string" },
+                "publishedAt": { "type": "string", "format": "date-time" },
+                "highlights": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["title", "body"],
+                    "properties": {
+                      "title": { "type": "string" },
+                      "body": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "NativeUpdateEnvelope": {
+        "type": "object",
+        "required": ["manifest", "signature"],
+        "properties": {
+          "manifest": { "type": "string", "description": "Base64-encoded JSON release manifest." },
+          "signature": { "type": "string", "description": "Detached Ed25519 signature over the exact manifest bytes." },
+          "mldsa65_signature": { "type": "string", "description": "Optional detached ML-DSA-65 signature over the exact manifest bytes." }
+        }
+      },
+      "PhoneRelease": {
+        "type": "object",
+        "required": ["build", "version"],
+        "properties": {
+          "build": { "type": "integer" },
+          "version": { "type": "string" }
+        }
+      }
+    }
+  }
+}

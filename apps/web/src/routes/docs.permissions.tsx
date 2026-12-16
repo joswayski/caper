@@ -98,7 +98,11 @@ function PermissionTable({ entries }: { entries: PermissionEntry[] }) {
 
 function PermissionsDocs() {
   return (
-    <DocsArticle toc={TOC} previous={{ to: "/docs/limits", label: "Limits & quotas" }}>
+    <DocsArticle
+      toc={TOC}
+      previous={{ to: "/docs/limits", label: "Limits & quotas" }}
+      next={{ to: "/docs/api", label: "Public API" }}
+    >
       <p className="docs-breadcrumb">
         <Link to="/docs">Docs</Link>
         <span aria-hidden="true">/</span>

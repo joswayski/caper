@@ -2,6 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import {
   ArrowUpRight,
   BookOpen,
+  Braces,
   Check,
   Copy,
   FileText,
@@ -44,6 +45,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Limits & quotas", to: "/docs/limits", icon: SlidersHorizontal },
       { label: "Permissions", to: "/docs/permissions", icon: Shield },
+      { label: "Public API", to: "/docs/api", icon: Braces },
     ],
   },
   {
@@ -176,6 +178,9 @@ export function DocsShell({ children }: { children: ReactNode }) {
             </Link>
             <Link className="docs-nav-link docs-nav-hide-sm" to="/docs/permissions">
               Permissions
+            </Link>
+            <Link className="docs-nav-link docs-nav-hide-sm" to="/docs/api">
+              API
             </Link>
             <a className="docs-nav-link docs-nav-hide-sm" href={REPOSITORY_URL} target="_blank" rel="noreferrer">
               GitHub

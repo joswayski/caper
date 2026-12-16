@@ -15,6 +15,7 @@ import { Route as DemoRouteImport } from './routes/demo'
 import { Route as DocsRouteImport } from './routes/docs'
 import { Route as DownloadRouteImport } from './routes/download'
 import { Route as HealthRouteImport } from './routes/health'
+import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
 import { Route as LoaderPreviewRouteImport } from './routes/loader-preview'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MobileRouteImport } from './routes/mobile'
@@ -26,6 +27,7 @@ import { Route as TermsRouteImport } from './routes/terms'
 import { Route as DotwellKnownAppleAppSiteAssociationRouteImport } from './routes/[.]well-known.apple-app-site-association'
 import { Route as DotwellKnownAssetlinksDotjsonRouteImport } from './routes/[.]well-known.assetlinks[.]json'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
+import { Route as DocsApiRouteImport } from './routes/docs.api'
 import { Route as DocsLimitsRouteImport } from './routes/docs.limits'
 import { Route as DocsPermissionsRouteImport } from './routes/docs.permissions'
 import { Route as InviteCodeRouteImport } from './routes/invite.$code'
@@ -59,6 +61,11 @@ const DownloadRoute = DownloadRouteImport.update({
 const HealthRoute = HealthRouteImport.update({
   id: '/health',
   path: '/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LlmsDottxtRoute = LlmsDottxtRouteImport.update({
+  id: '/llms.txt',
+  path: '/llms.txt',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoaderPreviewRoute = LoaderPreviewRouteImport.update({
@@ -118,6 +125,11 @@ const DocsIndexRoute = DocsIndexRouteImport.update({
   path: '/',
   getParentRoute: () => DocsRoute,
 } as any)
+const DocsApiRoute = DocsApiRouteImport.update({
+  id: '/api',
+  path: '/api',
+  getParentRoute: () => DocsRoute,
+} as any)
 const DocsLimitsRoute = DocsLimitsRouteImport.update({
   id: '/limits',
   path: '/limits',
@@ -146,6 +158,7 @@ export interface FileRoutesByFullPath {
   '/docs': typeof DocsRouteWithChildren
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/llms.txt': typeof LlmsDottxtRoute
   '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
@@ -156,6 +169,7 @@ export interface FileRoutesByFullPath {
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/api': typeof DocsApiRoute
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -168,6 +182,7 @@ export interface FileRoutesByTo {
   '/demo': typeof DemoRoute
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/llms.txt': typeof LlmsDottxtRoute
   '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
@@ -178,6 +193,7 @@ export interface FileRoutesByTo {
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/api': typeof DocsApiRoute
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -192,6 +208,7 @@ export interface FileRoutesById {
   '/docs': typeof DocsRouteWithChildren
   '/download': typeof DownloadRoute
   '/health': typeof HealthRoute
+  '/llms.txt': typeof LlmsDottxtRoute
   '/loader-preview': typeof LoaderPreviewRoute
   '/login': typeof LoginRoute
   '/mobile': typeof MobileRoute
@@ -202,6 +219,7 @@ export interface FileRoutesById {
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
+  '/docs/api': typeof DocsApiRoute
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
@@ -217,6 +235,7 @@ export interface FileRouteTypes {
     | '/docs'
     | '/download'
     | '/health'
+    | '/llms.txt'
     | '/loader-preview'
     | '/login'
     | '/mobile'
@@ -227,6 +246,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
     | '/invite/$code'
@@ -239,6 +259,7 @@ export interface FileRouteTypes {
     | '/demo'
     | '/download'
     | '/health'
+    | '/llms.txt'
     | '/loader-preview'
     | '/login'
     | '/mobile'
@@ -249,6 +270,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
     | '/invite/$code'
@@ -262,6 +284,7 @@ export interface FileRouteTypes {
     | '/docs'
     | '/download'
     | '/health'
+    | '/llms.txt'
     | '/loader-preview'
     | '/login'
     | '/mobile'
@@ -272,6 +295,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
+    | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
     | '/invite/$code'
@@ -286,6 +310,7 @@ export interface RootRouteChildren {
   DocsRoute: typeof DocsRouteWithChildren
   DownloadRoute: typeof DownloadRoute
   HealthRoute: typeof HealthRoute
+  LlmsDottxtRoute: typeof LlmsDottxtRoute
   LoaderPreviewRoute: typeof LoaderPreviewRoute
   LoginRoute: typeof LoginRoute
   MobileRoute: typeof MobileRoute
@@ -342,6 +367,13 @@ declare module '@tanstack/react-router' {
       path: '/health'
       fullPath: '/health'
       preLoaderRoute: typeof HealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/llms.txt': {
+      id: '/llms.txt'
+      path: '/llms.txt'
+      fullPath: '/llms.txt'
+      preLoaderRoute: typeof LlmsDottxtRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/loader-preview': {
@@ -421,6 +453,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsIndexRouteImport
       parentRoute: typeof DocsRoute
     }
+    '/docs/api': {
+      id: '/docs/api'
+      path: '/api'
+      fullPath: '/docs/api'
+      preLoaderRoute: typeof DocsApiRouteImport
+      parentRoute: typeof DocsRoute
+    }
     '/docs/limits': {
       id: '/docs/limits'
       path: '/limits'
@@ -453,12 +492,14 @@ declare module '@tanstack/react-router' {
 }
 
 interface DocsRouteChildren {
+  DocsApiRoute: typeof DocsApiRoute
   DocsLimitsRoute: typeof DocsLimitsRoute
   DocsPermissionsRoute: typeof DocsPermissionsRoute
   DocsIndexRoute: typeof DocsIndexRoute
 }
 
 const DocsRouteChildren: DocsRouteChildren = {
+  DocsApiRoute: DocsApiRoute,
   DocsLimitsRoute: DocsLimitsRoute,
   DocsPermissionsRoute: DocsPermissionsRoute,
   DocsIndexRoute: DocsIndexRoute,
@@ -473,6 +514,7 @@ const rootRouteChildren: RootRouteChildren = {
   DocsRoute: DocsRouteWithChildren,
   DownloadRoute: DownloadRoute,
   HealthRoute: HealthRoute,
+  LlmsDottxtRoute: LlmsDottxtRoute,
   LoaderPreviewRoute: LoaderPreviewRoute,
   LoginRoute: LoginRoute,
   MobileRoute: MobileRoute,

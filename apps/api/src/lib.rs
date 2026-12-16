@@ -129,6 +129,7 @@ mod notifications;
 mod pictures;
 mod presence;
 mod profiles;
+mod public_api;
 mod push;
 mod scheduled;
 mod spaces;
@@ -1384,6 +1385,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(whats_new::routes())
         .merge(stats::routes())
         .merge(limits::routes())
+        .merge(public_api::routes())
         .merge(protected)
         .merge(channel_media::routes())
         .merge(chat::routes())
@@ -1443,24 +1445,35 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         )
         .layer(axum::middleware::from_fn(
             |request: axum::extract::Request, next: axum::middleware::Next| async move {
-                let public_metadata = request
+                let matched = request
                     .extensions()
                     .get::<axum::extract::MatchedPath>()
-                    .is_some_and(|path| {
-                        matches!(
-                            path.as_str(),
-                            "/api/updates/native"
-                                | "/api/updates/ios"
-                                | "/api/updates/android"
-                                | "/api/whats-new"
-                                | "/api/stats"
-                                | "/api/limits"
-                        )
-                    });
-                let mut response = if request
-                    .headers()
-                    .get("sec-fetch-site")
-                    .is_some_and(|value| value == "cross-site")
+                    .map(axum::extract::MatchedPath::as_str);
+                let public_metadata = matched.is_some_and(|path| {
+                    matches!(
+                        path,
+                        "/api/updates/native"
+                            | "/api/updates/ios"
+                            | "/api/updates/android"
+                            | "/api/whats-new"
+                            | "/api/stats"
+                            | "/api/limits"
+                            | "/api/openapi.json"
+                            | "/api/llms.txt"
+                    )
+                });
+                let public_cross_site_read = matches!(
+                    *request.method(),
+                    axum::http::Method::GET | axum::http::Method::HEAD
+                ) && (public_metadata
+                    || matched.is_some_and(|path| {
+                        matches!(path, "/" | "/api" | "/api/" | "/api/health")
+                    }));
+                let mut response = if !public_cross_site_read
+                    && request
+                        .headers()
+                        .get("sec-fetch-site")
+                        .is_some_and(|value| value == "cross-site")
                 {
                     StatusCode::FORBIDDEN.into_response()
                 } else {

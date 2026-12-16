@@ -1,15 +1,15 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { ArrowRight, Shield, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, Braces, Shield, SlidersHorizontal } from "lucide-react";
 import { CopyButton, DocsArticle, DocsSectionHeading, type TocItem } from "../docs/DocsShell";
 import { formatLimitValue, limitsSpec } from "../docs/limits";
 
 const TOC: TocItem[] = [
   { id: "reference", label: "Reference guides" },
   { id: "highlights", label: "Common limits" },
-  { id: "machine-readable", label: "Limits as JSON" },
+  { id: "machine-readable", label: "Public API & agents" },
 ];
 
-const CURL_SNIPPET = "curl -s https://caper.chat/api/limits | jq";
+const CURL_SNIPPET = "curl -s https://caper.chat/api | jq";
 
 function defaultValue(key: string): string {
   for (const section of limitsSpec.sections) {
@@ -25,13 +25,13 @@ export const Route = createFileRoute("/docs/")({
       { title: "Docs — Caper" },
       {
         name: "description",
-        content: "Caper’s limits, quotas, and space permissions.",
+        content: "Caper’s limits, space permissions, and public read-only HTTP API.",
       },
       { property: "og:url", content: "https://caper.chat/docs" },
       { property: "og:title", content: "Caper Documentation" },
       {
         property: "og:description",
-        content: "Caper’s limits, quotas, and space permissions.",
+        content: "Caper’s limits, space permissions, and public read-only HTTP API.",
       },
     ],
   }),
@@ -53,7 +53,7 @@ function DocsOverview() {
       </p>
       <h1 className="docs-title">Caper Documentation</h1>
       <p className="docs-lead">
-        What Caper allows today: message and file limits, storage, and who can do what in a space.
+        What Caper allows today: message and file limits, space permissions, and the public read-only HTTP API.
       </p>
 
       <section className="docs-section" id="reference">
@@ -84,6 +84,20 @@ function DocsOverview() {
               What each space and channel permission allows, and the built-in role templates.
             </p>
           </Link>
+
+          <Link className="docs-card" to="/docs/api">
+            <div className="docs-card-head">
+              <span className="docs-card-icon">
+                <Braces size={16} aria-hidden="true" />
+              </span>
+              <ArrowRight size={15} className="docs-sidebar-icon" aria-hidden="true" />
+            </div>
+            <h3 className="docs-card-title">Public API</h3>
+            <p className="docs-card-desc">
+              Unauthenticated read-only endpoints for limits, stats, invite previews, release highlights, and OpenAPI
+              3.1 discovery.
+            </p>
+          </Link>
         </div>
       </section>
 
@@ -100,16 +114,17 @@ function DocsOverview() {
       </section>
 
       <section className="docs-section" id="machine-readable">
-        <DocsSectionHeading id="machine-readable">Limits as JSON</DocsSectionHeading>
+        <DocsSectionHeading id="machine-readable">Public API &amp; agents</DocsSectionHeading>
         <p className="docs-section-desc">
-          The current limits are also available as JSON at <code className="docs-inline-code">GET /api/limits</code>,
-          without signing in.
+          Call <code className="docs-inline-code">GET /api</code> for a JSON index of every public endpoint,{" "}
+          <code className="docs-inline-code">GET /api/openapi.json</code> for the OpenAPI 3.1 schema, or{" "}
+          <code className="docs-inline-code">GET /llms.txt</code> for a plain-text summary.
         </p>
         <div className="docs-code-card">
           <div className="docs-code-header">
             <span className="docs-endpoint-line">
               <span className="docs-method-get">GET</span>
-              <span>/api/limits</span>
+              <span>/api</span>
             </span>
             <CopyButton text={CURL_SNIPPET} label="Copy curl" />
           </div>
