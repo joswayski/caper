@@ -2850,6 +2850,27 @@ export default function Call({
       ),
     [membersPanel, headerMenuItems, membersVisible, memberCount],
   );
+  const chatHeaderSearch = useMemo(() => {
+    if (!onOpenSearch) return undefined;
+    const keys = keyLabel(["mod", "F"]);
+    const shortcut = keys[0] === "⌘" ? keys.join("") : keys.join("+");
+    return (
+      <button
+        type="button"
+        className="channel-search-trigger"
+        aria-label={`Search messages, media, and files (${shortcut})`}
+        aria-haspopup="dialog"
+        onClick={onOpenSearch}
+      >
+        <Search aria-hidden="true" />
+        <span className="channel-search-trigger-label">
+          {channel?.direct ? "Search direct messages" : space?.name ? `Search ${space.name}` : "Search"}
+        </span>
+        <kbd aria-hidden="true">{shortcut}</kbd>
+      </button>
+    );
+  }, [onOpenSearch, channel?.direct, space?.name]);
+
   const chatHeaderActions = useMemo(
     () => (
       <div className="voice-actions">
@@ -2860,23 +2881,6 @@ export default function Call({
         )}
         {channelJoined && channelActions}
         {callButton}
-        {onOpenSearch && (
-          <Tooltip content={`Search (${keyLabel(["mod", "f"]).join("+")})`}>
-            <button
-              type="button"
-              className="channel-search-trigger"
-              aria-label="Search messages, media, and files"
-              aria-haspopup="dialog"
-              onClick={onOpenSearch}
-            >
-              <Search aria-hidden="true" />
-              <span className="channel-search-trigger-label">
-                {channel?.direct ? "Search DMs" : space?.name ? `Search ${space.name}` : "Search"}
-              </span>
-              <kbd aria-hidden="true">{keyLabel(["mod", "f"]).join("")}</kbd>
-            </button>
-          </Tooltip>
-        )}
         {onGroupSettings && (
           <Tooltip content="Group settings">
             <button
@@ -2906,19 +2910,7 @@ export default function Call({
         )}
       </div>
     ),
-    [
-      audioPanel,
-      actionError,
-      channelJoined,
-      channelActions,
-      callButton,
-      onOpenSearch,
-      channel?.direct,
-      space?.name,
-      onGroupSettings,
-      membersPanel,
-      membersVisible,
-    ],
+    [audioPanel, actionError, channelJoined, channelActions, callButton, onGroupSettings, membersPanel, membersVisible],
   );
   let navigation: ReactNode;
   if (typeof channelNavigation === "function") navigation = channelNavigation(voiceFor, liveNow);
@@ -3341,6 +3333,7 @@ export default function Call({
               headerBelow={voiceStrip}
               headerSubtitle={headerSubtitle}
               headerMenu={chatHeaderMenu}
+              headerCenter={chatHeaderSearch}
               headerActions={chatHeaderActions}
             />
           )}

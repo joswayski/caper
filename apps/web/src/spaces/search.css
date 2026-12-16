@@ -930,21 +930,29 @@
   font-size: 0.72rem;
 }
 
-/* Channel header search bar trigger (desktop pill + mobile icon) */
+/* Channel header main search bar (fills center between channel name and Pins/Members) */
+@media (min-width: 761px) {
+  .chat-heading:has(.channel-search-trigger) .chat-channel-title {
+    flex: 0 1 auto;
+    max-width: 240px;
+  }
+}
+
 .channel-search-trigger {
+  flex: 1 1 auto;
+  min-width: 180px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 9px;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--surface-composer);
   color: var(--text-muted);
-  font-size: 0.8125rem;
+  font-size: 0.85rem;
   cursor: pointer;
   white-space: nowrap;
-  flex-shrink: 0;
   transition:
     background 120ms ease-out,
     border-color 120ms ease-out,
@@ -958,30 +966,35 @@
 }
 
 .channel-search-trigger svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
 }
 
 .channel-search-trigger-label {
-  max-width: 140px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .channel-search-trigger kbd {
-  margin-left: 4px;
-  padding: 1px 5px;
+  margin-left: auto;
+  padding: 2px 6px;
   border-radius: var(--radius-small);
   border: 1px solid var(--border);
   background: var(--surface-raised);
   color: var(--text-muted);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   line-height: 1.2;
+  flex-shrink: 0;
 }
 
 @media (max-width: 760px) {
   .channel-search-trigger {
+    flex: 0 0 auto;
+    min-width: 0;
     width: 34px;
     height: 34px;
     padding: 0;

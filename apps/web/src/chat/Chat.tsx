@@ -415,6 +415,7 @@ function Chat({
   showTitle = false,
   headerLeading,
   headerBelow,
+  headerCenter,
   headerActions,
   headerMenu,
   headerSubtitle,
@@ -471,6 +472,8 @@ function Chat({
   headerLeading?: ReactNode;
   /** Phones: a strip under the header carrying voice (your call, or this channel's live room). */
   headerBelow?: ReactNode;
+  /** Centered between the channel title and the right-hand actions (e.g. search bar). */
+  headerCenter?: ReactNode;
   headerActions?: ReactNode;
   /** Phones fold Pins and these items into the menu their channel name opens. */
   headerMenu?: ReactNode;
@@ -2884,6 +2887,7 @@ function Chat({
                 </>
               );
             })()}
+            {headerCenter}
             {pinsToggle}
             {headerActions}
 
