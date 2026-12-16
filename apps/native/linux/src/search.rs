@@ -685,7 +685,8 @@ impl App {
             let current_direct = current_direct.clone();
             let run_query = run_query.clone();
             let filters_revealer = filters_revealer.clone();
-            let self_ref: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+            type RefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+            let self_ref: RefreshSlot = Rc::new(RefCell::new(None));
             let self_ref_inner = self_ref.clone();
             let func: Rc<dyn Fn()> = Rc::new(move || {
                 let preset = active_preset();
@@ -1589,16 +1590,16 @@ impl App {
             let filters_btn = filters_btn.clone();
             let entry = entry.clone();
             keys.connect_key_pressed(move |_, key, _, _| {
-                if (key == gdk::Key::Tab || key == gdk::Key::Return) && ta_rev.reveals_child() {
-                    if let Some(g) = ta_group.borrow().clone()
-                        && let Some(first) = g.items.first()
-                    {
-                        let (next, _) = apply_suggestion(&entry.text(), &g, first);
-                        entry.set_text(&next);
-                        entry.set_position(-1);
-                        ta_rev.set_reveal_child(false);
-                        return glib::Propagation::Stop;
-                    }
+                if (key == gdk::Key::Tab || key == gdk::Key::Return)
+                    && ta_rev.reveals_child()
+                    && let Some(g) = ta_group.borrow().clone()
+                    && let Some(first) = g.items.first()
+                {
+                    let (next, _) = apply_suggestion(&entry.text(), &g, first);
+                    entry.set_text(&next);
+                    entry.set_position(-1);
+                    ta_rev.set_reveal_child(false);
+                    return glib::Propagation::Stop;
                 }
                 if key == gdk::Key::Escape {
                     if ta_rev.reveals_child() {
@@ -1621,15 +1622,13 @@ impl App {
         {
             let app = self.clone();
             popover.connect_closed(move |p| {
-                if app
+                let is_same = app
                     .search
                     .borrow()
                     .as_ref()
-                    .is_some_and(|v| v.popover == *p)
-                {
-                    if let Some(view) = app.search.borrow_mut().take() {
-                        view.popover.unparent();
-                    }
+                    .is_some_and(|v| v.popover == *p);
+                if is_same && let Some(view) = app.search.borrow_mut().take() {
+                    view.popover.unparent();
                 }
             });
         }

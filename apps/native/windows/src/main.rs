@@ -2431,7 +2431,7 @@ impl App {
         let editing_channel = self
             .edit
             .as_ref()
-            .and_then(|_| self.live.as_ref()?.channel.as_deref())
+            .and_then(|_| self.live.as_ref()?.open_channel())
             .map(str::to_owned);
         let mut files = false;
         for applied in &changed {

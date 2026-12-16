@@ -3120,12 +3120,17 @@ impl Live {
             .collect()
     }
 
+    /// The open space channel's ID, if any.
+    pub fn open_channel(&self) -> Option<&str> {
+        self.channel.as_deref()
+    }
+
     /// Stashes the open channel's manual-send drafts while an inline edit owns
     /// the composer, without cancelling their uploads.
     pub fn stash_open_drafts(&mut self) -> Vec<crate::uploads::Draft> {
         let mut kept = Vec::new();
         let mut stashed = Vec::new();
-        for draft in self.drafts.drain(..) {
+        for draft in std::mem::take(&mut self.drafts) {
             if self.is_open_draft(&draft) && draft.auto_send.is_none() {
                 stashed.push(draft);
             } else {
@@ -3182,7 +3187,7 @@ impl Live {
     pub fn clear_edit_drafts(&mut self, cancel_new_uploads: bool) {
         let mut kept = Vec::new();
         let mut removed = Vec::new();
-        for draft in self.drafts.drain(..) {
+        for draft in std::mem::take(&mut self.drafts) {
             if self.is_open_draft(&draft) && draft.auto_send.is_none() {
                 removed.push(draft);
             } else {

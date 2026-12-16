@@ -11,6 +11,7 @@ use caper_client::search::{
     SearchThumbnail, apply_suggestion, format_in_filter_token, iso_date_days_ago,
     search_suggestions,
 };
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
@@ -1304,7 +1305,7 @@ impl Dialog {
         };
 
         let max_body = (max_card_h - body_top - FOOTER_H).max(120.0);
-        let min_body = if filters_open { 100.0 } else { 180.0 };
+        let min_body: f32 = if filters_open { 100.0 } else { 180.0 };
         let view = content_h.min(max_body).max(min_body.min(max_body));
         self.scroll = self.scroll.clamp(0.0, (content_h - view).max(0.0));
         let card_h = body_top + view + FOOTER_H;
@@ -2329,16 +2330,12 @@ impl Dialog {
                         &g.brushes.raised
                     },
                 );
-                stroke_round(
-                    dc,
-                    tr,
-                    RADIUS_ITEM,
-                    if hov {
-                        &g.solid(crate::theme::terracotta())?
-                    } else {
-                        &g.brushes.border
-                    },
-                );
+                let tip_border = if hov {
+                    g.solid(crate::theme::terracotta())?
+                } else {
+                    g.brushes.border.clone()
+                };
+                stroke_round(dc, tr, RADIUS_ITEM, &tip_border);
                 let tl = single_line(g, label, &g.formats.time, *tw - 8.0)?;
                 crate::text::draw(
                     dc,
