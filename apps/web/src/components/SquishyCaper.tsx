@@ -5,6 +5,7 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import {
@@ -83,6 +84,8 @@ export interface SquishyCaperProps {
   onTelemetry?: (snapshot: SquishyTelemetry) => void;
   /** Optional callback fired on hover/press/release/poke so parents (like LiveWindow) can pause auto-dismiss. */
   onInteraction?: (event: SquishyInteractionEvent) => void;
+  /** Shown between the mascot and its caption, so the caption fades in below it without moving it. */
+  status?: ReactNode;
   className?: string;
 }
 
@@ -517,6 +520,7 @@ export default function SquishyCaper({
   handleRef,
   onTelemetry,
   onInteraction,
+  status,
   className,
 }: SquishyCaperProps) {
   const systemReducedMotion = usePrefersReducedMotion();
@@ -1449,6 +1453,7 @@ export default function SquishyCaper({
         </svg>
       </div>
 
+      {status}
       {showCaption && (
         <div className="squishy-caper-meta" aria-hidden="true">
           <span ref={captionRef} className="squishy-caper-hint" style={{ opacity: 0 }}>

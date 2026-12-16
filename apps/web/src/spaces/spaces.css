@@ -279,6 +279,8 @@
   background: var(--text);
 }
 .spaces-loading-page {
+  display: flex;
+  flex-direction: column;
   background: var(--surface-blackout, var(--bg));
 }
 .spaces-loading {
@@ -295,6 +297,9 @@
   align-items: center;
   gap: 10px;
   text-align: center;
+}
+.spaces-loading-center .squishy-caper-wrap {
+  gap: 10px;
 }
 .spaces-loading-status {
   margin: 0;

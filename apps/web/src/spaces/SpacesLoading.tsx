@@ -11,10 +11,15 @@ export default function SpacesLoading() {
       <section className="spaces-room spaces-loading">
         <div className="spaces-loading-center">
           <Wordmark />
-          <SquishyCaper size={156} reportClient="web" />
-          <p className="spaces-loading-status" role="status">
-            Loading your spaces…
-          </p>
+          <SquishyCaper
+            size={156}
+            reportClient="web"
+            status={
+              <p className="spaces-loading-status" role="status">
+                Loading your spaces…
+              </p>
+            }
+          />
         </div>
       </section>
     </main>
