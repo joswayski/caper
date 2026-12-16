@@ -364,24 +364,78 @@ async fn embed_pending_emojis(ctx: &WorkerContext) -> Result<usize, String> {
     let mut embedded = 0usize;
     for (emoji_pk, external_id, asset_id, name, asset_pk, content_type) in rows {
         let key = assets::original_key(&asset_id);
-        let Ok(bytes) = assets_store
+        let bytes = match assets_store
             .download_object(&key, MAX_EMOJI_EMBED_BYTES)
             .await
+        {
+            Ok(bytes) => bytes,
+            Err(()) => {
+                tracing::warn!(
+                    event_name = "emoji_embed_download_failed",
+                    emoji = %external_id,
+                    name = %name,
+                    "skipping custom emoji whose asset could not be downloaded"
+                );
+                continue;
+            }
+        };
+
+        // Multimodal embedding models (e.g. Gemini Embedding 2) accept PNG/JPEG
+        // only, while web-uploaded custom emojis are WebP or GIF. Transcode to
+        // lossless PNG (preserving transparency) and embed pure visual pixels so
+        // the shortcode name does not pull the vector away from visual queries.
+        let Some((embed_bytes, embed_mime)) =
+            normalize_emoji_image_for_model(&external_id, bytes, &content_type).await
         else {
+            tracing::warn!(
+                event_name = "emoji_embed_transcode_failed",
+                emoji = %external_id,
+                name = %name,
+                content_type = %content_type,
+                "could not transcode custom emoji to PNG for embedding"
+            );
+            let _ = sqlx::query(
+                "UPDATE public.space_emojis
+                 SET search_embedded_at = now()
+                 WHERE id = $1 AND search_embedding IS NULL",
+            )
+            .bind(emoji_pk)
+            .execute(&ctx.pool)
+            .await;
             continue;
         };
+
         let (vec_opt, calls) = embedder
             .embed_media(
-                &bytes,
-                &content_type,
-                Some(&name),
+                &embed_bytes,
+                &embed_mime,
+                None,
                 json!({"emoji": external_id, "kind": "custom_emoji"}),
             )
             .await;
         assets::record_calls(&ctx.pool, Some(asset_pk), "embed_emoji", &calls).await;
         let Some(vec) = vec_opt else {
-            // Transient upstream error: back off until the next tick.
-            break;
+            if is_transient_ai_failure(&calls) {
+                // Transient upstream error: back off until the next tick.
+                break;
+            }
+            tracing::warn!(
+                event_name = "emoji_embed_rejected",
+                emoji = %external_id,
+                name = %name,
+                content_type = %content_type,
+                embed_mime = %embed_mime,
+                "embedding provider permanently rejected custom emoji; continuing queue"
+            );
+            let _ = sqlx::query(
+                "UPDATE public.space_emojis
+                 SET search_embedded_at = now()
+                 WHERE id = $1 AND search_embedding IS NULL",
+            )
+            .bind(emoji_pk)
+            .execute(&ctx.pool)
+            .await;
+            continue;
         };
 
         sqlx::query(
@@ -668,10 +722,16 @@ async fn run_upsert(
                                 .download_object(&key, MAX_IMAGE_EMBED_BYTES)
                                 .await
                             {
+                                let (embed_bytes, embed_mime) = normalize_embed_image_for_model(
+                                    external_id,
+                                    bytes,
+                                    mime.to_owned(),
+                                )
+                                .await;
                                 let (vec, calls) = embedder
                                     .embed_media(
-                                        &bytes,
-                                        mime,
+                                        &embed_bytes,
+                                        &embed_mime,
                                         None,
                                         json!({"messageId": id, "asset": external_id}),
                                     )
@@ -701,10 +761,13 @@ async fn run_upsert(
                             .download_object(&key, MAX_IMAGE_EMBED_BYTES)
                             .await
                         {
+                            let (embed_bytes, embed_mime) =
+                                normalize_embed_image_for_model(external_id, bytes, pt.to_owned())
+                                    .await;
                             let (vec, calls) = embedder
                                 .embed_media(
-                                    &bytes,
-                                    pt,
+                                    &embed_bytes,
+                                    &embed_mime,
                                     None,
                                     json!({"messageId": id, "asset": external_id, "kind": "video_preview"}),
                                 )
@@ -1004,8 +1067,15 @@ async fn run_upsert(
                 && let Some(url) = still_url
                 && let Some((bytes, mime)) = fetch_public_image(&ctx.http, url).await
             {
+                let (embed_bytes, embed_mime) =
+                    normalize_embed_image_for_model(url, bytes, mime).await;
                 let (vec, calls) = embedder
-                    .embed_media(&bytes, &mime, None, json!({"messageId": id, "kind": "gif"}))
+                    .embed_media(
+                        &embed_bytes,
+                        &embed_mime,
+                        None,
+                        json!({"messageId": id, "kind": "gif"}),
+                    )
                     .await;
                 assets::record_calls(&ctx.pool, None, "embed_gif", &calls).await;
                 if let Some(vec) = vec {
@@ -1109,21 +1179,27 @@ async fn fetch_public_image(http: &reqwest::Client, url: &str) -> Option<(Vec<u8
     (!bytes.is_empty()).then_some((bytes, content_type))
 }
 
-/// Converts oversized (> 2 MiB) or AVIF link-embed images into a compact 768px
-/// JPEG transiently via `ffmpeg` so multimodal embedding APIs always accept them.
-async fn normalize_embed_image_for_model(
+/// Returns true when an embedding failure looks retryable (network/timeout,
+/// rate limit, or 5xx) rather than a permanent 4xx rejection for one asset.
+fn is_transient_ai_failure(calls: &[crate::ai::Call]) -> bool {
+    calls.is_empty()
+        || calls
+            .iter()
+            .any(|c| matches!(c.http_status, None | Some(408 | 425 | 429 | 500..=599)))
+}
+
+/// Converts custom emoji assets into a format accepted by multimodal embedding
+/// models (`image/png` or `image/jpeg`). WebP, GIF, AVIF, and oversized files
+/// are transcoded to lossless PNG via `ffmpeg` (unwrapping animated WebP's
+/// first frame when needed) so transparency is preserved cleanly.
+async fn normalize_emoji_image_for_model(
     tag: &str,
     bytes: Vec<u8>,
-    mime: String,
-) -> (Vec<u8>, String) {
-    let needs_transcode = mime == "image/avif"
-        || bytes.len() > 2 * 1024 * 1024
-        || !matches!(
-            mime.as_str(),
-            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-        );
-    if !needs_transcode {
-        return (bytes, mime);
+    mime: &str,
+) -> Option<(Vec<u8>, String)> {
+    let lower = mime.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "image/png" | "image/jpeg") && bytes.len() <= 2 * 1024 * 1024 {
+        return Some((bytes, lower));
     }
     let short_tag: String = tag
         .chars()
@@ -1131,15 +1207,54 @@ async fn normalize_embed_image_for_model(
         .filter(|c| c.is_ascii_alphanumeric())
         .take(10)
         .collect();
+    let input_bytes = if lower == "image/webp" {
+        video::unwrap_animated_webp_first_frame(&bytes).unwrap_or(bytes)
+    } else {
+        bytes
+    };
+    let workdir = video::TempWorkDir::create(&format!("emoji-{short_tag}"))
+        .await
+        .ok()?;
+    let src = workdir.path().join("source.img");
+    tokio::fs::write(&src, &input_bytes).await.ok()?;
+    let png = video::extract_emoji_png(&src, lower == "image/gif").await?;
+    Some((png, "image/png".to_owned()))
+}
+
+/// Converts oversized (> 2 MiB) or non-PNG/JPEG images (WebP, GIF, AVIF, etc.)
+/// into a compact 768px JPEG transiently via `ffmpeg` so multimodal embedding
+/// APIs (which officially accept only PNG and JPEG) always accept them.
+async fn normalize_embed_image_for_model(
+    tag: &str,
+    bytes: Vec<u8>,
+    mime: String,
+) -> (Vec<u8>, String) {
+    let lower = mime.trim().to_ascii_lowercase();
+    let needs_transcode =
+        bytes.len() > 2 * 1024 * 1024 || !matches!(lower.as_str(), "image/jpeg" | "image/png");
+    if !needs_transcode {
+        return (bytes, lower);
+    }
+    let short_tag: String = tag
+        .chars()
+        .rev()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    let input_bytes = if lower == "image/webp" {
+        video::unwrap_animated_webp_first_frame(&bytes).unwrap_or_else(|| bytes.clone())
+    } else {
+        bytes.clone()
+    };
     if let Ok(workdir) = video::TempWorkDir::create(&format!("emb-{short_tag}")).await {
         let src = workdir.path().join("source.img");
-        if tokio::fs::write(&src, &bytes).await.is_ok()
+        if tokio::fs::write(&src, &input_bytes).await.is_ok()
             && let Some(jpeg) = video::extract_frame_jpeg(&src, 0).await
         {
             return (jpeg, "image/jpeg".to_owned());
         }
     }
-    (bytes, mime)
+    (bytes, lower)
 }
 
 async fn fetch_public_media_to_file(

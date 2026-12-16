@@ -22,13 +22,27 @@ enum NativeEmojiPickerCatalog {
     static func spaceCategory(_ space: EmojiSpace) -> String { "space:\(space.id)" }
 
     /// The grid for `category`, or search results: matching custom emoji
-    /// from `spaces` first, then standard emoji, as on web.
-    static func choices(query: String, category: String, spaces: [EmojiSpace]) -> [NativeEmojiChoice] {
+    /// from `spaces` first (lexical, then server semantic hits), then standard
+    /// emoji, as on web.
+    static func choices(query: String, category: String, spaces: [EmojiSpace], semanticIDs: [String] = []) -> [NativeEmojiChoice] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if term.isEmpty, let space = spaces.first(where: { spaceCategory($0) == category }) {
             return space.emojis.map { .custom($0) }
         }
-        let custom = term.isEmpty ? [] : spaces.flatMap(\.emojis).filter { CustomEmojiRules.matches($0, term: term) }
+        var custom: [CustomEmoji] = []
+        if !term.isEmpty {
+            let allCustom = spaces.flatMap(\.emojis)
+            var seen = Set<String>()
+            for emoji in allCustom where CustomEmojiRules.matches(emoji, term: term) {
+                if seen.insert(emoji.id).inserted { custom.append(emoji) }
+            }
+            if !semanticIDs.isEmpty {
+                let byID = Dictionary(uniqueKeysWithValues: allCustom.map { ($0.id, $0) })
+                for id in semanticIDs where seen.insert(id).inserted {
+                    if let emoji = byID[id] { custom.append(emoji) }
+                }
+            }
+        }
         return custom.map { .custom($0) } + choices(query: query, category: category).map { .standard($0) }
     }
 
@@ -105,6 +119,9 @@ private final class AppKitPickerPassthrough: NSView {
     private var spaces: [EmojiSpace] = []
     private var add: AppKitKitButton?
     private var canAdd = false
+    private var semanticQuery = ""
+    private var semanticIDs: [String] = []
+    private var semanticTask: Task<Void, Never>?
     private let observation = AppKitObservation()
     private var themeObserver: NSObjectProtocol?
 
@@ -267,8 +284,35 @@ private final class AppKitPickerPassthrough: NSView {
         }
     }
     override func viewDidAppear() { super.viewDidAppear(); view.window?.makeFirstResponder(search) }
-    override func viewWillDisappear() { super.viewWillDisappear(); observation.stop() }
-    func controlTextDidChange(_ notification: Notification) { reload() }
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        semanticTask?.cancel(); semanticTask = nil
+        observation.stop()
+    }
+    func controlTextDidChange(_ notification: Notification) {
+        scheduleSemanticSearch()
+        reload()
+    }
+    private func scheduleSemanticSearch() {
+        semanticTask?.cancel(); semanticTask = nil
+        let term = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard custom, !spaces.isEmpty, term.count >= 2, let api = CustomEmojiCatalog.shared.api else {
+            if !semanticIDs.isEmpty { semanticQuery = ""; semanticIDs = [] }
+            return
+        }
+        let space = spaceID
+        semanticTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            let ids = (try? await api.searchCustomEmojis(query: term, spaceId: space)) ?? []
+            guard let self, !Task.isCancelled else { return }
+            let currentTerm = self.search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard currentTerm == term else { return }
+            self.semanticQuery = term
+            self.semanticIDs = ids
+            self.reload()
+        }
+    }
     @objc private func gridScrolled() {
         for item in grid.visibleItems() { (item as? AppKitEmojiItem)?.syncHover() }
     }
@@ -316,10 +360,16 @@ private final class AppKitPickerPassthrough: NSView {
     }
 
     private func reload() {
-        let searching = !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let term = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let searching = !term.isEmpty
         // A space whose emoji were all removed falls back to the first category.
         if !categories.contains(where: { $0.id == category }) { category = "smileys_people" }
-        choices = NativeEmojiPickerCatalog.choices(query: search.stringValue, category: category, spaces: spaces)
+        choices = NativeEmojiPickerCatalog.choices(
+            query: search.stringValue,
+            category: category,
+            spaces: spaces,
+            semanticIDs: semanticQuery == term ? semanticIDs : []
+        )
         for (id, button) in categories {
             let selected = !searching && category == id
             button.state = selected ? .on : .off; button.setAccessibilityValue(selected ? "Selected" : "Not selected")
@@ -429,6 +479,10 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
     private var categories: [(id: String, button: UIButton, indicator: UIView)] = []
     private var spaces: [EmojiSpace] = []
     private var canAdd = false
+    private var semanticQuery = ""
+    private var semanticRequestedTerm = ""
+    private var semanticIDs: [String] = []
+    private var semanticTask: Task<Void, Never>?
     private var observing = false
     private var didAutoFocus = false
     private var lastGridWidth: CGFloat = 0
@@ -723,7 +777,10 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { observing = false }
+        if isBeingDismissed || presentingViewController == nil {
+            semanticTask?.cancel(); semanticTask = nil
+            observing = false
+        }
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) { syncLayerColors() }
@@ -795,12 +852,47 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
         reload()
     }
 
+    private func scheduleSemanticSearch(for term: String) {
+        guard custom, !spaces.isEmpty, term.count >= 2, let api = CustomEmojiCatalog.shared.api else {
+            semanticTask?.cancel(); semanticTask = nil
+            semanticRequestedTerm = ""
+            if !semanticIDs.isEmpty { semanticQuery = ""; semanticIDs = [] }
+            return
+        }
+        if semanticRequestedTerm == term { return }
+        semanticRequestedTerm = term
+        semanticTask?.cancel()
+        let space = spaceID
+        semanticTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            let ids = (try? await api.searchCustomEmojis(query: term, spaceId: space)) ?? []
+            guard let self, !Task.isCancelled else { return }
+            self.semanticTask = nil
+            let currentTerm = (self.search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard currentTerm == term else { return }
+            self.semanticQuery = term
+            self.semanticIDs = ids
+            self.reload()
+        }
+    }
+
     @objc private func reload() {
-        let query = search.text ?? "", searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let query = search.text ?? ""
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let searching = !term.isEmpty
+        if semanticQuery != term {
+            scheduleSemanticSearch(for: term)
+        }
         clearSearch.isHidden = query.isEmpty
         // A space whose emoji were all removed falls back to the first category.
         if !categories.contains(where: { $0.id == category }) { category = "smileys_people" }
-        choices = NativeEmojiPickerCatalog.choices(query: query, category: category, spaces: spaces)
+        choices = NativeEmojiPickerCatalog.choices(
+            query: query,
+            category: category,
+            spaces: spaces,
+            semanticIDs: semanticQuery == term ? semanticIDs : []
+        )
         for (id, button, indicator) in categories {
             let selected = !searching && category == id
             button.backgroundColor = selected ? Self.activeTabFill : .clear

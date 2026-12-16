@@ -1586,16 +1586,66 @@ async fn search_custom_emojis(
         None
     };
 
-    const MIN_EMOJI_SIMILARITY: f64 = 0.36;
-    let needle = q.to_ascii_lowercase().replace(['_', '-'], " ");
     let preferred_space = params
         .space_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let scored = rank_custom_emojis(q, candidates, query_vec.as_deref(), preferred_space, limit);
+
+    let items: Vec<Value> = scored
+        .into_iter()
+        .map(|(score, id, space_id, name, match_source)| {
+            json!({
+                "id": id,
+                "spaceId": space_id,
+                "name": name,
+                "score": score,
+                "matchSource": match_source,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Cross-modal text-to-image cosine similarities on 128px emojis commonly land
+/// in `0.28..0.48` for genuine visual matches while unrelated emojis sit lower.
+/// Pairing a `0.28` floor with a relative margin below the best visual hit
+/// preserves recall on descriptive queries (e.g. `"gray cat"`) without flooding
+/// results when a strong visual match exists.
+const MIN_EMOJI_SIMILARITY: f64 = 0.28;
+const EMOJI_SEMANTIC_TOP_MARGIN: f64 = 0.15;
+
+fn rank_custom_emojis(
+    q: &str,
+    candidates: Vec<EmojiCandidateRow>,
+    query_vec: Option<&[f32]>,
+    preferred_space: Option<&str>,
+    limit: usize,
+) -> Vec<(f64, String, String, String, &'static str)> {
+    let needle = q.to_ascii_lowercase().replace(['_', '-'], " ");
+    let query_tokens: Vec<&str> = needle.split_whitespace().filter(|t| t.len() >= 2).collect();
+
+    let with_sim: Vec<(String, String, String, Option<f64>)> = candidates
+        .into_iter()
+        .map(|(id, space_ext, name, emb)| {
+            let sim = query_vec
+                .zip(emb.as_deref())
+                .map(|(a, b)| cosine_similarity(a, b));
+            (id, space_ext, name, sim)
+        })
+        .collect();
+
+    let best_sim = with_sim
+        .iter()
+        .filter_map(|(_, _, _, sim)| *sim)
+        .fold(0.0_f64, f64::max);
+    let min_sim = MIN_EMOJI_SIMILARITY.max(best_sim - EMOJI_SEMANTIC_TOP_MARGIN);
+
     let mut scored: Vec<(f64, String, String, String, &'static str)> = Vec::new();
-    for (id, space_ext, name, emb) in candidates {
+    for (id, space_ext, name, raw_sim) in with_sim {
         let norm_name = name.to_ascii_lowercase().replace(['_', '-'], " ");
         let lex = if norm_name == needle || name.eq_ignore_ascii_case(q) {
             Some(1.0)
@@ -1603,15 +1653,13 @@ async fn search_custom_emojis(
             Some(0.9)
         } else if norm_name.contains(&needle) {
             Some(0.8)
+        } else if query_tokens.len() >= 2 && query_tokens.iter().all(|t| norm_name.contains(t)) {
+            Some(0.75)
         } else {
             None
         };
 
-        let sem = query_vec
-            .as_deref()
-            .zip(emb.as_deref())
-            .map(|(a, b)| cosine_similarity(a, b))
-            .filter(|&sim| sim >= MIN_EMOJI_SIMILARITY);
+        let sem = raw_sim.filter(|&sim| sim >= min_sim);
 
         let (mut score, source) = match (lex, sem) {
             (Some(l), Some(s)) => (l + s * 0.5, "hybrid"),
@@ -1628,21 +1676,7 @@ async fn search_custom_emojis(
 
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.3.cmp(&b.3)));
     scored.truncate(limit);
-
-    let items: Vec<Value> = scored
-        .into_iter()
-        .map(|(score, id, space_id, name, match_source)| {
-            json!({
-                "id": id,
-                "spaceId": space_id,
-                "name": name,
-                "score": score,
-                "matchSource": match_source,
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({ "items": items })))
+    scored
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
@@ -1753,5 +1787,78 @@ mod tests {
     fn cosine_similarity_handles_orthogonal_and_identical_vectors() {
         assert!((cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
         assert!(cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn custom_emoji_ranking_matches_visual_hits_and_suppresses_weak_noise() {
+        let unit = |x: f32| vec![x, (1.0 - x * x).sqrt()];
+        let q_vec = vec![1.0_f32, 0.0];
+
+        // Moderate visual match (0.32) passes the 0.28 floor while unrelated 0.18 is dropped.
+        let hits = rank_custom_emojis(
+            "gray cat",
+            vec![
+                (
+                    "e1".into(),
+                    "sp1".into(),
+                    "smokey_caviar".into(),
+                    Some(unit(0.32)),
+                ),
+                (
+                    "e2".into(),
+                    "sp1".into(),
+                    "party_parrot".into(),
+                    Some(unit(0.18)),
+                ),
+            ],
+            Some(&q_vec),
+            None,
+            10,
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1, "e1");
+        assert_eq!(hits[0].4, "semantic");
+
+        // When a strong visual hit (0.55) exists, the 0.15 top margin filters out 0.31 noise.
+        let tight = rank_custom_emojis(
+            "cat",
+            vec![
+                (
+                    "e1".into(),
+                    "sp1".into(),
+                    "gray_kitty".into(),
+                    Some(unit(0.55)),
+                ),
+                (
+                    "e2".into(),
+                    "sp1".into(),
+                    "smokey_caviar".into(),
+                    Some(unit(0.45)),
+                ),
+                (
+                    "e3".into(),
+                    "sp1".into(),
+                    "vague_blob".into(),
+                    Some(unit(0.31)),
+                ),
+            ],
+            Some(&q_vec),
+            None,
+            10,
+        );
+        assert_eq!(tight.len(), 2);
+        assert_eq!(tight[0].1, "e1");
+        assert_eq!(tight[1].1, "e2");
+
+        // Multi-word out-of-order lexical query still matches shortcode tokens.
+        let lex = rank_custom_emojis(
+            "caviar smokey",
+            vec![("e1".into(), "sp1".into(), "smokey_caviar".into(), None)],
+            None,
+            None,
+            10,
+        );
+        assert_eq!(lex.len(), 1);
+        assert_eq!(lex[0].4, "keyword");
     }
 }

@@ -336,17 +336,45 @@ pub fn add_space(spaces: &[EmojiSpace], here: Option<&str>, shown: Option<&str>)
 /// Custom emoji whose name contains `query` (trimmed, lowercased), with
 /// underscores also read as spaces, in catalog order.
 pub fn search<'a>(spaces: &'a [EmojiSpace], query: &str) -> Vec<&'a CustomEmoji> {
+    search_with_semantic(spaces, query, &[])
+}
+
+/// Lexical custom emoji matches first, followed by server-returned semantic
+/// custom emoji IDs not already shown (matching web's ReactionPicker order).
+pub fn search_with_semantic<'a>(
+    spaces: &'a [EmojiSpace],
+    query: &str,
+    semantic_ids: &[String],
+) -> Vec<&'a CustomEmoji> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
     }
-    spaces
-        .iter()
-        .flat_map(|space| &space.emojis)
-        .filter(|emoji| {
-            emoji.name.contains(&query) || emoji.name.replace('_', " ").contains(&query)
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for emoji in spaces.iter().flat_map(|space| &space.emojis) {
+        if (emoji.name.contains(&query) || emoji.name.replace('_', " ").contains(&query))
+            && seen.insert(emoji.id.as_str())
+        {
+            out.push(emoji);
+        }
+    }
+    if !semantic_ids.is_empty() {
+        for id in semantic_ids {
+            if seen.contains(id.as_str()) {
+                continue;
+            }
+            if let Some(emoji) = spaces
+                .iter()
+                .flat_map(|space| &space.emojis)
+                .find(|emoji| emoji.id == *id)
+                && seen.insert(emoji.id.as_str())
+            {
+                out.push(emoji);
+            }
+        }
+    }
+    out
 }
 
 // ---- A space's emoji (Manage space → Emoji) ----------------------------------
@@ -629,6 +657,11 @@ pub fn emoji_message(error: &ApiError, fallback: &str) -> String {
 pub enum Operation {
     /// `GET /api/emojis`, when a reaction picker or Add emoji opens.
     Catalog,
+    /// `GET /api/emojis/search`, semantic + shortcode search for reaction pickers.
+    Search {
+        query: String,
+        space: Option<String>,
+    },
     /// `GET /api/spaces/{space}/emojis`, for its settings.
     Space(String),
     /// Read and prepare a picked file; `animate` decodes the preview's frames.
@@ -667,6 +700,11 @@ pub struct Picked {
 #[derive(Debug)]
 pub enum Outcome {
     Catalog(Result<Vec<EmojiSpace>, String>),
+    /// Semantic custom emoji IDs matching `query`.
+    Search {
+        query: String,
+        ids: Vec<String>,
+    },
     Space {
         space: String,
         result: Result<SpaceEmojiList, String>,
@@ -695,6 +733,13 @@ pub fn run(api: &Api, token: &str, operation: Operation) -> Outcome {
             api.emoji_spaces(token)
                 .map_err(|_| "Custom emoji are unavailable.".to_owned()),
         ),
+        Operation::Search { query, space } => {
+            let ids = api
+                .search_custom_emojis(token, &query, space.as_deref(), 24)
+                .map(|hits| hits.into_iter().map(|hit| hit.id).collect())
+                .unwrap_or_default();
+            Outcome::Search { query, ids }
+        }
         Operation::Space(space) => Outcome::Space {
             result: api
                 .space_emojis(token, &space)

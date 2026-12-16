@@ -219,6 +219,24 @@ class CaperApi(
     }
     suspend fun search(token: String, query: SearchQuery): SearchPage = get(query.requestPath(), token)
 
+    suspend fun searchCustomEmojis(
+        token: String,
+        query: String,
+        spaceId: String? = null,
+        limit: Int = 24,
+    ): List<CustomEmojiSearchHit> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val qs = buildList {
+            add("q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}")
+            add("limit=${limit.coerceIn(1, 60)}")
+            if (!spaceId.isNullOrBlank()) {
+                add("spaceId=${java.net.URLEncoder.encode(spaceId, "UTF-8")}")
+            }
+        }.joinToString("&")
+        return get<CustomEmojiSearchPage>("/api/emojis/search?$qs", token).items
+    }
+
     suspend fun searchHistory(token: String, scope: SearchScope, spaceId: String?): List<SearchHistoryItem> {
         val qs = buildList {
             add("scope=${scope.wire}")

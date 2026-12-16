@@ -1107,6 +1107,17 @@ impl App {
                     self.picker_changed(false);
                 }
             }
+            Outcome::Search { query, ids } => {
+                let normalized = query.trim().to_lowercase();
+                if let Some(p) = self.picker.as_mut().filter(|p| p.custom)
+                    && p.query() == normalized
+                {
+                    p.semantic_query = normalized;
+                    p.semantic_ids = ids;
+                    p.refresh();
+                    self.picker_changed(false);
+                }
+            }
             Outcome::Space { space, result } => {
                 if let Some(ip) = self.dialog.as_mut().and_then(|d| managed(d, &space)) {
                     match result {

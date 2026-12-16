@@ -1266,6 +1266,25 @@ public actor APIClient {
         try await request(query.requestPath)
     }
 
+    public func searchCustomEmojis(query: String, spaceId: String? = nil, limit: Int = 24) async throws -> [String] {
+        struct Hit: Decodable { let id: String }
+        struct Page: Decodable { let items: [Hit] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var items = [
+            URLQueryItem(name: "q", value: trimmed),
+            URLQueryItem(name: "limit", value: String(min(max(limit, 1), 60))),
+        ]
+        if let spaceId, !spaceId.isEmpty {
+            items.append(URLQueryItem(name: "spaceId", value: spaceId))
+        }
+        var components = URLComponents()
+        components.path = "api/emojis/search"
+        components.queryItems = items
+        let page: Page = try await request(components.string ?? "api/emojis/search")
+        return page.items.map(\.id)
+    }
+
     public func searchHistory(scope: SearchScope, spaceId: String? = nil) async throws -> [SearchHistoryItem] {
         var items = [URLQueryItem(name: "scope", value: scope.rawValue)]
         if scope == .space, let spaceId, !spaceId.isEmpty {

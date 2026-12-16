@@ -89,6 +89,8 @@ impl App {
     pub(super) fn reaction_custom(self: &Rc<Self>, here: Option<String>) -> crate::picker::Custom {
         self.send_emoji(Operation::Catalog);
         let weak = Rc::downgrade(self);
+        let weak_search = Rc::downgrade(self);
+        let here_search = here.clone();
         crate::picker::Custom {
             add: Rc::new(move |shown| {
                 if let Some(app) = weak.upgrade() {
@@ -98,6 +100,14 @@ impl App {
                         here.as_deref(),
                         shown.as_deref(),
                     ));
+                }
+            }),
+            search: Rc::new(move |query| {
+                if let Some(app) = weak_search.upgrade() {
+                    app.send_emoji(Operation::Search {
+                        query,
+                        space: here_search.clone(),
+                    });
                 }
             }),
         }
@@ -113,6 +123,9 @@ impl App {
             }
             // Failure: no custom categories, or the last list.
             Outcome::Catalog(Err(_)) => {}
+            Outcome::Search { query, ids } => {
+                crate::picker::set_semantic_search(query, ids);
+            }
             Outcome::Space { space, result } => {
                 if let Some(section) = self.emoji_ui.borrow_mut().section.as_mut()
                     && section.space == space

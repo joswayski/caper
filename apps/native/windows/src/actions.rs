@@ -300,6 +300,10 @@ pub struct Picker {
     /// (`category` past `CATEGORIES`), and whether Add emoji shows.
     pub spaces: Vec<EmojiSpace>,
     pub can_add: bool,
+    /// Latest semantic custom emoji search response for the active query.
+    pub semantic_query: String,
+    pub semantic_ids: Vec<String>,
+    pub last_sent_query: String,
     /// "Insert emoji" instead of a reaction: the composer its choice goes
     /// into (channel, thread root, or profile recipient) and the selection
     /// it replaces, in UTF-16 units.
@@ -336,6 +340,9 @@ impl Picker {
             custom: false,
             spaces: Vec::new(),
             can_add: false,
+            semantic_query: String::new(),
+            semantic_ids: Vec::new(),
+            last_sent_query: String::new(),
             insert: None,
         };
         p.refresh();
@@ -386,7 +393,12 @@ impl Picker {
         }
         let query = self.query();
         self.choices = if !query.is_empty() {
-            custom::search(&self.spaces, &query)
+            let semantic: &[String] = if self.semantic_query == query {
+                &self.semantic_ids
+            } else {
+                &[]
+            };
+            custom::search_with_semantic(&self.spaces, &query, semantic)
                 .into_iter()
                 .cloned()
                 .map(Choice::Custom)
@@ -2197,6 +2209,7 @@ impl App {
 
     /// After the picker's search, category, scroll or hover changed.
     pub fn picker_changed(&mut self, text: bool) {
+        let mut search_req: Option<String> = None;
         let g = &self.g;
         if let Some(p) = &mut self.picker
             && text
@@ -2206,8 +2219,28 @@ impl App {
             if let Err(e) = p.search.relayout_with(g, &g.formats.composer, 15.0, w) {
                 eprintln!("picker layout failed: {e:?}");
             }
+            let q = p.query();
+            if q.chars().count() < 2 {
+                p.semantic_query.clear();
+                p.semantic_ids.clear();
+                p.last_sent_query.clear();
+            } else if p.custom && !p.spaces.is_empty() && p.last_sent_query != q {
+                p.last_sent_query = q.clone();
+                search_req = Some(q);
+            }
             p.refresh();
             self.events |= EV_TEXT | EV_SCREEN;
+        }
+        if let Some(query) = search_req {
+            let space = self
+                .c
+                .direct
+                .is_none()
+                .then(|| self.ids.spaces.get(self.c.space).cloned())
+                .flatten();
+            if let Some(live) = &mut self.live {
+                live.emoji(custom::Operation::Search { query, space });
+            }
         }
         self.dirty.picker = true;
         self.need = true;

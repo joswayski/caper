@@ -4992,12 +4992,39 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     val current = if (space != null || emojiPickerCategories.any { it.first == category }) category else emojiPickerCategories.first().first
     val grid = rememberLazyGridState()
     LaunchedEffect(current, query) { grid.scrollToItem(0) }
-    val shown = remember(query, current, catalog, spaces) {
-        val needle = query.trim().lowercase(Locale.ROOT)
-        val custom = spaces.flatMap { item -> item.emojis.map { item.id to it } }
-            .filter { (spaceId, emoji) -> if (needle.isEmpty()) "space:$spaceId" == current else customEmojiMatches(emoji.name, needle) }
-            .map { (_, emoji) -> PickerChoice(customEmojiKey(emoji.id), null, emoji) }
-            .distinctBy { it.key }
+    val needle = query.trim().lowercase(Locale.ROOT)
+    var semanticCustomIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(needle, reactions, spaceId, spaces.isNotEmpty()) {
+        if (reactions == null || spaces.isEmpty() || needle.length < 2) {
+            semanticCustomIds = emptyList()
+            return@LaunchedEffect
+        }
+        delay(200)
+        semanticCustomIds = reactions.searchCustomEmojis(needle, spaceId)
+    }
+    val shown = remember(needle, current, catalog, spaces, semanticCustomIds) {
+        val allCustom = spaces.flatMap { item -> item.emojis.map { item.id to it } }
+        val custom = if (needle.isEmpty()) {
+            allCustom
+                .filter { (sid, _) -> "space:$sid" == current }
+                .map { (_, emoji) -> PickerChoice(customEmojiKey(emoji.id), null, emoji) }
+                .distinctBy { it.key }
+        } else {
+            val lexical = allCustom
+                .filter { (_, emoji) -> customEmojiMatches(emoji.name, needle) }
+                .map { (_, emoji) -> emoji }
+            val byId = allCustom.associate { (_, emoji) -> emoji.id to emoji }
+            val seen = HashSet<String>()
+            buildList {
+                for (emoji in lexical) {
+                    if (seen.add(emoji.id)) add(PickerChoice(customEmojiKey(emoji.id), null, emoji))
+                }
+                for (id in semanticCustomIds) {
+                    val emoji = byId[id] ?: continue
+                    if (seen.add(emoji.id)) add(PickerChoice(customEmojiKey(emoji.id), null, emoji))
+                }
+            }
+        }
         val standard = when {
             needle.isNotEmpty() -> catalog.filter { it.name.lowercase(Locale.ROOT).contains(needle) || it.keywords.lowercase(Locale.ROOT).contains(needle) || it.category.replace('_', ' ').contains(needle) }
             current.startsWith("space:") -> emptyList()

@@ -568,6 +568,29 @@ impl Api {
         self.request(Method::GET, &query.path(), Some(token), None, None)
     }
 
+    pub fn search_custom_emojis(
+        &self,
+        token: &str,
+        query: &str,
+        space_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::search::CustomEmojiSearchHit>, ApiError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        ser.append_pair("q", trimmed);
+        ser.append_pair("limit", &limit.clamp(1, 60).to_string());
+        if let Some(sid) = space_id.filter(|s| !s.is_empty()) {
+            ser.append_pair("spaceId", sid);
+        }
+        let path = format!("api/emojis/search?{}", ser.finish());
+        let page: crate::search::CustomEmojiSearchPage =
+            self.request(Method::GET, &path, Some(token), None, None)?;
+        Ok(page.items)
+    }
+
     pub fn search_history(
         &self,
         token: &str,

@@ -5649,6 +5649,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Semantic + shortcode search across your spaces' custom emojis. */
+    suspend fun searchCustomEmojis(query: String, spaceId: String? = null): List<String> {
+        val token = accountToken ?: return emptyList()
+        return try {
+            api.searchCustomEmojis(token, query, spaceId).map { it.id }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     /** Copies and prepares a picked picture as an emoji, with a name suggested from its file name. */
     internal suspend fun prepareEmoji(uri: Uri): Pair<PreparedPicture, String> {
         val directory = File(uploadSession, "emoji-${UUID.randomUUID()}")

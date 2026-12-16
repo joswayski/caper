@@ -767,6 +767,27 @@ pub struct SearchPage {
     pub sort: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomEmojiSearchHit {
+    pub id: String,
+    #[serde(default)]
+    pub space_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub score: f64,
+    #[serde(default)]
+    pub match_source: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomEmojiSearchPage {
+    #[serde(default)]
+    pub items: Vec<CustomEmojiSearchHit>,
+}
+
 impl SearchHit {
     pub fn match_badge(&self) -> Option<String> {
         match self.match_kind.as_str() {

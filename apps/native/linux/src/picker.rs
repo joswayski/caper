@@ -40,6 +40,8 @@ type Tabs = Vec<(String, glib::WeakRef<gtk::Button>)>;
 pub struct Custom {
     /// Opens Add emoji, given the space whose category shows, if one does.
     pub add: Rc<dyn Fn(Option<String>)>,
+    /// Semantic custom emoji search (`GET /api/emojis/search`).
+    pub search: Rc<dyn Fn(String)>,
 }
 
 /// One cell of the grid.
@@ -63,6 +65,8 @@ thread_local! {
     /// The open picker's refill, run when the custom emoji catalog or one
     /// of its pictures arrives.
     static OPEN: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Latest semantic custom emoji search response: `(normalized_query, emoji_ids)`.
+    static SEMANTIC: RefCell<(String, Vec<String>)> = const { RefCell::new((String::new(), Vec::new())) };
 }
 
 /// The catalog or a picture arrived: an open picker shows it.
@@ -70,6 +74,14 @@ pub fn refresh() {
     if let Some(fill) = OPEN.with_borrow(Clone::clone) {
         fill();
     }
+}
+
+/// Semantic custom emoji search results arrived for `query`.
+pub fn set_semantic_search(query: String, ids: Vec<String>) {
+    SEMANTIC.with_borrow_mut(|slot| {
+        *slot = (query.trim().to_lowercase(), ids);
+    });
+    refresh();
 }
 
 /// Opens the picker at `anchor`, titled \"Add a reaction\" or, for a
@@ -423,7 +435,13 @@ pub fn show(
                 }
             }
             let choices: Vec<Choice> = if !query.is_empty() {
-                custom_emoji::search(&spaces, &query)
+                let semantic_ids =
+                    SEMANTIC.with_borrow(
+                        |(q, ids)| {
+                            if *q == query { ids.clone() } else { Vec::new() }
+                        },
+                    );
+                custom_emoji::search_with_semantic(&spaces, &query, &semantic_ids)
                     .into_iter()
                     .cloned()
                     .map(Choice::Custom)
@@ -487,8 +505,30 @@ pub fn show(
             }
         });
     }
+    let semantic_cb = custom.as_ref().map(|c| c.search.clone());
+    let semantic_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     let refill = Rc::downgrade(&fill);
-    search.connect_search_changed(move |_| {
+    let timer_for_search = semantic_timer.clone();
+    search.connect_search_changed(move |entry| {
+        if let Some(id) = timer_for_search.borrow_mut().take() {
+            id.remove();
+        }
+        let q = entry.text().trim().to_lowercase();
+        if q.chars().count() < 2 {
+            SEMANTIC.with_borrow_mut(|slot| *slot = (String::new(), Vec::new()));
+        } else if let Some(cb) = semantic_cb.clone() {
+            let timer_ref = timer_for_search.clone();
+            let id =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                    *timer_ref.borrow_mut() = None;
+                    let has_custom = custom_emoji::catalog()
+                        .is_some_and(|spaces| spaces.iter().any(|s| !s.emojis.is_empty()));
+                    if has_custom {
+                        (cb)(q);
+                    }
+                });
+            *timer_for_search.borrow_mut() = Some(id);
+        }
         if let Some(fill) = refill.upgrade() {
             fill();
         }
@@ -545,6 +585,10 @@ pub fn show(
     let keep = fill.clone();
     OPEN.with_borrow_mut(|open| *open = Some(fill.clone()));
     popover.connect_closed(move |_| {
+        if let Some(id) = semantic_timer.borrow_mut().take() {
+            id.remove();
+        }
+        SEMANTIC.with_borrow_mut(|slot| *slot = (String::new(), Vec::new()));
         OPEN.with_borrow_mut(|open| {
             if open.as_ref().is_some_and(|open| Rc::ptr_eq(open, &keep)) {
                 *open = None;

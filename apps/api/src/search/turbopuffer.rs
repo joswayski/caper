@@ -24,10 +24,12 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_TEXT_SEMANTIC_DISTANCE: f64 = 0.34;
 pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
 pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
+pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.68;
 
 fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
     match doc_kind.unwrap_or("message") {
-        "image" | "video" | "embed_image" | "emoji" => MAX_VISUAL_SEMANTIC_DISTANCE,
+        "emoji" => MAX_EMOJI_SEMANTIC_DISTANCE,
+        "image" | "video" | "embed_image" => MAX_VISUAL_SEMANTIC_DISTANCE,
         "message" => {
             if text.map(|t| t.trim().chars().count()).unwrap_or(0) < 8 {
                 MAX_SHORT_TEXT_SEMANTIC_DISTANCE

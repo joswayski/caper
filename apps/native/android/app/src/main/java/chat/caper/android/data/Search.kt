@@ -471,3 +471,17 @@ data class SearchHistoryItem(
 data class SearchHistoryPage(
     val items: List<SearchHistoryItem> = emptyList(),
 )
+
+@Serializable
+data class CustomEmojiSearchHit(
+    val id: String,
+    val spaceId: String = "",
+    val name: String = "",
+    val score: Double = 0.0,
+    val matchSource: String = "",
+)
+
+@Serializable
+data class CustomEmojiSearchPage(
+    val items: List<CustomEmojiSearchHit> = emptyList(),
+)
