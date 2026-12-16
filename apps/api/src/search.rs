@@ -106,8 +106,19 @@ impl Search {
     fn allow_search(&self, user_id: i64) -> bool {
         let now = Instant::now();
         let mut map = self.rate.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() > MAX_RATE_KEYS {
+        if map.len() >= MAX_RATE_KEYS && !map.contains_key(&user_id) {
             map.retain(|_, (started, _)| now.duration_since(*started) < RATE_WINDOW);
+            if map.len() >= MAX_RATE_KEYS
+                && let Some(oldest) = map
+                    .iter()
+                    .min_by_key(|(_, (started, _))| *started)
+                    .map(|(k, _)| *k)
+            {
+                map.remove(&oldest);
+            }
+            if map.capacity() > 4 * map.len().max(64) {
+                map.shrink_to_fit();
+            }
         }
         let entry = map.entry(user_id).or_insert((now, 0));
         if now.duration_since(entry.0) >= RATE_WINDOW {

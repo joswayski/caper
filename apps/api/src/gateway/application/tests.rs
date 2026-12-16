@@ -1399,6 +1399,7 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
     assert_eq!(after, 2);
     let frame_event = |frame: OutFrame| match frame {
         OutFrame::Json(value) | OutFrame::RawJson(value) => value["event"].clone(),
+        OutFrame::Static(text) => serde_json::from_str::<Value>(text).unwrap()["event"].clone(),
         OutFrame::PreSignedEvent { event_json, .. } => serde_json::from_str(&event_json).unwrap(),
     };
     let created = frame_event(frames.recv().await.unwrap());

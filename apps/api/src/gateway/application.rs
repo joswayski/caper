@@ -260,7 +260,7 @@ impl Drop for RoomWatcher {
 async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed: Arc<RoomFeed>) {
     // Listen before the first read, so no change falls between them.
     let mut updates = room.room_updates();
-    let mut repair = delayed_interval(Duration::from_secs(10));
+    let mut repair = delayed_interval(Duration::from_secs(60));
     let mut published: Option<u64> = None;
     loop {
         match room.read(|registry| Ok(Arc::new(registry.clone()))).await {
@@ -410,7 +410,7 @@ impl Application {
                 inserted = true;
                 Arc::new(ChannelFeed {
                     events: broadcast::channel(256).0,
-                    ephemeral_events: broadcast::channel(128).0,
+                    ephemeral_events: broadcast::channel(32).0,
                     head: watch::channel(-1).0,
                     registered: watch::channel(false).0,
                     subscribers: Mutex::default(),
@@ -522,7 +522,7 @@ impl Application {
             .entry(user)
             .or_insert_with(|| {
                 Arc::new(ProfileFeed {
-                    events: broadcast::channel(64).0,
+                    events: broadcast::channel(16).0,
                 })
             })
             .clone()
@@ -697,7 +697,7 @@ impl Application {
                     let mut feeds = app.profiles.lock().unwrap();
                     feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(15)).await;
             }
         });
     }
@@ -957,12 +957,23 @@ pub(super) async fn upgrade(
     }
     // Every subscription and command needs an account, so anonymous sockets
     // would only hold connection slots. Refuse them before taking one.
-    let hash = account_token(&headers)
-        .map(|token| Sha256::digest(token.as_bytes()).to_vec())
+    let token = account_token(&headers)
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
+    let hash = Sha256::digest(token.as_bytes()).to_vec();
     let (user, external_id) = crate::spaces::session_user_identity(&state.chat.pool, &hash).await?;
+    // Keep only the headers dispatched gateway commands actually inspect
+    // (auth + client label) so idle sockets do not retain full upgrade headers.
+    let mut retained = HeaderMap::new();
+    if let Some(auth) = headers.get("authorization") {
+        retained.insert("authorization", auth.clone());
+    } else if let Ok(cookie) = format!("caper_session={token}").parse() {
+        retained.insert("cookie", cookie);
+    }
+    if let Some(client) = headers.get("x-caper-client") {
+        retained.insert("x-caper-client", client.clone());
+    }
     let identity = Identity {
-        headers: Arc::new(headers),
+        headers: Arc::new(retained),
         hash: Some(hash),
         user: Some(user),
         external_id: Some(external_id),
@@ -1043,6 +1054,8 @@ enum OutFrame {
     Json(Value),
     /// Frames guaranteed to carry no picture assets; serialize directly without tree walk.
     RawJson(Value),
+    /// Pre-serialized static frame (e.g. heartbeat) avoiding per-tick allocation.
+    Static(&'static str),
     PreSignedEvent {
         id: String,
         event_json: Arc<str>,
@@ -1101,11 +1114,14 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     let signer = state.chat.cdn.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            let text = match frame {
-                OutFrame::Json(event) => {
-                    crate::pictures::sign_frame(event, signer.as_deref()).to_string()
-                }
-                OutFrame::RawJson(event) => event.to_string(),
+            let message = match frame {
+                OutFrame::Json(event) => Message::Text(
+                    crate::pictures::sign_frame(event, signer.as_deref())
+                        .to_string()
+                        .into(),
+                ),
+                OutFrame::RawJson(event) => Message::Text(event.to_string().into()),
+                OutFrame::Static(text) => Message::Text(text.into()),
                 OutFrame::PreSignedEvent { id, event_json } => {
                     let id_json = serde_json::to_string(&id).expect("string serializes");
                     let mut text = String::with_capacity(28 + id_json.len() + event_json.len());
@@ -1114,11 +1130,11 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                     text.push_str(r#","event":"#);
                     text.push_str(&event_json);
                     text.push('}');
-                    text
+                    Message::Text(text.into())
                 }
             };
             if !matches!(
-                tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Text(text.into()))).await,
+                tokio::time::timeout(SEND_TIMEOUT, sink.send(message)).await,
                 Ok(Ok(()))
             ) {
                 break;
@@ -1174,7 +1190,12 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                         result => if refused(result) { break; },
                     }
                 }
-                if send_raw(&out, json!({"type":"heartbeat"})).await.is_err() { break; }
+                if send_frame(&out, OutFrame::Static(r#"{"type":"heartbeat"}"#))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
             _ = commands.join_next(), if !commands.is_empty() => {}
             frame = source.next() => {
@@ -1837,9 +1858,9 @@ async fn presence_subscription(
     let mut ids = Vec::new();
     let mut feeds = Vec::new();
     let mut changes = futures_util::stream::select_all(Vec::new());
-    // The last snapshot sent, serialized: far smaller than its `Value` tree.
-    // `None` until the first one.
-    let mut last: Option<String> = None;
+    // Hash of the last snapshot sent (32 bytes vs ~15 KiB serialized JSON).
+    // `None` until the first snapshot is sent.
+    let mut last: Option<[u8; 32]> = None;
     let mut timer = delayed_interval(Duration::from_secs(10));
     let mut auth = identity.auth.clone();
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
@@ -1849,6 +1870,9 @@ async fn presence_subscription(
     // each retry. A member's status change only rereads the shared statuses:
     // in a busy space those arrive constantly, once per viewer.
     let mut recheck = true;
+    // Skip cloning/serializing all member statuses on 10s roster ticks when
+    // neither the roster nor any member feed changed.
+    let mut dirty = true;
     loop {
         let step = async {
             if recheck {
@@ -1885,6 +1909,7 @@ async fn presence_subscription(
                 if last.is_none() || ids != next_ids {
                     ids = next_ids;
                     feeds = ids.iter().map(|id| state.application.person(id)).collect();
+                    dirty = true;
                     // Rebuild watches with the roster so newly added members are tracked
                     // and removed feeds can be reclaimed by the existing repair loop.
                     changes = futures_util::stream::select_all(
@@ -1916,22 +1941,25 @@ async fn presence_subscription(
                     }
                 }
             }
-            let values: Vec<Value> = feeds
-                .iter()
-                .map(|feed| feed.value.borrow().clone())
-                .collect();
-            if values.iter().any(Value::is_null) {
-                return Err(chat::unavailable());
-            }
-            // Keys serialize sorted, so equal snapshots serialize equally.
-            let members = Value::Array(values);
-            let serialized = members.to_string();
-            if last.as_deref() != Some(serialized.as_str()) {
-                raw_event(out, &sub.id, presence_snapshot(members)).await?;
-                if last.is_none() {
-                    subscribed(out, &sub.id).await?;
+            if dirty || last.is_none() {
+                let values: Vec<Value> = feeds
+                    .iter()
+                    .map(|feed| feed.value.borrow().clone())
+                    .collect();
+                if values.iter().any(Value::is_null) {
+                    return Err(chat::unavailable());
                 }
-                last = Some(serialized);
+                // Keys serialize sorted, so equal snapshots serialize equally.
+                let members = Value::Array(values);
+                let digest: [u8; 32] = Sha256::digest(members.to_string().as_bytes()).into();
+                if last != Some(digest) {
+                    raw_event(out, &sub.id, presence_snapshot(members)).await?;
+                    if last.is_none() {
+                        subscribed(out, &sub.id).await?;
+                    }
+                    last = Some(digest);
+                }
+                dirty = false;
             }
             Ok(())
         }
@@ -1953,9 +1981,9 @@ async fn presence_subscription(
             Err(error) => return Err(error),
         }
         tokio::select! {
-            _ = changes.next(), if !changes.is_empty() && failing.is_none() => {},
+            _ = changes.next(), if !changes.is_empty() && failing.is_none() => dirty = true,
             _ = timer.tick(), if failing.is_none() => recheck = true,
-            _ = tokio::time::sleep(Duration::from_secs(2)), if failing.is_some() => {},
+            _ = tokio::time::sleep(Duration::from_secs(2)), if failing.is_some() => dirty = true,
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
     }

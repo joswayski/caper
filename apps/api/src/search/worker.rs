@@ -50,32 +50,48 @@ pub(crate) struct WorkerContext {
 pub(crate) fn spawn_worker(ctx: WorkerContext) {
     let processor = ctx.clone();
     tokio::spawn(async move {
+        let mut idle = IDLE_POLL;
+        const MAX_IDLE: Duration = Duration::from_secs(30);
         loop {
             match process_next(&processor).await {
-                Ok(true) => continue,
+                Ok(true) => {
+                    idle = IDLE_POLL;
+                    continue;
+                }
                 Ok(false) => {}
-                Err(err) => tracing::warn!(
-                    event_name = "search_worker_error",
-                    error = %err,
-                    "search indexing loop will retry"
-                ),
+                Err(err) => {
+                    idle = IDLE_POLL;
+                    tracing::warn!(
+                        event_name = "search_worker_error",
+                        error = %err,
+                        "search indexing loop will retry"
+                    );
+                }
             }
-            let _ = tokio::time::timeout(IDLE_POLL, processor.wake.notified()).await;
+            match tokio::time::timeout(idle, processor.wake.notified()).await {
+                Ok(()) => idle = IDLE_POLL,
+                Err(_) => idle = (idle * 2).min(MAX_IDLE),
+            }
         }
     });
 
     let emoji_ctx = ctx.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(8)).await;
+        let mut idle = EMOJI_EMBED_INTERVAL;
+        const MAX_EMOJI_IDLE: Duration = Duration::from_secs(120);
         loop {
             match embed_pending_emojis(&emoji_ctx).await {
                 Ok(n) if n > 0 => {
+                    idle = EMOJI_EMBED_INTERVAL;
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
                 Ok(_) => {
-                    tokio::time::sleep(EMOJI_EMBED_INTERVAL).await;
+                    tokio::time::sleep(idle).await;
+                    idle = (idle * 2).min(MAX_EMOJI_IDLE);
                 }
                 Err(err) => {
+                    idle = EMOJI_EMBED_INTERVAL;
                     tracing::warn!(
                         event_name = "emoji_embed_error",
                         error = %err,

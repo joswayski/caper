@@ -7,8 +7,7 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub(crate) struct NotificationsWebhook {
-    client: Client,
-    url: Option<Url>,
+    delivery: Option<(Client, Url)>,
 }
 
 #[derive(Serialize)]
@@ -50,22 +49,22 @@ impl NotificationsWebhook {
                     None
                 }
             });
-        Self {
+        let delivery = url.map(|url| {
             // Never follow redirects: they could resend account emails elsewhere.
-            client: crate::http_client_builder()
+            let client = crate::http_client_builder()
                 .timeout(DELIVERY_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .expect("reqwest client configuration is valid"),
-            url,
-        }
+                .expect("reqwest client configuration is valid");
+            (client, url)
+        });
+        Self { delivery }
     }
 
     pub(crate) fn notify(&self, event: NotificationEvent) {
-        let Some(url) = self.url.clone() else {
+        let Some((client, url)) = self.delivery.clone() else {
             return;
         };
-        let client = self.client.clone();
         tokio::spawn(async move {
             let result = deliver(client, url, event).await;
             match result {

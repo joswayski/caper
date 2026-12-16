@@ -147,6 +147,7 @@ async fn connect(url: &str) -> Result<PgPool, String> {
     PgPoolOptions::new()
         .max_connections(max_connections()?)
         .acquire_timeout(Duration::from_secs(10))
+        .idle_timeout(Some(Duration::from_secs(60)))
         // SQLx already pings every connection as it returns to the pool, so a
         // second ping on each checkout only adds a round trip per query. Keep
         // the check for connections that sat idle long enough to have dropped.

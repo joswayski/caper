@@ -784,26 +784,40 @@ pub(crate) fn start(
             retractions.clone(),
         ];
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut backoff = Duration::from_secs(1);
+            const MAX_IDLE: Duration = Duration::from_secs(10);
             loop {
-                tick.tick().await;
                 match sqlx::query_as::<_, (bool, bool, bool, bool)>(DUE)
                     .bind(enabled)
                     .fetch_one(&pool)
                     .await
                 {
                     Ok(due) => {
+                        let any = due.0 || due.1 || due.2 || due.3;
                         for (due, wake) in [due.0, due.1, due.2, due.3].into_iter().zip(&wake) {
                             if due {
                                 wake.notify_one();
                             }
                         }
+                        if any {
+                            backoff = Duration::from_secs(1);
+                        }
                     }
-                    Err(_) => tracing::warn!(
-                        event_name = "notification_queue_check_retry",
-                        "notification queue check will retry"
-                    ),
+                    Err(_) => {
+                        backoff = Duration::from_secs(1);
+                        tracing::warn!(
+                            event_name = "notification_queue_check_retry",
+                            "notification queue check will retry"
+                        );
+                    }
+                }
+                tokio::select! {
+                    _ = queue_wake().notified() => {
+                        backoff = Duration::from_secs(1);
+                    }
+                    _ = tokio::time::sleep(backoff) => {
+                        backoff = (backoff * 2).min(MAX_IDLE);
+                    }
                 }
             }
         });
@@ -896,6 +910,18 @@ const DUE: &str = "SELECT
            WHERE sent_at IS NULL AND abandoned_at IS NULL AND available_at <= now()
              AND (locked_at IS NULL OR locked_at < now() - interval '2 minutes'))";
 
+fn queue_wake() -> &'static tokio::sync::Notify {
+    static WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+        std::sync::LazyLock::new(tokio::sync::Notify::new);
+    &WAKE
+}
+
+/// Wakes the local notification-queue poller immediately after a write commits,
+/// so idle polling can back off without adding delivery latency.
+pub(crate) fn wake() {
+    queue_wake().notify_one();
+}
+
 /// One outbox row per account-authored message, in its send transaction.
 pub(crate) async fn enqueue(
     connection: &mut sqlx::PgConnection,
@@ -905,6 +931,7 @@ pub(crate) async fn enqueue(
         .bind(message)
         .execute(connection)
         .await?;
+    wake();
     Ok(())
 }
 
@@ -917,6 +944,7 @@ pub(crate) const NOTIFICATIONS_TOPIC: &str = "caper:notifications:v1";
 /// that created them. Best effort and off the caller's path: gateways also
 /// check every account they serve on a slower timer.
 pub(crate) fn announce(chat: Option<&Chat>, users: Vec<i64>) {
+    wake();
     let Some(chat) = chat.cloned() else { return };
     if users.is_empty() {
         return;

@@ -2606,14 +2606,30 @@ pub(crate) async fn notification_content(
 pub(crate) fn spawn_purger(assets: Assets) {
     tokio::spawn(async move {
         let mut sweep = PurgeSweep::default();
+        let mut idle = PURGE_INTERVAL;
+        const MAX_IDLE: Duration = Duration::from_secs(5 * 60);
         loop {
-            if purge(&assets).await.is_err() {
-                tracing::warn!(event_name = "asset_purge_retry", "asset purge will retry");
-            }
-            if sweep.run(&assets).await.is_err() {
+            let purged = match purge(&assets).await {
+                Ok(count) => count,
+                Err(()) => {
+                    tracing::warn!(event_name = "asset_purge_retry", "asset purge will retry");
+                    idle = PURGE_INTERVAL;
+                    0
+                }
+            };
+            let swept_ok = if sweep.run(&assets).await.is_err() {
                 tracing::warn!(event_name = "asset_sweep_retry", "asset sweep will retry");
+                idle = PURGE_INTERVAL;
+                false
+            } else {
+                true
+            };
+            if purged > 0 || sweep.ceiling.is_some() {
+                idle = PURGE_INTERVAL;
+            } else if swept_ok {
+                idle = (idle * 2).min(MAX_IDLE);
             }
-            tokio::time::sleep(PURGE_INTERVAL).await;
+            tokio::time::sleep(idle).await;
         }
     });
 }

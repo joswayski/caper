@@ -2178,16 +2178,32 @@ pub(crate) fn spawn_publisher(chat: Chat) {
         }
     });
     tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(1);
+        const MAX_IDLE: Duration = Duration::from_secs(10);
         loop {
             match publish_pending(&chat).await {
-                Ok(true) => continue,
+                Ok(true) => {
+                    backoff = Duration::from_secs(1);
+                    continue;
+                }
                 Ok(false) => {}
-                Err(()) => tracing::warn!(
-                    event_name = "chat_publish_retry",
-                    "outbox publish will retry"
-                ),
+                Err(()) => {
+                    backoff = Duration::from_secs(1);
+                    tracing::warn!(
+                        event_name = "chat_publish_retry",
+                        "outbox publish will retry"
+                    );
+                }
             }
-            tokio::select! { _ = chat.wake.notified() => {}, _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
+            tokio::select! {
+                _ = chat.wake.notified() => {
+                    backoff = Duration::from_secs(1);
+                    crate::push::wake();
+                }
+                _ = tokio::time::sleep(backoff) => {
+                    backoff = (backoff * 2).min(MAX_IDLE);
+                }
+            }
         }
     });
 }

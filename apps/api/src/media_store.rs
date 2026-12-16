@@ -389,7 +389,7 @@ impl ValkeyStore {
                 // to rebuild from current state, never replay old UI transitions.
                 state.events.send_replace(());
                 state.notify_rooms(None);
-                let mut ping = tokio::time::interval(Duration::from_secs(5));
+                let mut ping = tokio::time::interval(Duration::from_secs(15));
                 loop {
                     tokio::select! {
                         message = messages.next() => {

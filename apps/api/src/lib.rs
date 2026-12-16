@@ -363,6 +363,8 @@ pub fn ensure_tls_provider() {
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
     ensure_tls_provider();
     reqwest::Client::builder()
+        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(30))
 }
 
 #[cfg(test)]
@@ -957,7 +959,10 @@ impl AppState {
         if run_background_workers(environment)
             && let Some(search) = &self.search
         {
-            let ai = ai::Ai::from_env(environment)?;
+            let ai = match self.ai.clone() {
+                Some(ai) => Some(ai),
+                None => ai::Ai::from_env(environment)?,
+            };
             search.spawn_worker_if_enabled(self.assets.clone(), ai);
         }
         Ok(())
@@ -4881,8 +4886,14 @@ pub fn spawn_cleanup(s: AppState) {
         while !*shutdown.borrow() {
             let mut wait = CLEANUP_RECONCILE_INTERVAL;
             if let Ok(rooms) = worker.media_rooms().await {
-                for room in rooms {
-                    wait = wait.min(retry_backlog(&room).await);
+                if rooms.is_empty() {
+                    // Local enqueueing wakes `cleanup_wakeup` immediately; back off
+                    // when no rooms are active so idle pods avoid 5s Valkey polling.
+                    wait = Duration::from_secs(30);
+                } else {
+                    for room in rooms {
+                        wait = wait.min(retry_backlog(&room).await);
+                    }
                 }
             }
             // Local queue changes wake this worker immediately. The slower poll
@@ -4894,39 +4905,6 @@ pub fn spawn_cleanup(s: AppState) {
             };
         }
     });
-    // Prune published channel_events well past the gateway replay window so
-    // the outbox table and its JSONB indexes stay bounded.
-    if let Some(pool) = s.database.clone() {
-        let mut shutdown = s.shutting_down.subscribe();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60 * 60));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            while !*shutdown.borrow() {
-                tokio::select! {
-                    _ = shutdown.changed() => break,
-                    _ = tick.tick() => {},
-                }
-                if *shutdown.borrow() {
-                    break;
-                }
-                let _ = sqlx::query(
-                    "DELETE FROM public.channel_events
-                     WHERE ctid IN (
-                         SELECT e.ctid
-                         FROM public.channel_events e
-                         JOIN public.channels c ON c.id = e.channel_id
-                         WHERE e.published_at IS NOT NULL
-                           AND e.published_at < now() - interval '7 days'
-                           AND e.seq <= c.last_seq - $1
-                         LIMIT 1000
-                     )",
-                )
-                .bind(gateway::REPLAY_LIMIT)
-                .execute(&pool)
-                .await;
-            }
-        });
-    }
     // Provider cleanup must not delay lease/capability expiry.
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));

@@ -136,7 +136,7 @@ impl Gateway {
                     state.application.notifications_resync();
                     let (mut sink, mut stream) = pubsub.split();
                     let mut topics = std::collections::HashSet::<String>::new();
-                    let mut refresh = tokio::time::interval(Duration::from_secs(2));
+                    let mut refresh = tokio::time::interval(Duration::from_secs(15));
                     loop {
                         tokio::select! {
                             message = stream.next() => {
@@ -215,7 +215,7 @@ impl Gateway {
                 state
                     .database_ready
                     .store(result.is_ok(), Ordering::Release);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
             }
         });
     }
