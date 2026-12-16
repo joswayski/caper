@@ -33,31 +33,25 @@ export default function AccountNav({
     return <span className="size-[7px] rounded-full bg-border" role="img" aria-label="Checking account" />;
   if (account === null)
     return (
-      <a
-        className="rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
-        href="/login"
-      >
+      <a className="account-nav-link" href="/login">
         Sign in
       </a>
     );
 
   return (
-    <div className="flex min-w-0 items-center gap-4 max-[560px]:gap-2.5">
+    <div className="account-nav">
       <Link
-        className="shrink-0 rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="account-nav-link"
         to="/spaces"
         preload={account.username && account.displayName ? "render" : false}
       >
         Spaces
       </Link>
-      <Link
-        className="min-w-0 truncate rounded-[var(--radius-small)] py-2.5 text-sm font-bold text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
-        to="/profile"
-      >
-        {profileLabel ?? (account.username ? `@${account.username}` : "Finish setup")}
+      <Link className="account-nav-link account-nav-link-profile" to="/profile">
+        <span className="truncate">{profileLabel ?? (account.username ? `@${account.username}` : "Finish setup")}</span>
       </Link>
       <button
-        className="shrink-0 cursor-pointer rounded-[var(--radius-small)] border-0 bg-transparent px-0 py-2.5 text-sm font-bold text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 max-[560px]:text-[.78rem]"
+        className="account-nav-link account-nav-link-muted"
         type="button"
         disabled={loggingOut}
         onClick={() => {

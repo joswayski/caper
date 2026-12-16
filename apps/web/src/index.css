@@ -126,7 +126,25 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 10px;
+}
+.site-header-links {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.site-header-divider {
+  width: 1px;
+  height: 16px;
+  flex: none;
+  background: var(--border);
+}
+.account-nav {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
 }
 .wordmark {
   position: relative;
@@ -364,8 +382,9 @@
   height: 18px;
   flex: none;
 }
-/* Header link beside the account links: matches their weight and brightness, with a soft pill highlight on hover. */
-.stats-link {
+/* Header links and account actions share one height, padding, and soft pill hover. */
+.stats-link,
+.account-nav-link {
   position: relative;
   display: inline-flex;
   flex: none;
@@ -382,11 +401,20 @@
   line-height: 1;
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
   transition:
+    color var(--motion-hover) var(--ease-hover),
     background-color var(--motion-hover) var(--ease-hover),
     border-color var(--motion-hover) var(--ease-hover),
     box-shadow var(--motion-hover) var(--ease-hover),
     transform var(--motion-fast) var(--ease-out);
+}
+.account-nav-link-profile {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.account-nav-link-muted {
+  color: var(--text-muted);
 }
 .stats-link svg {
   width: 15px;
@@ -395,31 +423,36 @@
   color: var(--text);
 }
 @media (max-width: 560px) {
-  .stats-link {
-    gap: 4px;
+  .stats-link,
+  .account-nav-link {
+    gap: 0;
     min-height: 28px;
-    padding: 4px 6px;
+    padding: 4px 5px;
     font-size: 0.78rem;
   }
   .stats-link svg {
-    width: 13px;
-    height: 13px;
+    display: none;
   }
 }
 @media (hover: hover) {
-  .stats-link:hover {
+  .stats-link:hover,
+  .account-nav-link:hover {
+    color: var(--text);
     border-color: var(--btn-secondary-border-hover);
     background-color: var(--btn-secondary-bg-hover);
     box-shadow: var(--btn-secondary-shadow-hover);
   }
 }
-.stats-link:active {
+.stats-link:active,
+.account-nav-link:active {
+  color: var(--text);
   border-color: var(--btn-secondary-border-hover);
   background-color: var(--surface-raised);
   box-shadow: var(--btn-secondary-shadow-active);
   transform: translateY(1px) scale(0.985);
 }
-.stats-link:focus-visible {
+.stats-link:focus-visible,
+.account-nav-link:focus-visible {
   outline: 2px solid var(--terracotta);
   outline-offset: 2px;
 }
@@ -875,17 +908,24 @@
     width: 120px;
   }
   .site-header-actions {
-    gap: 12px;
+    gap: 8px;
   }
   @media (max-width: 560px) {
     .site-header {
       gap: 8px;
     }
     .site-header > .wordmark {
-      width: 88px;
+      width: 82px;
     }
     .site-header-actions {
-      gap: 8px;
+      gap: 4px;
+    }
+    .site-header-links,
+    .account-nav {
+      gap: 0;
+    }
+    .site-header-divider {
+      height: 13px;
     }
   }
   .status-page > section {
