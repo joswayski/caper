@@ -298,9 +298,10 @@ pub(super) async fn persist_delete(
                 .map_err(database_error)?;
         if let Some(space_id) = space_id {
             let target_name = current_name.unwrap_or("message");
-            crate::spaces::roles::audit(
+            crate::spaces::roles::audit_channel(
                 &mut tx,
                 space_id,
+                channel_id,
                 deleter,
                 "channel.message.delete",
                 (channel, target_name),

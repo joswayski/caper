@@ -1293,9 +1293,10 @@ async fn create_channel(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    roles::audit(
+    roles::audit_channel(
         &mut tx,
         space_id,
+        internal,
         principal.user.id,
         "channel.create",
         (&id, name),
@@ -1339,7 +1340,7 @@ async fn update_channel(
         permissions::MANAGE_CHANNELS,
     )
     .await?;
-    let (old_name, was_private): (String, bool) = sqlx::query_as("SELECT name,private FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) FOR UPDATE")
+    let (channel_id, old_name, was_private): (i64, String, bool) = sqlx::query_as("SELECT id,name,private FROM public.channels WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) FOR UPDATE")
         .bind(&channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     sqlx::query("UPDATE public.channels SET name=$3,private=$4 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL")
         .bind(&channel).bind(space_id).bind(name).bind(input.private).execute(&mut *tx).await.map_err(|error| constraint_or_database(error,"channel name already exists"))?;
@@ -1351,9 +1352,10 @@ async fn update_channel(
         changes.push(json!({"key":"private","old":was_private,"new":input.private}));
     }
     if !changes.is_empty() {
-        roles::audit(
+        roles::audit_channel(
             &mut tx,
             space_id,
+            channel_id,
             principal.user.id,
             "channel.update",
             (&channel, name),
@@ -1417,6 +1419,19 @@ async fn create_category(
     .execute(&mut *tx)
     .await
     .map_err(database_error)?;
+    let changes = match emoji {
+        Some(emoji) => json!([{"key":"emoji","old":null,"new":emoji}]),
+        None => json!([]),
+    };
+    roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "category.create",
+        (&id, &name),
+        changes,
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     Ok((
@@ -1446,6 +1461,12 @@ async fn update_category(
     )
     .await?;
     let id = space_category(&mut tx, space_id, &category).await?;
+    let (old_name, old_emoji): (String, Option<String>) =
+        sqlx::query_as("SELECT name, emoji FROM public.channel_categories WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
     sqlx::query("UPDATE public.channel_categories SET name=$2,emoji=$3 WHERE id=$1")
         .bind(id)
         .bind(&name)
@@ -1453,6 +1474,24 @@ async fn update_category(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    let mut changes = Vec::new();
+    if old_name != name {
+        changes.push(json!({"key":"name","old":old_name,"new":name}));
+    }
+    if old_emoji.as_deref() != emoji {
+        changes.push(json!({"key":"emoji","old":old_emoji,"new":emoji}));
+    }
+    if !changes.is_empty() {
+        roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "category.update",
+            (&category, &name),
+            Value::Array(changes),
+        )
+        .await?;
+    }
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     Ok(Json(Category {
@@ -1477,11 +1516,22 @@ async fn delete_category(
     )
     .await?;
     let id = space_category(&mut tx, space_id, &category).await?;
-    sqlx::query("UPDATE public.channel_categories SET deleted_at=now() WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?;
+    let old_name: String = sqlx::query_scalar(
+        "UPDATE public.channel_categories SET deleted_at=now() WHERE id=$1 RETURNING name",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "category.delete",
+        (&category, &old_name),
+        json!([]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
     Ok(StatusCode::NO_CONTENT)
@@ -1502,14 +1552,52 @@ async fn set_channel_category(
         permissions::MANAGE_CHANNELS,
     )
     .await?;
-    let category = match input.category.as_deref() {
-        Some(category) => Some(space_category(&mut tx, space_id, category).await?),
+    let category: Option<(i64, String)> = match input.category.as_deref() {
+        Some(category) => {
+            let cid = space_category(&mut tx, space_id, category).await?;
+            let cname: String =
+                sqlx::query_scalar("SELECT name FROM public.channel_categories WHERE id=$1")
+                    .bind(cid)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(database_error)?;
+            Some((cid, cname))
+        }
         None => None,
     };
-    let changed = sqlx::query("UPDATE public.channels SET category_id=$3 WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$4)")
-        .bind(&channel).bind(space_id).bind(category).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
-    if changed.rows_affected() != 1 {
-        return Err(not_found());
+    let existing: Option<(i64, String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT c.id, c.name, c.category_id, cat.name
+         FROM public.channels c
+         LEFT JOIN public.channel_categories cat ON cat.id=c.category_id AND cat.deleted_at IS NULL
+         WHERE c.external_id=$1 AND c.space_id=$2 AND c.deleted_at IS NULL AND public.can_view_channel(c.id,$3)
+         FOR UPDATE OF c",
+    )
+    .bind(&channel)
+    .bind(space_id)
+    .bind(principal.user.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    let (channel_id, channel_name, old_cat_id, old_cat_name) = existing.ok_or_else(not_found)?;
+    let new_cat_id = category.as_ref().map(|(id, _)| *id);
+    let new_cat_name = category.as_ref().map(|(_, name)| name.as_str());
+    sqlx::query("UPDATE public.channels SET category_id=$2 WHERE id=$1")
+        .bind(channel_id)
+        .bind(new_cat_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    if old_cat_id != new_cat_id {
+        roles::audit_channel(
+            &mut tx,
+            space_id,
+            channel_id,
+            principal.user.id,
+            "channel.category",
+            (&channel, &channel_name),
+            json!([{"key":"category","old":old_cat_name,"new":new_cat_name}]),
+        )
+        .await?;
     }
     tx.commit().await.map_err(database_error)?;
     crate::profiles::detail_changed(&state, space_id);
@@ -1531,9 +1619,10 @@ async fn delete_channel(
     .await?;
     let (deleted_id, deleted): (i64, String) = sqlx::query_as("UPDATE public.channels SET deleted_at=now() WHERE external_id=$1 AND space_id=$2 AND deleted_at IS NULL AND public.can_view_channel(id,$3) RETURNING id, name")
         .bind(&channel).bind(space_id).bind(principal.user.id).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
-    roles::audit(
+    roles::audit_channel(
         &mut tx,
         space_id,
+        deleted_id,
         principal.user.id,
         "channel.delete",
         (&channel, &deleted),
@@ -1679,6 +1768,15 @@ async fn add_space_member(
     .await
     .map_err(database_error)?;
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
+    roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "member.invite",
+        (&member.1, &member.4),
+        json!([]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     crate::push::announce(state.chat.as_ref(), notified);
     Ok((
@@ -1797,6 +1895,21 @@ async fn accept_invitation(
     sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2")
         .bind(id).bind(principal.user.id).execute(&mut *tx).await.map_err(database_error)?;
     official::quiet(&mut tx, id, principal.user.id).await?;
+    let joiner_name = principal
+        .user
+        .display_name
+        .as_deref()
+        .or(principal.user.username.as_deref())
+        .unwrap_or(&principal.user.external_id);
+    roles::audit(
+        &mut tx,
+        id,
+        principal.user.id,
+        "member.join",
+        (&principal.user.external_id, joiner_name),
+        json!([{"key":"via","old":null,"new":"invitation"}]),
+    )
+    .await?;
     let announced = crate::chat::announce_join(&mut tx, id, principal.user.id).await?;
     let held = held_permissions(&mut tx, id, principal.user.id).await?;
     tx.commit().await.map_err(database_error)?;
@@ -1843,19 +1956,27 @@ async fn cancel_invitation(
         permissions::MANAGE_INVITES,
     )
     .await?;
-    let changed = sqlx::query(
+    let cancelled: Option<(String, String)> = sqlx::query_as(
         "UPDATE public.space_invitations i SET status='revoked',updated_at=now()
         FROM public.users u WHERE i.space_id=$1 AND i.user_id=u.id AND u.external_id=$2
-        AND i.status='pending' AND i.updated_at > now()-interval '7 days'",
+        AND i.status='pending' AND i.updated_at > now()-interval '7 days'
+        RETURNING u.external_id, COALESCE(NULLIF(u.display_name,''), u.username, u.external_id)",
     )
     .bind(id)
-    .bind(user)
-    .execute(&mut *tx)
+    .bind(&user)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    if changed.rows_affected() != 1 {
-        return Err(not_found());
-    }
+    let (target_ext, target_name) = cancelled.ok_or_else(not_found)?;
+    roles::audit(
+        &mut tx,
+        id,
+        principal.user.id,
+        "member.invite.cancel",
+        (&target_ext, &target_name),
+        json!([]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1928,6 +2049,15 @@ async fn remove_space_member(
     }
     // Owner removals also bar rejoining through invite links; leaving does not.
     let status = if target == principal.user.id {
+        roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "member.leave",
+            (&user, &target_name),
+            json!([]),
+        )
+        .await?;
         "revoked"
     } else {
         roles::audit(

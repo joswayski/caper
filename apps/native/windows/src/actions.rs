@@ -296,6 +296,8 @@ pub struct Picker {
     pub choices: Vec<Choice>,
     /// A reaction picker: your spaces' custom emoji join the standard ones.
     pub custom: bool,
+    /// The message's space, or `None` for a DM / group DM.
+    pub space_id: Option<String>,
     /// The spaces with emoji, whose categories follow the standard ones
     /// (`category` past `CATEGORIES`), and whether Add emoji shows.
     pub spaces: Vec<EmojiSpace>,
@@ -338,6 +340,7 @@ impl Picker {
             hover: None,
             choices: Vec::new(),
             custom: false,
+            space_id: None,
             spaces: Vec::new(),
             can_add: false,
             semantic_query: String::new(),
@@ -376,11 +379,11 @@ impl Picker {
         } else {
             Vec::new()
         };
-        self.can_add = !custom::creatable(&catalog).is_empty();
+        self.can_add = !custom::picker_creatable(&catalog, self.space_id.as_deref()).is_empty();
         // The space shown stays chosen; one whose emoji were all removed
         // falls back to the first category.
         let shown = self.space().map(|space| space.id.clone());
-        self.spaces = custom::picker_spaces(&catalog)
+        self.spaces = custom::picker_spaces(&catalog, self.space_id.as_deref())
             .into_iter()
             .cloned()
             .collect();
@@ -2030,6 +2033,12 @@ impl App {
         let mut picker = Picker::new(i, id, anchor, (self.w, self.h));
         // Reactions add your spaces' emoji: the last list now, refreshed.
         picker.custom = true;
+        picker.space_id = self
+            .c
+            .direct
+            .is_none()
+            .then(|| self.ids.spaces.get(self.c.space).cloned())
+            .flatten();
         picker.refresh();
         if let Some(live) = &mut self.live {
             live.emoji(custom::Operation::Catalog);

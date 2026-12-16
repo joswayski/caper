@@ -15,13 +15,14 @@ export interface CustomEmoji {
   emojiUrl?: string;
 }
 
-/** One of your spaces in the picker: its emoji, and whether you may add more. */
+/** One of your spaces in the picker: its emoji, sharing setting, and whether you may add more. */
 export interface EmojiSpace {
   id: string;
   name: string;
   iconAsset?: string;
   iconUrl?: string;
   canCreate: boolean;
+  emojiSharing: boolean;
   emojis: CustomEmoji[];
 }
 
@@ -46,15 +47,40 @@ export function isCustomEmoji(value: unknown): value is CustomEmoji {
   );
 }
 
-function isEmojiSpace(value: unknown): value is EmojiSpace {
-  if (!value || typeof value !== "object") return false;
+function parseEmojiSpace(value: unknown): EmojiSpace | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const space = value as Partial<EmojiSpace>;
-  return (
-    typeof space.id === "string" &&
-    typeof space.name === "string" &&
-    typeof space.canCreate === "boolean" &&
-    Array.isArray(space.emojis) &&
-    space.emojis.every(isCustomEmoji)
+  if (
+    typeof space.id !== "string" ||
+    typeof space.name !== "string" ||
+    typeof space.canCreate !== "boolean" ||
+    !Array.isArray(space.emojis) ||
+    !space.emojis.every(isCustomEmoji)
+  ) {
+    return undefined;
+  }
+  return {
+    id: space.id,
+    name: space.name,
+    iconAsset: typeof space.iconAsset === "string" ? space.iconAsset : undefined,
+    iconUrl: typeof space.iconUrl === "string" ? space.iconUrl : undefined,
+    canCreate: space.canCreate,
+    emojiSharing: space.emojiSharing === true,
+    emojis: space.emojis,
+  };
+}
+
+/** Spaces whose emoji can be used to start a new reaction in `spaceId` (or a DM when undefined). */
+export function usableEmojiSpaces(catalog: EmojiSpace[] | undefined, spaceId?: string): EmojiSpace[] {
+  return (catalog ?? []).filter(
+    (space) => space.emojis.length > 0 && (space.emojiSharing || (spaceId !== undefined && space.id === spaceId)),
+  );
+}
+
+/** Spaces you can add an emoji to from a reaction picker in `spaceId` (or a DM when undefined). */
+export function creatableEmojiSpaces(catalog: EmojiSpace[] | undefined, spaceId?: string): EmojiSpace[] {
+  return (catalog ?? []).filter(
+    (space) => space.canCreate && (space.emojiSharing || (spaceId !== undefined && space.id === spaceId)),
   );
 }
 
@@ -157,7 +183,7 @@ export function loadEmojiSpaces(): Promise<EmojiSpace[]> {
     if (!response.ok) throw new Error("Custom emoji are unavailable.");
     const body = (await response.json().catch(() => undefined)) as { spaces?: unknown } | undefined;
     if (!Array.isArray(body?.spaces)) throw new Error("Custom emoji are unavailable.");
-    const loaded = body.spaces.filter(isEmojiSpace);
+    const loaded = body.spaces.map(parseEmojiSpace).filter((space): space is EmojiSpace => space !== undefined);
     for (const space of loaded) for (const emoji of space.emojis) rememberCustomEmoji(emoji);
     spaces = loaded;
     emit();
@@ -175,6 +201,13 @@ export function addToCatalog(spaceId: string, emoji: CustomEmoji) {
       ? { ...space, emojis: [...space.emojis, emoji] }
       : space,
   );
+  emit();
+}
+
+/** Updates a space's emoji sharing flag in the local catalog at once. */
+export function setCatalogEmojiSharing(spaceId: string, emojiSharing: boolean) {
+  if (!spaces) return;
+  spaces = spaces.map((space) => (space.id === spaceId ? { ...space, emojiSharing } : space));
   emit();
 }
 

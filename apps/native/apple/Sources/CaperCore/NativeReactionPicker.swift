@@ -51,8 +51,11 @@ enum NativeEmojiPickerCatalog {
     /// add to first.
     @MainActor static func addSpace(here: String?, category: String) -> String? {
         let shown = category.hasPrefix("space:") ? String(category.dropFirst("space:".count)) : nil
-        let creatable = CustomEmojiCatalog.shared.creatable
-        return [here, shown].compactMap { $0 }.first { id in creatable.contains { $0.id == id } }
+        let creatable = CustomEmojiCatalog.shared.creatable(in: here)
+        if let match = [here, shown].compactMap({ $0 }).first(where: { id in creatable.contains { $0.id == id } }) {
+            return match
+        }
+        return creatable.count == 1 ? creatable[0].id : nil
     }
 
     /// The heading over the grid.
@@ -275,8 +278,9 @@ private final class AppKitPickerPassthrough: NSView {
         if custom {
             // Show the last list at once and refresh it each time a picker opens.
             let catalog = CustomEmojiCatalog.shared
+            let here = self.spaceID
             catalog.refresh()
-            observation.start(reading: { (catalog.withEmoji, catalog.canAdd) }) { [weak self] spaces, canAdd in
+            observation.start(reading: { (catalog.withEmoji(in: here), catalog.canAdd(in: here)) }) { [weak self] spaces, canAdd in
                 self?.showSpaces(spaces, canAdd: canAdd)
             }
         } else {
@@ -793,7 +797,8 @@ struct NativeReactionPickerBridge: UIViewControllerRepresentable {
     private func observe() {
         guard observing else { return }
         let catalog = CustomEmojiCatalog.shared
-        withObservationTracking { showSpaces(catalog.withEmoji, canAdd: catalog.canAdd) } onChange: { [weak self] in
+        let here = self.spaceID
+        withObservationTracking { showSpaces(catalog.withEmoji(in: here), canAdd: catalog.canAdd(in: here)) } onChange: { [weak self] in
             Task { @MainActor in self?.observe() }
         }
     }

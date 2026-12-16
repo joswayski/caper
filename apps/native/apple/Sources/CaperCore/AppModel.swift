@@ -3402,10 +3402,10 @@ public final class AppModel {
     }
 
     /// One page of the open space's audit log, newest first.
-    public func auditLog(before: String? = nil) async throws -> AuditLogPage {
+    public func auditLog(before: String? = nil, action: String? = nil, channelID: String? = nil) async throws -> AuditLogPage {
         guard let id = detail?.space.id, can(Permission.viewAuditLog) else { throw CancellationError() }
         let attempt = generation
-        let page = try await api.auditLog(spaceID: id, before: before)
+        let page = try await api.auditLog(spaceID: id, before: before, action: action, channelID: channelID)
         guard generation == attempt, detail?.space.id == id else { throw CancellationError() }
         return page
     }

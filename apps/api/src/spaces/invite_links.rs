@@ -299,7 +299,7 @@ pub(super) async fn regenerate_link(
          WHERE space_id=$1 AND code=$2 AND NOT vanity AND revoked_at IS NULL RETURNING channel_id",
     )
     .bind(space_id)
-    .bind(code)
+    .bind(&code)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
@@ -316,6 +316,15 @@ pub(super) async fn regenerate_link(
             max_age: Some(DEFAULT_MAX_AGE),
             max_uses: Some(DEFAULT_MAX_USES),
         },
+    )
+    .await?;
+    super::roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "invite.regenerate",
+        (&created.code, &created.code),
+        json!([{"key":"code","old":code,"new":created.code}]),
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
@@ -346,6 +355,25 @@ pub(super) async fn create_link(
         Some(channel) => Some(selected_channel(&mut tx, space_id, channel).await?),
     };
     let created = insert_link(&mut tx, space_id, principal.user.id, channel_id, &input).await?;
+    let mut changes = Vec::new();
+    if let Some(max_uses) = created.max_uses {
+        changes.push(json!({"key":"maxUses","old":null,"new":max_uses}));
+    }
+    if let Some(expires_at) = created.expires_at {
+        changes.push(json!({"key":"expiresAt","old":null,"new":expires_at}));
+    }
+    if let Some(channel) = &created.channel {
+        changes.push(json!({"key":"channel","old":null,"new":format!("#{}", channel.name)}));
+    }
+    super::roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "invite.create",
+        (&created.code, &created.code),
+        Value::Array(changes),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -441,13 +469,22 @@ pub(super) async fn revoke_link(
          WHERE space_id=$1 AND code=$2 AND NOT vanity AND revoked_at IS NULL",
     )
     .bind(id)
-    .bind(code)
+    .bind(&code)
     .execute(&mut *tx)
     .await
     .map_err(database_error)?;
     if changed.rows_affected() != 1 {
         return Err(not_found());
     }
+    super::roles::audit(
+        &mut tx,
+        id,
+        principal.user.id,
+        "invite.revoke",
+        (&code, &code),
+        json!([]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -575,8 +612,8 @@ pub(crate) async fn accept(
         .await
         .map_err(database_error)?
         .ok_or_else(invalid_link)?;
-    let live: Option<(i64, Option<i64>, bool)> = sqlx::query_as(&format!(
-        "SELECT l.id,c.id,{LIVE} FROM public.space_invite_links l
+    let live: Option<(i64, Option<i64>, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT l.id,c.id,{LIVE},l.vanity FROM public.space_invite_links l
          LEFT JOIN public.channels c ON c.id=l.channel_id AND c.deleted_at IS NULL AND NOT c.private
          WHERE l.code=$1 FOR UPDATE OF l"
     ))
@@ -584,7 +621,7 @@ pub(crate) async fn accept(
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (link_id, landing, live) = live.ok_or_else(invalid_link)?;
+    let (link_id, landing, live, is_vanity) = live.ok_or_else(invalid_link)?;
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
         .bind(space_id).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;
     if !member {
@@ -634,6 +671,25 @@ pub(crate) async fn accept(
         // A pending username invitation is fulfilled by joining.
         sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2 AND status='pending'")
             .bind(space_id).bind(user).execute(&mut *tx).await.map_err(database_error)?;
+        let joiner_name = principal
+            .user
+            .display_name
+            .as_deref()
+            .or(principal.user.username.as_deref())
+            .unwrap_or(&principal.user.external_id);
+        let via = if is_vanity { "vanity" } else { "invite" };
+        super::roles::audit(
+            &mut tx,
+            space_id,
+            user,
+            "member.join",
+            (&principal.user.external_id, joiner_name),
+            json!([
+                {"key":"via","old":null,"new":via},
+                {"key":"code","old":null,"new":code}
+            ]),
+        )
+        .await?;
     }
     if !member {
         super::official::quiet(&mut tx, space_id, user).await?;
@@ -741,7 +797,8 @@ pub(super) async fn set_vanity_link(
         permissions::MANAGE_INVITES,
     )
     .await?;
-    if live_vanity(&mut *tx, space_id).await?.as_deref() == Some(code.as_str()) {
+    let old_vanity = live_vanity(&mut *tx, space_id).await?;
+    if old_vanity.as_deref() == Some(code.as_str()) {
         tx.commit().await.map_err(database_error)?;
         return Ok(Json(json!({ "code": code })));
     }
@@ -792,6 +849,15 @@ pub(super) async fn set_vanity_link(
         .await
         .map_err(|error| constraint_or_database(error, "vanity link is taken"))?;
     }
+    super::roles::audit(
+        &mut tx,
+        space_id,
+        principal.user.id,
+        "vanity.set",
+        (&space, &code),
+        json!([{"key":"vanity","old":old_vanity,"new":code}]),
+    )
+    .await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(json!({ "code": code })))
 }
@@ -810,14 +876,25 @@ pub(super) async fn remove_vanity_link(
         permissions::MANAGE_INVITES,
     )
     .await?;
-    sqlx::query(
+    let removed: Option<String> = sqlx::query_scalar(
         "UPDATE public.space_invite_links SET revoked_at=now()
-         WHERE space_id=$1 AND vanity AND revoked_at IS NULL",
+         WHERE space_id=$1 AND vanity AND revoked_at IS NULL RETURNING code",
     )
     .bind(space_id)
-    .execute(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
+    if let Some(old) = removed {
+        super::roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "vanity.remove",
+            (&space, &old),
+            json!([{"key":"vanity","old":old,"new":null}]),
+        )
+        .await?;
+    }
     tx.commit().await.map_err(database_error)?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -103,6 +103,15 @@ final class SpacePermissionsTests: XCTestCase {
         let page = try JSONDecoder().decode(AuditLogPage.self, from: Data(json.utf8))
         XCTAssertEqual(page.next, "7")
         XCTAssertEqual(page.entries.first?.summary, "Alice updated role Moderator")
-        XCTAssertEqual(page.entries.first?.changeLines, ["name: Mods → Moderator", "color: none → 6524486"])
+        XCTAssertEqual(page.entries.first?.changeLines, ["Name: Mods → Moderator", "Color: none → #638E46"])
+        let sharing = AuditEntry(
+            id: "8", action: "space.update",
+            actor: AuditEntry.ActorInfo(id: "Alice0000001", username: "alice", displayName: "Alice"),
+            targetId: "Space1234567", targetName: "Home",
+            changes: [AuditEntry.Change(key: "emojiSharing", old: "off", new: "on")],
+            createdAt: "2026-12-16T10:00:00Z"
+        )
+        XCTAssertEqual(sharing.summary, "Alice changed Emoji sharing from Off to On")
+        XCTAssertEqual(sharing.changeLines, ["Emoji sharing: Off → On"])
     }
 }

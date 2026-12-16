@@ -35,6 +35,8 @@ pub(super) struct Roles {
     audit_next: Option<String>,
     audit_loading: bool,
     audit_loaded: bool,
+    audit_action: Option<String>,
+    audit_channel: Option<String>,
 }
 
 /// `text` in a role's color, as Pango markup.
@@ -73,7 +75,14 @@ impl App {
             }
             None if state.can(permissions::VIEW_AUDIT_LOG) => {
                 state.roles.audit_loading = true;
-                self.roles_op(state, RolesOperation::LoadAudit { before: None });
+                self.roles_op(
+                    state,
+                    RolesOperation::LoadAudit {
+                        before: None,
+                        action: None,
+                        channel_id: None,
+                    },
+                );
             }
             _ => {}
         }
@@ -619,11 +628,117 @@ impl App {
     pub(super) fn render_audit(self: &Rc<Self>, state: &State, root: &gtk::Box) {
         clear(root);
         let roles = &state.roles;
+        let filters = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let category_labels: Vec<&str> = permissions::AUDIT_CATEGORIES
+            .iter()
+            .map(|(_, label)| *label)
+            .collect();
+        let category_drop = gtk::DropDown::from_strings(&category_labels);
+        let active_cat = roles
+            .audit_action
+            .as_deref()
+            .and_then(|key| {
+                permissions::AUDIT_CATEGORIES
+                    .iter()
+                    .position(|(k, _)| *k == key)
+            })
+            .unwrap_or(0);
+        category_drop.set_selected(active_cat as u32);
+        category_drop.set_sensitive(!roles.audit_loading);
+        {
+            let weak = Rc::downgrade(self);
+            category_drop.connect_selected_notify(move |drop| {
+                let idx = drop.selected() as usize;
+                let next_action = permissions::AUDIT_CATEGORIES
+                    .get(idx)
+                    .map(|(k, _)| *k)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_owned);
+                let Some(app) = weak.upgrade() else { return };
+                {
+                    let mut state = app.state.borrow_mut();
+                    if state.roles.audit_action == next_action {
+                        return;
+                    }
+                    state.roles.request += 1;
+                    state.roles.audit_action = next_action.clone();
+                    state.roles.audit.clear();
+                    state.roles.audit_next = None;
+                    state.roles.audit_loading = true;
+                    state.roles.audit_loaded = false;
+                    let channel_id = state.roles.audit_channel.clone();
+                    app.roles_op(
+                        &mut state,
+                        RolesOperation::LoadAudit {
+                            before: None,
+                            action: next_action,
+                            channel_id,
+                        },
+                    );
+                    state.admin.revision += 1;
+                }
+                app.update_roles();
+            });
+        }
+        filters.append(&category_drop);
+        if let Some(detail) = &state.detail
+            && !detail.channels.is_empty()
+        {
+            let mut ch_labels = vec!["All channels".to_owned()];
+            let mut ch_ids: Vec<Option<String>> = vec![None];
+            for ch in &detail.channels {
+                ch_labels.push(format!("#{}", ch.name));
+                ch_ids.push(Some(ch.id.clone()));
+            }
+            let ch_refs: Vec<&str> = ch_labels.iter().map(String::as_str).collect();
+            let ch_drop = gtk::DropDown::from_strings(&ch_refs);
+            let active_ch = ch_ids
+                .iter()
+                .position(|id| *id == roles.audit_channel)
+                .unwrap_or(0);
+            ch_drop.set_selected(active_ch as u32);
+            ch_drop.set_sensitive(!roles.audit_loading);
+            let weak = Rc::downgrade(self);
+            ch_drop.connect_selected_notify(move |drop| {
+                let next_channel = ch_ids.get(drop.selected() as usize).cloned().flatten();
+                let Some(app) = weak.upgrade() else { return };
+                {
+                    let mut state = app.state.borrow_mut();
+                    if state.roles.audit_channel == next_channel {
+                        return;
+                    }
+                    state.roles.request += 1;
+                    state.roles.audit_channel = next_channel.clone();
+                    state.roles.audit.clear();
+                    state.roles.audit_next = None;
+                    state.roles.audit_loading = true;
+                    state.roles.audit_loaded = false;
+                    let action = state.roles.audit_action.clone();
+                    app.roles_op(
+                        &mut state,
+                        RolesOperation::LoadAudit {
+                            before: None,
+                            action,
+                            channel_id: next_channel,
+                        },
+                    );
+                    state.admin.revision += 1;
+                }
+                app.update_roles();
+            });
+            filters.append(&ch_drop);
+        }
+        root.append(&filters);
+        let filtered = roles.audit_action.is_some() || roles.audit_channel.is_some();
         if roles.audit.is_empty() {
             if roles.audit_loading {
                 root.append(&hint("Loading the audit log…"));
             } else if roles.audit_loaded {
-                root.append(&hint("No changes yet."));
+                root.append(&hint(if filtered {
+                    "No matching events."
+                } else {
+                    "No changes yet."
+                }));
             } else if let Some(error) = &roles.error {
                 root.append(&label(error, &["error", "small"]));
             }
@@ -675,10 +790,14 @@ impl App {
                 {
                     let mut state = app.state.borrow_mut();
                     state.roles.audit_loading = true;
+                    let action = state.roles.audit_action.clone();
+                    let channel_id = state.roles.audit_channel.clone();
                     app.roles_op(
                         &mut state,
                         RolesOperation::LoadAudit {
                             before: Some(before.clone()),
+                            action,
+                            channel_id,
                         },
                     );
                     state.admin.revision += 1;

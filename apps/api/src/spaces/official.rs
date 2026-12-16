@@ -96,6 +96,21 @@ pub(super) async fn join(
         sqlx::query("UPDATE public.space_invitations SET status='accepted',updated_at=now(),removed_at=NULL WHERE space_id=$1 AND user_id=$2 AND status='pending'")
             .bind(space_id).bind(user).execute(&mut *tx).await.map_err(database_error)?;
         quiet(&mut tx, space_id, user).await?;
+        let joiner_name = principal
+            .user
+            .display_name
+            .as_deref()
+            .or(principal.user.username.as_deref())
+            .unwrap_or(&principal.user.external_id);
+        super::roles::audit(
+            &mut tx,
+            space_id,
+            user,
+            "member.join",
+            (&principal.user.external_id, joiner_name),
+            json!([{"key":"via","old":null,"new":"official"}]),
+        )
+        .await?;
     }
     // Land where the welcomes are, else in the first public channel.
     let channel: Option<(i64, String)> = sqlx::query_as(

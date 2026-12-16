@@ -1075,6 +1075,10 @@ pub struct AuditEntry {
     #[serde(default)]
     pub target_name: Option<String>,
     #[serde(default)]
+    pub channel_id: Option<String>,
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    #[serde(default)]
     pub changes: Vec<AuditChange>,
     #[serde(default)]
     pub created_at: String,

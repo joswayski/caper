@@ -11,7 +11,7 @@ use caper_client::custom_emoji::{self as custom, Operation, Outcome, SpaceEmojiL
 use caper_client::pictures::Prepared;
 use caper_client::worker::Command;
 use gtk::{glib, prelude::*};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub(super) struct EmojiUi {
 struct AddDialog {
     window: gtk::Window,
     intro: gtk::Box,
-    intro_key: Option<(String, String, bool)>,
+    intro_key: Option<(Option<(String, String, bool)>, bool)>,
     choose: gtk::Button,
     preview: gtk::Image,
     name: gtk::Entry,
@@ -47,10 +47,12 @@ struct AddDialog {
     saving: bool,
 }
 
-/// Each emoji (id, name, picture ready), the one being renamed and the one
-/// asking to be removed, and whether a change is on its way.
+/// Each emoji (id, name, picture ready), emoji sharing flag, the one being
+/// renamed and the one asking to be removed, and whether a change is on its way.
 type Drawn = (
     Vec<(String, String, bool)>,
+    bool,
+    bool,
     Option<String>,
     Option<String>,
     bool,
@@ -59,6 +61,10 @@ type Drawn = (
 struct Section {
     space: String,
     add: gtk::Button,
+    guide: gtk::Label,
+    sharing_row: gtk::Box,
+    sharing_switch: gtk::Switch,
+    syncing_switch: Rc<Cell<bool>>,
     error: gtk::Label,
     list: gtk::Box,
     loaded: Option<SpaceEmojiList>,
@@ -91,7 +97,9 @@ impl App {
         let weak = Rc::downgrade(self);
         let weak_search = Rc::downgrade(self);
         let here_search = here.clone();
+        let space_id = here.clone();
         crate::picker::Custom {
+            space_id,
             add: Rc::new(move |shown| {
                 if let Some(app) = weak.upgrade() {
                     let spaces = custom::catalog().unwrap_or_default();
@@ -407,14 +415,25 @@ impl App {
             .as_deref()
             .and_then(|id| allowed.iter().find(|space| space.id == id).copied());
         let target = known.or_else(|| (allowed.len() == 1).then(|| allowed[0]));
-        let next_intro = target.map(|space| {
-            let avatar = Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url);
-            (
-                space.id.clone(),
-                space.name.clone(),
-                self.images.picture_ready(&avatar),
-            )
+        let chosen = target.or_else(|| {
+            let selected = add.selected_space.borrow();
+            selected
+                .as_deref()
+                .and_then(|id| allowed.iter().find(|space| space.id == id).copied())
+                .or_else(|| allowed.first().copied())
         });
+        let chosen_sharing = chosen.is_some_and(|space| space.emoji_sharing);
+        let next_intro = Some((
+            target.map(|space| {
+                let avatar = Avatar::new(&space.name, None, &space.icon_asset, &space.icon_url);
+                (
+                    space.id.clone(),
+                    space.name.clone(),
+                    self.images.picture_ready(&avatar),
+                )
+            }),
+            chosen_sharing,
+        ));
         if add.intro_key != next_intro {
             add.intro_key = next_intro;
             super::clear(&add.intro);
@@ -430,8 +449,13 @@ impl App {
                 tile.root.set_valign(gtk::Align::Center);
                 row.append(&tile.root);
                 let text = gtk::Label::new(None);
+                let scope = if space.emoji_sharing {
+                    "can react with it, anywhere in Caper."
+                } else {
+                    "can react with it in this space."
+                };
                 text.set_markup(&format!(
-                    "Everyone in <b>{}</b> can react with it, anywhere in Caper.",
+                    "Everyone in <b>{}</b> {scope}",
                     glib::markup_escape_text(&space.name)
                 ));
                 text.set_wrap(true);
@@ -442,7 +466,11 @@ impl App {
                 row.append(&text);
                 add.intro.append(&row);
             } else {
-                add.intro.append(&hint(custom::DESCRIPTION));
+                add.intro.append(&hint(if chosen_sharing {
+                    custom::DESCRIPTION_SHARED
+                } else {
+                    custom::DESCRIPTION
+                }));
             }
         }
         let show_chooser = known.is_none() && allowed.len() > 1;
@@ -501,9 +529,13 @@ impl App {
                     radio.set_active(current.as_deref() == Some(space.id.as_str()));
                     let selected_space = add.selected_space.clone();
                     let id = space.id.clone();
+                    let weak_app = Rc::downgrade(self);
                     radio.connect_toggled(move |button| {
                         if button.is_active() {
                             *selected_space.borrow_mut() = Some(id.clone());
+                            if let Some(app) = weak_app.upgrade() {
+                                app.render_add_emoji();
+                            }
                         }
                     });
                     card.append(&radio);
@@ -663,7 +695,56 @@ impl App {
         add.set_visible(false);
         top.append(&add);
         body.append(&top);
-        body.append(&hint(custom::SECTION_DESCRIPTION));
+        let guide = hint(custom::SECTION_DESCRIPTION);
+        body.append(&guide);
+        let sharing_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        sharing_row.add_css_class("space-emoji-row");
+        let sharing_label = label(custom::SHARING_LABEL, &[]);
+        sharing_label.set_wrap(true);
+        sharing_label.set_xalign(0.0);
+        sharing_label.set_hexpand(true);
+        let sharing_switch = gtk::Switch::new();
+        sharing_switch.set_valign(gtk::Align::Center);
+        sharing_row.append(&sharing_label);
+        sharing_row.append(&sharing_switch);
+        sharing_row.set_visible(false);
+        body.append(&sharing_row);
+        let syncing_switch = Rc::new(Cell::new(false));
+        {
+            let (app, id, syncing) = (
+                Rc::downgrade(self),
+                space.to_owned(),
+                syncing_switch.clone(),
+            );
+            sharing_switch.connect_active_notify(move |sw| {
+                if syncing.get() {
+                    return;
+                }
+                let next = sw.is_active();
+                if let Some(app) = app.upgrade() {
+                    let send = {
+                        let mut ui = app.emoji_ui.borrow_mut();
+                        if let Some(section) = ui.section.as_mut()
+                            && section.space == id
+                            && !section.pending
+                        {
+                            section.pending = true;
+                            section.error.set_visible(false);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if send {
+                        app.send_emoji(Operation::SetSharing {
+                            space: id.clone(),
+                            emoji_sharing: next,
+                        });
+                        app.render_emoji_section();
+                    }
+                }
+            });
+        }
         let error = label("", &["error"]);
         error.set_wrap(true);
         error.set_xalign(0.0);
@@ -680,6 +761,10 @@ impl App {
         self.emoji_ui.borrow_mut().section = Some(Section {
             space: space.to_owned(),
             add,
+            guide,
+            sharing_row,
+            sharing_switch,
+            syncing_switch,
             error,
             list,
             loaded: None,
@@ -714,6 +799,16 @@ impl App {
             return;
         };
         section.add.set_visible(list.can_create);
+        section.guide.set_label(if list.emoji_sharing {
+            custom::SECTION_DESCRIPTION_SHARED
+        } else {
+            custom::SECTION_DESCRIPTION
+        });
+        section.sharing_row.set_visible(list.can_manage);
+        section.syncing_switch.set(true);
+        section.sharing_switch.set_active(list.emoji_sharing);
+        section.sharing_switch.set_sensitive(!section.pending);
+        section.syncing_switch.set(false);
         let shown = (
             list.emojis
                 .iter()
@@ -725,6 +820,8 @@ impl App {
                     )
                 })
                 .collect::<Vec<_>>(),
+            list.emoji_sharing,
+            list.can_manage,
             section.editing.clone(),
             section.confirming.clone(),
             section.pending,

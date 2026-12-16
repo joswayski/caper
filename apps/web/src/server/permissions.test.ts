@@ -148,9 +148,39 @@ test("audit entries read as sentences, with permission changes as labels", () =>
   };
   assert.equal(auditSentence(entry), "Alice updated role Moderator");
   assert.equal(
+    auditSentence({
+      ...entry,
+      action: "space.update",
+      changes: [{ key: "emojiSharing", old: false, new: true }],
+    }),
+    "Alice changed Emoji sharing from Off to On",
+  );
+  assert.equal(
+    auditSentence({
+      ...entry,
+      action: "member.join",
+      targetName: "Alice",
+      changes: [{ key: "via", old: null, new: "invite" }],
+    }),
+    "Alice joined the space via invite link",
+  );
+  assert.equal(
+    auditSentence({
+      ...entry,
+      action: "channel.overwrite",
+      targetName: "#general · Moderator",
+    }),
+    "Alice changed permissions in #general · Moderator",
+  );
+  assert.equal(
+    auditSentence({ ...entry, action: "emoji.create", targetName: "party_parrot" }),
+    "Alice added emoji :party_parrot:",
+  );
+  assert.equal(
     auditChange({ key: "permissions", old: "64", new: flag("PIN_MESSAGES").toString() }),
     "Permissions: added Pin messages; removed Manage messages",
   );
+  assert.equal(auditChange({ key: "emojiSharing", old: false, new: true }), "Emoji sharing: Off → On");
   assert.equal(auditChange({ key: "name", old: "Mods", new: "Moderator" }), "Name: Mods → Moderator");
   assert.equal(auditChange({ key: "color", old: null, new: 0x77a659 }), "Color: none → #77a659");
 });

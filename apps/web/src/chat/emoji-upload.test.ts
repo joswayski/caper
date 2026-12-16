@@ -2,12 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { emojiFit, emojiFitsUnchanged } from "./emoji-upload.ts";
 import {
+  creatableEmojiSpaces,
   customOf,
   normalizedEmojiName,
   reactionLabel,
   suggestedEmojiName,
   typedEmojiName,
+  usableEmojiSpaces,
   validEmojiName,
+  type EmojiSpace,
 } from "./custom-emoji.ts";
 
 describe("custom emoji preparation", () => {
@@ -41,5 +44,19 @@ describe("custom emoji preparation", () => {
     expect(reactionLabel("custom:abcdefghijkl", custom)).toBe(":parrot:");
     expect(customOf({ emoji: "custom:abcdefghijkl", custom })).toEqual(custom);
     expect(customOf({ emoji: "👍", custom })).toBeUndefined();
+  });
+
+  test("picker filtering keeps unshared space emoji inside their own space", () => {
+    const emoji = { id: "abcdefghijkl", name: "parrot", emojiAsset: "a".repeat(20) };
+    const catalog: EmojiSpace[] = [
+      { id: "home", name: "Home", canCreate: true, emojiSharing: false, emojis: [emoji] },
+      { id: "shared", name: "Shared", canCreate: true, emojiSharing: true, emojis: [emoji] },
+      { id: "empty", name: "Empty", canCreate: true, emojiSharing: true, emojis: [] },
+    ];
+    expect(usableEmojiSpaces(catalog, "home").map((s) => s.id)).toEqual(["home", "shared"]);
+    expect(usableEmojiSpaces(catalog, "other").map((s) => s.id)).toEqual(["shared"]);
+    expect(usableEmojiSpaces(catalog, undefined).map((s) => s.id)).toEqual(["shared"]);
+    expect(creatableEmojiSpaces(catalog, "home").map((s) => s.id)).toEqual(["home", "shared", "empty"]);
+    expect(creatableEmojiSpaces(catalog, undefined).map((s) => s.id)).toEqual(["shared", "empty"]);
   });
 });

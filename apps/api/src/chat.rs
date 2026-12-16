@@ -1930,7 +1930,7 @@ async fn persist_reaction(
                 ));
             }
             if actors == 0 {
-                crate::emojis::require_usable(&mut tx, emoji, user_id).await?;
+                crate::emojis::require_usable(&mut tx, emoji, user_id, space_id).await?;
             }
             sqlx::query(
                 "INSERT INTO public.message_reactions(message_id,emoji,user_id,seq) VALUES($1,$2,$3,$4)",
@@ -2031,8 +2031,8 @@ async fn persist_pin(
     // Match the space -> channel lock order of membership edits/reactions.
     // Read permissions after waiting, never from a pre-revocation snapshot.
     let space_id = lock_channel_space(&mut tx, channel).await?;
-    let access: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
+    let access: Option<(i64, i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT c.id,c.last_seq,c.name,NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
@@ -2047,7 +2047,7 @@ async fn persist_pin(
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c")
         .bind(channel).bind(user_id).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    let (channel_id, head, bits) =
+    let (channel_id, head, channel_name, bits) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     permissions::require(bits, permissions::PIN_MESSAGES)?;
     if let (None, Some(user_id)) = (space_id, user_id) {
@@ -2131,6 +2131,29 @@ async fn persist_pin(
             .execute(&mut *tx)
             .await
             .map_err(database_error)?;
+        if let (Some(space_id), Some(actor_id)) = (space_id, user_id) {
+            let (action, changes) = if active {
+                (
+                    "channel.message.pin",
+                    json!([{"key":"messageId","old":null,"new":message}]),
+                )
+            } else {
+                (
+                    "channel.message.unpin",
+                    json!([{"key":"messageId","old":message,"new":null}]),
+                )
+            };
+            crate::spaces::roles::audit_channel(
+                &mut tx,
+                space_id,
+                channel_id,
+                actor_id,
+                action,
+                (channel, &channel_name),
+                changes,
+            )
+            .await?;
+        }
     }
     tx.commit().await.map_err(database_error)?;
     Ok(event)

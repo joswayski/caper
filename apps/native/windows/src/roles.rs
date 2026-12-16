@@ -63,6 +63,12 @@ const ADD: u16 = 27;
 /// Loading, empty, or nothing to give.
 const STATUS: u16 = 28;
 const MORE: u16 = 29;
+const FILTER_PREV: u16 = 30;
+const FILTER: u16 = 31;
+const FILTER_NEXT: u16 = 32;
+const CH_FILTER_PREV: u16 = 33;
+const CH_FILTER: u16 = 34;
+const CH_FILTER_NEXT: u16 = 35;
 /// Swatch `i` (`permissions::SWATCHES`).
 const SWATCH: u16 = 40;
 /// Role `k`'s row: `ROW + 4k + ROW_*`.
@@ -130,6 +136,8 @@ pub struct View {
     audit_next: Option<String>,
     audit_loading: bool,
     audit_loaded: bool,
+    audit_filter: usize,
+    audit_channel: usize,
     expanded: HashSet<String>,
     overwrites: Option<Vec<Overwrite>>,
     /// Roles and members added here but not saved yet.
@@ -156,6 +164,8 @@ impl View {
             audit_next: None,
             audit_loading: false,
             audit_loaded: false,
+            audit_filter: 0,
+            audit_channel: 0,
             expanded: HashSet::new(),
             overwrites: None,
             added: Vec::new(),
@@ -311,6 +321,8 @@ pub fn is_text(k: u16) -> bool {
             | READ_ONLY_NOTE
             | ADD_CHOICE
             | STATUS
+            | FILTER
+            | CH_FILTER
     ) || ((ROW..PERM).contains(&k) && (k - ROW) % 4 == ROW_NAME)
         || (OVERWRITE_NAME..OVERWRITE_REMOVE).contains(&k)
         || (OVERWRITE_LABEL..AUDIT).contains(&k)
@@ -481,13 +493,32 @@ impl Dialog {
             ADD => "Add".into(),
             STATUS => match &v.mode {
                 Mode::Audit if v.audit_loading => "Loading the audit log\u{2026}".into(),
-                Mode::Audit if v.audit_loaded => "No changes yet.".into(),
+                Mode::Audit if v.audit_loaded => {
+                    if v.audit_filter > 0 || v.audit_channel > 0 {
+                        "No matching events.".into()
+                    } else {
+                        "No changes yet.".into()
+                    }
+                }
                 Mode::Permissions(_) => "Loading permissions\u{2026}".into(),
                 Mode::Member => "There are no roles below your highest role to give.".into(),
                 _ => String::new(),
             },
             MORE if v.audit_loading => "Loading\u{2026}".into(),
             MORE => "Load more".into(),
+            FILTER_PREV => "Previous event filter".into(),
+            FILTER => permissions::AUDIT_CATEGORIES
+                .get(v.audit_filter)
+                .map_or("All events", |(_, label)| *label)
+                .into(),
+            FILTER_NEXT => "Next event filter".into(),
+            CH_FILTER_PREV => "Previous channel filter".into(),
+            CH_FILTER => v
+                .audit_channel
+                .checked_sub(1)
+                .and_then(|i| v.detail.channels.get(i))
+                .map_or_else(|| "All channels".into(), |ch| format!("#{}", ch.name)),
+            CH_FILTER_NEXT => "Next channel filter".into(),
             k if (SWATCH..SWATCH + 8).contains(&k) => {
                 let color = permissions::SWATCHES[usize::from(k - SWATCH)];
                 let selected = if v.color == Some(color) {
@@ -631,7 +662,9 @@ impl Dialog {
                             .is_some_and(|o| o.setting(permissions::SEND_MESSAGES) != Setting::Deny)
                 }
                 ADD_PREV | ADD_NEXT | ADD => manage && !v.candidates().is_empty(),
-                MORE => !v.audit_loading,
+                MORE | FILTER_PREV | FILTER_NEXT | CH_FILTER_PREV | CH_FILTER_NEXT => {
+                    !v.audit_loading
+                }
                 k if (SWATCH..SWATCH + 8).contains(&k) => editable,
                 k if (ROW..PERM).contains(&k) => {
                     let row = usize::from((k - ROW) / 4);
@@ -851,6 +884,28 @@ impl Dialog {
                 }
             }
             Mode::Audit => {
+                let half = if v.detail.channels.is_empty() {
+                    inner
+                } else {
+                    (inner - 8.0) / 2.0
+                };
+                let fw = (half - 2.0 * (STEP + 6.0)).max(60.0);
+                parts.push((Part::Roles(FILTER_PREV), (0.0, y, STEP, BUTTON_H)));
+                parts.push((Part::Roles(FILTER), (STEP + 6.0, y, fw, BUTTON_H)));
+                parts.push((
+                    Part::Roles(FILTER_NEXT),
+                    (STEP + 6.0 + fw + 6.0, y, STEP, BUTTON_H),
+                ));
+                if !v.detail.channels.is_empty() {
+                    let ox = half + 8.0;
+                    parts.push((Part::Roles(CH_FILTER_PREV), (ox, y, STEP, BUTTON_H)));
+                    parts.push((Part::Roles(CH_FILTER), (ox + STEP + 6.0, y, fw, BUTTON_H)));
+                    parts.push((
+                        Part::Roles(CH_FILTER_NEXT),
+                        (ox + STEP + 6.0 + fw + 6.0, y, STEP, BUTTON_H),
+                    ));
+                }
+                y += BUTTON_H + 10.0;
                 place_error(&mut parts, &mut y)?;
                 if v.audit.is_empty() {
                     text(&mut parts, &mut y, STATUS, &g.formats.direct_note)?;
@@ -1151,7 +1206,7 @@ impl Dialog {
             SPACE_HEAD | CHANNEL_HEAD => {
                 text(name, &g.formats.direct_name, &g.brushes.text, x, y, w)?;
             }
-            TEMPLATE | ADD_CHOICE => {
+            TEMPLATE | ADD_CHOICE | FILTER | CH_FILTER => {
                 stroke_round(dc, r, 10.0, &g.brushes.border);
                 let l = layout(g, name, &g.formats.button, (w - 16.0).max(1.0))?;
                 crate::text::draw(
@@ -1162,7 +1217,8 @@ impl Dialog {
                     &g.brushes.text,
                 );
             }
-            TEMPLATE_PREV | TEMPLATE_NEXT | ADD_PREV | ADD_NEXT => {
+            TEMPLATE_PREV | TEMPLATE_NEXT | ADD_PREV | ADD_NEXT | FILTER_PREV | FILTER_NEXT
+            | CH_FILTER_PREV | CH_FILTER_NEXT => {
                 fill_round(
                     dc,
                     r,
@@ -1177,7 +1233,7 @@ impl Dialog {
                 let (cx, cy) = (x + w / 2.0, y + h / 2.0);
                 icons::draw(
                     dc,
-                    if matches!(k, TEMPLATE_PREV | ADD_PREV) {
+                    if matches!(k, TEMPLATE_PREV | ADD_PREV | FILTER_PREV | CH_FILTER_PREV) {
                         Icon::ChevronLeft
                     } else {
                         Icon::ChevronRight
@@ -1461,7 +1517,11 @@ impl App {
         match mode {
             Mode::Audit => {
                 v.audit_loading = true;
-                live.roles(RolesOperation::LoadAudit { before: None });
+                live.roles(RolesOperation::LoadAudit {
+                    before: None,
+                    action: None,
+                    channel_id: None,
+                });
             }
             Mode::Permissions(channel) => {
                 live.roles(RolesOperation::LoadOverwrites { channel });
@@ -1580,9 +1640,53 @@ impl App {
                     }
                     MORE => {
                         v.audit_loading = true;
+                        let action = permissions::AUDIT_CATEGORIES
+                            .get(v.audit_filter)
+                            .map(|(k, _)| *k)
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_owned);
+                        let channel_id = v
+                            .audit_channel
+                            .checked_sub(1)
+                            .and_then(|i| v.detail.channels.get(i))
+                            .map(|ch| ch.id.clone());
                         if let Some(live) = &mut self.live {
                             live.roles(RolesOperation::LoadAudit {
                                 before: v.audit_next.clone(),
+                                action,
+                                channel_id,
+                            });
+                        }
+                    }
+                    FILTER_PREV | FILTER_NEXT | CH_FILTER_PREV | CH_FILTER_NEXT => {
+                        let n_cat = permissions::AUDIT_CATEGORIES.len();
+                        let n_ch = v.detail.channels.len() + 1;
+                        match k {
+                            FILTER_PREV => v.audit_filter = (v.audit_filter + n_cat - 1) % n_cat,
+                            FILTER_NEXT => v.audit_filter = (v.audit_filter + 1) % n_cat,
+                            CH_FILTER_PREV => v.audit_channel = (v.audit_channel + n_ch - 1) % n_ch,
+                            _ => v.audit_channel = (v.audit_channel + 1) % n_ch,
+                        }
+                        v.audit.clear();
+                        v.audit_next = None;
+                        v.audit_loading = true;
+                        v.audit_loaded = false;
+                        v.expanded.clear();
+                        let action = permissions::AUDIT_CATEGORIES
+                            .get(v.audit_filter)
+                            .map(|(k, _)| *k)
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_owned);
+                        let channel_id = v
+                            .audit_channel
+                            .checked_sub(1)
+                            .and_then(|i| v.detail.channels.get(i))
+                            .map(|ch| ch.id.clone());
+                        if let Some(live) = &mut self.live {
+                            live.roles(RolesOperation::LoadAudit {
+                                before: None,
+                                action,
+                                channel_id,
                             });
                         }
                     }

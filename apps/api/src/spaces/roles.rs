@@ -184,6 +184,32 @@ async fn role_for_update(
     .ok_or_else(not_found)
 }
 
+pub(crate) async fn audit_conn(
+    conn: &mut sqlx::PgConnection,
+    space: i64,
+    channel: Option<i64>,
+    actor: i64,
+    action: &str,
+    target: (&str, &str),
+    changes: Value,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO public.space_audit_log(space_id,channel_id,actor_id,action,target_id,target_name,changes)
+         VALUES($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(space)
+    .bind(channel)
+    .bind(actor)
+    .bind(action)
+    .bind(target.0)
+    .bind(target.1)
+    .bind(changes)
+    .execute(conn)
+    .await
+    .map_err(database_error)?;
+    Ok(())
+}
+
 pub(crate) async fn audit(
     tx: &mut Transaction<'_, Postgres>,
     space: i64,
@@ -192,19 +218,28 @@ pub(crate) async fn audit(
     target: (&str, &str),
     changes: Value,
 ) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO public.space_audit_log(space_id,actor_id,action,target_id,target_name,changes) VALUES($1,$2,$3,$4,$5,$6)",
+    audit_conn(&mut *tx, space, None, actor, action, target, changes).await
+}
+
+pub(crate) async fn audit_channel(
+    tx: &mut Transaction<'_, Postgres>,
+    space: i64,
+    channel: i64,
+    actor: i64,
+    action: &str,
+    target: (&str, &str),
+    changes: Value,
+) -> Result<(), ApiError> {
+    audit_conn(
+        &mut *tx,
+        space,
+        Some(channel),
+        actor,
+        action,
+        target,
+        changes,
     )
-    .bind(space)
-    .bind(actor)
-    .bind(action)
-    .bind(target.0)
-    .bind(target.1)
-    .bind(changes)
-    .execute(&mut **tx)
     .await
-    .map_err(database_error)?;
-    Ok(())
 }
 
 fn change(key: &str, old: impl Serialize, new: impl Serialize) -> Value {
@@ -762,9 +797,10 @@ async fn set_overwrite(
             .execute(&mut *tx)
             .await
             .map_err(database_error)?;
-        audit(
+        audit_channel(
             &mut tx,
             space_id,
+            channel_id,
             principal.user.id,
             "channel.overwrite",
             (channel, &format!("#{channel_name} · {name}")),
@@ -795,9 +831,22 @@ async fn set_overwrite(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AuditQuery {
     before: Option<String>,
+    action: Option<String>,
+    actor_id: Option<String>,
+    channel_id: Option<String>,
+    limit: Option<i64>,
+}
+
+const AUDIT_MAX_PAGE: i64 = 100;
+
+fn valid_action_filter(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
 }
 
 pub(super) async fn audit_log(
@@ -827,6 +876,57 @@ pub(super) async fn audit_log(
         ),
         None => None,
     };
+    let page_limit = query.limit.unwrap_or(AUDIT_PAGE).clamp(1, AUDIT_MAX_PAGE);
+    let action_filter = query
+        .action
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(action) = action_filter
+        && !valid_action_filter(action)
+    {
+        return Err(bad_request("invalid action filter"));
+    }
+    let actor_filter = query
+        .actor_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let channel_filter_ext = query
+        .channel_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let channel_filter_id: Option<i64> = if let Some(ext) = channel_filter_ext {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM public.channels
+             WHERE space_id=$1 AND external_id=$2 AND ($3 OR public.can_view_channel(id,$4))",
+        )
+        .bind(space_id)
+        .bind(ext)
+        .bind(is_admin)
+        .bind(principal.user.id)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+        let Some(found) = found else {
+            return Ok(Json(json!({ "entries": [], "next": Value::Null })));
+        };
+        Some(found)
+    } else {
+        None
+    };
+
+    // Category shortcuts map cleanly onto dot-namespaced action prefixes;
+    // any other value matches an exact action string.
+    let (category, exact_action): (Option<&str>, Option<&str>) = match action_filter {
+        Some(
+            cat @ ("members" | "channels" | "roles" | "invites" | "emoji" | "messages" | "space"),
+        ) => (Some(cat), None),
+        Some(exact) => (None, Some(exact)),
+        None => (None, None),
+    };
+
     type Entry = (
         i64,
         String,
@@ -835,35 +935,81 @@ pub(super) async fn audit_log(
         String,
         Option<String>,
         Option<String>,
+        Option<String>,
+        Option<String>,
         Value,
         DateTime<Utc>,
     );
     let rows: Vec<Entry> = sqlx::query_as(
-        "SELECT a.id,a.action,u.external_id,u.username,u.display_name,a.target_id,a.target_name,a.changes,a.created_at
-         FROM public.space_audit_log a JOIN public.users u ON u.id=a.actor_id
-         LEFT JOIN public.channels c ON a.action LIKE 'channel.%' AND c.space_id=a.space_id AND c.external_id=a.target_id
-         WHERE a.space_id=$1 AND ($2::bigint IS NULL OR a.id<$2)
+        "SELECT a.id,a.action,u.external_id,u.username,u.display_name,
+                a.target_id,a.target_name,c.external_id,c.name,a.changes,a.created_at
+         FROM public.space_audit_log a
+         JOIN public.users u ON u.id=a.actor_id
+         LEFT JOIN public.channels c ON c.id=a.channel_id
+            OR (a.channel_id IS NULL AND a.action LIKE 'channel.%' AND c.space_id=a.space_id AND c.external_id=a.target_id)
+         WHERE a.space_id=$1
+           AND ($2::bigint IS NULL OR a.id<$2)
            AND ($4 OR c.id IS NULL OR public.can_view_channel(c.id,$5))
+           AND ($6::text IS NULL OR u.external_id=$6)
+           AND ($7::bigint IS NULL OR c.id=$7)
+           AND ($8::text IS NULL OR a.action=$8)
+           AND ($9::text IS NULL
+                OR ($9='members' AND a.action LIKE 'member.%')
+                OR ($9='channels' AND (a.action LIKE 'channel.%' OR a.action LIKE 'category.%'))
+                OR ($9='roles' AND a.action LIKE 'role.%')
+                OR ($9='invites' AND (a.action LIKE 'invite.%' OR a.action LIKE 'vanity.%'))
+                OR ($9='emoji' AND (a.action LIKE 'emoji.%' OR (a.action='space.update' AND a.changes @> '[{\"key\":\"emojiSharing\"}]'::jsonb)))
+                OR ($9='messages' AND a.action LIKE 'channel.message.%')
+                OR ($9='space' AND a.action LIKE 'space.%'))
          ORDER BY a.id DESC LIMIT $3",
     )
     .bind(space_id)
     .bind(before)
-    .bind(AUDIT_PAGE)
+    .bind(page_limit)
     .bind(is_admin)
     .bind(principal.user.id)
+    .bind(actor_filter)
+    .bind(channel_filter_id)
+    .bind(exact_action)
+    .bind(category)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;
-    let next = (rows.len() as i64 == AUDIT_PAGE)
+    let next = (rows.len() as i64 == page_limit)
         .then(|| rows.last().map(|row| row.0.to_string()))
         .flatten();
     let entries: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, action, actor, username, display_name, target_id, target_name, changes, created_at)| {
-                json!({"id":id.to_string(),"action":action,
-                    "actor":{"id":actor,"username":username,"displayName":display_name},
-                    "targetId":target_id,"targetName":target_name,"changes":changes,"createdAt":created_at})
+            |(
+                id,
+                action,
+                actor,
+                username,
+                display_name,
+                target_id,
+                target_name,
+                channel_id,
+                channel_name,
+                changes,
+                created_at,
+            )| {
+                let mut entry = json!({
+                    "id": id.to_string(),
+                    "action": action,
+                    "actor": {"id": actor, "username": username, "displayName": display_name},
+                    "targetId": target_id,
+                    "targetName": target_name,
+                    "changes": changes,
+                    "createdAt": created_at,
+                });
+                if let Some(channel_id) = channel_id {
+                    entry["channelId"] = json!(channel_id);
+                }
+                if let Some(channel_name) = channel_name {
+                    entry["channelName"] = json!(channel_name);
+                }
+                entry
             },
         )
         .collect();

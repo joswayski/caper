@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.KeyboardActions
@@ -185,9 +186,13 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
     CaperDialog(
         "Add emoji",
         close,
-        description = if (targetSpace == null) "Everyone in the space can react with it, anywhere in Caper." else null,
+        description = if (targetSpace == null) {
+            if (chosen?.emojiSharing == true) "Everyone in the space can react with it, anywhere in Caper."
+            else "Everyone in the space can react with it in that space."
+        } else null,
         subtitle = targetSpace?.let { space ->
             {
+                val scopeText = if (space.emojiSharing) " can react with it, anywhere in Caper." else " can react with it in this space."
                 val inlineContent = mapOf(
                     "space-icon" to InlineTextContent(
                         Placeholder(16.sp, 16.sp, PlaceholderVerticalAlign.TextCenter),
@@ -203,10 +208,10 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
                         withStyle(SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)) {
                             append(space.name)
                         }
-                        append(" can react with it, anywhere in Caper.")
+                        append(scopeText)
                     },
                     modifier = Modifier.semantics {
-                        contentDescription = "Everyone in ${space.name} can react with it, anywhere in Caper."
+                        contentDescription = "Everyone in ${space.name}$scopeText"
                     },
                     color = TextMuted,
                     fontSize = 12.sp,
@@ -372,9 +377,37 @@ private enum class AddEmojiStage { Idle, Preparing, Saving }
             Text("Add emoji")
         }
     }
-    Text("Custom emoji members can react with anywhere in Caper.", color = TextMuted, fontSize = 11.sp)
-    error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
+    Text(
+        if (list?.emojiSharing == true) "Custom emoji that members can react with anywhere in Caper."
+        else "Custom emoji that members can react with in this space.",
+        color = TextMuted,
+        fontSize = 11.sp,
+    )
     val current = list
+    if (current?.canManage == true) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(RadiusCard)).background(SurfaceConversation)
+                .border(1.dp, BorderSubtle, RoundedCornerShape(RadiusCard))
+                .toggleable(value = current.emojiSharing, enabled = !pending, role = Role.Switch) { next ->
+                    run {
+                        val saved = viewModel.setEmojiSharing(epoch, spaceId, next)
+                        list = list?.copy(emojiSharing = saved)
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "Let members use this space’s emoji in other spaces and DMs",
+                Modifier.weight(1f),
+                fontSize = 12.sp,
+                color = Text,
+            )
+            Switch(checked = current.emojiSharing, onCheckedChange = null, enabled = !pending, colors = caperSwitchColors())
+        }
+    }
+    error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) }
     if (current != null && current.emojis.isEmpty()) Text("No custom emoji yet.", color = TextMuted, fontSize = 12.sp)
     current?.emojis?.forEach { item ->
         val emoji = item.emoji

@@ -351,6 +351,24 @@ impl Api {
         }
     }
 
+    /// `PUT /api/spaces/{space}/emoji-sharing`: controls whether members can
+    /// start reactions with this space's emoji in other spaces and DMs.
+    pub fn set_emoji_sharing(
+        &self,
+        token: &str,
+        space: &str,
+        emoji_sharing: bool,
+    ) -> Result<bool, ApiError> {
+        let body: Value = self.request(
+            Method::PUT,
+            &format!("api/spaces/{space}/emoji-sharing"),
+            Some(token),
+            None,
+            Some(json!({"emojiSharing": emoji_sharing})),
+        )?;
+        Ok(body["emojiSharing"].as_bool().unwrap_or(emoji_sharing))
+    }
+
     /// The next conversation mints a session carrying the account's current
     /// name and picture.
     pub fn reset_chat_session(&self) {
@@ -1755,19 +1773,30 @@ impl Api {
         .map(|_| ())
     }
 
-    /// A page of the audit log, newest first, older than `before`.
+    /// A page of the audit log, newest first, older than `before`, optionally filtered.
     pub fn audit_log(
         &self,
         token: &str,
         space: &str,
         before: Option<&str>,
+        action: Option<&str>,
+        channel_id: Option<&str>,
     ) -> Result<crate::model::AuditPage, ApiError> {
         let mut url = self
             .base
             .join(&format!("api/spaces/{space}/audit-log"))
             .expect("valid API path");
-        if let Some(before) = before {
-            url.query_pairs_mut().append_pair("before", before);
+        {
+            let mut pairs = url.query_pairs_mut();
+            if let Some(before) = before {
+                pairs.append_pair("before", before);
+            }
+            if let Some(action) = action.filter(|v| !v.is_empty()) {
+                pairs.append_pair("action", action);
+            }
+            if let Some(channel_id) = channel_id.filter(|v| !v.is_empty()) {
+                pairs.append_pair("channelId", channel_id);
+            }
         }
         self.request(Method::GET, url.as_str(), Some(token), None, None)
     }

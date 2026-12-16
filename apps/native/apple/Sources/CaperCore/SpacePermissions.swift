@@ -81,7 +81,7 @@ public enum SpacePermissions {
         PermissionInfo(key: "MANAGE_INVITES", bit: 23, scope: .space, label: "Manage invites", description: "Revoke invite links and invitations, and set the vanity link."),
         PermissionInfo(key: "REMOVE_MEMBERS", bit: 24, scope: .space, label: "Remove members", description: "Remove members whose highest role is below their own."),
         PermissionInfo(key: "CREATE_EXPRESSIONS", bit: 25, scope: .space, label: "Add emoji", description: "Add custom emoji, and rename or remove their own."),
-        PermissionInfo(key: "MANAGE_EXPRESSIONS", bit: 26, scope: .space, label: "Manage emoji", description: "Rename or remove anyone's custom emoji."),
+        PermissionInfo(key: "MANAGE_EXPRESSIONS", bit: 26, scope: .space, label: "Manage emoji", description: "Rename or remove anyone's custom emoji, and change emoji sharing."),
     ]
 
     public static let templates: [RoleTemplate] = [
@@ -241,15 +241,29 @@ public struct AuditEntry: Decodable, Equatable, Identifiable, Sendable {
     public let actor: ActorInfo?
     public let targetId: String?
     public let targetName: String?
+    public let channelId: String?
+    public let channelName: String?
     public let changes: [Change]
     public let createdAt: String
 
-    public init(id: String, action: String, actor: ActorInfo?, targetId: String? = nil, targetName: String? = nil, changes: [Change] = [], createdAt: String) {
+    public static let categories: [(key: String, label: String)] = [
+        ("", "All events"),
+        ("members", "Members"),
+        ("channels", "Channels"),
+        ("roles", "Roles"),
+        ("invites", "Invites"),
+        ("emoji", "Emoji"),
+        ("messages", "Messages"),
+        ("space", "Space"),
+    ]
+
+    public init(id: String, action: String, actor: ActorInfo?, targetId: String? = nil, targetName: String? = nil,
+                channelId: String? = nil, channelName: String? = nil, changes: [Change] = [], createdAt: String) {
         self.id = id; self.action = action; self.actor = actor; self.targetId = targetId; self.targetName = targetName
-        self.changes = changes; self.createdAt = createdAt
+        self.channelId = channelId; self.channelName = channelName; self.changes = changes; self.createdAt = createdAt
     }
 
-    private enum CodingKeys: String, CodingKey { case id, action, actor, targetId, targetName, changes, createdAt }
+    private enum CodingKeys: String, CodingKey { case id, action, actor, targetId, targetName, channelId, channelName, changes, createdAt }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decodeIfPresent(AuditValue.self, forKey: .id)?.text ?? ""
@@ -257,13 +271,27 @@ public struct AuditEntry: Decodable, Equatable, Identifiable, Sendable {
         actor = try values.decodeIfPresent(ActorInfo.self, forKey: .actor)
         targetId = try values.decodeIfPresent(AuditValue.self, forKey: .targetId)?.text
         targetName = try values.decodeIfPresent(String.self, forKey: .targetName)
+        channelId = try values.decodeIfPresent(AuditValue.self, forKey: .channelId)?.text
+        channelName = try values.decodeIfPresent(String.self, forKey: .channelName)
         changes = (try? values.decodeIfPresent([Change].self, forKey: .changes)) ?? []
         createdAt = try values.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     }
 
+    private static func hashName(_ target: String) -> String {
+        target.hasPrefix("#") ? target : "#\(target)"
+    }
+
+    private static func onOff(_ raw: String?) -> String {
+        raw == "on" || raw == "true" ? "On" : "Off"
+    }
+
     /// "Alice updated role Moderator".
     public var summary: String {
-        let who = actor?.displayName ?? "Someone"
+        let who: String = {
+            if let name = actor?.displayName, !name.isEmpty { return name }
+            if let user = actor?.username, !user.isEmpty { return user }
+            return "Someone"
+        }()
         let target = targetName ?? ""
         let phrase: String
         switch action {
@@ -271,23 +299,125 @@ public struct AuditEntry: Decodable, Equatable, Identifiable, Sendable {
         case "role.update": phrase = "updated role \(target)"
         case "role.delete": phrase = "deleted role \(target)"
         case "role.order": phrase = "reordered roles"
+        case "member.join":
+            switch changes.first(where: { $0.key == "via" })?.new {
+            case "vanity": phrase = "joined the space via vanity link"
+            case "invite": phrase = "joined the space via invite link"
+            default: phrase = "joined the space"
+            }
+        case "member.leave": phrase = "left the space"
+        case "member.invite": phrase = "invited \(target)"
+        case "member.invite.cancel": phrase = "cancelled invitation for \(target)"
         case "member.roles": phrase = "changed roles for \(target)"
         case "member.remove": phrase = "removed \(target)"
-        case "channel.overwrite": phrase = "changed permissions in #\(target)"
-        case "channel.create": phrase = "created channel #\(target)"
-        case "channel.update": phrase = "updated channel #\(target)"
-        case "channel.delete": phrase = "deleted channel #\(target)"
-        case "space.update": phrase = "updated the space"
+        case "channel.overwrite": phrase = "changed permissions in \(Self.hashName(target))"
+        case "channel.create": phrase = "created channel \(Self.hashName(target))"
+        case "channel.update": phrase = "updated channel \(Self.hashName(target))"
+        case "channel.delete": phrase = "deleted channel \(Self.hashName(target))"
+        case "channel.category": phrase = "moved channel \(Self.hashName(target))"
+        case "channel.member.invite": phrase = "invited to \(Self.hashName(target))"
+        case "channel.member.remove": phrase = "removed from \(Self.hashName(target))"
+        case "channel.message.delete":
+            if let ch = channelName, !ch.isEmpty {
+                phrase = "deleted a message by \(target) in \(Self.hashName(ch))"
+            } else {
+                phrase = "deleted a message by \(target)"
+            }
+        case "channel.message.pin": phrase = "pinned a message in \(Self.hashName(target))"
+        case "channel.message.unpin": phrase = "unpinned a message in \(Self.hashName(target))"
+        case "category.create": phrase = "created category \(target)"
+        case "category.update": phrase = "updated category \(target)"
+        case "category.delete": phrase = "deleted category \(target)"
+        case "invite.create": phrase = "created invite link \(target)"
+        case "invite.revoke": phrase = "revoked invite link \(target)"
+        case "invite.regenerate": phrase = "regenerated invite link \(target)"
+        case "vanity.set": phrase = "set vanity link to /invite/\(target)"
+        case "vanity.remove": phrase = "removed vanity link /invite/\(target)"
+        case "emoji.create": phrase = "added emoji :\(target):"
+        case "emoji.rename": phrase = "renamed emoji to :\(target):"
+        case "emoji.delete": phrase = "removed emoji :\(target):"
+        case "space.join_channel":
+            phrase = target.isEmpty || target == "None" ? "turned off join messages" : "set join messages to \(Self.hashName(target))"
+        case "space.icon.update": phrase = "updated the space icon"
+        case "space.icon.remove": phrase = "removed the space icon"
+        case "space.update":
+            if changes.count == 1, changes[0].key == "emojiSharing" {
+                phrase = "changed Emoji sharing from \(Self.onOff(changes[0].old)) to \(Self.onOff(changes[0].new))"
+            } else {
+                phrase = "updated the space"
+            }
         default: phrase = target.isEmpty ? action : "\(action) \(target)"
         }
         return "\(who) \(phrase)".trimmingCharacters(in: .whitespaces)
     }
 
-    /// "name: Mods → Moderator" for each change.
+    private static let changeLabels: [String: String] = [
+        "permissions": "Permissions",
+        "allow": "Allowed",
+        "deny": "Denied",
+        "name": "Name",
+        "color": "Color",
+        "position": "Position",
+        "roleIds": "Roles",
+        "roles": "Roles",
+        "emojiSharing": "Emoji sharing",
+        "private": "Private",
+        "channelId": "Channel",
+        "category": "Category",
+        "via": "Joined via",
+        "code": "Invite code",
+        "vanity": "Vanity link",
+        "maxUses": "Max uses",
+        "expiresAt": "Expires",
+        "messageId": "Message",
+        "member": "Member",
+        "icon": "Icon",
+        "emoji": "Emoji",
+    ]
+
+    /// "Name: Mods → Moderator", with permission bitmasks decoded to labels and colors as #RRGGBB.
     public var changeLines: [String] {
         changes.map { change in
-            let label = SpacePermissions.permissions.first { $0.key == change.key }?.label ?? change.key
-            return "\(label): \(change.old ?? "none") → \(change.new ?? "none")"
+            let label = Self.changeLabels[change.key]
+                ?? SpacePermissions.permissions.first { $0.key == change.key }?.label
+                ?? change.key
+            if change.key == "permissions" || change.key == "allow" || change.key == "deny" {
+                let before = change.old.flatMap { SpacePermissions.parse($0) } ?? (change.old == nil ? 0 : nil)
+                let after = change.new.flatMap { SpacePermissions.parse($0) } ?? (change.new == nil ? 0 : nil)
+                if let before, let after {
+                    let named: (Int64) -> [String] = { bits in
+                        SpacePermissions.permissions.filter { bits & $0.value != 0 }.map(\.label)
+                    }
+                    let added = named(after & ~before)
+                    let removed = named(before & ~after)
+                    var parts: [String] = []
+                    if !added.isEmpty { parts.append("added \(added.joined(separator: ", "))") }
+                    if !removed.isEmpty { parts.append("removed \(removed.joined(separator: ", "))") }
+                    return "\(label): \(parts.isEmpty ? "no change" : parts.joined(separator: "; "))"
+                }
+            }
+            if change.key == "emojiSharing" {
+                return "\(label): \(Self.onOff(change.old)) → \(Self.onOff(change.new))"
+            }
+            if change.key == "private" {
+                let yn: (String?) -> String = { v in
+                    if v == "on" || v == "true" { return "Yes" }
+                    if v == "off" || v == "false" { return "No" }
+                    return v?.isEmpty == false ? v! : "none"
+                }
+                return "\(label): \(yn(change.old)) → \(yn(change.new))"
+            }
+            if change.key == "color" {
+                let fmt: (String?) -> String = { v in
+                    guard let v, !v.isEmpty else { return "none" }
+                    if let rgb = Int(v) { return String(format: "#%06X", rgb & 0xFFFFFF) }
+                    return v
+                }
+                return "\(label): \(fmt(change.old)) → \(fmt(change.new))"
+            }
+            let oldText = change.old.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
+            let newText = change.new.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
+            return "\(label): \(oldText) → \(newText)"
         }
     }
 

@@ -1943,6 +1943,17 @@ async fn custom_emoji_reactions_carry_their_image_and_outlive_removal(pool: PgPo
         }
         spaces.push(id);
     }
+    let home_channel = "home-general".to_owned();
+    let home_channel_id: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name) VALUES($1,$2,'general') RETURNING id")
+        .bind(&home_channel).bind(spaces[0]).fetch_one(&pool).await.unwrap();
+    for user in &users[..2] {
+        sqlx::query("INSERT INTO public.channel_joins(channel_id,user_id) VALUES($1,$2)")
+            .bind(home_channel_id)
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let channel = "work-general".to_owned();
     let channel_id: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name) VALUES($1,$2,'general') RETURNING id")
         .bind(&channel).bind(spaces[1]).fetch_one(&pool).await.unwrap();
@@ -1960,12 +1971,25 @@ async fn custom_emoji_reactions_carry_their_image_and_outlive_removal(pool: PgPo
     sqlx::query("INSERT INTO public.space_emojis(external_id,space_id,asset_id,name,created_by) VALUES('parrot000001',$1,'PPPPPPPPPPPPPPPPPPPP','parrot',$2)")
         .bind(spaces[0]).bind(users[0]).execute(&pool).await.unwrap();
     let parrot = "custom:parrot000001";
+    let home_message = persist(&pool, &home_channel, "alice", Uuid::new_v4(), "at home")
+        .await
+        .unwrap();
+    let home_message = home_message["id"].as_str().unwrap();
     let message = persist(&pool, &channel, "alice", Uuid::new_v4(), "react to me")
         .await
         .unwrap();
     let message = message["id"].as_str().unwrap();
     let code = |result: Result<Value, ApiError>| result.unwrap_err().code;
 
+    // Sharing is off by default: Bob can start a reaction in home, but not in work.
+    let home_snapshot = persist_reaction(&pool, &home_channel, home_message, "bob", parrot, true)
+        .await
+        .unwrap();
+    assert_eq!(home_snapshot["reactions"][0]["authorIds"], json!(["bob"]));
+    assert_eq!(
+        code(persist_reaction(&pool, &channel, message, "bob", parrot, true).await),
+        Some("emoji_unavailable")
+    );
     // Carol can't start a reaction with an emoji from a space she isn't in,
     // nor anyone with an emoji that doesn't exist.
     assert_eq!(
@@ -1986,6 +2010,17 @@ async fn custom_emoji_reactions_carry_their_image_and_outlive_removal(pool: PgPo
         ),
         Some("emoji_unavailable")
     );
+    // Turning sharing on lets members start reactions with it in other spaces too.
+    sqlx::query("UPDATE public.spaces SET emoji_sharing=true WHERE id=$1")
+        .bind(spaces[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Carol still isn't a member of home, so she can't start it.
+    assert_eq!(
+        code(persist_reaction(&pool, &channel, message, "carol", parrot, true).await),
+        Some("emoji_unavailable")
+    );
     // Its members can, anywhere; the snapshot carries the name and image.
     let snapshot = persist_reaction(&pool, &channel, message, "bob", parrot, true)
         .await
@@ -2003,6 +2038,50 @@ async fn custom_emoji_reactions_carry_their_image_and_outlive_removal(pool: PgPo
         snapshot["reactions"][0]["authorIds"],
         json!(["bob", "carol"])
     );
+    // Turning sharing back off blocks new outside reactions, while existing
+    // outside reactions remain and can still be joined or left.
+    sqlx::query("UPDATE public.spaces SET emoji_sharing=false WHERE id=$1")
+        .bind(spaces[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other_while_off = persist(&pool, &channel, "alice", Uuid::new_v4(), "while off")
+        .await
+        .unwrap();
+    assert_eq!(
+        code(
+            persist_reaction(
+                &pool,
+                &channel,
+                other_while_off["id"].as_str().unwrap(),
+                "bob",
+                parrot,
+                true
+            )
+            .await
+        ),
+        Some("emoji_unavailable")
+    );
+    let snapshot = persist_reaction(&pool, &channel, message, "alice", parrot, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["reactions"][0]["authorIds"],
+        json!(["alice", "bob", "carol"])
+    );
+    let snapshot = persist_reaction(&pool, &channel, message, "alice", parrot, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["reactions"][0]["authorIds"],
+        json!(["bob", "carol"])
+    );
+    // Re-enable sharing so the deleted-emoji assertion below tests deletion itself.
+    sqlx::query("UPDATE public.spaces SET emoji_sharing=true WHERE id=$1")
+        .bind(spaces[0])
+        .execute(&pool)
+        .await
+        .unwrap();
     let snapshot = persist_reaction(&pool, &channel, message, "alice", "👍", true)
         .await
         .unwrap();

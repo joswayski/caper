@@ -6,7 +6,15 @@ import { emojiAsset, emojiNames, preloadEmojiImages } from "./emoji.ts";
 import emojiLabels from "./emoji-labels.json";
 import SpaceIcon from "../components/SpaceIcon.tsx";
 import ReactionEmoji from "./ReactionEmoji.tsx";
-import { customKey, loadEmojiSpaces, requestAddEmoji, useEmojiSpaces, type CustomEmoji } from "./custom-emoji.ts";
+import {
+  creatableEmojiSpaces,
+  customKey,
+  loadEmojiSpaces,
+  requestAddEmoji,
+  usableEmojiSpaces,
+  useEmojiSpaces,
+  type CustomEmoji,
+} from "./custom-emoji.ts";
 import { searchCustomEmojis } from "../spaces/search.ts";
 
 const categories = [
@@ -72,11 +80,9 @@ export default function ReactionPicker({
   useEffect(() => {
     if (custom) void loadEmojiSpaces().catch(() => {});
   }, [custom]);
-  const withEmoji = useMemo(
-    () => (custom ? (spaces ?? []).filter((space) => space.emojis.length) : []),
-    [custom, spaces],
-  );
-  const canAdd = custom && !!spaces?.some((space) => space.canCreate);
+  const withEmoji = useMemo(() => (custom ? usableEmojiSpaces(spaces, spaceId) : []), [custom, spaces, spaceId]);
+  const creatable = useMemo(() => (custom ? creatableEmojiSpaces(spaces, spaceId) : []), [custom, spaces, spaceId]);
+  const canAdd = creatable.length > 0;
   const customChoices = useMemo<Choice[]>(
     () =>
       withEmoji.flatMap((space) =>
@@ -180,9 +186,10 @@ export default function ReactionPicker({
   );
   const openAddEmoji = useCallback(() => {
     requestAddEmoji(
-      spaces?.find((item) => item.id === spaceId && item.canCreate)?.id ?? (space?.canCreate ? space.id : undefined),
+      creatable.find((item) => item.id === spaceId)?.id ??
+        (space?.canCreate ? space.id : creatable.length === 1 ? creatable[0].id : undefined),
     );
-  }, [spaces, spaceId, space]);
+  }, [creatable, spaceId, space]);
   const label = term ? "Search results" : (space?.name ?? categories.find((item) => item.category === current)!.name);
   // A single grid owns visibility. Category jumps must not depend on a second
   // IntersectionObserver deciding whether an otherwise visible section exists.

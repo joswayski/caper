@@ -58,8 +58,17 @@ export interface AuditEntry {
   actor: { id: string; username: string; displayName: string };
   targetId: string | null;
   targetName: string | null;
+  channelId?: string | null;
+  channelName?: string | null;
   changes: { key: string; old: unknown; new: unknown }[];
   createdAt: string;
+}
+
+export interface AuditLogFilter {
+  before?: string;
+  action?: string;
+  actorId?: string;
+  channelId?: string;
 }
 
 /** An owner-named group of channels, titled with an optional emoji. */
@@ -941,8 +950,18 @@ export function deleteOverwrite(spaceId: string, channelId: string, type: "role"
 }
 
 /** Newest first, 50 at a time; `next` continues it. */
-export function listAuditLog(spaceId: string, before?: string) {
-  const query = before ? `?${new URLSearchParams({ before })}` : "";
+export function listAuditLog(spaceId: string, filter?: string | AuditLogFilter) {
+  const params = new URLSearchParams();
+  if (typeof filter === "string") {
+    if (filter) params.set("before", filter);
+  } else if (filter) {
+    if (filter.before) params.set("before", filter.before);
+    if (filter.action) params.set("action", filter.action);
+    if (filter.actorId) params.set("actorId", filter.actorId);
+    if (filter.channelId) params.set("channelId", filter.channelId);
+  }
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : "";
   return request<{ entries: AuditEntry[]; next: string | null }>(`/api/spaces/${pathId(spaceId)}/audit-log${query}`);
 }
 

@@ -1163,13 +1163,20 @@ IDs.
   `{allow, deny}` (decimal strings of channel bits, mask `1023`; a bit can't be
   in both). Both `"0"` removes it. Answers the overwrite.
 - `DELETE` on the same path removes it (204).
-- `GET /api/spaces/{space}/audit-log?before={id}` (View audit log) answers
+- `GET /api/spaces/{space}/audit-log?before={id}&action={filter}&actorId={id}&channelId={id}&limit={n}` (View audit log) answers
   `{entries: [{id, action, actor: {id, username, displayName}, targetId,
-  targetName, changes, createdAt}], next}`, newest first, 50 per page.
+  targetName, channelId?, channelName?, changes, createdAt}], next}`, newest first, 50 per page (up to 100).
+  `action` accepts category shortcuts (`members`, `channels`, `roles`, `invites`, `emoji`, `messages`, `space`) or an exact action string.
+  Non-administrators only see channel-scoped entries for channels they can view.
   Actions: `role.create`, `role.update`, `role.delete`, `role.order`,
-  `member.roles`, `member.remove`, `channel.overwrite`, `channel.create`,
-  `channel.update`, `channel.delete`, `space.update`. `changes` is a list of
-  `{key, old, new}`.
+  `member.join`, `member.leave`, `member.invite`, `member.invite.cancel`, `member.roles`, `member.remove`,
+  `channel.overwrite`, `channel.create`, `channel.update`, `channel.delete`, `channel.category`, `channel.member.invite`, `channel.member.remove`,
+  `channel.message.delete`, `channel.message.pin`, `channel.message.unpin`,
+  `category.create`, `category.update`, `category.delete`,
+  `invite.create`, `invite.revoke`, `invite.regenerate`, `vanity.set`, `vanity.remove`,
+  `emoji.create`, `emoji.rename`, `emoji.delete`,
+  `space.update`, `space.join_channel`, `space.icon.update`, `space.icon.remove`.
+  `changes` is a list of `{key, old, new}`.
 
 A read-only channel is an `@everyone` overwrite that denies Send messages,
 with allows for the roles that may post.
@@ -2822,12 +2829,16 @@ reactions only (see below).
 ### Custom emoji
 
 Members of a space add their own emoji: small still or animated images (GIF,
-animated WebP or APNG) with a name. Anyone in that space can react with them in
-any conversation, DMs included; anyone who can react may join a reaction that
-already uses one. Who may add them comes from [space permissions](#space-roles-and-permissions):
+animated WebP or APNG) with a name. By default (`spaces.emoji_sharing = false`),
+members can start a reaction with a space's emoji only on messages in that space
+(including its threads). People with `MANAGE_EXPRESSIONS` can enable emoji sharing
+so members can start reactions with it in other spaces and DMs; turning sharing
+back off leaves existing outside reactions in place (and people can still join or
+leave them), while blocking new outside reactions. Anyone who can react may join
+a reaction that already uses a custom emoji. Who may add them comes from [space permissions](#space-roles-and-permissions):
 `CREATE_EXPRESSIONS` (members by default) adds emoji and renames or removes your
-own, `MANAGE_EXPRESSIONS` (owner and administrators) renames or removes anyone's.
-There is no per-space limit. Message text and channel categories stay standard
+own, `MANAGE_EXPRESSIONS` (owner and administrators) renames or removes anyone's
+and changes emoji sharing. Message text and channel categories stay standard
 emoji.
 
 **Storage.** An emoji is a `space_emojis` row (`external_id`, `space_id`, `name`,
@@ -2846,7 +2857,8 @@ never named is purged after 24 hours.
 
 **Reactions.** A reaction's `emoji` is a Unicode emoji or `custom:{id}` (a
 12-character ID). Starting a reaction with `custom:{id}` needs an active emoji
-from a space you belong to (`409 emoji_unavailable` otherwise). Reaction groups in
+from a space you belong to, and either the message is in that space or that space
+enables `emoji_sharing` (`409 emoji_unavailable` otherwise). Reaction groups in
 snapshots, `message.reactions` events and the who-reacted list add
 `custom: {id, name, emojiAsset, emojiUrl}`. The name is the one current when the
 group last changed; the who-reacted list always has the current name.
@@ -2873,8 +2885,9 @@ per person), apart from picture changes.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/emojis` | `{spaces:[{id,name,iconAsset,iconUrl,canCreate,emojis:[{id,name,emojiAsset,emojiUrl}]}]}`: each of your spaces in your rail order, with its active emoji (oldest first) and whether you may add more, for pickers and the Add emoji form. |
-| `GET /api/spaces/{space}/emojis` | Members only: `{emojis:[{id,spaceId,name,emojiAsset,emojiUrl,createdAt,creator:{id,username,displayName}}],canCreate,canManage}`. |
+| `GET /api/emojis` | `{spaces:[{id,name,iconAsset,iconUrl,canCreate,emojiSharing,emojis:[{id,name,emojiAsset,emojiUrl}]}]}`: each of your spaces in your rail order, with its active emoji (oldest first), its sharing setting, and whether you may add more, for pickers and the Add emoji form. |
+| `GET /api/spaces/{space}/emojis` | Members only: `{emojis:[{id,spaceId,name,emojiAsset,emojiUrl,createdAt,creator:{id,username,displayName}}],canCreate,canManage,emojiSharing}`. |
+| `PUT /api/spaces/{space}/emoji-sharing` | `{emojiSharing}` (`MANAGE_EXPRESSIONS`): turn outside emoji sharing on or off, recording a `space.update` audit entry. |
 | `POST /api/spaces/{space}/emojis` | Name an uploaded image (above). |
 | `PATCH /api/spaces/{space}/emojis/{emoji}` | `{name}`: rename. |
 | `DELETE /api/spaces/{space}/emojis/{emoji}` | Remove (`204`). |

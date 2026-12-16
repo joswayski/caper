@@ -106,10 +106,12 @@ function AddEmojiDialog({ initialSpaceId, onClose }: { initialSpaceId?: string; 
               </span>
               <strong>{targetSpace.name}</strong>
             </span>{" "}
-            can react with it, anywhere in Caper.
+            {targetSpace.emojiSharing ? "can react with it, anywhere in Caper." : "can react with it in this space."}
           </>
-        ) : (
+        ) : chosen?.emojiSharing ? (
           "Everyone in the space can react with it, anywhere in Caper."
+        ) : (
+          "Everyone in the space can react with it in that space."
         )
       }
       dismissOnBackdrop={!busy && !picture}

@@ -1553,6 +1553,11 @@ async fn search_custom_emojis(
     }
 
     let limit = params.limit.unwrap_or(24).clamp(1, 60);
+    let preferred_space = params
+        .space_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let candidates: Vec<EmojiCandidateRow> = sqlx::query_as(
         "SELECT e.external_id, s.external_id, e.name, e.search_embedding
@@ -1560,10 +1565,12 @@ async fn search_custom_emojis(
          JOIN public.spaces s ON s.id = e.space_id AND s.deleted_at IS NULL AND NOT s.demo
          JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
          WHERE e.deleted_at IS NULL
+           AND (s.emoji_sharing OR ($2::text IS NOT NULL AND s.external_id = $2))
          ORDER BY e.id ASC
          LIMIT 1000",
     )
     .bind(principal.user.id)
+    .bind(preferred_space)
     .fetch_all(&search.pool)
     .await
     .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
@@ -1585,12 +1592,6 @@ async fn search_custom_emojis(
     } else {
         None
     };
-
-    let preferred_space = params
-        .space_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
 
     let scored = rank_custom_emojis(q, candidates, query_vec.as_deref(), preferred_space, limit);
 

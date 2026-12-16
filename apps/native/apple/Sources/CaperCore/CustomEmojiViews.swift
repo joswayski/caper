@@ -232,7 +232,7 @@ import AppKit
     init(spaceID: String?, close: @escaping () -> Void) {
         var dismiss: () -> Void = {}
         state = NativeAddEmoji(spaceID: spaceID) { dismiss() }
-        super.init(title: "Add emoji", detail: "Everyone in the space can react with it, anywhere in Caper.",
+        super.init(title: "Add emoji", detail: "Everyone in the space can react with it in that space.",
                    closeLabel: "Close Add emoji", identifier: "add-emoji", close: { dismiss() })
         dismiss = { [weak self] in
             self?.cancelIconLoads()
@@ -375,7 +375,7 @@ import AppKit
         if let target = state.targetSpace {
             let iconSide: CGFloat = 15
             let (icon, loaded) = spaceIconImage(target, side: iconSide, scale: scale)
-            let descKey = "\(target.id):\(target.name):\(loaded)"
+            let descKey = "\(target.id):\(target.name):\(target.emojiSharing):\(loaded)"
             if shownDescriptionKey != descKey {
                 shownDescriptionKey = descKey
                 let baseFont = AppKitKit.font(12, weight: .regular)
@@ -390,17 +390,24 @@ import AppKit
                 let attachment = NSTextAttachment()
                 attachment.image = icon
                 attachment.bounds = CGRect(x: 0, y: ((baseFont.capHeight - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
+                let scope = target.emojiSharing ? " can react with it, anywhere in Caper." : " can react with it in this space."
                 let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
                 text.append(NSAttributedString(attachment: attachment))
                 text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))
-                text.append(NSAttributedString(string: " can react with it, anywhere in Caper.", attributes: muted))
+                text.append(NSAttributedString(string: scope, attributes: muted))
                 header.detailLabel?.attributedStringValue = text
-                header.detailLabel?.setAccessibilityValue("Everyone in \(target.name) can react with it, anywhere in Caper.")
+                header.detailLabel?.setAccessibilityValue("Everyone in \(target.name)\(scope)")
             }
-        } else if shownDescriptionKey != "generic" {
-            shownDescriptionKey = "generic"
-            header.detailLabel?.stringValue = "Everyone in the space can react with it, anywhere in Caper."
-            header.detailLabel?.setAccessibilityValue(nil)
+        } else {
+            let shared = state.chosen?.emojiSharing == true
+            let genericKey = shared ? "generic:shared" : "generic:local"
+            if shownDescriptionKey != genericKey {
+                shownDescriptionKey = genericKey
+                header.detailLabel?.stringValue = shared
+                    ? "Everyone in the space can react with it, anywhere in Caper."
+                    : "Everyone in the space can react with it in that space."
+                header.detailLabel?.setAccessibilityValue(nil)
+            }
         }
         let allowed = state.allowed
         let showChooser = state.showsSpaceChooser
@@ -440,6 +447,9 @@ import AppKit
 @MainActor final class AppKitSpaceEmoji: NSStackView, NSTextFieldDelegate {
     private let state: NativeSpaceEmoji
     private let observation = AppKitObservation()
+    private let guide = AppKitKit.label("Custom emoji that members can react with in this space.", size: 12, color: AppKitKit.muted)
+    private let sharingRow = NSStackView()
+    private let sharingSwitch = AppKitKitSwitch()
     private let list = AppKitKit.stack([], spacing: 6)
     private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var add: AppKitKitButton!
@@ -455,14 +465,26 @@ import AppKit
         add.setAccessibilityIdentifier("space-emoji-add")
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let header = NSStackView(views: [AppKitKit.label("Emoji", size: 14, weight: .bold, wraps: false), spacer, add]); header.spacing = 8
+        let sharingLabel = AppKitKit.label("Let members use this space’s emoji in other spaces and DMs", size: 12, color: AppKitKit.text)
+        sharingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sharingSwitch.target = self; sharingSwitch.action = #selector(toggleSharing)
+        sharingSwitch.setAccessibilityLabel("Let members use this space’s emoji in other spaces and DMs")
+        sharingSwitch.setAccessibilityIdentifier("space-emoji-sharing")
+        sharingRow.orientation = .horizontal; sharingRow.spacing = 12; sharingRow.alignment = .centerY
+        let sharingSpacer = NSView(); sharingSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        sharingRow.addArrangedSubview(sharingLabel); sharingRow.addArrangedSubview(sharingSpacer); sharingRow.addArrangedSubview(sharingSwitch)
+        sharingRow.isHidden = true
         failure.isHidden = true
-        for view in [header, AppKitKit.label("Custom emoji members can react with anywhere in Caper.", size: 12, color: AppKitKit.muted),
-                     failure, list] as [NSView] {
+        for view in [header, guide, sharingRow, failure, list] as [NSView] {
             addArrangedSubview(view); AppKitKit.fillWidth(view, of: self)
         }
         setAccessibilityIdentifier("space-emoji-settings")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func toggleSharing() {
+        state.setSharing(sharingSwitch.isOn)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -485,6 +507,13 @@ import AppKit
     private func render() {
         state.sync()
         add.isHidden = state.list?.canCreate != true
+        let sharing = state.list?.emojiSharing == true
+        guide.stringValue = sharing
+            ? "Custom emoji that members can react with anywhere in Caper."
+            : "Custom emoji that members can react with in this space."
+        sharingRow.isHidden = state.list?.canManage != true
+        sharingSwitch.isOn = sharing
+        sharingSwitch.isEnabled = !state.pending
         failure.stringValue = state.error ?? ""; failure.isHidden = state.error == nil
         let emojis = state.list?.emojis ?? []
         let next = "\(state.list == nil)|\(emojis.map { "\($0.id):\($0.emoji.name):\($0.emoji.emojiAsset):\(state.editable($0))" })|\(state.editing ?? "")|\(state.pending)"
@@ -802,7 +831,7 @@ extension UIKitHosting {
 @MainActor final class UIKitAddEmoji: UIKitMessageDialog, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
     private static let wellFill = CaperTheme.themed(0x090A0C, 0xE9EBF0)
     private let state: NativeAddEmoji
-    private let descriptionLabel = UIKitMessageDialog.label("Everyone in the space can react with it, anywhere in Caper.")
+    private let descriptionLabel = UIKitMessageDialog.label("Everyone in the space can react with it in that space.")
     private let preview = UIKitEmojiPreview()
     private let pictureCard = UIView()
     private let name = UIKitMessageDialog.workspaceField("party_parrot", label: "Emoji name")
@@ -967,7 +996,7 @@ extension UIKitHosting {
         if let target = state.targetSpace {
             let iconSide: CGFloat = 16
             let (icon, loaded) = spaceIconImage(target, side: iconSide)
-            let descKey = "\(target.id):\(target.name):\(loaded)"
+            let descKey = "\(target.id):\(target.name):\(target.emojiSharing):\(loaded)"
             if shownDescriptionKey != descKey {
                 shownDescriptionKey = descKey
                 let baseFont = descriptionLabel.font ?? UIFont.systemFont(ofSize: 12)
@@ -985,19 +1014,26 @@ extension UIKitHosting {
                 let attachment = NSTextAttachment()
                 attachment.image = icon
                 attachment.bounds = CGRect(x: 0, y: ((baseFont.capHeight - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
+                let scope = target.emojiSharing ? " can react with it, anywhere in Caper." : " can react with it in this space."
                 let text = NSMutableAttributedString(string: "Everyone in ", attributes: muted)
                 text.append(NSAttributedString(attachment: attachment))
                 text.append(NSAttributedString(string: "\u{00A0}\(target.name)", attributes: bold))
-                text.append(NSAttributedString(string: " can react with it, anywhere in Caper.", attributes: muted))
+                text.append(NSAttributedString(string: scope, attributes: muted))
                 descriptionLabel.attributedText = text
-                descriptionLabel.accessibilityLabel = "Everyone in \(target.name) can react with it, anywhere in Caper."
+                descriptionLabel.accessibilityLabel = "Everyone in \(target.name)\(scope)"
             }
-        } else if shownDescriptionKey != "generic" {
-            shownDescriptionKey = "generic"
-            descriptionLabel.attributedText = nil
-            descriptionLabel.text = "Everyone in the space can react with it, anywhere in Caper."
-            descriptionLabel.textColor = CaperTheme.UI.muted
-            descriptionLabel.accessibilityLabel = nil
+        } else {
+            let shared = state.chosen?.emojiSharing == true
+            let genericKey = shared ? "generic:shared" : "generic:local"
+            if shownDescriptionKey != genericKey {
+                shownDescriptionKey = genericKey
+                descriptionLabel.attributedText = nil
+                descriptionLabel.text = shared
+                    ? "Everyone in the space can react with it, anywhere in Caper."
+                    : "Everyone in the space can react with it in that space."
+                descriptionLabel.textColor = CaperTheme.UI.muted
+                descriptionLabel.accessibilityLabel = nil
+            }
         }
         let allowed = state.allowed, chosen = state.chosen
         let showChooser = state.showsSpaceChooser
@@ -1074,6 +1110,9 @@ extension UIKitHosting {
 @MainActor final class UIKitSpaceEmoji: UIStackView, UITextFieldDelegate {
     private let state: NativeSpaceEmoji
     private let present: (UIViewController) -> Void
+    private let descriptionLabel = UIKitMessageDialog.label("Custom emoji that members can react with in this space.")
+    private let sharingRow = UIStackView()
+    private let sharingSwitch = UISwitch()
     private let list = UIStackView()
     private let failure = UIKitMessageDialog.label("", error: true)
     private var add: UIButton!
@@ -1091,9 +1130,19 @@ extension UIKitHosting {
         header.spacing = 8; header.alignment = .center
         list.axis = .vertical; list.spacing = 8
         failure.isHidden = true
-        let description = UIKitMessageDialog.label("Custom emoji members can react with anywhere in Caper.")
-        description.textColor = UIColor(CaperTheme.muted)
-        [header, description, failure, list].forEach(addArrangedSubview)
+        descriptionLabel.textColor = UIColor(CaperTheme.muted)
+        let sharingLabel = UIKitMessageDialog.label("Let members use this space’s emoji in other spaces and DMs", size: 13)
+        sharingSwitch.onTintColor = UIColor(CaperTheme.terracotta)
+        sharingSwitch.accessibilityLabel = "Let members use this space’s emoji in other spaces and DMs"
+        sharingSwitch.accessibilityIdentifier = "space-emoji-sharing"
+        sharingSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.state.setSharing(self.sharingSwitch.isOn)
+        }, for: .valueChanged)
+        sharingRow.axis = .horizontal; sharingRow.spacing = 12; sharingRow.alignment = .center
+        sharingRow.addArrangedSubview(sharingLabel); sharingRow.addArrangedSubview(sharingSwitch)
+        sharingRow.isHidden = true
+        [header, descriptionLabel, sharingRow, failure, list].forEach(addArrangedSubview)
         accessibilityIdentifier = "space-emoji-settings"
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1110,6 +1159,13 @@ extension UIKitHosting {
     private func render() {
         state.sync()
         add.isHidden = state.list?.canCreate != true
+        let sharing = state.list?.emojiSharing == true
+        descriptionLabel.text = sharing
+            ? "Custom emoji that members can react with anywhere in Caper."
+            : "Custom emoji that members can react with in this space."
+        sharingRow.isHidden = state.list?.canManage != true
+        if sharingSwitch.isOn != sharing { sharingSwitch.setOn(sharing, animated: false) }
+        sharingSwitch.isEnabled = !state.pending
         failure.text = state.error; failure.isHidden = state.error == nil
         let emojis = state.list?.emojis ?? []
         let next = "\(state.list == nil)|\(emojis.map { "\($0.id):\($0.emoji.name):\($0.emoji.emojiAsset):\(state.editable($0))" })|\(state.editing ?? "")|\(state.pending)"

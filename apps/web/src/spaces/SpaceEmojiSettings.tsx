@@ -14,6 +14,7 @@ import {
   loadSpaceEmojis,
   removeEmoji,
   renameEmoji,
+  setEmojiSharing,
   type SpaceEmoji,
   type SpaceEmojiList,
 } from "../chat/emoji-upload.ts";
@@ -65,7 +66,29 @@ export default function SpaceEmojiSettings({ spaceId, selfId }: { spaceId: strin
           </button>
         )}
       </header>
-      <p>Custom emoji that members can use in reactions across Caper.</p>
+      <p>
+        {list?.emojiSharing
+          ? "Custom emoji that members can react with anywhere in Caper."
+          : "Custom emoji that members can react with in this space."}
+      </p>
+      {list?.canManage && (
+        <label className="space-emoji-sharing">
+          <span>Let members use this space’s emoji in other spaces and DMs</span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={list.emojiSharing}
+            disabled={pending}
+            onChange={(event) => {
+              const next = event.target.checked;
+              void run(async () => {
+                const saved = await setEmojiSharing(spaceId, next);
+                setList((current) => (current ? { ...current, emojiSharing: saved } : current));
+              });
+            }}
+          />
+        </label>
+      )}
       {error && (
         <p className="space-form-error" role="alert">
           {error}

@@ -38,6 +38,8 @@ type Tabs = Vec<(String, glib::WeakRef<gtk::Button>)>;
 
 /// What a reaction picker adds to the standard emoji.
 pub struct Custom {
+    /// The message's space, or `None` for a DM / group DM.
+    pub space_id: Option<String>,
     /// Opens Add emoji, given the space whose category shows, if one does.
     pub add: Rc<dyn Fn(Option<String>)>,
     /// Semantic custom emoji search (`GET /api/emojis/search`).
@@ -256,6 +258,7 @@ pub fn show(
     // `smileys_people`…`flags`, or `space:{id}`.
     let category = Rc::new(RefCell::new(emoji::CATEGORIES[0].0.to_owned()));
     let custom_on = custom.is_some();
+    let here_space = custom.as_ref().and_then(|c| c.space_id.clone());
     let tab_buttons: Vec<(String, gtk::Button)> = emoji::CATEGORIES
         .iter()
         .map(|(id, name, _)| {
@@ -328,8 +331,9 @@ pub fn show(
             } else {
                 Vec::new()
             };
-            let with_emoji = custom_emoji::picker_spaces(&spaces);
-            let can_add = !custom_emoji::creatable(&spaces).is_empty();
+            let with_emoji = custom_emoji::picker_spaces(&spaces, here_space.as_deref());
+            let can_add =
+                !custom_emoji::picker_creatable(&spaces, here_space.as_deref()).is_empty();
             if let Some(divider) = rail_divider.upgrade() {
                 divider.set_visible(!with_emoji.is_empty());
             }
@@ -441,7 +445,9 @@ pub fn show(
                             if *q == query { ids.clone() } else { Vec::new() }
                         },
                     );
-                custom_emoji::search_with_semantic(&spaces, &query, &semantic_ids)
+                let usable: Vec<custom_emoji::EmojiSpace> =
+                    with_emoji.iter().map(|s| (*s).clone()).collect();
+                custom_emoji::search_with_semantic(&usable, &query, &semantic_ids)
                     .into_iter()
                     .cloned()
                     .map(Choice::Custom)

@@ -64,7 +64,7 @@ pub(crate) const MANAGE_INVITES: i64 = 1 << 23;
 pub(crate) const REMOVE_MEMBERS: i64 = 1 << 24;
 /// Add custom emoji, and rename or remove the ones you added.
 pub(crate) const CREATE_EXPRESSIONS: i64 = 1 << 25;
-/// Rename or remove anyone's custom emoji.
+/// Rename or remove anyone's custom emoji, and change emoji sharing.
 pub(crate) const MANAGE_EXPRESSIONS: i64 = 1 << 26;
 
 /// The bits a channel overwrite can allow or deny (bits 0-9).

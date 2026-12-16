@@ -834,11 +834,22 @@ public actor APIClient {
     }
 
     /// Newest first, 50 per page; `before` is the previous page's `next`.
-    public func auditLog(spaceID: String, before: String? = nil) async throws -> AuditLogPage {
+    public func auditLog(spaceID: String, before: String? = nil, action: String? = nil, channelID: String? = nil) async throws -> AuditLogPage {
         var path = "api/spaces/\(try pathID(spaceID))/audit-log"
+        var query: [String] = []
         if let before, !before.isEmpty {
             guard before.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { throw APIError(status: 400, message: "Invalid cursor.") }
-            path += "?before=\(before)"
+            query.append("before=\(before)")
+        }
+        if let action, !action.isEmpty {
+            guard action.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "." || $0 == "_") }) else { throw APIError(status: 400, message: "Invalid action filter.") }
+            query.append("action=\(action)")
+        }
+        if let channelID, !channelID.isEmpty {
+            query.append("channelId=\(try pathID(channelID))")
+        }
+        if !query.isEmpty {
+            path += "?" + query.joined(separator: "&")
         }
         return try await request(path)
     }
@@ -1184,6 +1195,18 @@ public actor APIClient {
         do {
             let _: Empty = try await request("api/spaces/\(try pathID(spaceID))/emojis/\(try pathID(emojiID))", method: "DELETE")
         } catch let error as APIError where error.status == 404 {}
+    }
+
+    /// Controls whether members can start reactions with this space's emoji in other spaces and DMs.
+    public func setEmojiSharing(spaceID: String, enabled: Bool) async throws -> Bool {
+        struct Input: Encodable { let emojiSharing: Bool }
+        struct Response: Decodable { let emojiSharing: Bool }
+        let response: Response = try await request(
+            "api/spaces/\(try pathID(spaceID))/emoji-sharing",
+            method: "PUT",
+            body: Input(emojiSharing: enabled)
+        )
+        return response.emojiSharing
     }
 
     /// Fresh signed URLs for up to 100 attachments; ids the account can no

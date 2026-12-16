@@ -146,7 +146,7 @@
       "bit": 26,
       "scope": "space",
       "label": "Manage emoji",
-      "description": "Rename or remove anyone's custom emoji."
+      "description": "Rename or remove anyone's custom emoji, and change emoji sharing."
     }
   ],
   "templates": [

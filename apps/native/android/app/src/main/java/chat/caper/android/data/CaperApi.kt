@@ -902,6 +902,23 @@ class CaperApi(
         }
     }
 
+    /** Controls whether members can start reactions with this space's emoji in other spaces and DMs. */
+    suspend fun setEmojiSharing(token: String, space: String, emojiSharing: Boolean): Boolean {
+        val body = request<kotlinx.serialization.json.JsonElement>(
+            "/api/spaces/${space.pathId()}/emoji-sharing",
+            "PUT",
+            token,
+            buildJsonObject { put("emojiSharing", emojiSharing) }.toString(),
+        )
+        val obj = body as? kotlinx.serialization.json.JsonObject
+        val flag = (obj?.get("emojiSharing") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.content
+        return when (flag) {
+            "true" -> true
+            "false" -> false
+            else -> emojiSharing
+        }
+    }
+
     suspend fun createSpace(token: String, name: String): Space = post(
         "/api/spaces", buildJsonObject { put("name", spaceName(name)) }, token,
     )
@@ -1046,8 +1063,21 @@ class CaperApi(
         request<Unit>("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/overwrites/$type/${id.pathId()}", "DELETE", token)
     }
     /** Newest first, 50 per page; [before] is the previous page's `next`. */
-    suspend fun auditLog(token: String, space: String, before: String? = null): AuditLogPage =
-        get("/api/spaces/${space.pathId()}/audit-log" + (before?.let { "?before=${java.net.URLEncoder.encode(it, "UTF-8")}" } ?: ""), token)
+    suspend fun auditLog(
+        token: String,
+        space: String,
+        before: String? = null,
+        action: String? = null,
+        channelId: String? = null,
+    ): AuditLogPage {
+        val params = buildList {
+            before?.takeIf { it.isNotEmpty() }?.let { add("before=${java.net.URLEncoder.encode(it, "UTF-8")}") }
+            action?.takeIf { it.isNotEmpty() }?.let { add("action=${java.net.URLEncoder.encode(it, "UTF-8")}") }
+            channelId?.takeIf { it.isNotEmpty() }?.let { add("channelId=${it.pathId()}") }
+        }
+        val query = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return get("/api/spaces/${space.pathId()}/audit-log$query", token)
+    }
     suspend fun channelMembers(token: String, space: String, channel: String): MemberList =
         get("/api/spaces/${space.pathId()}/channels/${channel.pathId()}/members", token)
     suspend fun addChannelMember(token: String, space: String, channel: String, username: String): Member = post(

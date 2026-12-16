@@ -1599,7 +1599,7 @@ function ManageSpaceDialog({
       />
       {!inviteOnly && has(bits, "VIEW_AUDIT_LOG") && (
         <LazyBoundary>
-          <AuditLog spaceId={detail.space.id} />
+          <AuditLog spaceId={detail.space.id} channels={detail.channels} />
         </LazyBoundary>
       )}
       {!inviteOnly && owner && (

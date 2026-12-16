@@ -1,8 +1,9 @@
 //! Custom emoji. Members of a space upload small images (still or animated)
-//! and name them; anyone in that space can then react with them anywhere they
-//! can react, DMs included. `CREATE_EXPRESSIONS` (members by default) adds
-//! emoji and renames or removes your own; `MANAGE_EXPRESSIONS` renames or
-//! removes anyone's.
+//! and name them; anyone in that space can then react with them in that space,
+//! or anywhere in Caper (other spaces and DMs) when the space enables emoji
+//! sharing. `CREATE_EXPRESSIONS` (members by default) adds emoji and renames or
+//! removes your own; `MANAGE_EXPRESSIONS` renames or removes anyone's and
+//! changes emoji sharing.
 //!
 //! An emoji's image is an `assets` row with purpose `emoji`, uploaded like a
 //! profile picture (reserve, PUT, complete) and then named here. The image
@@ -20,7 +21,7 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, patch},
+    routing::{get, patch, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,6 +53,7 @@ pub(crate) fn routes() -> Router<AppState> {
             "/api/spaces/{space}/emojis",
             get(space_emojis_signed).post(create),
         )
+        .route("/api/spaces/{space}/emoji-sharing", put(set_sharing))
         .route(
             "/api/spaces/{space}/emojis/{emoji}",
             patch(rename).delete(remove),
@@ -87,12 +89,14 @@ fn unavailable() -> ApiError {
         .with_code("emoji_unavailable")
 }
 
-/// Starting a new reaction with a custom emoji needs the emoji to exist and the
-/// reactor to belong to its space. Joining an existing reaction does not.
+/// Starting a new reaction with a custom emoji needs the emoji to exist, the
+/// reactor to belong to its space, and either the message to be in that space
+/// or the space to allow emoji sharing. Joining an existing reaction does not.
 pub(crate) async fn require_usable(
     connection: &mut PgConnection,
     key: &str,
     user: Option<i64>,
+    space: Option<i64>,
 ) -> Result<(), ApiError> {
     let Some(id) = key.strip_prefix(PREFIX) else {
         return Ok(());
@@ -100,10 +104,12 @@ pub(crate) async fn require_usable(
     let usable: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
            JOIN public.space_members m ON m.space_id=s.id AND m.user_id=$2 AND m.deleted_at IS NULL
-         WHERE e.external_id=$1 AND e.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo)",
+         WHERE e.external_id=$1 AND e.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
+           AND (s.emoji_sharing OR s.id=$3))",
     )
     .bind(id)
     .bind(user)
+    .bind(space)
     .fetch_one(connection)
     .await
     .map_err(database_error)?;
@@ -180,6 +186,7 @@ async fn usable_emojis(
     let spaces: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',s.external_id,'name',s.name,'iconAsset',s.icon_asset,
             'canCreate',public.space_permissions(s.id,$1) & $2 <> 0,
+            'emojiSharing',s.emoji_sharing,
             'emojis',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',e.external_id,'name',e.name,'emojiAsset',e.asset_id)
                 ORDER BY e.created_at,e.id) FROM public.space_emojis e WHERE e.space_id=s.id AND e.deleted_at IS NULL),'[]'::jsonb))
          FROM public.spaces s
@@ -225,8 +232,8 @@ async fn space_emojis(
     Path(space): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let (space_id, held): (i64, i64) = sqlx::query_as(
-        "SELECT s.id, public.space_permissions(s.id,$2) FROM public.spaces s
+    let (space_id, held, emoji_sharing): (i64, i64, bool) = sqlx::query_as(
+        "SELECT s.id, public.space_permissions(s.id,$2), s.emoji_sharing FROM public.spaces s
          WHERE s.external_id=$1 AND s.deleted_at IS NULL AND NOT s.demo
            AND (s.owner_id=$2 OR EXISTS(
                SELECT 1 FROM public.space_members m
@@ -251,7 +258,58 @@ async fn space_emojis(
         "emojis": emojis,
         "canCreate": held & permissions::CREATE_EXPRESSIONS != 0,
         "canManage": held & permissions::MANAGE_EXPRESSIONS != 0,
+        "emojiSharing": emoji_sharing,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmojiSharingInput {
+    emoji_sharing: bool,
+}
+
+/// Controls whether members can start reactions with this space's emoji in
+/// other spaces and DMs. Requires `MANAGE_EXPRESSIONS`.
+async fn set_sharing(
+    State(state): State<AppState>,
+    Extension(principal): Extension<Principal>,
+    Path(space): Path<String>,
+    Json(input): Json<EmojiSharingInput>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
+    let space_id = require_space(
+        &mut tx,
+        &space,
+        principal.user.id,
+        permissions::MANAGE_EXPRESSIONS,
+    )
+    .await?;
+    let (space_name, old_sharing): (String, bool) =
+        sqlx::query_as("SELECT name, emoji_sharing FROM public.spaces WHERE id=$1")
+            .bind(space_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(database_error)?;
+    if old_sharing != input.emoji_sharing {
+        sqlx::query("UPDATE public.spaces SET emoji_sharing=$2 WHERE id=$1")
+            .bind(space_id)
+            .bind(input.emoji_sharing)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+        crate::spaces::roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "space.update",
+            (&space, &space_name),
+            json!([{"key":"emojiSharing","old":old_sharing,"new":input.emoji_sharing}]),
+        )
+        .await?;
+    }
+    tx.commit().await.map_err(database_error)?;
+    crate::profiles::detail_changed(&state, space_id);
+    Ok(Json(json!({ "emojiSharing": input.emoji_sharing })))
 }
 
 #[derive(Deserialize)]
@@ -419,6 +477,11 @@ async fn rename(
     let name = emoji_name(&input.name)?;
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     let (space_id, id) = editable(&mut tx, &space, &emoji, principal.user.id).await?;
+    let old_name: String = sqlx::query_scalar("SELECT name FROM public.space_emojis WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
     if name_used(&mut tx, space_id, &name, Some(id)).await? {
         return Err(name_taken());
     }
@@ -428,6 +491,17 @@ async fn rename(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    if old_name != name {
+        crate::spaces::roles::audit(
+            &mut tx,
+            space_id,
+            principal.user.id,
+            "emoji.rename",
+            (&emoji, &name),
+            json!([{"key":"name","old":old_name,"new":name}]),
+        )
+        .await?;
+    }
     let emoji = emoji_json(&mut tx, id).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(emoji))
@@ -614,8 +688,12 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!(
-            (listed["canCreate"].clone(), listed["canManage"].clone()),
-            (json!(true), json!(false))
+            (
+                listed["canCreate"].clone(),
+                listed["canManage"].clone(),
+                listed["emojiSharing"].clone()
+            ),
+            (json!(true), json!(false), json!(false))
         );
         assert_eq!(listed["emojis"].as_array().unwrap().len(), 1);
         let owned = space_emojis(
@@ -627,6 +705,47 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!(owned["canManage"], true);
+        assert_eq!(owned["emojiSharing"], false);
+        // Only people with MANAGE_EXPRESSIONS can change emoji sharing, and
+        // changing it records a space.update audit entry.
+        assert_eq!(
+            set_sharing(
+                State(state.clone()),
+                Extension(member.clone()),
+                Path("emoji-space".into()),
+                Json(EmojiSharingInput {
+                    emoji_sharing: true,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::NOT_FOUND
+        );
+        let toggled = set_sharing(
+            State(state.clone()),
+            Extension(owner.clone()),
+            Path("emoji-space".into()),
+            Json(EmojiSharingInput {
+                emoji_sharing: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(toggled["emojiSharing"], true);
+        let audit_changes: Value = sqlx::query_scalar(
+            "SELECT changes FROM public.space_audit_log
+             WHERE space_id=$1 AND action='space.update' ORDER BY id DESC LIMIT 1",
+        )
+        .bind(space_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            audit_changes,
+            json!([{"key": "emojiSharing", "old": false, "new": true}])
+        );
         assert_eq!(
             space_emojis(
                 State(state.clone()),
@@ -643,6 +762,7 @@ mod tests {
         let spaces = usable(other).await.unwrap().0;
         assert_eq!(spaces["spaces"][0]["id"], "emoji-space");
         assert_eq!(spaces["spaces"][0]["canCreate"], true);
+        assert_eq!(spaces["spaces"][0]["emojiSharing"], true);
         assert_eq!(spaces["spaces"][0]["emojis"][0]["name"], "owned");
         assert_eq!(usable(outsider).await.unwrap().0["spaces"], json!([]));
 

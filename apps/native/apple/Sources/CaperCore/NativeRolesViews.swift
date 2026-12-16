@@ -114,7 +114,7 @@ import Observation
 /// Space settings' Audit log: newest first, 50 at a time.
 @MainActor @Observable final class NativeAuditLog {
     static let heading = "Audit log"
-    static let guidance = "Who changed roles, permissions, channels and members."
+    static let guidance = "Joins, leaves, and changes to settings, channels, roles, invites and emoji."
 
     let model: AppModel
     private let spaceID: String?
@@ -125,9 +125,14 @@ import Observation
     var loaded = false
     var error: String?
     var expanded: Set<String> = []
+    var actionFilter = ""
+    var channelFilter = ""
+    @ObservationIgnored private var request = 0
     init(model: AppModel) { self.model = model; spaceID = model.detail?.space.id; epoch = model.accountEpoch }
 
     var live: Bool { model.accountEpoch == epoch && model.detail?.space.id == spaceID && model.can(Permission.viewAuditLog) }
+    var channels: [Channel] { model.detail?.channels ?? [] }
+    var isFiltered: Bool { !actionFilter.isEmpty || !channelFilter.isEmpty }
 
     func load() async {
         guard live, !loading, !loaded else { return }
@@ -137,15 +142,34 @@ import Observation
         guard live, !loading, let next else { return }
         await fetch(before: next)
     }
+    func setActionFilter(_ action: String) {
+        guard actionFilter != action else { return }
+        actionFilter = action
+        reload()
+    }
+    func setChannelFilter(_ channelID: String) {
+        guard channelFilter != channelID else { return }
+        channelFilter = channelID
+        reload()
+    }
+    private func reload() {
+        entries = []; next = nil; loaded = false; expanded = []
+        Task { await fetch(before: nil) }
+    }
     private func fetch(before: String?) async {
-        loading = true; error = nil; defer { loading = false }
+        request += 1
+        let attempt = request
+        let action = actionFilter.isEmpty ? nil : actionFilter
+        let channelID = channelFilter.isEmpty ? nil : channelFilter
+        loading = true; error = nil
+        defer { if attempt == request { loading = false } }
         do {
-            let page = try await model.auditLog(before: before)
-            guard live else { return }
+            let page = try await model.auditLog(before: before, action: action, channelID: channelID)
+            guard live, attempt == request else { return }
             let known = Set(entries.map(\.id))
             entries = before == nil ? page.entries : entries + page.entries.filter { !known.contains($0.id) }
             next = page.next; loaded = true
-        } catch is CancellationError {} catch { if live { self.error = FriendlyError.message(for: error) } }
+        } catch is CancellationError {} catch { if live, attempt == request { self.error = FriendlyError.message(for: error) } }
     }
     func toggle(_ entry: AuditEntry) {
         if expanded.contains(entry.id) { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
@@ -534,22 +558,41 @@ extension NSColor {
 @MainActor final class AppKitAuditLog: NSStackView {
     private let state: NativeAuditLog
     private let observation = AppKitObservation()
+    private let categoryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let channelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let list = AppKitKit.stack([], spacing: 10)
     private let status = AppKitKit.label("", size: 12, color: AppKitKit.muted)
     private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var more: AppKitKitButton!
     private var shownKey = ""
+    private var shownChannelsKey = ""
     private var started = false
     init(state: NativeAuditLog) {
         self.state = state; super.init(frame: .zero); orientation = .vertical; spacing = 10; alignment = .leading
+        for item in AuditEntry.categories { categoryPopup.addItem(withTitle: item.label) }
+        categoryPopup.target = self; categoryPopup.action = #selector(categoryChanged)
+        categoryPopup.setAccessibilityLabel("Filter by event type")
+        channelPopup.target = self; channelPopup.action = #selector(channelChanged)
+        channelPopup.setAccessibilityLabel("Filter by channel")
+        let filters = NSStackView(views: [categoryPopup, channelPopup])
+        filters.orientation = .horizontal; filters.spacing = 8; filters.alignment = .centerY
         more = AppKitKitButton("Load more") { [state] in Task { await state.loadMore() } }
         for view in [AppKitKit.label(NativeAuditLog.heading, size: 14, weight: .bold),
-                     AppKitKit.label(NativeAuditLog.guidance, size: 12, color: AppKitKit.muted), list, status, error, more!] as [NSView] {
+                     AppKitKit.label(NativeAuditLog.guidance, size: 12, color: AppKitKit.muted), filters, list, status, error, more!] as [NSView] {
             addArrangedSubview(view); AppKitKit.fillWidth(view, of: self)
         }
         setAccessibilityIdentifier("space-audit-log")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func categoryChanged() {
+        let idx = categoryPopup.indexOfSelectedItem
+        if AuditEntry.categories.indices.contains(idx) { state.setActionFilter(AuditEntry.categories[idx].key) }
+    }
+    @objc private func channelChanged() {
+        let idx = channelPopup.indexOfSelectedItem
+        if idx <= 0 { state.setChannelFilter("") }
+        else if idx - 1 < state.channels.count { state.setChannelFilter(state.channels[idx - 1].id) }
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
@@ -560,7 +603,22 @@ extension NSColor {
     private func render() {
         guard state.live else { isHidden = true; return }
         isHidden = false
-        status.stringValue = state.loading ? "Loading…" : state.loaded && state.entries.isEmpty ? "Nothing has changed yet." : ""
+        let catIndex = AuditEntry.categories.firstIndex(where: { $0.key == state.actionFilter }) ?? 0
+        if categoryPopup.indexOfSelectedItem != catIndex { categoryPopup.selectItem(at: catIndex) }
+        categoryPopup.isEnabled = !state.loading
+        let channels = state.channels
+        channelPopup.isHidden = channels.isEmpty
+        let chKey = channels.map { "\($0.id):\($0.name)" }.joined(separator: "|")
+        if shownChannelsKey != chKey {
+            shownChannelsKey = chKey
+            channelPopup.removeAllItems()
+            channelPopup.addItem(withTitle: "All channels")
+            for ch in channels { channelPopup.addItem(withTitle: "#\(ch.name)") }
+        }
+        let chIndex = channels.firstIndex(where: { $0.id == state.channelFilter }).map { $0 + 1 } ?? 0
+        if channelPopup.indexOfSelectedItem != chIndex { channelPopup.selectItem(at: chIndex) }
+        channelPopup.isEnabled = !state.loading
+        status.stringValue = state.loading ? "Loading…" : state.loaded && state.entries.isEmpty ? (state.isFiltered ? "No matching events." : "Nothing has changed yet.") : ""
         status.isHidden = status.stringValue.isEmpty
         error.stringValue = state.error ?? ""; error.isHidden = state.error == nil
         more.isHidden = state.next == nil; more.isEnabled = !state.loading
@@ -899,6 +957,8 @@ extension UIColor {
 /// Space settings' "Audit log" section.
 @MainActor final class UIKitAuditLog: UIKitObservedSection {
     private let state: NativeAuditLog
+    private var categoryButton: UIButton!
+    private var channelButton: UIButton!
     private let list = UIStackView()
     private let status = UIKitMessageDialog.label(""), error = UIKitMessageDialog.label("", error: true)
     private var more: UIButton!
@@ -906,10 +966,18 @@ extension UIColor {
     private var started = false
     init(state: NativeAuditLog) {
         self.state = state; super.init(frame: .zero); axis = .vertical; spacing = 10
+        categoryButton = UIKitMessageDialog.button("All events") {}
+        categoryButton.showsMenuAsPrimaryAction = true
+        categoryButton.accessibilityLabel = "Filter by event type"
+        channelButton = UIKitMessageDialog.button("All channels") {}
+        channelButton.showsMenuAsPrimaryAction = true
+        channelButton.accessibilityLabel = "Filter by channel"
+        let filters = UIStackView(arrangedSubviews: [categoryButton, channelButton])
+        filters.axis = .horizontal; filters.spacing = 8; filters.distribution = .fillEqually
         list.axis = .vertical; list.spacing = 12
         more = UIKitMessageDialog.button("Load more") { [state] in Task { await state.loadMore() } }
         [UIKitMessageDialog.label(NativeAuditLog.heading, size: 14, bold: true), UIKitMessageDialog.label(NativeAuditLog.guidance),
-         list, status, error, more!].forEach(addArrangedSubview)
+         filters, list, status, error, more!].forEach(addArrangedSubview)
         accessibilityIdentifier = "space-audit-log"
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -917,7 +985,31 @@ extension UIColor {
     override func render() {
         guard state.live else { isHidden = true; return }
         isHidden = false
-        status.text = state.loading ? "Loading…" : state.loaded && state.entries.isEmpty ? "Nothing has changed yet." : nil
+        let currentCat = AuditEntry.categories.first(where: { $0.key == state.actionFilter })?.label ?? "All events"
+        categoryButton.configuration?.title = currentCat
+        categoryButton.isEnabled = !state.loading
+        categoryButton.menu = UIMenu(children: AuditEntry.categories.map { item in
+            UIAction(title: item.label, state: state.actionFilter == item.key ? .on : .off) { [state] _ in
+                state.setActionFilter(item.key)
+            }
+        })
+        let channels = state.channels
+        channelButton.isHidden = channels.isEmpty
+        if !channels.isEmpty {
+            let currentChannel = channels.first(where: { $0.id == state.channelFilter }).map { "#\($0.name)" } ?? "All channels"
+            channelButton.configuration?.title = currentChannel
+            channelButton.isEnabled = !state.loading
+            var actions = [UIAction(title: "All channels", state: state.channelFilter.isEmpty ? .on : .off) { [state] _ in
+                state.setChannelFilter("")
+            }]
+            actions += channels.map { ch in
+                UIAction(title: "#\(ch.name)", state: state.channelFilter == ch.id ? .on : .off) { [state] _ in
+                    state.setChannelFilter(ch.id)
+                }
+            }
+            channelButton.menu = UIMenu(children: actions)
+        }
+        status.text = state.loading ? "Loading…" : state.loaded && state.entries.isEmpty ? (state.isFiltered ? "No matching events." : "Nothing has changed yet.") : nil
         status.isHidden = status.text == nil
         error.text = state.error; error.isHidden = state.error == nil
         more.isHidden = state.next == nil; more.isEnabled = !state.loading

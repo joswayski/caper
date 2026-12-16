@@ -28,7 +28,8 @@ pub const CHIP_SIZE: i32 = 22;
 const STILL_EDGES: [u32; 3] = [EDGE, 96, 64];
 
 pub const TITLE: &str = "Add emoji";
-pub const DESCRIPTION: &str = "Everyone in the space can react with it, anywhere in Caper.";
+pub const DESCRIPTION: &str = "Everyone in the space can react with it in that space.";
+pub const DESCRIPTION_SHARED: &str = "Everyone in the space can react with it, anywhere in Caper.";
 pub const CHOOSE_STEP: &str = "Picture";
 pub const CHOOSE_HINT: &str = "Square images with transparent backgrounds work best. Larger images are resized automatically.";
 pub const NAME_STEP: &str = "Name";
@@ -46,8 +47,10 @@ pub const RATE_LIMITED: &str = "You’ve added a lot of emoji today. Try again t
 pub const UNREADABLE_FILE: &str = "Couldn’t open that picture. Try another one.";
 /// Manage space → Emoji.
 pub const SECTION_TITLE: &str = "Emoji";
-pub const SECTION_DESCRIPTION: &str =
-    "Custom emoji that members can use in reactions across Caper.";
+pub const SECTION_DESCRIPTION: &str = "Custom emoji that members can react with in this space.";
+pub const SECTION_DESCRIPTION_SHARED: &str =
+    "Custom emoji that members can react with anywhere in Caper.";
+pub const SHARING_LABEL: &str = "Let members use this space\u{2019}s emoji in other spaces and DMs";
 pub const SECTION_EMPTY: &str = "No custom emoji yet.";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -209,7 +212,7 @@ pub fn valid_name(name: &str) -> bool {
 
 // ---- Catalog ----------------------------------------------------------------
 
-/// One of your spaces in the picker: its emoji, and whether you may add more.
+/// One of your spaces in the picker: its emoji, sharing setting, and whether you may add more.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiSpace {
@@ -221,6 +224,8 @@ pub struct EmojiSpace {
     pub icon_url: Option<String>,
     #[serde(default)]
     pub can_create: bool,
+    #[serde(default)]
+    pub emoji_sharing: bool,
     #[serde(default, deserialize_with = "lenient_list")]
     pub emojis: Vec<CustomEmoji>,
 }
@@ -303,34 +308,65 @@ pub fn add_to_catalog(space: &str, emoji: &CustomEmoji) {
     });
 }
 
+/// Updates a space's emoji sharing flag in the local catalog at once.
+pub fn set_catalog_sharing(space: &str, emoji_sharing: bool) {
+    store(|store| {
+        if let Some(entry) = store
+            .spaces
+            .iter_mut()
+            .flatten()
+            .find(|entry| entry.id == space)
+        {
+            entry.emoji_sharing = emoji_sharing;
+        }
+    });
+}
+
 /// Signed out: the catalog belonged to that account.
 pub fn clear() {
     store(|store| *store = Store::default());
 }
 
-/// The picker's custom categories: spaces with emoji, in rail order.
-pub fn picker_spaces(spaces: &[EmojiSpace]) -> Vec<&EmojiSpace> {
+/// The picker's custom categories for `here` (`None` in DMs): spaces with
+/// emoji that can be used to start a new reaction here, in rail order.
+pub fn picker_spaces<'a>(spaces: &'a [EmojiSpace], here: Option<&str>) -> Vec<&'a EmojiSpace> {
     spaces
         .iter()
-        .filter(|space| !space.emojis.is_empty())
+        .filter(|space| {
+            !space.emojis.is_empty() && (space.emoji_sharing || here == Some(space.id.as_str()))
+        })
         .collect()
 }
 
-/// Spaces you may add emoji to; Add emoji shows when there is any.
+/// Spaces you may add emoji to (used by Add emoji).
 pub fn creatable(spaces: &[EmojiSpace]) -> Vec<&EmojiSpace> {
     spaces.iter().filter(|space| space.can_create).collect()
 }
 
+/// Spaces you may add emoji to from a reaction picker in `here` (`None` in DMs).
+pub fn picker_creatable<'a>(spaces: &'a [EmojiSpace], here: Option<&str>) -> Vec<&'a EmojiSpace> {
+    spaces
+        .iter()
+        .filter(|space| {
+            space.can_create && (space.emoji_sharing || here == Some(space.id.as_str()))
+        })
+        .collect()
+}
+
 /// Where a reaction picker's Add emoji puts the emoji: the space the
 /// message is in (`here`), else the space whose emoji show (`shown`),
-/// whichever you may add to first.
+/// else the single creatable space usable here.
 pub fn add_space(spaces: &[EmojiSpace], here: Option<&str>, shown: Option<&str>) -> Option<String> {
-    [here, shown].into_iter().flatten().find_map(|id| {
+    if let Some(id) = [here, shown].into_iter().flatten().find_map(|id| {
         spaces
             .iter()
             .find(|space| space.id == id && space.can_create)
             .map(|space| space.id.clone())
-    })
+    }) {
+        return Some(id);
+    }
+    let usable = picker_creatable(spaces, here);
+    (usable.len() == 1).then(|| usable[0].id.clone())
 }
 
 /// Custom emoji whose name contains `query` (trimmed, lowercased), with
@@ -435,6 +471,7 @@ pub struct SpaceEmojiList {
     pub emojis: Vec<SpaceEmoji>,
     pub can_create: bool,
     pub can_manage: bool,
+    pub emoji_sharing: bool,
 }
 
 impl<'de> Deserialize<'de> for SpaceEmojiList {
@@ -447,6 +484,8 @@ impl<'de> Deserialize<'de> for SpaceEmojiList {
             can_create: bool,
             #[serde(default)]
             can_manage: bool,
+            #[serde(default)]
+            emoji_sharing: bool,
         }
         let wire = Wire::deserialize(deserializer)?;
         Ok(Self {
@@ -458,6 +497,7 @@ impl<'de> Deserialize<'de> for SpaceEmojiList {
                 .collect(),
             can_create: wire.can_create,
             can_manage: wire.can_manage,
+            emoji_sharing: wire.emoji_sharing,
         })
     }
 }
@@ -686,6 +726,10 @@ pub enum Operation {
         space: String,
         id: String,
     },
+    SetSharing {
+        space: String,
+        emoji_sharing: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -798,6 +842,16 @@ pub fn run(api: &Api, token: &str, operation: Operation) -> Outcome {
                 .map_err(|error| emoji_message(&error, "Couldn’t remove that emoji. Try again.")),
             space,
         },
+        Operation::SetSharing {
+            space,
+            emoji_sharing,
+        } => {
+            let result = api
+                .set_emoji_sharing(token, &space, emoji_sharing)
+                .map(|saved| set_catalog_sharing(&space, saved))
+                .map_err(|error| emoji_message(&error, "Couldn’t save your changes. Try again."));
+            Outcome::Changed { space, result }
+        }
     }
 }
 
@@ -996,8 +1050,23 @@ mod tests {
         .unwrap();
         assert_eq!(spaces.len(), 2);
         assert_eq!(spaces[0].emojis.len(), 1, "a malformed emoji is skipped");
-        assert_eq!(picker_spaces(&spaces).len(), 1);
+        assert!(!spaces[0].emoji_sharing, "emoji sharing defaults to off");
+        assert_eq!(picker_spaces(&spaces, Some("s1")).len(), 1);
+        assert!(
+            picker_spaces(&spaces, Some("s2")).is_empty(),
+            "unshared space emoji stay hidden in other spaces"
+        );
+        assert!(
+            picker_spaces(&spaces, None).is_empty(),
+            "unshared space emoji stay hidden in DMs"
+        );
+        let mut shared = spaces.clone();
+        shared[0].emoji_sharing = true;
+        assert_eq!(picker_spaces(&shared, None).len(), 1);
         assert_eq!(creatable(&spaces).len(), 1);
+        assert_eq!(picker_creatable(&spaces, Some("s1")).len(), 1);
+        assert!(picker_creatable(&spaces, None).is_empty());
+        assert_eq!(picker_creatable(&shared, None).len(), 1);
         let mut both = spaces.clone();
         both[1].can_create = true;
         assert_eq!(

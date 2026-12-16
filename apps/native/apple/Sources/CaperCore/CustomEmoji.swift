@@ -51,21 +51,22 @@ struct Lossy<Value: Decodable>: Decodable {
 }
 extension Lossy: Sendable where Value: Sendable {}
 
-/// One of your spaces in the picker: its emoji (oldest first) and whether you may add more.
+/// One of your spaces in the picker: its emoji (oldest first), sharing setting, and whether you may add more.
 public struct EmojiSpace: Decodable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let iconAsset: String?
     public let iconUrl: String?
     public let canCreate: Bool
+    public let emojiSharing: Bool
     public let emojis: [CustomEmoji]
 
-    public init(id: String, name: String, iconAsset: String? = nil, iconUrl: String? = nil, canCreate: Bool, emojis: [CustomEmoji]) {
+    public init(id: String, name: String, iconAsset: String? = nil, iconUrl: String? = nil, canCreate: Bool, emojiSharing: Bool = false, emojis: [CustomEmoji]) {
         self.id = id; self.name = name; self.iconAsset = iconAsset; self.iconUrl = iconUrl
-        self.canCreate = canCreate; self.emojis = emojis
+        self.canCreate = canCreate; self.emojiSharing = emojiSharing; self.emojis = emojis
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, iconAsset, iconUrl, canCreate, emojis }
+    private enum CodingKeys: String, CodingKey { case id, name, iconAsset, iconUrl, canCreate, emojiSharing, emojis }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -74,6 +75,7 @@ public struct EmojiSpace: Decodable, Equatable, Sendable, Identifiable {
         iconAsset = try? values.decodeIfPresent(String.self, forKey: .iconAsset)
         iconUrl = try? values.decodeIfPresent(String.self, forKey: .iconUrl)
         canCreate = try values.decode(Bool.self, forKey: .canCreate)
+        emojiSharing = (try? values.decodeIfPresent(Bool.self, forKey: .emojiSharing)) == true
         emojis = try values.decode([Lossy<CustomEmoji>].self, forKey: .emojis).compactMap(\.value)
     }
 
@@ -127,18 +129,20 @@ public struct SpaceEmojiList: Decodable, Equatable, Sendable {
     public let emojis: [SpaceEmoji]
     public let canCreate: Bool
     public let canManage: Bool
+    public let emojiSharing: Bool
 
-    public init(emojis: [SpaceEmoji], canCreate: Bool, canManage: Bool) {
-        self.emojis = emojis; self.canCreate = canCreate; self.canManage = canManage
+    public init(emojis: [SpaceEmoji], canCreate: Bool, canManage: Bool, emojiSharing: Bool = false) {
+        self.emojis = emojis; self.canCreate = canCreate; self.canManage = canManage; self.emojiSharing = emojiSharing
     }
 
-    private enum CodingKeys: String, CodingKey { case emojis, canCreate, canManage }
+    private enum CodingKeys: String, CodingKey { case emojis, canCreate, canManage, emojiSharing }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         emojis = try values.decode([Lossy<SpaceEmoji>].self, forKey: .emojis).compactMap(\.value)
         canCreate = (try? values.decodeIfPresent(Bool.self, forKey: .canCreate)) == true
         canManage = (try? values.decodeIfPresent(Bool.self, forKey: .canManage)) == true
+        emojiSharing = (try? values.decodeIfPresent(Bool.self, forKey: .emojiSharing)) == true
     }
 
     /// Rename and remove: anyone's with `canManage`, your own with `canCreate`.
@@ -313,6 +317,18 @@ public enum CustomEmojiRules {
     /// Spaces with emoji to choose from, in rail order.
     public var withEmoji: [EmojiSpace] { (spaces ?? []).filter { !$0.emojis.isEmpty } }
 
+    /// Spaces whose emoji can start a reaction in `spaceID` (or a DM when nil).
+    public func withEmoji(in spaceID: String?) -> [EmojiSpace] {
+        (spaces ?? []).filter { !$0.emojis.isEmpty && ($0.emojiSharing || (spaceID != nil && $0.id == spaceID)) }
+    }
+
+    /// Spaces you can add emoji to from a reaction picker in `spaceID` (or a DM when nil).
+    public func creatable(in spaceID: String?) -> [EmojiSpace] {
+        (spaces ?? []).filter { $0.canCreate && ($0.emojiSharing || (spaceID != nil && $0.id == spaceID)) }
+    }
+
+    public func canAdd(in spaceID: String?) -> Bool { !creatable(in: spaceID).isEmpty }
+
     /// A custom reaction key's details, for an optimistic reaction that starts a group.
     public func custom(forKey key: String) -> CustomEmoji? {
         CustomEmojiRules.isCustom(key) ? known[key] : nil
@@ -353,7 +369,19 @@ public enum CustomEmojiRules {
             self.spaces = spaces.map { space in
                 guard space.id == spaceID, !space.emojis.contains(where: { $0.id == emoji.id }) else { return space }
                 return EmojiSpace(id: space.id, name: space.name, iconAsset: space.iconAsset, iconUrl: space.iconUrl,
-                                  canCreate: space.canCreate, emojis: space.emojis + [emoji])
+                                  canCreate: space.canCreate, emojiSharing: space.emojiSharing, emojis: space.emojis + [emoji])
+            }
+        }
+        changed()
+    }
+
+    /// Updates a space's emoji sharing flag in the local catalog at once.
+    func setEmojiSharing(_ enabled: Bool, spaceID: String) {
+        if let spaces {
+            self.spaces = spaces.map { space in
+                guard space.id == spaceID else { return space }
+                return EmojiSpace(id: space.id, name: space.name, iconAsset: space.iconAsset, iconUrl: space.iconUrl,
+                                  canCreate: space.canCreate, emojiSharing: enabled, emojis: space.emojis)
             }
         }
         changed()
@@ -630,6 +658,24 @@ public enum CustomEmojiUploader {
 
     func remove(_ emoji: SpaceEmoji) {
         run { [model, spaceID] in try await model.api.removeEmoji(spaceID: spaceID, emojiID: emoji.id) }
+    }
+
+    func setSharing(_ enabled: Bool) {
+        guard !pending, let current = list, current.canManage else { return }
+        pending = true; error = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let saved = try await self.model.api.setEmojiSharing(spaceID: self.spaceID, enabled: enabled)
+                if let latest = self.list {
+                    self.list = SpaceEmojiList(emojis: latest.emojis, canCreate: latest.canCreate, canManage: latest.canManage, emojiSharing: saved)
+                }
+                CustomEmojiCatalog.shared.setEmojiSharing(saved, spaceID: self.spaceID)
+            } catch {
+                self.error = CustomEmojiRules.message(for: error)
+            }
+            self.pending = false
+        }
     }
 
     private func run(_ action: @escaping () async throws -> Void, done: (() -> Void)? = nil) {

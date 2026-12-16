@@ -4985,8 +4985,9 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     val emojiSpacesFlow = remember(reactions) { reactions?.state?.map { it.emojiSpaces }?.distinctUntilChanged() }
     val emojiSpaces = emojiSpacesFlow?.collectAsStateWithLifecycle(initialValue = reactions?.state?.value?.emojiSpaces ?: emptyList())?.value
     if (reactions != null) LaunchedEffect(Unit) { reactions.loadEmojiSpaces() }
-    val spaces = emojiSpaces.orEmpty().filter { it.emojis.isNotEmpty() }
-    val canAdd = reactions != null && emojiSpaces.orEmpty().any { it.canCreate }
+    val spaces = emojiSpaces.orEmpty().filter { it.emojis.isNotEmpty() && (it.emojiSharing || (spaceId != null && it.id == spaceId)) }
+    val creatable = emojiSpaces.orEmpty().filter { it.canCreate && (it.emojiSharing || (spaceId != null && it.id == spaceId)) }
+    val canAdd = reactions != null && creatable.isNotEmpty()
     val space = spaces.firstOrNull { "space:${it.id}" == category }
     // A space whose emoji were all removed falls back to the first category.
     val current = if (space != null || emojiPickerCategories.any { it.first == category }) category else emojiPickerCategories.first().first
@@ -5210,7 +5211,8 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
     }
     if (adding && reactions != null) {
         // The message's space first, then the one whose emoji show.
-        val target = listOfNotNull(spaceId, space?.id).firstOrNull { id -> emojiSpaces.orEmpty().any { it.id == id && it.canCreate } }
+        val target = listOfNotNull(spaceId, space?.id).firstOrNull { id -> creatable.any { it.id == id } }
+            ?: creatable.singleOrNull()?.id
         AddEmojiDialog(reactions, target) { adding = false }
     }
 }

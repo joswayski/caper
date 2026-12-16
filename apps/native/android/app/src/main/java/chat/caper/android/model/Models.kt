@@ -303,7 +303,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
 @Serializable data class AuditChange(val key: String, val old: kotlinx.serialization.json.JsonElement? = null, val new: kotlinx.serialization.json.JsonElement? = null)
 @Serializable data class AuditEntry(
     val id: String, val action: String, val actor: AuditActor = AuditActor(), val targetId: String? = null,
-    val targetName: String? = null, val changes: List<AuditChange> = emptyList(), val createdAt: String = "",
+    val targetName: String? = null, val channelId: String? = null, val channelName: String? = null,
+    val changes: List<AuditChange> = emptyList(), val createdAt: String = "",
 )
 /** `GET /api/spaces/{space}/audit-log`: newest first; [next] is the `before` cursor for older entries. */
 @Serializable data class AuditLogPage(val entries: List<AuditEntry> = emptyList(), val next: String? = null)

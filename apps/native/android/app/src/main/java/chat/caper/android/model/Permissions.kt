@@ -115,33 +115,161 @@ fun Space.allowsAny(bits: Long, accountId: String?): Boolean = this.bits(account
 /** Role colors offered in the role editor (RGB), after "No color". */
 val ROLE_COLORS = listOf(0x638E46, 0x4CC970, 0x3FA7D6, 0x6E7CF2, 0xA66CF0, 0xE0609E, 0xE5534B, 0xE8893C, 0xE2C36B, 0x8F919C)
 
+/** Category filters offered in audit log views, matching the API's `action` shortcuts. */
+val AUDIT_CATEGORIES: List<Pair<String, String>> = listOf(
+    "" to "All events",
+    "members" to "Members",
+    "channels" to "Channels",
+    "roles" to "Roles",
+    "invites" to "Invites",
+    "emoji" to "Emoji",
+    "messages" to "Messages",
+    "space" to "Space",
+)
+
+private fun hashName(target: String): String = if (target.startsWith("#")) target else "#$target"
+
+private fun auditOnOff(value: kotlinx.serialization.json.JsonElement?): String {
+    val content = (value as? kotlinx.serialization.json.JsonPrimitive)?.content
+    return if (content == "true" || content == "on") "On" else "Off"
+}
+
 /** The audit log's line: "Alice updated role Moderator". */
 fun auditSentence(entry: AuditEntry): String {
     val who = entry.actor.displayName.ifEmpty { entry.actor.username.ifEmpty { "Someone" } }
     val target = entry.targetName?.takeIf { it.isNotEmpty() }
-    val channel = target?.let { "#$it" } ?: "a channel"
+    val channel = target?.let(::hashName) ?: "a channel"
     val what = when (entry.action) {
         "role.create" -> "created role ${target ?: "a role"}"
         "role.update" -> "updated role ${target ?: "a role"}"
         "role.delete" -> "deleted role ${target ?: "a role"}"
         "role.order" -> "reordered roles"
+        "member.join" -> when ((entry.changes.firstOrNull { it.key == "via" }?.new as? kotlinx.serialization.json.JsonPrimitive)?.content) {
+            "vanity" -> "joined the space via vanity link"
+            "invite" -> "joined the space via invite link"
+            else -> "joined the space"
+        }
+        "member.leave" -> "left the space"
+        "member.invite" -> "invited ${target ?: "a user"}"
+        "member.invite.cancel" -> "cancelled invitation for ${target ?: "a user"}"
         "member.roles" -> "changed roles for ${target ?: "a member"}"
         "member.remove" -> "removed ${target ?: "a member"}"
         "channel.overwrite" -> "changed permissions in $channel"
         "channel.create" -> "created channel $channel"
         "channel.update" -> "updated channel $channel"
         "channel.delete" -> "deleted channel $channel"
-        "space.update" -> "updated the space"
-        else -> entry.action
+        "channel.category" -> "moved channel $channel"
+        "channel.member.invite" -> "invited to $channel"
+        "channel.member.remove" -> "removed from $channel"
+        "channel.message.delete" -> {
+            val ch = entry.channelName?.takeIf { it.isNotEmpty() }?.let(::hashName)
+            if (ch != null) "deleted a message by ${target ?: "a member"} in $ch"
+            else "deleted a message by ${target ?: "a member"}"
+        }
+        "channel.message.pin" -> "pinned a message in $channel"
+        "channel.message.unpin" -> "unpinned a message in $channel"
+        "category.create" -> "created category ${target ?: "a category"}"
+        "category.update" -> "updated category ${target ?: "a category"}"
+        "category.delete" -> "deleted category ${target ?: "a category"}"
+        "invite.create" -> "created invite link ${target ?: ""}".trimEnd()
+        "invite.revoke" -> "revoked invite link ${target ?: ""}".trimEnd()
+        "invite.regenerate" -> "regenerated invite link ${target ?: ""}".trimEnd()
+        "vanity.set" -> "set vanity link to /invite/${target ?: ""}"
+        "vanity.remove" -> "removed vanity link /invite/${target ?: ""}"
+        "emoji.create" -> "added emoji :${target ?: "emoji"}:"
+        "emoji.rename" -> "renamed emoji to :${target ?: "emoji"}:"
+        "emoji.delete" -> "removed emoji :${target ?: "emoji"}:"
+        "space.join_channel" -> if (target == null || target == "None") "turned off join messages" else "set join messages to ${hashName(target)}"
+        "space.icon.update" -> "updated the space icon"
+        "space.icon.remove" -> "removed the space icon"
+        "space.update" -> if (entry.changes.size == 1 && entry.changes[0].key == "emojiSharing") {
+            "changed Emoji sharing from ${auditOnOff(entry.changes[0].old)} to ${auditOnOff(entry.changes[0].new)}"
+        } else {
+            "updated the space"
+        }
+        else -> if (target != null) "${entry.action} $target" else entry.action
     }
-    return "$who $what"
+    return "$who $what".trim()
 }
 
-/** A changed value as text: strings and numbers as they are, nothing as "none". */
+private val AUDIT_CHANGE_LABELS: Map<String, String> = mapOf(
+    "permissions" to "Permissions",
+    "allow" to "Allowed",
+    "deny" to "Denied",
+    "name" to "Name",
+    "color" to "Color",
+    "position" to "Position",
+    "roleIds" to "Roles",
+    "roles" to "Roles",
+    "emojiSharing" to "Emoji sharing",
+    "private" to "Private",
+    "channelId" to "Channel",
+    "category" to "Category",
+    "via" to "Joined via",
+    "code" to "Invite code",
+    "vanity" to "Vanity link",
+    "maxUses" to "Max uses",
+    "expiresAt" to "Expires",
+    "messageId" to "Message",
+    "member" to "Member",
+    "icon" to "Icon",
+    "emoji" to "Emoji",
+)
+
+private fun auditBits(value: kotlinx.serialization.json.JsonElement?): Long? = when (value) {
+    null, kotlinx.serialization.json.JsonNull -> 0L
+    is kotlinx.serialization.json.JsonPrimitive -> parsePermissions(value.content)
+    else -> null
+}
+
+/** A changed value as text: strings and numbers as they are, arrays comma-joined, nothing as "none". */
 fun auditValue(value: kotlinx.serialization.json.JsonElement?): String = when (value) {
     null, kotlinx.serialization.json.JsonNull -> "none"
     is kotlinx.serialization.json.JsonPrimitive -> value.content.ifEmpty { "none" }
+    is kotlinx.serialization.json.JsonArray -> if (value.isEmpty()) "none" else value.joinToString(", ") { auditValue(it) }
     else -> value.toString()
+}
+
+/** One expanded change line, decoding permission bitmasks, colors, and booleans. */
+fun auditChange(change: AuditChange, catalog: PermissionCatalog? = null): String {
+    val label = AUDIT_CHANGE_LABELS[change.key] ?: change.key.replaceFirstChar { it.uppercaseChar() }
+    if (catalog != null && (change.key == "permissions" || change.key == "allow" || change.key == "deny")) {
+        val before = auditBits(change.old)
+        val after = auditBits(change.new)
+        if (before != null && after != null) {
+            fun named(bits: Long) = catalog.permissions.filter { bits and it.value != 0L }.map { it.label }
+            val added = named(after and before.inv())
+            val removed = named(before and after.inv())
+            val parts = buildList {
+                if (added.isNotEmpty()) add("added ${added.joinToString(", ")}")
+                if (removed.isNotEmpty()) add("removed ${removed.joinToString(", ")}")
+            }
+            return "$label: ${if (parts.isEmpty()) "no change" else parts.joinToString("; ")}"
+        }
+    }
+    if (change.key == "emojiSharing") {
+        return "$label: ${auditOnOff(change.old)} → ${auditOnOff(change.new)}"
+    }
+    if (change.key == "private") {
+        fun yn(v: kotlinx.serialization.json.JsonElement?): String {
+            val c = (v as? kotlinx.serialization.json.JsonPrimitive)?.content
+            return when (c) {
+                "true" -> "Yes"
+                "false" -> "No"
+                else -> auditValue(v)
+            }
+        }
+        return "$label: ${yn(change.old)} → ${yn(change.new)}"
+    }
+    if (change.key == "color") {
+        fun hex(v: kotlinx.serialization.json.JsonElement?): String {
+            val prim = v as? kotlinx.serialization.json.JsonPrimitive ?: return auditValue(v)
+            val rgb = prim.content.toIntOrNull() ?: return auditValue(v)
+            return "#%06X".format(rgb and 0xFFFFFF)
+        }
+        return "$label: ${hex(change.old)} → ${hex(change.new)}"
+    }
+    return "$label: ${auditValue(change.old)} → ${auditValue(change.new)}"
 }
 
 /**

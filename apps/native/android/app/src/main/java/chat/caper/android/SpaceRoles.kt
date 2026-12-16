@@ -408,9 +408,10 @@ private enum class OverwriteState(val label: String) { DENY("Deny"), INHERIT("In
     }
 }
 
-/** Space settings' Audit log (View audit log): newest first, each change expandable, older pages on demand. */
+/** Space settings' Audit log (View audit log): newest first, filterable, each change expandable, older pages on demand. */
 @Composable internal fun AuditLogSection(detail: SpaceDetail, viewModel: CaperViewModel) {
     val context = LocalContext.current
+    val catalog = rememberPermissionCatalog()
     val hour24 = remember(context) { android.text.format.DateFormat.is24HourFormat(context) }
     var entries by remember(detail.space.id) { mutableStateOf<List<AuditEntry>>(emptyList()) }
     var next by remember(detail.space.id) { mutableStateOf<String?>(null) }
@@ -418,17 +419,71 @@ private enum class OverwriteState(val label: String) { DENY("Deny"), INHERIT("In
     var loading by remember(detail.space.id) { mutableStateOf(false) }
     var error by remember(detail.space.id) { mutableStateOf<String?>(null) }
     var open by remember(detail.space.id) { mutableStateOf<String?>(null) }
-    fun load(before: String?) {
+    var actionFilter by remember(detail.space.id) { mutableStateOf("") }
+    var channelFilter by remember(detail.space.id) { mutableStateOf("") }
+    var catMenu by remember { mutableStateOf(false) }
+    var chMenu by remember { mutableStateOf(false) }
+    var generation by remember(detail.space.id) { mutableIntStateOf(0) }
+    fun load(before: String?, action: String = actionFilter, channelId: String = channelFilter) {
+        val attempt = ++generation
         loading = true; error = null
-        viewModel.loadAuditLog(before, { page ->
-            entries = if (before == null) page.entries else (entries + page.entries).distinctBy { it.id }
-            next = page.next; loaded = true; loading = false
-        }) { error = it; loading = false }
+        viewModel.loadAuditLog(
+            before,
+            action.ifEmpty { null },
+            channelId.ifEmpty { null },
+            { page ->
+                if (attempt != generation) return@loadAuditLog
+                entries = if (before == null) page.entries else (entries + page.entries).distinctBy { it.id }
+                next = page.next; loaded = true; loading = false
+            },
+        ) {
+            if (attempt != generation) return@loadAuditLog
+            error = it; loading = false
+        }
     }
-    LaunchedEffect(detail.space.id) { load(null) }
+    LaunchedEffect(detail.space.id, actionFilter, channelFilter) {
+        entries = emptyList(); next = null; loaded = false; open = null
+        load(null, actionFilter, channelFilter)
+    }
     Text("Audit log", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    Text("Who changed roles, permissions, channels and members.", color = TextMuted, fontSize = 11.sp)
-    if (loaded && entries.isEmpty()) Text("Nothing has changed yet.", color = TextMuted, fontSize = 12.sp)
+    Text("Joins, leaves, and changes to settings, channels, roles, invites and emoji.", color = TextMuted, fontSize = 11.sp)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box {
+            val catLabel = AUDIT_CATEGORIES.firstOrNull { it.first == actionFilter }?.second ?: "All events"
+            OutlinedButton(
+                { catMenu = true },
+                enabled = !loading,
+                shape = RoundedCornerShape(RadiusControl),
+                colors = neutralOutlinedButtonColors(),
+                border = BorderStroke(1.dp, Border),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) { Text(catLabel, fontSize = 12.sp) }
+            DropdownMenu(catMenu, { catMenu = false }) {
+                AUDIT_CATEGORIES.forEach { (key, label) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { catMenu = false; actionFilter = key })
+                }
+            }
+        }
+        if (detail.channels.isNotEmpty()) Box {
+            val chLabel = detail.channels.firstOrNull { it.id == channelFilter }?.let { "#${it.name}" } ?: "All channels"
+            OutlinedButton(
+                { chMenu = true },
+                enabled = !loading,
+                shape = RoundedCornerShape(RadiusControl),
+                colors = neutralOutlinedButtonColors(),
+                border = BorderStroke(1.dp, Border),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) { Text(chLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            DropdownMenu(chMenu, { chMenu = false }) {
+                DropdownMenuItem(text = { Text("All channels") }, onClick = { chMenu = false; channelFilter = "" })
+                detail.channels.forEach { ch ->
+                    DropdownMenuItem(text = { Text("#${ch.name}") }, onClick = { chMenu = false; channelFilter = ch.id })
+                }
+            }
+        }
+    }
+    val filtered = actionFilter.isNotEmpty() || channelFilter.isNotEmpty()
+    if (loaded && entries.isEmpty()) Text(if (filtered) "No matching events." else "Nothing has changed yet.", color = TextMuted, fontSize = 12.sp)
     entries.forEach { entry ->
         key(entry.id) {
             val expanded = open == entry.id
@@ -445,7 +500,7 @@ private enum class OverwriteState(val label: String) { DENY("Deny"), INHERIT("In
                     if (expandable) DisclosureChevron(expanded, Modifier.size(16.dp))
                 }
                 if (expanded) entry.changes.forEach { change ->
-                    Text("${change.key}: ${auditValue(change.old)} → ${auditValue(change.new)}", Modifier.padding(top = 4.dp), color = TextMuted, fontSize = 11.sp)
+                    Text(auditChange(change, catalog), Modifier.padding(top = 4.dp), color = TextMuted, fontSize = 11.sp)
                 }
             }
         }

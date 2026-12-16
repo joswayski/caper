@@ -18,10 +18,10 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 @Serializable data class CustomEmoji(val id: String, val name: String, val emojiAsset: String, val emojiUrl: String? = null)
 
-/** One of your spaces in a reaction picker (`GET /api/emojis`): its emoji, and whether you may add more. */
+/** One of your spaces in a reaction picker (`GET /api/emojis`): its emoji, sharing setting, and whether you may add more. */
 data class EmojiSpace(
     val id: String, val name: String, val iconAsset: String?, val iconUrl: String?, val canCreate: Boolean,
-    val emojis: List<CustomEmoji>,
+    val emojis: List<CustomEmoji>, val emojiSharing: Boolean = false,
 )
 
 /** A space's emoji in its settings, with who added it (`creator*` are null once that account is gone). */
@@ -33,7 +33,12 @@ data class SpaceEmoji(
 }
 
 /** `GET /api/spaces/{space}/emojis`. */
-data class SpaceEmojiList(val emojis: List<SpaceEmoji>, val canCreate: Boolean, val canManage: Boolean)
+data class SpaceEmojiList(
+    val emojis: List<SpaceEmoji>,
+    val canCreate: Boolean,
+    val canManage: Boolean,
+    val emojiSharing: Boolean = false,
+)
 
 private fun JsonObject.string(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun JsonObject.flag(key: String): Boolean = (get(key) as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true"
@@ -55,7 +60,10 @@ fun emojiCatalogOf(element: JsonElement): List<EmojiSpace> {
         val id = space.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         val name = space.string("name") ?: return@mapNotNull null
         val emojis = space["emojis"] as? JsonArray ?: return@mapNotNull null
-        EmojiSpace(id, name, space.string("iconAsset"), space.string("iconUrl"), space.flag("canCreate"), emojis.mapNotNull(::customEmojiOf))
+        EmojiSpace(
+            id, name, space.string("iconAsset"), space.string("iconUrl"),
+            space.flag("canCreate"), emojis.mapNotNull(::customEmojiOf), space.flag("emojiSharing"),
+        )
     }
 }
 
@@ -68,7 +76,9 @@ fun spaceEmojiListOf(element: JsonElement): SpaceEmojiList {
             val creator = (item as JsonObject)["creator"] as? JsonObject
             SpaceEmoji(emoji, creator?.string("id"), creator?.string("username"), creator?.string("displayName"))
         },
-        canCreate = body.flag("canCreate"), canManage = body.flag("canManage"),
+        canCreate = body.flag("canCreate"),
+        canManage = body.flag("canManage"),
+        emojiSharing = body.flag("emojiSharing"),
     )
 }
 

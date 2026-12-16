@@ -5708,6 +5708,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (epoch == accountGeneration) loadEmojiSpaces()
     }
 
+    internal suspend fun setEmojiSharing(epoch: Long, spaceId: String, emojiSharing: Boolean): Boolean {
+        check(epoch == accountGeneration) { "Account changed." }
+        val saved = api.setEmojiSharing(requireAccountToken(), spaceId, emojiSharing)
+        if (epoch == accountGeneration) {
+            mutable.value = mutable.value.copy(emojiSpaces = mutable.value.emojiSpaces?.map { space ->
+                if (space.id == spaceId) space.copy(emojiSharing = saved) else space
+            })
+            loadEmojiSpaces()
+        }
+        return saved
+    }
+
     suspend fun avatarHistory(epoch: Long, cursor: String?) : chat.caper.android.model.AvatarHistory {
         check(epoch == accountGeneration)
         val result = api.avatarHistory(accountToken ?: error("Signed out"), cursor)
@@ -5854,8 +5866,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             else api.setChannelOverwrite(token, space, channel.id, type, id, allow, deny)
             done()
         }
-    fun loadAuditLog(before: String?, done: (AuditLogPage) -> Unit, failed: (String) -> Unit) =
-        permissionRequest(failed, reload = false) { token, space -> done(api.auditLog(token, space, before)) }
+    fun loadAuditLog(
+        before: String?,
+        action: String? = null,
+        channelId: String? = null,
+        done: (AuditLogPage) -> Unit,
+        failed: (String) -> Unit,
+    ) = permissionRequest(failed, reload = false) { token, space ->
+        done(api.auditLog(token, space, before, action, channelId))
+    }
     fun deleteCurrentSpace(done: () -> Unit = {}) = launchAction { request ->
         val detail = requireNotNull(mutable.value.selectedSpace)
         val context = AdminMutationContext(request, detail.space.id)

@@ -45,6 +45,7 @@ export default function EmojiButton({
   gifDisabled,
   label,
   custom,
+  spaceId,
 }: {
   disabled?: boolean;
   onSelect: (emoji: string) => void;
@@ -56,6 +57,8 @@ export default function EmojiButton({
   label?: string;
   /** A reaction picker: also offer custom emoji (never in message text). */
   custom?: boolean;
+  /** The message's space, when reacting in a space channel. */
+  spaceId?: string;
 }) {
   const [open, setOpenState] = useState(false);
   const drawer = useSyncExternalStore(subscribeDrawer, isDrawerLayout, () => false);
@@ -115,6 +118,7 @@ export default function EmojiButton({
           ) : (
             <ReactionPicker
               custom={custom}
+              spaceId={spaceId}
               onSelect={(emoji) => {
                 setOpen(false);
                 onSelect(emoji);

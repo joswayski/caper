@@ -45,6 +45,7 @@ pub const GUIDE: u16 = 1;
 pub const ADD: u16 = 2;
 pub const STATUS: u16 = 3;
 pub const FAILED: u16 = 4;
+pub const SHARING: u16 = 5;
 const ROWS: u16 = 10;
 const PER_ROW: u16 = 6;
 pub const ROW: u16 = 0;
@@ -197,7 +198,9 @@ impl Part {
     pub(crate) fn emoji_button(self) -> bool {
         match self {
             Part::EmojiForm(k) => k == CHOOSE || k >= SPACE,
-            Part::SpaceEmoji(k) => k == ADD || row_of(k).is_some_and(|(_, a)| a != ROW),
+            Part::SpaceEmoji(k) => {
+                k == ADD || k == SHARING || row_of(k).is_some_and(|(_, a)| a != ROW)
+            }
             _ => false,
         }
     }
@@ -262,11 +265,30 @@ impl Dialog {
         let form = self.add_emoji.as_deref();
         match k {
             INTRO => match self.target_emoji_space() {
-                Some(space) => format!(
-                    "Everyone in {} can react with it, anywhere in Caper.",
-                    space.name
-                ),
-                None => custom::DESCRIPTION.into(),
+                Some(space) => {
+                    if space.emoji_sharing {
+                        format!(
+                            "Everyone in {} can react with it, anywhere in Caper.",
+                            space.name
+                        )
+                    } else {
+                        format!(
+                            "Everyone in {} can react with it in this space.",
+                            space.name
+                        )
+                    }
+                }
+                None => {
+                    let chosen_sharing = self
+                        .emoji_space()
+                        .and_then(|id| creatable().into_iter().find(|space| space.id == id))
+                        .is_some_and(|space| space.emoji_sharing);
+                    if chosen_sharing {
+                        custom::DESCRIPTION_SHARED.into()
+                    } else {
+                        custom::DESCRIPTION.into()
+                    }
+                }
             },
             STEP_CHOOSE => custom::CHOOSE_STEP.into(),
             HINT => custom::CHOOSE_HINT.into(),
@@ -579,7 +601,14 @@ impl Dialog {
         let emoji = |i: usize| s.list.as_ref().and_then(|l| l.emojis.get(i));
         match k {
             HEAD => custom::SECTION_TITLE.into(),
-            GUIDE => custom::SECTION_DESCRIPTION.into(),
+            GUIDE => {
+                if s.list.as_ref().is_some_and(|l| l.emoji_sharing) {
+                    custom::SECTION_DESCRIPTION_SHARED.into()
+                } else {
+                    custom::SECTION_DESCRIPTION.into()
+                }
+            }
+            SHARING => custom::SHARING_LABEL.into(),
             ADD => custom::TITLE.into(),
             STATUS if s.list.is_none() => "Loading emoji\u{2026}".into(),
             STATUS => custom::SECTION_EMPTY.into(),
@@ -617,6 +646,9 @@ impl Dialog {
         let Some(s) = self.section() else {
             return false;
         };
+        if k == SHARING {
+            return !s.pending && s.list.as_ref().is_some_and(|l| l.can_manage);
+        }
         match row_of(k) {
             Some((_, ROW)) | None => true,
             Some((i, _)) => !s.pending && s.editable(i),
@@ -654,6 +686,17 @@ impl Dialog {
             None if s.error.is_some() => {}
             None => y += text(parts, STATUS, &g.formats.direct_note, y)?,
             Some(list) => {
+                if list.can_manage {
+                    let lh = height(&layout(
+                        g,
+                        custom::SHARING_LABEL,
+                        &g.formats.direct_note,
+                        (inner - 52.0).max(80.0),
+                    )?);
+                    let sh = lh.max(22.0) + 14.0;
+                    parts.push((Part::SpaceEmoji(SHARING), (0.0, y, inner, sh)));
+                    y += sh + 8.0;
+                }
                 if list.emojis.is_empty() {
                     y += text(parts, STATUS, &g.formats.direct_note, y)?;
                 }
@@ -764,6 +807,26 @@ impl Dialog {
                 let l = layout(g, &self.space_emoji_text(k), &g.formats.error, w)?;
                 text::draw(dc, &l, x, y, &g.brushes.error);
             }
+            SHARING => {
+                let on = s.list.as_ref().is_some_and(|l| l.emoji_sharing);
+                let l = layout(
+                    g,
+                    custom::SHARING_LABEL,
+                    &g.formats.direct_note,
+                    (w - 52.0).max(1.0),
+                )?;
+                let lh = height(&l);
+                text::draw(dc, &l, x, y + (h - lh) / 2.0, &g.brushes.text);
+                crate::settings::switch(
+                    g,
+                    dc,
+                    x + w - 40.0,
+                    y + (h - 22.0) / 2.0,
+                    self.enabled(part),
+                    if on { 1.0 } else { 0.0 },
+                    self.hover == Some(part),
+                )?;
+            }
             ADD => self.icon_button(
                 g,
                 dc,
@@ -851,6 +914,19 @@ impl Dialog {
         let ip = self.inviting.as_deref_mut()?;
         let space = ip.space.clone();
         let s = &mut ip.emoji;
+        if k == SHARING {
+            let list = s.list.as_ref()?;
+            if s.pending || !list.can_manage {
+                return None;
+            }
+            let next = !list.emoji_sharing;
+            s.pending = true;
+            s.error = None;
+            return Some(Operation::SetSharing {
+                space,
+                emoji_sharing: next,
+            });
+        }
         let (i, action) = row_of(k)?;
         let emoji = s.list.as_ref()?.emojis.get(i)?.clone();
         if action != ROW && (s.pending || !s.editable(i)) {

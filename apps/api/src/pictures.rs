@@ -343,21 +343,48 @@ pub(crate) async fn apply(
         return Ok(Outcome::Superseded);
     }
     let applied = match (purpose, space) {
-        (Purpose::Avatar, _) => sqlx::query(
-            "UPDATE public.users SET avatar_asset=$1, updated_at=now()
+        (Purpose::Avatar, _) => {
+            sqlx::query(
+                "UPDATE public.users SET avatar_asset=$1, updated_at=now()
              WHERE id=$2 AND deleted_at IS NULL",
-        )
-        .bind(asset)
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?,
-        (Purpose::SpaceIcon, Some(space)) => sqlx::query(
-            "UPDATE public.spaces SET icon_asset=$1 WHERE id=$2 AND deleted_at IS NULL AND NOT demo",
-        )
-        .bind(asset)
-        .bind(space)
-        .execute(&mut *tx)
-        .await?,
+            )
+            .bind(asset)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?
+        }
+        (Purpose::SpaceIcon, Some(space)) => {
+            let previous: Option<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT external_id, name, icon_asset FROM public.spaces
+                 WHERE id=$1 AND deleted_at IS NULL AND NOT demo",
+            )
+            .bind(space)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let result = sqlx::query(
+                "UPDATE public.spaces SET icon_asset=$1 WHERE id=$2 AND deleted_at IS NULL AND NOT demo",
+            )
+            .bind(asset)
+            .bind(space)
+            .execute(&mut *tx)
+            .await?;
+            if result.rows_affected() == 1
+                && let Some((space_ext, space_name, old_icon)) = previous
+                && old_icon.as_deref() != Some(asset)
+            {
+                let _ = crate::spaces::roles::audit_conn(
+                    tx,
+                    space,
+                    None,
+                    owner,
+                    "space.icon.update",
+                    (&space_ext, &space_name),
+                    json!([{"key":"icon","old":old_icon,"new":asset}]),
+                )
+                .await;
+            }
+            result
+        }
         _ => return Ok(Outcome::Gone),
     };
     Ok(if applied.rows_affected() == 1 {
@@ -671,11 +698,28 @@ pub(crate) async fn remove_icon(
         crate::spaces::permissions::MANAGE_SPACE,
     )
     .await?;
+    let (space_name, old_icon): (String, Option<String>) =
+        sqlx::query_as("SELECT name, icon_asset FROM public.spaces WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| crate::assets::unavailable())?;
     sqlx::query("UPDATE public.spaces SET icon_asset=NULL WHERE id=$1")
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(|_| crate::assets::unavailable())?;
+    if old_icon.is_some() {
+        crate::spaces::roles::audit(
+            &mut tx,
+            id,
+            principal.user.id,
+            "space.icon.remove",
+            (&space, &space_name),
+            json!([{"key":"icon","old":old_icon,"new":null}]),
+        )
+        .await?;
+    }
     tx.commit()
         .await
         .map_err(|_| crate::assets::unavailable())?;

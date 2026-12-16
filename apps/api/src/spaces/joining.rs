@@ -193,9 +193,10 @@ pub(super) async fn add_channel_member(
     .await
     .map_err(database_error)?;
     let admin = crate::feedback::team_member(&mut tx, Some(member.0)).await?;
-    roles::audit(
+    roles::audit_channel(
         &mut tx,
         space_id,
+        id,
         principal.user.id,
         "channel.member.invite",
         (&channel, &format!("#{channel_name} · {}", member.4)),
@@ -278,9 +279,10 @@ pub(super) async fn remove_channel_member(
         sqlx::query("INSERT INTO public.channel_invitations(channel_id,user_id,status) VALUES($1,$2,'revoked') ON CONFLICT(channel_id,user_id) DO UPDATE SET status='revoked',updated_at=now()")
             .bind(id).bind(target).execute(&mut *tx).await.map_err(database_error)?;
     }
-    roles::audit(
+    roles::audit_channel(
         &mut tx,
         space_id,
+        id,
         principal.user.id,
         "channel.member.remove",
         (&channel, &format!("#{channel_name} · {target_name}")),

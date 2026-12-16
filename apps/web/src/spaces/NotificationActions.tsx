@@ -113,6 +113,7 @@ export default function NotificationActions({
         <EmojiButton
           label="Add reaction"
           custom
+          spaceId={item.spaceId ?? undefined}
           disabled={disabled || saving}
           onSelect={(emoji) => void react(emoji, true)}
         />

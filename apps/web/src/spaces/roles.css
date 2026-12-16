@@ -537,6 +537,26 @@
 }
 
 /* Audit log */
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.audit-filters select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-conversation);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+}
+.audit-filters select:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
 .audit-entries {
   display: grid;
   gap: 2px;

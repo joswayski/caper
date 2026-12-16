@@ -939,6 +939,8 @@ pub enum RolesOperation {
     },
     LoadAudit {
         before: Option<String>,
+        action: Option<String>,
+        channel_id: Option<String>,
     },
 }
 
@@ -3994,8 +3996,18 @@ fn execute_roles(
                 channel,
             })
         }
-        RolesOperation::LoadAudit { before } => Ok(RolesResult::Audit {
-            page: api.audit_log(token, space, before.as_deref())?,
+        RolesOperation::LoadAudit {
+            before,
+            action,
+            channel_id,
+        } => Ok(RolesResult::Audit {
+            page: api.audit_log(
+                token,
+                space,
+                before.as_deref(),
+                action.as_deref(),
+                channel_id.as_deref(),
+            )?,
             before,
         }),
     }

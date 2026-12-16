@@ -18,6 +18,7 @@ import {
   EMOJI_MAX_BYTES,
   EMOJI_MAX_EDGE,
   isCustomEmoji,
+  setCatalogEmojiSharing,
   type CustomEmoji,
 } from "./custom-emoji.ts";
 
@@ -130,6 +131,7 @@ export interface SpaceEmojiList {
   emojis: SpaceEmoji[];
   canCreate: boolean;
   canManage: boolean;
+  emojiSharing: boolean;
 }
 
 export async function loadSpaceEmojis(spaceId: string): Promise<SpaceEmojiList> {
@@ -144,7 +146,22 @@ export async function loadSpaceEmojis(spaceId: string): Promise<SpaceEmojiList> 
     emojis: body.emojis.filter(isCustomEmoji) as SpaceEmoji[],
     canCreate: body.canCreate === true,
     canManage: body.canManage === true,
+    emojiSharing: body.emojiSharing === true,
   };
+}
+
+export async function setEmojiSharing(spaceId: string, emojiSharing: boolean): Promise<boolean> {
+  const response = await fetch(`/api/spaces/${encodeURIComponent(spaceId)}/emoji-sharing`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify({ emojiSharing }),
+  });
+  if (!response.ok) throw await emojiError(response);
+  const body = (await response.json().catch(() => undefined)) as { emojiSharing?: unknown } | undefined;
+  const saved = typeof body?.emojiSharing === "boolean" ? body.emojiSharing : emojiSharing;
+  setCatalogEmojiSharing(spaceId, saved);
+  return saved;
 }
 
 export async function renameEmoji(spaceId: string, id: string, name: string): Promise<CustomEmoji> {
