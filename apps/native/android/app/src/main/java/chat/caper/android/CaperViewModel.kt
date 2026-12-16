@@ -551,7 +551,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         conversationHistories.entries.removeAll { it.key != keepConversation }
         val keepThread = current.thread?.rootId
         threadPages.entries.removeAll { it.key != keepThread }
-        if (current.voice.phase == VoiceState.Phase.IDLE) {
+        if (VoiceCallService.state.value.phase == VoiceState.Phase.IDLE) {
             SharedHttpClient.base.connectionPool.evictAll()
         }
     }
