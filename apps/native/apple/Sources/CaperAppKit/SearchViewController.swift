@@ -5,7 +5,7 @@ import CaperCore
 final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let model: AppModel
     private let onClose: () -> Void
-    private var scope: SearchScope
+    private var scope: SearchScope = .all
     private var sort: SearchSort = .relevant
     private var sortTouched = false
     private var hasTags: Set<String> = []
@@ -15,48 +15,59 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
     private var searchTask: Task<Void, Never>?
 
     private let searchField = NSSearchField()
-    private let scopeControl = NSSegmentedControl()
+    private let scopePopup = NSPopUpButton()
     private let sortControl = NSSegmentedControl()
-    private let statusLabel = NSTextField(labelWithString: "Search messages, photos, voice notes, and files.")
+    private let statusLabel = NSTextField(labelWithString: "Try a phrase, describe a photo (like “red car”), or pick a filter.")
     private let tableView = NSTableView()
     private let loadMoreButton = NSButton(title: "Load more", target: nil, action: nil)
 
     private static let hasOptions: [(tag: String, label: String)] = [
         ("image", "Image"),
-        ("voice", "Voice"),
         ("video", "Video"),
+        ("voice", "Voice"),
         ("emoji", "Emoji"),
         ("file", "File"),
         ("link", "Link"),
         ("pin", "Pinned"),
     ]
 
+    private var activeSpaceID: String? { model.conversationSpaceID }
+    private var activeSpaceName: String? {
+        guard activeSpaceID != nil else { return nil }
+        return model.detail?.space.name
+    }
+
     init(model: AppModel, onClose: @escaping () -> Void) {
         self.model = model
         self.onClose = onClose
-        self.scope = .all
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 540))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 680, height: 580))
+        root.wantsLayer = true
+        root.layer?.backgroundColor = NativeStyle.conversation.cgColor
         view = root
 
-        searchField.placeholderString = "Words, photos (\"red car\"), from:@user, in:#channel, has:image"
+        searchField.placeholderString = "Search everywhere — words, photos, videos, emoji, from:@user, in:#channel"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
 
-        scopeControl.segmentCount = 3
-        scopeControl.setLabel("This space", forSegment: 0)
-        scopeControl.setLabel("All spaces & DMs", forSegment: 1)
-        scopeControl.setLabel("DMs", forSegment: 2)
-        scopeControl.selectedSegment = scope == .space ? 0 : (scope == .all ? 1 : 2)
-        scopeControl.setEnabled(model.selectedSpaceID != nil, forSegment: 0)
-        scopeControl.target = self
-        scopeControl.action = #selector(scopeChanged(_:))
-        scopeControl.translatesAutoresizingMaskIntoConstraints = false
+        scopePopup.removeAllItems()
+        scopePopup.addItem(withTitle: "Everywhere")
+        scopePopup.lastItem?.tag = 0
+        if let name = activeSpaceName, !name.isEmpty {
+            scopePopup.addItem(withTitle: "Only in \(name)")
+            scopePopup.lastItem?.tag = 1
+        }
+        scopePopup.addItem(withTitle: "Direct messages")
+        scopePopup.lastItem?.tag = 2
+        scopePopup.selectItem(withTag: 0)
+        scopePopup.target = self
+        scopePopup.action = #selector(scopeChanged(_:))
+        scopePopup.translatesAutoresizingMaskIntoConstraints = false
 
         sortControl.segmentCount = 3
         sortControl.setLabel("Relevant", forSegment: 0)
@@ -67,7 +78,7 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         sortControl.action = #selector(sortChanged(_:))
         sortControl.translatesAutoresizingMaskIntoConstraints = false
 
-        let controlsRow = NSStackView(views: [scopeControl, NSView(), sortControl])
+        let controlsRow = NSStackView(views: [scopePopup, NSView(), sortControl])
         controlsRow.orientation = .horizontal
         controlsRow.alignment = .centerY
         controlsRow.translatesAutoresizingMaskIntoConstraints = false
@@ -85,14 +96,15 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         hasRow.translatesAutoresizingMaskIntoConstraints = false
 
         statusLabel.font = .systemFont(ofSize: 12)
-        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.textColor = NativeStyle.muted
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("hit"))
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
         tableView.headerView = nil
-        tableView.rowHeight = 56
+        tableView.backgroundColor = .clear
+        tableView.intercellSpacing = NSSize(width: 0, height: 4)
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -101,7 +113,8 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         let scroll = NSScrollView()
         scroll.documentView = tableView
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
 
         loadMoreButton.target = self
@@ -155,9 +168,9 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         scheduleSearch(append: false)
     }
 
-    @objc private func scopeChanged(_ sender: NSSegmentedControl) {
-        switch sender.selectedSegment {
-        case 0: scope = .space
+    @objc private func scopeChanged(_ sender: NSPopUpButton) {
+        switch sender.selectedTag() {
+        case 1: scope = .space
         case 2: scope = .direct
         default: scope = .all
         }
@@ -208,7 +221,7 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
             hits = []
             hasMore = false
             nextOffset = nil
-            statusLabel.stringValue = "Search messages, photos, voice notes, and files."
+            statusLabel.stringValue = "Try a phrase, describe a photo (like “red car”), or pick a filter."
             loadMoreButton.isHidden = true
             tableView.reloadData()
             return
@@ -216,8 +229,8 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
         let offset = append ? (nextOffset ?? 0) : 0
         let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
         let currentScope = scope
-        let spaceId = currentScope == .space ? model.selectedSpaceID : nil
-        let preferSpaceId = currentScope == .all ? model.selectedSpaceID : nil
+        let spaceId = currentScope == .space ? activeSpaceID : nil
+        let preferSpaceId = currentScope == .all ? activeSpaceID : nil
         let preferChannelId = currentScope == .all ? (model.selectedDirectMessageID ?? model.selectedChannelID) : nil
         let activeHas = Array(hasTags).sorted()
         if !append { statusLabel.stringValue = "Searching…" }
@@ -259,35 +272,142 @@ final class SearchViewController: NSViewController, NSSearchFieldDelegate, NSTab
 
     func numberOfRows(in tableView: NSTableView) -> Int { hits.count }
 
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard hits.indices.contains(row) else { return 58 }
+        let hit = hits[row]
+        let text = hit.displayText
+        var h: CGFloat = 32
+        if !text.main.isEmpty { h += 26 }
+        if let thumb = hit.thumbnail { h += thumb.isEmoji ? 52 : 78 }
+        if text.subtleFilename != nil { h += 18 }
+        return max(58, h + 10)
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let hit = hits[row]
-        let cell = NSView()
-        let loc = hit.locationLabel(inSpace: model.selectedSpaceID)
-        let metaText = hit.matchBadge.map { "\(hit.message.author.name) in \(loc) · \($0)" }
-            ?? "\(hit.message.author.name) in \(loc)"
-        let meta = NSTextField(labelWithString: metaText)
-        meta.font = .systemFont(ofSize: 11, weight: .medium)
-        meta.textColor = .secondaryLabelColor
-        meta.lineBreakMode = .byTruncatingTail
-        meta.translatesAutoresizingMaskIntoConstraints = false
-
-        let bodyText = (hit.snippet?.isEmpty == false ? hit.snippet! : hit.message.content.text)
-        let body = NSTextField(labelWithString: bodyText.isEmpty ? (hit.matchBadge ?? "Attachment") : bodyText)
-        body.font = .systemFont(ofSize: 13)
-        body.lineBreakMode = .byTruncatingTail
-        body.maximumNumberOfLines = 2
-        body.translatesAutoresizingMaskIntoConstraints = false
-
-        cell.addSubview(meta)
-        cell.addSubview(body)
-        NSLayoutConstraint.activate([
-            meta.topAnchor.constraint(equalTo: cell.topAnchor, constant: 6),
-            meta.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-            meta.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-            body.topAnchor.constraint(equalTo: meta.bottomAnchor, constant: 2),
-            body.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-            body.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-        ])
+        let cell = SearchHitRowView(hit: hit, currentSpaceID: activeSpaceID)
         return cell
+    }
+}
+
+@MainActor
+private final class SearchHitRowView: NSView {
+    private var thumbTask: Task<Void, Never>?
+
+    init(hit: SearchHit, currentSpaceID: String?) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = CaperTheme.Radius.item
+        layer?.backgroundColor = NativeStyle.surface.cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NativeStyle.border.cgColor
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let metaStack = NSStackView()
+        metaStack.orientation = .horizontal
+        metaStack.alignment = .centerY
+        metaStack.spacing = 6
+
+        let author = NSTextField(labelWithString: hit.message.author.name)
+        author.font = NativeStyle.font(12, bold: true)
+        author.textColor = NativeStyle.text
+        author.lineBreakMode = .byTruncatingTail
+
+        let loc = NSTextField(labelWithString: "in \(hit.locationLabel(inSpace: currentSpaceID))")
+        loc.font = NativeStyle.font(12)
+        loc.textColor = NativeStyle.muted
+        loc.lineBreakMode = .byTruncatingTail
+
+        metaStack.addArrangedSubview(author)
+        metaStack.addArrangedSubview(loc)
+
+        if let badgeText = hit.matchBadge {
+            let badgeBox = NSView()
+            badgeBox.wantsLayer = true
+            badgeBox.layer?.cornerRadius = CaperTheme.Radius.small
+            badgeBox.layer?.backgroundColor = CaperThemeStore.accentSurfaceColor.cgColor
+            badgeBox.layer?.borderWidth = 1
+            badgeBox.layer?.borderColor = CaperThemeStore.accentColor.cgColor
+            badgeBox.translatesAutoresizingMaskIntoConstraints = false
+
+            let badgeLabel = NSTextField(labelWithString: badgeText)
+            badgeLabel.font = NativeStyle.font(11, bold: true)
+            badgeLabel.textColor = CaperThemeStore.accentBrightColor
+            badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+            badgeBox.addSubview(badgeLabel)
+            NSLayoutConstraint.activate([
+                badgeLabel.topAnchor.constraint(equalTo: badgeBox.topAnchor, constant: 2),
+                badgeLabel.bottomAnchor.constraint(equalTo: badgeBox.bottomAnchor, constant: -2),
+                badgeLabel.leadingAnchor.constraint(equalTo: badgeBox.leadingAnchor, constant: 6),
+                badgeLabel.trailingAnchor.constraint(equalTo: badgeBox.trailingAnchor, constant: -6),
+            ])
+            metaStack.addArrangedSubview(badgeBox)
+        }
+        stack.addArrangedSubview(metaStack)
+
+        let display = hit.displayText
+        if !display.main.isEmpty {
+            let body = NSTextField(labelWithString: display.main)
+            body.font = NativeStyle.font(13)
+            body.textColor = NativeStyle.text
+            body.lineBreakMode = .byTruncatingTail
+            body.maximumNumberOfLines = 2
+            stack.addArrangedSubview(body)
+        }
+
+        if let thumb = hit.thumbnail {
+            let size = thumb.isEmoji ? NSSize(width: 44, height: 44) : NSSize(width: 108, height: 70)
+            let imageView = NSImageView()
+            imageView.imageScaling = .scaleProportionallyUpOrDown
+            imageView.wantsLayer = true
+            imageView.layer?.cornerRadius = CaperTheme.Radius.item
+            imageView.layer?.masksToBounds = true
+            imageView.layer?.backgroundColor = NativeStyle.composer.cgColor
+            imageView.layer?.borderWidth = 1
+            imageView.layer?.borderColor = (thumb.isMatched ? CaperThemeStore.accentBrightColor : NativeStyle.border).cgColor
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                imageView.widthAnchor.constraint(equalToConstant: size.width),
+                imageView.heightAnchor.constraint(equalToConstant: size.height),
+            ])
+            if let cached = SearchThumbnailLoader.cached(key: thumb.key) {
+                imageView.image = NSImage(cgImage: cached, size: size)
+            } else if let url = URL(string: thumb.url) {
+                thumbTask = Task { [weak imageView] in
+                    if let cg = await SearchThumbnailLoader.load(key: thumb.key, url: url, maxPixelSize: 240),
+                       !Task.isCancelled {
+                        imageView?.image = NSImage(cgImage: cg, size: size)
+                    }
+                }
+            }
+            stack.addArrangedSubview(imageView)
+        }
+
+        if let fname = display.subtleFilename {
+            let fnameLabel = NSTextField(labelWithString: fname)
+            fnameLabel.font = NativeStyle.font(11)
+            fnameLabel.textColor = NativeStyle.muted
+            fnameLabel.lineBreakMode = .byTruncatingMiddle
+            stack.addArrangedSubview(fnameLabel)
+        }
+
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        thumbTask?.cancel()
     }
 }

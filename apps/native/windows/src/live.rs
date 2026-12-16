@@ -853,6 +853,8 @@ pub struct Live {
     switcher_spaces: Vec<core::SpaceDetail>,
     search_request: u64,
     search_hits: Vec<caper_client::search::SearchHit>,
+    search_has_more: bool,
+    search_next_offset: Option<usize>,
     /// The notification inbox, as every client keeps it.
     pub activity: caper_client::activity::Inbox,
     /// Where an opened notification points: its navigation, the message
@@ -1126,6 +1128,8 @@ impl Live {
             switcher_spaces: Vec::new(),
             search_request: 0,
             search_hits: Vec::new(),
+            search_has_more: false,
+            search_next_offset: None,
             input_reported: std::time::Instant::now(),
             media,
             media_ready,
@@ -5654,12 +5658,18 @@ impl Live {
                     detail: String::new(),
                     alternates: Vec::new(),
                     target: crate::browse::Target::Channel(detail.space.id.clone()),
+                    search: None,
                 })
                 .collect(),
             switcher: false,
             help: false,
             search: false,
             searching: false,
+            search_scope: caper_client::search::SearchScope::All,
+            search_sort: caper_client::search::SearchSort::Relevant,
+            search_sort_touched: false,
+            search_has: Vec::new(),
+            search_has_more: false,
         })
     }
 
@@ -5704,6 +5714,7 @@ impl Live {
                     detail: detail.space.name.clone(),
                     alternates: Vec::new(),
                     target: Target::Channel(detail.space.id.clone()),
+                    search: None,
                 });
             }
         }
@@ -5719,6 +5730,7 @@ impl Live {
                     detail: "Group".into(),
                     alternates: group.members.iter().map(|m| m.username.clone()).collect(),
                     target: Target::Direct,
+                    search: None,
                 });
                 continue;
             }
@@ -5737,6 +5749,7 @@ impl Live {
                 detail: format!("@{}", peer.username),
                 alternates: vec![peer.username.clone()],
                 target: Target::Direct,
+                search: None,
             });
         }
         for space in self
@@ -5754,6 +5767,7 @@ impl Live {
                 detail: "Space".into(),
                 alternates: Vec::new(),
                 target: Target::Space,
+                search: None,
             });
         }
         for p in &self.people {
@@ -5772,6 +5786,7 @@ impl Live {
                 detail: format!("@{}", p.username),
                 alternates: vec![p.username.clone()],
                 target: Target::Person(p.username.clone()),
+                search: None,
             });
         }
         crate::browse::Browse {
@@ -5783,35 +5798,102 @@ impl Live {
             help: false,
             search: false,
             searching: false,
+            search_scope: caper_client::search::SearchScope::All,
+            search_sort: caper_client::search::SearchSort::Relevant,
+            search_sort_touched: false,
+            search_has: Vec::new(),
+            search_has_more: false,
         }
     }
 
     pub fn search_context(&self) -> (String, String) {
-        let space_id = self.space.clone().unwrap_or_default();
-        let space_name = self
-            .detail
-            .as_ref()
-            .map(|d| d.space.name.clone())
-            .unwrap_or_default();
+        let space_id = if self.direct.is_some() {
+            String::new()
+        } else {
+            self.space.clone().unwrap_or_default()
+        };
+        let space_name = if self.direct.is_some() {
+            String::new()
+        } else {
+            self.detail
+                .as_ref()
+                .map(|d| d.space.name.clone())
+                .unwrap_or_default()
+        };
         (space_id, space_name)
     }
 
-    pub fn run_search(&mut self, query: &str) {
+    pub fn clear_search(&mut self) {
+        self.search_hits.clear();
+        self.search_has_more = false;
+        self.search_next_offset = None;
+    }
+
+    pub fn search_has_more(&self) -> bool {
+        self.search_has_more
+    }
+
+    pub fn run_search(
+        &mut self,
+        query: &str,
+        scope: caper_client::search::SearchScope,
+        sort: caper_client::search::SearchSort,
+        sort_touched: bool,
+        has: &[String],
+        append: bool,
+    ) {
         let trimmed = query.trim();
-        if trimmed.is_empty() {
-            self.search_hits.clear();
+        if trimmed.is_empty() && has.is_empty() {
+            self.clear_search();
             return;
         }
         let Some(token) = self.token.clone() else {
             return;
         };
+        let offset = if append {
+            match self.search_next_offset {
+                Some(off) => off,
+                None => return,
+            }
+        } else {
+            0
+        };
+        let effective_sort = if sort_touched {
+            sort
+        } else if trimmed.is_empty() {
+            caper_client::search::SearchSort::Newest
+        } else {
+            caper_client::search::SearchSort::Relevant
+        };
+        let current_space = if self.direct.is_some() {
+            None
+        } else {
+            self.space.clone()
+        };
+        let current_channel = self.direct.clone().or_else(|| self.channel.clone());
         self.search_request = self.search_request.wrapping_add(1);
         let req = caper_client::search::SearchQuery {
             q: trimmed.to_owned(),
-            scope: Some(caper_client::search::SearchScope::All),
-            prefer_space_id: self.space.clone(),
-            prefer_channel_id: self.direct.clone().or_else(|| self.channel.clone()),
+            scope: Some(scope),
+            space_id: if scope == caper_client::search::SearchScope::Space {
+                current_space.clone()
+            } else {
+                None
+            },
+            prefer_space_id: if scope == caper_client::search::SearchScope::All {
+                current_space
+            } else {
+                None
+            },
+            prefer_channel_id: if scope == caper_client::search::SearchScope::All {
+                current_channel
+            } else {
+                None
+            },
+            has: has.to_vec(),
+            sort: Some(effective_sort),
             limit: Some(25),
+            offset: Some(offset),
             ..Default::default()
         };
         self.worker.send(Command::Search {
@@ -5819,7 +5901,7 @@ impl Live {
             request: self.search_request,
             token,
             query: Box::new(req),
-            append: false,
+            append,
         });
     }
 
@@ -5832,29 +5914,38 @@ impl Live {
         self.search_hits
             .iter()
             .map(|hit| {
-                let snippet = hit
-                    .snippet
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(hit.message.content.text.as_str());
+                let (main_snippet, filename) = hit.display_snippet();
                 let loc = hit.location_label_for(current_space_id);
-                let detail = match hit.match_badge() {
-                    Some(badge) => format!("{} in {loc} · {badge}", hit.message.author.name),
+                let badge = hit.match_badge();
+                let thumb = hit.thumbnail();
+                let detail = match badge.as_deref() {
+                    Some(b) => format!("{} in {loc} · {b}", hit.message.author.name),
                     None => format!("{} in {loc}", hit.message.author.name),
+                };
+                let accessible_name = if !main_snippet.is_empty() {
+                    main_snippet.chars().take(120).collect()
+                } else if let Some(ref f) = filename {
+                    f.clone()
+                } else {
+                    badge.clone().unwrap_or_else(|| "Attachment".into())
                 };
                 crate::browse::Row {
                     id: hit.message.id.clone(),
-                    name: if snippet.is_empty() {
-                        hit.match_badge().unwrap_or_else(|| "Attachment".into())
-                    } else {
-                        snippet.chars().take(90).collect()
-                    },
+                    name: accessible_name,
                     private: false,
                     joined: true,
                     unread: false,
                     detail,
                     alternates: Vec::new(),
                     target: crate::browse::Target::Message(hit.channel_id.clone()),
+                    search: Some(crate::browse::SearchMeta {
+                        author: hit.message.author.name.clone(),
+                        location: loc,
+                        badge,
+                        snippet: main_snippet,
+                        filename,
+                        thumb,
+                    }),
                 }
             })
             .collect()
@@ -9425,10 +9516,12 @@ impl Live {
                     } else {
                         self.search_hits = page.results;
                     }
+                    self.search_has_more = page.has_more;
+                    self.search_next_offset = page.next_offset;
                     out.push(Update::Search);
                 }
                 Err(error) => {
-                    self.search_hits.clear();
+                    self.clear_search();
                     out.push(Update::Search);
                     out.push(Update::Warning(error));
                 }

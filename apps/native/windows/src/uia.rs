@@ -1228,6 +1228,7 @@ fn name(a: &App, id: Id) -> String {
                 DPart::Reset => "Reset".into(),
                 DPart::SaveChanges => d.save_changes_label().into(),
                 DPart::ManageRow(k) => d.browse_manage_name(k),
+                DPart::SearchControl(slot) => d.search_control_name(slot),
                 DPart::RemoveMember(k) if d.kind == Kind::StartDirect => d
                     .chosen
                     .get(k)
@@ -2264,6 +2265,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 | DPart::EmojiRemove
                 | DPart::CategoryChoice(_)
                 | DPart::TypingEmoji(_)
+                | DPart::SearchControl(_)
                 | DPart::Release
                 | DPart::Changes,
             ) => pattern == UIA_InvokePatternId,

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum SearchScope: String, Sendable, CaseIterable {
@@ -133,7 +134,7 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
             }
             return "\(spaceName) / #\(channelName)"
         }
-        return channelName
+        return "DM · \(channelName)"
     }
 
     public var matchBadge: String? {
@@ -162,6 +163,95 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
         default:
             return nil
         }
+    }
+
+    public struct Thumbnail: Equatable, Sendable {
+        public let key: String
+        public let url: String
+        public let isEmoji: Bool
+        public let isMatched: Bool
+    }
+
+    /// Primary visual preview thumbnail for this hit, matching web's `SearchDialog`.
+    public var thumbnail: Thumbnail? {
+        if matchKind == "emoji", let url = matchedAssetUrl, !url.isEmpty {
+            let key = matchedAssetId.map { "search-emoji:\($0)" } ?? "search-emoji:\(message.id)"
+            return Thumbnail(key: key, url: url, isEmoji: true, isMatched: true)
+        }
+        let visuals: [(ChatAttachment, String)] = (message.content.attachments ?? []).compactMap { att in
+            guard att.kind == .image || att.kind == .video else { return nil }
+            guard let url = att.previewUrl ?? att.url, !url.isEmpty else { return nil }
+            return (att, url)
+        }
+        if let matchedAssetId, let found = visuals.first(where: { $0.0.id == matchedAssetId }) {
+            return Thumbnail(key: "search-att:\(found.0.id)", url: found.1, isEmoji: false, isMatched: true)
+        }
+        if let first = visuals.first {
+            let matched = matchKind == "image" || matchKind == "video" || matchedAssetId == first.0.id
+            return Thumbnail(key: "search-att:\(first.0.id)", url: first.1, isEmoji: false, isMatched: matched)
+        }
+        if let gif = message.content.gif, let url = gif.still ?? gif.webp ?? gif.gif, !url.isEmpty {
+            return Thumbnail(
+                key: "search-gif:\(gif.slug)",
+                url: url,
+                isEmoji: false,
+                isMatched: matchKind == "image" || matchKind == "video" || matchKind == "embed_image"
+            )
+        }
+        for embed in message.content.embeds ?? [] {
+            var firstImage: String?
+            var poster: String?
+            for block in embed.blocks {
+                switch block {
+                case .images(let images):
+                    if let first = images.items.first, !first.url.isEmpty {
+                        if images.thumbnail {
+                            return Thumbnail(key: "search-embed:\(message.id)", url: first.url, isEmoji: false, isMatched: matchKind == "embed_image")
+                        }
+                        if firstImage == nil { firstImage = first.url }
+                    }
+                case .player(let player):
+                    if poster == nil, let p = player.poster, !p.isEmpty { poster = p }
+                case .video(let video):
+                    if poster == nil, let p = video.poster, !p.isEmpty { poster = p }
+                default:
+                    break
+                }
+            }
+            if let url = firstImage ?? poster {
+                return Thumbnail(key: "search-embed:\(message.id)", url: url, isEmoji: false, isMatched: matchKind == "embed_image")
+            }
+        }
+        if let url = matchedAssetUrl, !url.isEmpty {
+            let key = matchedAssetId.map { "search-asset:\($0)" } ?? "search-asset:\(message.id)"
+            return Thumbnail(key: key, url: url, isEmoji: false, isMatched: true)
+        }
+        return nil
+    }
+
+    /// Returns `(mainText, subtleFilename)` so filename-only photo/video hits
+    /// de-emphasize `IMG_6370.avif` below the thumbnail instead of showing it bold.
+    public var displayText: (main: String, subtleFilename: String?) {
+        let raw = ((snippet?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? snippet! : message.content.text))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let visuals = (message.content.attachments ?? []).filter { $0.kind == .image || $0.kind == .video }
+        let isFilenameOnly = message.content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && visuals.contains { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(raw) == .orderedSame }
+        if isFilenameOnly && !raw.isEmpty {
+            return ("", raw)
+        }
+        return (raw, nil)
+    }
+}
+
+/// Shared thumbnail loader for macOS AppKit and iOS UIKit search result cells.
+public enum SearchThumbnailLoader {
+    public static func cached(key: String) -> CGImage? {
+        AttachmentImageLoader.shared.cached(key)
+    }
+
+    public static func load(key: String, url: URL, maxPixelSize: Int = 240) async -> CGImage? {
+        try? await AttachmentImageLoader.shared.load(key: key, url: url, maxPixelSize: maxPixelSize)
     }
 }
 

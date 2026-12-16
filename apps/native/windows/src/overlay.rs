@@ -499,6 +499,8 @@ pub enum Part {
     Roles(u16),
     /// Typing status's chosen emoji `k`, which removes it.
     TypingEmoji(u8),
+    /// Hybrid search dialog controls (scope, sort, `has:` filters, Load more).
+    SearchControl(u8),
 }
 
 impl Part {
@@ -570,6 +572,7 @@ impl Part {
             Self::SpaceEmoji(k) => 260_000 + k as usize,
             Self::Roles(k) => 300_000 + k as usize,
             Self::TypingEmoji(k) => 310_000 + k as usize,
+            Self::SearchControl(k) => 320_000 + k as usize,
             Self::EditAttachment(k) => 320_000 + k,
         }
     }
@@ -935,9 +938,7 @@ impl Dialog {
             ),
             Kind::StartDirect => caper_client::model::NEW_MESSAGE_NOTE.into(),
             Kind::Block => "You won't see their messages unless you choose to, and they can't send you DMs or requests.".into(),
-            Kind::Browse if self.is_search() => {
-                "Messages, photos, videos, voice notes, files, and emoji. Supports from:, in:, has:.".into()
-            }
+            Kind::Browse if self.is_search() => String::new(),
             Kind::Browse if self.shortcut_help() => "Type to filter. Esc closes.".into(),
             Kind::Browse if self.switcher() => {
                 "Channels, direct messages, spaces and people. Unread first; Enter opens.".into()
@@ -1324,7 +1325,7 @@ impl Dialog {
             Part::Schedule(_) => self.schedule.is_some() && self.schedule_enabled(part),
             Part::EmojiForm(k) => self.emoji_form_enabled(k),
             Part::SpaceEmoji(k) => self.space_emoji_enabled(k),
-            Part::TypingEmoji(_) => !self.busy,
+            Part::TypingEmoji(_) | Part::SearchControl(_) => !self.busy,
             Part::Title
             | Part::Note
             | Part::Error
@@ -1415,6 +1416,7 @@ impl Dialog {
                         | Part::CategoryChoice(_)
                         | Part::Roles(_)
                         | Part::TypingEmoji(_)
+                        | Part::SearchControl(_)
                 ) || p.emoji_button())
                     && contains(*r, x, y)
                     && match self.kind {
@@ -1422,8 +1424,12 @@ impl Dialog {
                             !p.in_body() || contains(self.body, x, y)
                         }
                         Kind::Browse => {
-                            !matches!(p, Part::Channel(_) | Part::ManageRow(_))
-                                || contains(self.body, x, y)
+                            !matches!(
+                                p,
+                                Part::Channel(_)
+                                    | Part::ManageRow(_)
+                                    | Part::SearchControl(crate::browse::SEARCH_MORE)
+                            ) || contains(self.body, x, y)
                         }
                         _ => true,
                     }
@@ -2915,20 +2921,40 @@ impl App {
                 if query != d.resolved {
                     d.resolved = query.clone();
                     let trimmed = query.trim();
-                    if trimmed.is_empty() {
+                    let (has_filters, scope, sort, sort_touched, has_tags) = d
+                        .browse
+                        .as_ref()
+                        .map(|b| {
+                            (
+                                !b.search_has.is_empty(),
+                                b.search_scope,
+                                b.search_sort,
+                                b.search_sort_touched,
+                                b.search_has.clone(),
+                            )
+                        })
+                        .unwrap_or((
+                            false,
+                            caper_client::search::SearchScope::All,
+                            caper_client::search::SearchSort::Relevant,
+                            false,
+                            Vec::new(),
+                        ));
+                    if trimmed.is_empty() && !has_filters {
                         if let Some(b) = d.browse.as_mut() {
                             b.rows.clear();
                             b.searching = false;
+                            b.search_has_more = false;
                         }
                         if let Some(live) = &mut self.live {
-                            live.run_search("");
+                            live.clear_search();
                         }
                     } else {
                         if let Some(b) = d.browse.as_mut() {
                             b.searching = true;
                         }
                         if let Some(live) = &mut self.live {
-                            live.run_search(trimmed);
+                            live.run_search(trimmed, scope, sort, sort_touched, &has_tags, false);
                         }
                     }
                 }
@@ -3152,6 +3178,7 @@ impl App {
             }
             Part::Channel(k) => return self.browse_open(k),
             Part::ManageRow(k) => return self.browse_manage(k),
+            Part::SearchControl(slot) => return self.search_control(slot),
             Part::RemoveMember(k) if d.kind == Kind::StartDirect => {
                 if !d.busy {
                     d.remove_person(k);

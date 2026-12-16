@@ -629,6 +629,28 @@ pub fn draw_local(dc: &ID2D1DeviceContext, key: &str, r: D2D_RECT_F) -> bool {
     true
 }
 
+/// Draws a remote thumbnail (`key`, `url`) aspect-filled into rounded rect `r`.
+/// Starts loading it in the background on first draw; returns true once drawn.
+pub fn draw_thumbnail(
+    dc: &ID2D1DeviceContext,
+    key: &str,
+    url: &str,
+    r: D2D_RECT_F,
+    radius: f32,
+) -> bool {
+    CACHE.with_borrow_mut(|c| {
+        c.whole.insert(key.to_owned());
+    });
+    let avatar = Avatar {
+        mascot: None,
+        picture: Some((key.to_owned(), Some(url.to_owned()))),
+    };
+    let Some((bmp, true)) = bitmap(dc, &avatar) else {
+        return false;
+    };
+    crate::files::cover(dc, &bmp, r, radius).is_ok()
+}
+
 /// Draws `avatar` in `r` (DIPs): a picture clipped to a rounded square of
 /// `radius`, or the mascot whole. False when neither is ready, so the
 /// caller draws its initials.

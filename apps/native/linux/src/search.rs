@@ -43,10 +43,14 @@ impl App {
             return self.close_search();
         }
         let state = self.state.borrow();
-        let current_space = state
-            .detail
-            .as_ref()
-            .map(|d| (d.space.id.clone(), d.space.name.clone()));
+        let current_space = if state.direct.is_some() {
+            None
+        } else {
+            state
+                .detail
+                .as_ref()
+                .map(|d| (d.space.id.clone(), d.space.name.clone()))
+        };
         let current_channel_id = state.direct.clone().or_else(|| state.channel.clone());
         drop(state);
 
@@ -431,40 +435,70 @@ impl App {
                     view.hits.borrow_mut().clear();
                 }
                 for hit in page.results {
-                    let row_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
-                    row_box.set_margin_top(6);
-                    row_box.set_margin_bottom(6);
-                    row_box.set_margin_start(8);
-                    row_box.set_margin_end(8);
+                    let row_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+                    row_box.set_margin_top(8);
+                    row_box.set_margin_bottom(8);
+                    row_box.set_margin_start(10);
+                    row_box.set_margin_end(10);
 
-                    let current_space_id = self
-                        .state
-                        .borrow()
-                        .detail
-                        .as_ref()
-                        .map(|d| d.space.id.clone());
-                    let loc = hit.location_label_for(current_space_id.as_deref());
-                    let meta = match hit.match_badge() {
-                        Some(badge) => {
-                            format!("{} in {} · {}", hit.message.author.name, loc, badge)
+                    let current_space_id = {
+                        let st = self.state.borrow();
+                        if st.direct.is_some() {
+                            None
+                        } else {
+                            st.detail.as_ref().map(|d| d.space.id.clone())
                         }
-                        None => format!("{} in {}", hit.message.author.name, loc),
                     };
-                    let meta_lbl = label(&meta, &["dim"]);
-                    meta_lbl.set_halign(gtk::Align::Start);
-                    row_box.append(&meta_lbl);
+                    let loc = hit.location_label_for(current_space_id.as_deref());
 
-                    let snippet = hit
-                        .snippet
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(hit.message.content.text.as_str());
-                    if !snippet.is_empty() {
-                        let body = label(snippet, &[]);
+                    let meta_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    meta_row.set_halign(gtk::Align::Start);
+                    let author_lbl = label(&hit.message.author.name, &["search-hit-author"]);
+                    meta_row.append(&author_lbl);
+                    let loc_lbl = label(&format!("in {loc}"), &["dim"]);
+                    meta_row.append(&loc_lbl);
+                    if let Some(badge) = hit.match_badge() {
+                        let badge_lbl = label(&badge, &["search-hit-badge"]);
+                        badge_lbl.set_valign(gtk::Align::Center);
+                        meta_row.append(&badge_lbl);
+                    }
+                    row_box.append(&meta_row);
+
+                    let (main_snippet, subtle_filename) = hit.display_snippet();
+                    if !main_snippet.is_empty() {
+                        let body = label(&main_snippet, &[]);
                         body.set_halign(gtk::Align::Start);
+                        body.set_xalign(0.0);
                         body.set_wrap(true);
                         body.set_max_width_chars(78);
                         row_box.append(&body);
+                    }
+
+                    if let Some(thumb) = hit.thumbnail() {
+                        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                        frame.set_halign(gtk::Align::Start);
+                        frame.set_overflow(gtk::Overflow::Hidden);
+                        frame.add_css_class("search-hit-thumb");
+                        if thumb.emoji {
+                            frame.add_css_class("search-hit-thumb-emoji");
+                        }
+                        if thumb.matched {
+                            frame.add_css_class("matched");
+                        }
+                        let picture = gtk::Picture::new();
+                        picture.set_content_fit(gtk::ContentFit::Cover);
+                        picture.set_can_shrink(true);
+                        let (tw, th) = if thumb.emoji { (44, 44) } else { (112, 72) };
+                        picture.set_size_request(tw, th);
+                        self.images.media.bind(&picture, &thumb.key, &thumb.url);
+                        frame.append(&picture);
+                        row_box.append(&frame);
+                    }
+
+                    if let Some(fname) = subtle_filename {
+                        let fname_lbl = label(&fname, &["dim", "search-hit-filename"]);
+                        fname_lbl.set_halign(gtk::Align::Start);
+                        row_box.append(&fname_lbl);
                     }
 
                     view.list.append(&row_box);

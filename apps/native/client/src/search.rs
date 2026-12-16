@@ -1,7 +1,7 @@
 //! Search API request/response types shared by the native Rust desktop clients
 //! (Linux GTK and Windows Win32).
 
-use crate::model::Message;
+use crate::model::{AttachmentKind, EmbedBlock, Message};
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,9 +189,166 @@ impl SearchHit {
                     format!("{space} / #{}", self.channel_name)
                 }
             }
-            _ => self.channel_name.clone(),
+            _ => format!("DM · {}", self.channel_name),
         }
     }
+
+    /// Primary visual preview thumbnail for this hit, mirroring web's
+    /// `SearchDialog` priority: custom emoji -> matched visual attachment ->
+    /// first visual attachment -> GIF -> link embed image/poster -> `matched_asset_url`.
+    pub fn thumbnail(&self) -> Option<SearchThumbnail> {
+        if self.match_kind == "emoji"
+            && let Some(url) = self.matched_asset_url.as_deref().filter(|u| !u.is_empty())
+        {
+            let key = self
+                .matched_asset_id
+                .as_deref()
+                .map(|id| format!("search-emoji:{id}"))
+                .unwrap_or_else(|| format!("search-emoji:{}", self.message.id));
+            return Some(SearchThumbnail {
+                key,
+                url: url.to_owned(),
+                emoji: true,
+                matched: true,
+            });
+        }
+        let visuals: Vec<_> = self
+            .message
+            .content
+            .attachments
+            .iter()
+            .filter(|a| matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video))
+            .filter_map(|a| {
+                let url = a
+                    .preview_url
+                    .as_deref()
+                    .or(a.url.as_deref())
+                    .filter(|u| !u.is_empty())?;
+                Some((a, url))
+            })
+            .collect();
+        if let Some(matched_id) = self.matched_asset_id.as_deref()
+            && let Some((att, url)) = visuals.iter().find(|(a, _)| a.id == matched_id)
+        {
+            return Some(SearchThumbnail {
+                key: format!("search-att:{}", att.id),
+                url: (*url).to_owned(),
+                emoji: false,
+                matched: true,
+            });
+        }
+        if let Some((att, url)) = visuals.first() {
+            let matched = matches!(self.match_kind.as_str(), "image" | "video")
+                || self.matched_asset_id.as_deref() == Some(att.id.as_str());
+            return Some(SearchThumbnail {
+                key: format!("search-att:{}", att.id),
+                url: (*url).to_owned(),
+                emoji: false,
+                matched,
+            });
+        }
+        if let Some(gif) = self.message.content.gif.as_ref()
+            && let Some(url) = gif
+                .still
+                .as_deref()
+                .or(gif.webp.as_deref())
+                .or(gif.gif.as_deref())
+                .filter(|u| !u.is_empty())
+        {
+            return Some(SearchThumbnail {
+                key: format!("search-gif:{}", gif.slug),
+                url: url.to_owned(),
+                emoji: false,
+                matched: matches!(self.match_kind.as_str(), "image" | "video" | "embed_image"),
+            });
+        }
+        for embed in &self.message.content.embeds {
+            if let Some(url) = embed_thumbnail_url(&embed.blocks) {
+                return Some(SearchThumbnail {
+                    key: format!("search-embed:{}", self.message.id),
+                    url: url.to_owned(),
+                    emoji: false,
+                    matched: self.match_kind == "embed_image",
+                });
+            }
+        }
+        if let Some(url) = self.matched_asset_url.as_deref().filter(|u| !u.is_empty()) {
+            return Some(SearchThumbnail {
+                key: self
+                    .matched_asset_id
+                    .as_deref()
+                    .map(|id| format!("search-asset:{id}"))
+                    .unwrap_or_else(|| format!("search-asset:{}", self.message.id)),
+                url: url.to_owned(),
+                emoji: false,
+                matched: true,
+            });
+        }
+        None
+    }
+
+    /// Returns `(main_snippet, subtle_filename)`. When a message has no text
+    /// body and the snippet is merely a visual attachment's filename (e.g.
+    /// `IMG_6370.avif`), returns `("", Some(filename))` so clients de-emphasize
+    /// the filename beneath the thumbnail instead of rendering it as a bold title.
+    pub fn display_snippet(&self) -> (String, Option<String>) {
+        let raw = self
+            .snippet
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(self.message.content.text.as_str())
+            .trim();
+        let is_filename_only = self.message.content.text.trim().is_empty()
+            && self
+                .message
+                .content
+                .attachments
+                .iter()
+                .filter(|a| matches!(a.kind, AttachmentKind::Image | AttachmentKind::Video))
+                .any(|a| a.name.trim().eq_ignore_ascii_case(raw));
+        if is_filename_only && !raw.is_empty() {
+            (String::new(), Some(raw.to_owned()))
+        } else {
+            (raw.to_owned(), None)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchThumbnail {
+    pub key: String,
+    pub url: String,
+    pub emoji: bool,
+    pub matched: bool,
+}
+
+fn embed_thumbnail_url(blocks: &[EmbedBlock]) -> Option<&str> {
+    let mut first_image: Option<&str> = None;
+    let mut poster: Option<&str> = None;
+    for block in blocks {
+        match block {
+            EmbedBlock::Images { items, thumbnail } => {
+                if let Some(first) = items.first().filter(|i| !i.url.is_empty()) {
+                    if *thumbnail {
+                        return Some(first.url.as_str());
+                    }
+                    if first_image.is_none() {
+                        first_image = Some(first.url.as_str());
+                    }
+                }
+            }
+            EmbedBlock::Player {
+                poster: Some(p), ..
+            }
+            | EmbedBlock::Video {
+                poster: Some(p), ..
+            } if !p.is_empty() && poster.is_none() => {
+                poster = Some(p.as_str());
+            }
+            _ => {}
+        }
+    }
+    first_image.or(poster)
 }
 
 fn format_timestamp(total_secs: i64) -> String {

@@ -1,6 +1,7 @@
 package chat.caper.android.data
 
 import chat.caper.android.model.ChatMessage
+import chat.caper.android.model.EmbedBlock
 import kotlinx.serialization.Serializable
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -87,9 +88,85 @@ data class SearchHit(
         get() = locationLabel(null)
 
     fun locationLabel(currentSpaceId: String?): String = when {
-        spaceName.isNullOrBlank() -> channelName
+        spaceName.isNullOrBlank() -> "DM · $channelName"
         currentSpaceId != null && spaceId == currentSpaceId -> "#$channelName"
         else -> "$spaceName / #$channelName"
+    }
+
+    data class Thumbnail(
+        val url: String,
+        val isEmoji: Boolean,
+        val isMatched: Boolean,
+    )
+
+    fun thumbnail(): Thumbnail? {
+        if (matchKind == "emoji" && !matchedAssetUrl.isNullOrBlank()) {
+            return Thumbnail(url = matchedAssetUrl, isEmoji = true, isMatched = true)
+        }
+        val visuals = message.content.attachments.mapNotNull { att ->
+            if (att.kind != "image" && att.kind != "video") return@mapNotNull null
+            val url = (att.previewUrl ?: att.url)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            att to url
+        }
+        if (!matchedAssetId.isNullOrBlank()) {
+            visuals.firstOrNull { it.first.id == matchedAssetId }?.let { (_, url) ->
+                return Thumbnail(url = url, isEmoji = false, isMatched = true)
+            }
+        }
+        visuals.firstOrNull()?.let { (att, url) ->
+            val matched = matchKind == "image" || matchKind == "video" || matchedAssetId == att.id
+            return Thumbnail(url = url, isEmoji = false, isMatched = matched)
+        }
+        message.content.gif?.let { gif ->
+            val url = listOfNotNull(gif.still, gif.webp, gif.gif).firstOrNull { it.isNotBlank() }
+            if (url != null) {
+                return Thumbnail(
+                    url = url,
+                    isEmoji = false,
+                    isMatched = matchKind == "image" || matchKind == "video" || matchKind == "embed_image",
+                )
+            }
+        }
+        for (embed in message.content.embeds) {
+            var firstImage: String? = null
+            var poster: String? = null
+            for (block in embed.blocks) {
+                when (block) {
+                    is EmbedBlock.Images -> {
+                        val first = block.items.firstOrNull()?.url?.takeIf { it.isNotBlank() }
+                        if (first != null) {
+                            if (block.thumbnail) {
+                                return Thumbnail(url = first, isEmoji = false, isMatched = matchKind == "embed_image")
+                            }
+                            if (firstImage == null) firstImage = first
+                        }
+                    }
+                    is EmbedBlock.Player -> if (poster == null && !block.poster.isNullOrBlank()) poster = block.poster
+                    is EmbedBlock.Video -> if (poster == null && !block.poster.isNullOrBlank()) poster = block.poster
+                    else -> {}
+                }
+            }
+            (firstImage ?: poster)?.let { url ->
+                return Thumbnail(url = url, isEmoji = false, isMatched = matchKind == "embed_image")
+            }
+        }
+        if (!matchedAssetUrl.isNullOrBlank()) {
+            return Thumbnail(url = matchedAssetUrl, isEmoji = false, isMatched = true)
+        }
+        return null
+    }
+
+    /** Returns (mainText, subtleFilename) so filename-only hits de-emphasize IMG_6370.avif. */
+    fun displayText(): Pair<String, String?> {
+        val raw = (snippet?.takeIf { it.isNotBlank() } ?: message.content.text).trim()
+        val visuals = message.content.attachments.filter { it.kind == "image" || it.kind == "video" }
+        val isFilenameOnly = message.content.text.isBlank() &&
+            visuals.any { it.name.trim().equals(raw, ignoreCase = true) }
+        return if (isFilenameOnly && raw.isNotEmpty()) {
+            "" to raw
+        } else {
+            raw to null
+        }
     }
 
     val matchBadge: String?
