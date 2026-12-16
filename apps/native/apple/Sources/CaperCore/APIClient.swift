@@ -281,9 +281,10 @@ public actor APIClient {
         return try decoder.decode(WhatsNewSnapshot.self, from: data).validated(platform: platform, revision: revision)
     }
 
-    /// The newest phone build its store hands to testers (`/api/updates/ios`),
+    /// The newest phone build its store hands to every tester
+    /// (`/api/updates/ios`), and on iOS the newest one internal testers have,
     /// for "Update available". Public; never sends account tokens or cookies.
-    public func newestPhoneBuild(platform: String) async throws -> Int64 {
+    public func newestPhoneBuild(platform: String) async throws -> (build: Int64, internalBuild: Int64?) {
         guard ["ios", "android"].contains(platform),
               var url = URLComponents(url: baseURL, resolvingAgainstBaseURL: true) else { throw URLError(.badURL) }
         url.path = "/api/updates/\(platform)"
@@ -293,10 +294,13 @@ public actor APIClient {
         request.httpShouldHandleCookies = false
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 1024 else { throw URLError(.badServerResponse) }
-        struct Release: Decodable { let build: Int64 }
-        let build = try JSONDecoder().decode(Release.self, from: data).build
-        guard build > 0 else { throw URLError(.cannotParseResponse) }
-        return build
+        struct Release: Decodable {
+            let build: Int64; let internalBuild: Int64?
+            enum CodingKeys: String, CodingKey { case build, internalBuild = "internal" }
+        }
+        let release = try JSONDecoder().decode(Release.self, from: data)
+        guard release.build > 0 else { throw URLError(.cannotParseResponse) }
+        return (release.build, release.internalBuild.flatMap { $0 >= release.build ? $0 : nil })
     }
 
     public func account() async throws -> Account? {

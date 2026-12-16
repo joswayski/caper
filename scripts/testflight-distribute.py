@@ -257,12 +257,15 @@ def main() -> None:
 
 
 def record_tester_build(app_id: str, groups: list[dict], build: dict) -> None:
-    """Write the newest build every tester can install to $GITHUB_OUTPUT.
+    """Write the newest build every tester can install to $GITHUB_OUTPUT, and
+    this build as the newest one internal testers have.
 
-    The app's "Update available" offers this build, and the public link is an
-    external group, so it must have passed beta app review: an internal-only
+    The app's "Update available" offers the first build, and the public link is
+    an external group, so it must have passed beta app review: an internal-only
     build would prompt external testers for an update TestFlight doesn't show
     them. Builds approved after this run are picked up by the next release.
+    The app offers `internal` only when it already runs a build newer than the
+    first, which only internal testers can install.
     """
     external = [group["id"] for group in groups if not group["attributes"].get("isInternalGroup")]
     newest = build["attributes"]["version"] if not external else None
@@ -299,10 +302,11 @@ def record_tester_build(app_id: str, groups: list[dict], build: dict) -> None:
         print("::warning::No build is available to every TestFlight tester yet")
         return
     version = f"{number[:4]}.{number[4:6]}.{number[6:8]}.{int(number[8:])}"
-    print(f"Every tester can install build {number} ({version})")
+    internal = build["attributes"]["version"].split(".")[0]
+    print(f"Every tester can install build {number} ({version}); internal testers have {internal}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as file:
-            file.write(f"build={number}\nversion={version}\n")
+            file.write(f"build={number}\nversion={version}\ninternal={internal}\n")
 
 
 if __name__ == "__main__":

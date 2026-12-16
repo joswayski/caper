@@ -17,6 +17,16 @@ public enum PhoneUpdate {
         return build
     }
 
+    /// Whether TestFlight has a newer build for this phone. `newest` is the
+    /// build every tester can install; `internalBuild`, the newest one internal
+    /// testers have. Only internal testers can run a build newer than `newest`,
+    /// so only those phones are offered `internalBuild`: public-link testers never
+    /// see an update TestFlight doesn't show them.
+    public static func available(installed: Int64, newest: Int64, internalBuild: Int64?) -> Bool {
+        if installed > newest, let internalBuild { return internalBuild > installed }
+        return newest > installed
+    }
+
     public static var installed: Int64? {
         installedBuild(version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
                        revision: Bundle.main.object(forInfoDictionaryKey: "CaperSourceRevision") as? String)

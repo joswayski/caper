@@ -52,11 +52,14 @@ impl<T> Cache<T> {
 }
 
 /// release.yml writes `latest-<platform>.json` beside `latest.json` once the
-/// store has the build (`build` as in the desktop manifest).
+/// store has the build (`build` as in the desktop manifest). iOS adds
+/// `internal`, the newest build internal TestFlight testers have.
 #[derive(Clone, Serialize, Deserialize)]
 struct PhoneRelease {
     build: u64,
     version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    internal: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -112,7 +115,12 @@ impl Updates {
             .fetch_limited(&format!("{folder}/latest-{platform}.json"), MAX_PHONE_BYTES)
             .await?;
         let release: PhoneRelease = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-        if release.build == 0 || release.version.trim().is_empty() {
+        if release.build == 0
+            || release.version.trim().is_empty()
+            || release
+                .internal
+                .is_some_and(|internal| internal < release.build)
+        {
             return Err(unavailable());
         }
         Ok(release)
@@ -561,10 +569,18 @@ mod tests {
             get("/api/updates/android").await.status(),
             StatusCode::BAD_GATEWAY
         );
+        *upstream.ios.lock().await =
+            r#"{"build":2026111903,"version":"2026.11.19.3","internal":2026112001}"#.into();
+        updates.ios.lock().await.refresh_after = Instant::now();
+        assert_eq!(
+            body(get("/api/updates/ios").await).await,
+            serde_json::json!({"build": 2026111903u64, "version": "2026.11.19.3", "internal": 2026112001u64})
+        );
         for invalid in [
             r#"{"build":0,"version":"2026.11.19.3"}"#,
             r#"{"build":2026111903,"version":" "}"#,
             r#"{"build":"2026111903","version":"2026.11.19.3"}"#,
+            r#"{"build":2026111903,"version":"2026.11.19.3","internal":2026111902}"#,
         ] {
             *upstream.ios.lock().await = invalid.into();
             updates.ios.lock().await.refresh_after = Instant::now();

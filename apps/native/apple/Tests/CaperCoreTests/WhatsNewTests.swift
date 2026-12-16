@@ -117,4 +117,17 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertNil(PhoneUpdate.installedBuild(version: ".1", revision: revision))
         XCTAssertNil(PhoneUpdate.installedBuild(version: "0", revision: revision))
     }
+
+    func testPhoneUpdateOffersInternalBuildsOnlyToPhonesAheadOfThePublicOne() {
+        // An internal tester ahead of the public build is offered the newer internal one.
+        XCTAssertTrue(PhoneUpdate.available(installed: 2026121602, newest: 2026121510, internalBuild: 2026121608))
+        XCTAssertFalse(PhoneUpdate.available(installed: 2026121608, newest: 2026121510, internalBuild: 2026121608))
+        // A phone on the public build or older could be a public-link tester:
+        // only the public build is offered, whatever internal testers have.
+        XCTAssertFalse(PhoneUpdate.available(installed: 2026121510, newest: 2026121510, internalBuild: 2026121608))
+        XCTAssertTrue(PhoneUpdate.available(installed: 2026121402, newest: 2026121510, internalBuild: 2026121608))
+        // Records without `internal` keep the earlier behavior.
+        XCTAssertFalse(PhoneUpdate.available(installed: 2026121602, newest: 2026121510, internalBuild: nil))
+        XCTAssertTrue(PhoneUpdate.available(installed: 2026121402, newest: 2026121510, internalBuild: nil))
+    }
 }

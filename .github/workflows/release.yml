@@ -426,8 +426,9 @@ jobs:
           uv run --project "$RUNNER_TEMP/python-tooling" --locked --only-group publish python scripts/testflight-distribute.py
       - name: Tell installed iPhone apps about the newest build every tester has
         # Not necessarily this one: external testers (the public link) only get
-        # a build after beta app review. A failure here only delays the app's
-        # "Update available" until the next release.
+        # a build after beta app review. This one is recorded as `internal`, for
+        # phones already ahead of the public build. A failure here only delays
+        # the app's "Update available" until the next release.
         if: steps.distribute.outputs.build != ''
         continue-on-error: true
         env:
@@ -435,6 +436,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           CAPER_BUILD_NUMBER: ${{ steps.distribute.outputs.build }}
           CAPER_VERSION: ${{ steps.distribute.outputs.version }}
+          CAPER_INTERNAL_BUILD: ${{ steps.distribute.outputs.internal }}
         run: bash scripts/phone-latest.sh ios
       - name: Remove signing material
         if: always()

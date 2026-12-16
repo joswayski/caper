@@ -67,7 +67,7 @@ import UIKit
             // Keep what is shown when the check fails (offline, API restart).
             guard let newest else { return }
             self.lastCheckedAt = Date()
-            let available = newest > installed
+            let available = PhoneUpdate.available(installed: installed, newest: newest.build, internalBuild: newest.internalBuild)
             if self.isHidden == available { self.isHidden = !available }
         }
     }
