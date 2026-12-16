@@ -53,6 +53,10 @@ public struct PrivacySettings: Codable, Equatable, Sendable {
     /// How to request account deletion, linked from Privacy settings (Google Play
     /// and the App Store require an in-app path; requests go by email).
     public static let deleteAccountURL = URL(string: "https://caper.chat/privacy#delete-account")!
+
+    /// Public legal pages, linked from Settings → About.
+    public static let privacyURL = URL(string: "https://caper.chat/privacy")!
+    public static let termsURL = URL(string: "https://caper.chat/terms")!
 }
 
 /// The person a Block action targets: a DM peer, a request's sender or a

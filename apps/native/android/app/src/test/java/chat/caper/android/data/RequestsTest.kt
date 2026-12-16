@@ -116,5 +116,7 @@ class RequestsTest {
 
     @Test fun `privacy settings link to the account deletion instructions`() {
         assertEquals("https://caper.chat/privacy#delete-account", DELETE_ACCOUNT_URL)
+        assertEquals("https://caper.chat/privacy", PRIVACY_URL)
+        assertEquals("https://caper.chat/terms", TERMS_URL)
     }
 }

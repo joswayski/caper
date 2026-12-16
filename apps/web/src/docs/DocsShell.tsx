@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  FileText,
   Gauge,
   Hash,
   Menu,
@@ -50,6 +51,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Stats", to: "/stats", icon: Gauge },
       { label: "Privacy", to: "/privacy", icon: Shield },
+      { label: "Terms", to: "/terms", icon: FileText },
       { label: "GitHub", to: REPOSITORY_URL, icon: ArrowUpRight, external: true },
     ],
   },

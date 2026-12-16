@@ -92,3 +92,7 @@ internal val directPrivacyOptions = listOf(
 
 /** How to request account deletion, linked from Privacy settings (Google Play requires an in-app path). */
 internal const val DELETE_ACCOUNT_URL = "https://caper.chat/privacy#delete-account"
+
+/** Public legal pages, linked from Settings → About. */
+internal const val PRIVACY_URL = "https://caper.chat/privacy"
+internal const val TERMS_URL = "https://caper.chat/terms"

@@ -22,6 +22,7 @@ import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as SpacesRouteImport } from './routes/spaces'
 import { Route as StatsRouteImport } from './routes/stats'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as DotwellKnownAppleAppSiteAssociationRouteImport } from './routes/[.]well-known.apple-app-site-association'
 import { Route as DotwellKnownAssetlinksDotjsonRouteImport } from './routes/[.]well-known.assetlinks[.]json'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
@@ -95,6 +96,11 @@ const StatsRoute = StatsRouteImport.update({
   path: '/stats',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DotwellKnownAppleAppSiteAssociationRoute =
   DotwellKnownAppleAppSiteAssociationRouteImport.update({
     id: '/.well-known/apple-app-site-association',
@@ -147,6 +153,7 @@ export interface FileRoutesByFullPath {
   '/profile': typeof ProfileRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
+  '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/docs/limits': typeof DocsLimitsRoute
@@ -168,6 +175,7 @@ export interface FileRoutesByTo {
   '/profile': typeof ProfileRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
+  '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/docs/limits': typeof DocsLimitsRoute
@@ -191,6 +199,7 @@ export interface FileRoutesById {
   '/profile': typeof ProfileRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
+  '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/docs/limits': typeof DocsLimitsRoute
@@ -215,6 +224,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/spaces'
     | '/stats'
+    | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/docs/limits'
@@ -236,6 +246,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/spaces'
     | '/stats'
+    | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/docs/limits'
@@ -258,6 +269,7 @@ export interface FileRouteTypes {
     | '/profile'
     | '/spaces'
     | '/stats'
+    | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
     | '/docs/limits'
@@ -281,6 +293,7 @@ export interface RootRouteChildren {
   ProfileRoute: typeof ProfileRoute
   SpacesRoute: typeof SpacesRoute
   StatsRoute: typeof StatsRoute
+  TermsRoute: typeof TermsRoute
   DotwellKnownAppleAppSiteAssociationRoute: typeof DotwellKnownAppleAppSiteAssociationRoute
   DotwellKnownAssetlinksDotjsonRoute: typeof DotwellKnownAssetlinksDotjsonRoute
   InviteCodeRoute: typeof InviteCodeRoute
@@ -380,6 +393,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StatsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/.well-known/apple-app-site-association': {
       id: '/.well-known/apple-app-site-association'
       path: '/.well-known/apple-app-site-association'
@@ -460,6 +480,7 @@ const rootRouteChildren: RootRouteChildren = {
   ProfileRoute: ProfileRoute,
   SpacesRoute: SpacesRoute,
   StatsRoute: StatsRoute,
+  TermsRoute: TermsRoute,
   DotwellKnownAppleAppSiteAssociationRoute:
     DotwellKnownAppleAppSiteAssociationRoute,
   DotwellKnownAssetlinksDotjsonRoute: DotwellKnownAssetlinksDotjsonRoute,

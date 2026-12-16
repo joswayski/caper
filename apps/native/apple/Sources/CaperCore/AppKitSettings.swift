@@ -579,6 +579,12 @@ import SwiftUI
 
         // About pane
         let buttons = row([check, notes])
+        let privacyLink = AppKitKitLink("Privacy", url: PrivacySettings.privacyURL, color: AppKitKit.muted, help: nil)
+        privacyLink.setAccessibilityIdentifier("about-privacy-link")
+        let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)
+        termsLink.setAccessibilityIdentifier("about-terms-link")
+        let legalLinks = row([privacyLink, termsLink])
+        legalLinks.spacing = 16
         let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
         let aboutCaperWrap = NSView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
@@ -590,7 +596,7 @@ import SwiftUI
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
         ])
-        let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
+        let about = AppKitKit.stack([aboutHeading, version, buttons, status, legalLinks, aboutCaperWrap], spacing: 12)
         AppKitKit.fillWidth(aboutCaperWrap, of: about)
         let aboutPane = AppKitKit.stack([about], spacing: 18)
 

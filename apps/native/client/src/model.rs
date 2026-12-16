@@ -621,6 +621,10 @@ pub const DM_PRIVACY: [(&str, &str, Option<&str>); 3] = [
 /// requires an in-app path; requests go by email).
 pub const DELETE_ACCOUNT_URL: &str = "https://caper.chat/privacy#delete-account";
 
+/// Public legal pages, linked from Settings → About.
+pub const PRIVACY_URL: &str = "https://caper.chat/privacy";
+pub const TERMS_URL: &str = "https://caper.chat/terms";
+
 impl DirectConversation {
     /// Messages past your read cursor. A known zero count overrides cursor
     /// activity (edits and reactions also advance it).

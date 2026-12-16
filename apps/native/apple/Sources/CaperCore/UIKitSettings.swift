@@ -352,6 +352,12 @@ import UIKit
         // About
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
+        let privacyLink = Self.button("Privacy") { UIApplication.shared.open(PrivacySettings.privacyURL) }
+        privacyLink.accessibilityIdentifier = "about-privacy-link"
+        let termsLink = Self.button("Terms") { UIApplication.shared.open(PrivacySettings.termsURL) }
+        termsLink.accessibilityIdentifier = "about-terms-link"
+        let legalRow = UIStackView(arrangedSubviews: [privacyLink, termsLink])
+        legalRow.axis = .horizontal; legalRow.spacing = 8; legalRow.distribution = .fillEqually
         let aboutHeading = Self.label("About", size: 12, bold: true)
         aboutHeading.textColor = UIColor(CaperTheme.muted); aboutHeading.accessibilityTraits = .header
         let aboutCaperWrap = UIView()
@@ -364,7 +370,7 @@ import UIKit
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
         ])
-        let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, aboutCaperWrap])
+        let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, legalRow, aboutCaperWrap])
         aboutStack.axis = .vertical; aboutStack.spacing = 8
         aboutStackOuter.addArrangedSubview(aboutStack)
 

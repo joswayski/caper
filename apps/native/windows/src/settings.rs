@@ -24,7 +24,9 @@ use crate::{App, EV_FOCUS, EV_SCREEN, text};
 use audio::Mic;
 use caper_client::activity::Filter;
 use caper_client::dates::{DateFormat, TimeFormat};
-use caper_client::model::{DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel};
+use caper_client::model::{
+    DELETE_ACCOUNT_URL, DM_PRIVACY, NotificationLevel, PRIVACY_URL, TERMS_URL,
+};
 use caper_client::notifications::{
     Change, PAUSE_PRESETS, PausePreset, Scope, Status, account_level_label,
 };
@@ -240,6 +242,8 @@ pub enum SPart {
     Unblock(usize),
     RetryBlocks,
     Delete,
+    PrivacyPolicy,
+    Terms,
     /// Profile's Edit profile, Do Not Disturb's switch, timed presets
     /// (`PAUSE_PRESETS`), and Log out.
     EditProfile,
@@ -1558,6 +1562,22 @@ impl Builder<'_> {
                 if !message.is_empty() {
                     b.text(&message, Style::Status(error))?;
                 }
+                let mut lx = 0.0;
+                let mut link_h = 0.0_f32;
+                for (part, label) in [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")] {
+                    let h = b.measure(label, Style::Label, b.inner)?;
+                    let w = b.width(label, Style::Label)?;
+                    b.items.push(Item {
+                        part,
+                        rect: (lx, b.y + 4.0, w, h),
+                        text: label.into(),
+                        style: Style::Label,
+                        face: None,
+                    });
+                    lx += w + 16.0;
+                    link_h = link_h.max(h);
+                }
+                b.y += link_h + 10.0;
                 const MASCOT_SIZE: f32 = 120.0;
                 b.y += 20.0;
                 let mx = ((b.inner - MASCOT_SIZE) / 2.0).max(0.0);
@@ -2009,7 +2029,9 @@ impl Settings {
             // first glyph, so the ring gets extra room at the sides.
             const OUT: f32 = 3.0;
             let (side, radius) = match item.part {
-                SPart::CopyVersion | SPart::Delete => (6.0, RADIUS),
+                SPart::CopyVersion | SPart::Delete | SPart::PrivacyPolicy | SPart::Terms => {
+                    (6.0, RADIUS)
+                }
                 SPart::ThemeObsidian | SPart::ThemePaper => (OUT, RADIUS_CARD + OUT),
                 SPart::MicTest => (OUT, (h / 2.0).min(16.0) + OUT),
                 _ => (OUT, RADIUS + OUT),
@@ -2250,6 +2272,31 @@ impl Settings {
                     }
                 }
                 text::draw(dc, &l, x, y, &g.brushes.error);
+            }
+            SPart::PrivacyPolicy | SPart::Terms => {
+                let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
+                if hover {
+                    unsafe {
+                        l.SetUnderline(
+                            true,
+                            DWRITE_TEXT_RANGE {
+                                startPosition: 0,
+                                length: item.text.len() as u32,
+                            },
+                        )?;
+                    }
+                }
+                text::draw(
+                    dc,
+                    &l,
+                    x,
+                    y,
+                    if hover {
+                        &g.brushes.text
+                    } else {
+                        &g.brushes.muted
+                    },
+                );
             }
             // Version text that copies on click: subtle hover pill + Copy/Check icon
             // so it is clearly clickable and easy to grab for reports.
@@ -3378,6 +3425,8 @@ impl App {
                 return;
             }
             SPart::Delete => crate::open_link(DELETE_ACCOUNT_URL),
+            SPart::PrivacyPolicy => crate::open_link(PRIVACY_URL),
+            SPart::Terms => crate::open_link(TERMS_URL),
             SPart::Logout => return self.logout(),
             // Closing the dialog comes back here (`dismiss_dialog`).
             SPart::TypingStatus => {

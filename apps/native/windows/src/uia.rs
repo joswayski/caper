@@ -1438,7 +1438,11 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
             UIA_TextControlTypeId
         }
         Id::Settings(p) if p.is_slider() => UIA_SliderControlTypeId,
-        Id::Settings(crate::settings::SPart::Delete) => UIA_HyperlinkControlTypeId,
+        Id::Settings(
+            crate::settings::SPart::Delete
+            | crate::settings::SPart::PrivacyPolicy
+            | crate::settings::SPart::Terms,
+        ) => UIA_HyperlinkControlTypeId,
         Id::Settings(p) if p.is_radio() => UIA_RadioButtonControlTypeId,
         Id::Settings(p) if p.is_toggle() => UIA_CheckBoxControlTypeId,
         Id::Settings(_)

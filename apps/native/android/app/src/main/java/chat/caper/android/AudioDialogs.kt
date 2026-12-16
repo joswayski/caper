@@ -58,6 +58,9 @@ import chat.caper.android.voice.SpeakerTest
 import chat.caper.android.voice.VoiceCallService
 import chat.caper.android.voice.VoiceDiagnostics
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import chat.caper.android.data.PRIVACY_URL
+import chat.caper.android.data.TERMS_URL
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.AnnotatedString
@@ -93,13 +96,28 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         MenuButton("Audio diagnostics") { open(AudioPanel.Diagnostics) }
 }
 
-/** Settings → About: the installed version (a tap copies it), What’s new, and an interactive squishy Caper. */
+/** Settings → About: the installed version (a tap copies it), What’s new, legal links, and an interactive squishy Caper. */
 @Composable internal fun AboutSettings(
     openWhatsNew: () -> Unit,
     onReportSquishes: (Int, Int) -> Unit,
 ) {
+    val uriHandler = LocalUriHandler.current
     InstalledVersionControl()
     MenuButton("What’s new", action = openWhatsNew)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(
+            { runCatching { uriHandler.openUri(PRIVACY_URL) } },
+            Modifier.heightIn(min = 48.dp),
+            shape = MaterialTheme.shapes.small,
+            colors = neutralTextButtonColors(),
+        ) { Text("Privacy", color = TextMuted) }
+        TextButton(
+            { runCatching { uriHandler.openUri(TERMS_URL) } },
+            Modifier.heightIn(min = 48.dp),
+            shape = MaterialTheme.shapes.small,
+            colors = neutralTextButtonColors(),
+        ) { Text("Terms", color = TextMuted) }
+    }
     Box(
         Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp),
         contentAlignment = Alignment.Center,

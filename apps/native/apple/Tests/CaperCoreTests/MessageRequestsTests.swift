@@ -104,6 +104,8 @@ final class MessageRequestsTests: XCTestCase {
         XCTAssertEqual(DirectMessagePrivacy.nobody.detail, "Existing conversations stay open.")
         XCTAssertNil(DirectMessagePrivacy.spaces.detail)
         XCTAssertEqual(PrivacySettings.deleteAccountURL.absoluteString, "https://caper.chat/privacy#delete-account")
+        XCTAssertEqual(PrivacySettings.privacyURL.absoluteString, "https://caper.chat/privacy")
+        XCTAssertEqual(PrivacySettings.termsURL.absoluteString, "https://caper.chat/terms")
     }
 
     // MARK: Lists, unread and errors

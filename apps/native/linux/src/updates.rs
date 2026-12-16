@@ -10,9 +10,10 @@
 //! and opens by itself once after an update brings unread ones. A child of
 //! `app`.
 
-use super::{App, Page, State, clear};
+use super::{App, Page, State, clear, named};
 use crate::images::Icon;
 use crate::ui::label;
+use caper_client::model::{PRIVACY_URL, TERMS_URL};
 use caper_client::updates::{self, Available, Status};
 use caper_client::whats_new::{self, REVISION, Release};
 use caper_client::worker::Command;
@@ -533,6 +534,19 @@ impl App {
         status.set_xalign(0.0);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         root.append(&status);
+        let legal = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        for (title, uri) in [("Privacy", PRIVACY_URL), ("Terms", TERMS_URL)] {
+            let link: gtk::LinkButton = named("GtkLinkButton", title);
+            link.set_uri(uri);
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            content.append(&label(title, &[]));
+            content.append(&self.images.icon_image(Icon::ExternalLink, "#8f919c", 12));
+            link.set_child(Some(&content));
+            link.add_css_class("legal-link");
+            link.set_halign(gtk::Align::Start);
+            legal.append(&link);
+        }
+        root.append(&legal);
         let about_caper = crate::squishy::build_squishy_area(116, self.squish_reporter());
         about_caper.set_margin_top(20);
         about_caper.set_margin_bottom(8);

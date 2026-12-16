@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { AccountApiError, getAccount, requestEmailCode, verifyEmailCode } from "../account/client";
 import { fieldClass, primaryButtonClass, Spinner } from "../account/controls";
@@ -349,6 +349,23 @@ function Login() {
                   </>
                 )}
               </button>
+              <p className="mt-5 text-[.8rem] leading-[1.5] text-content-muted">
+                By continuing, you agree to our{" "}
+                <Link
+                  className="rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4"
+                  to="/terms"
+                >
+                  Terms
+                </Link>{" "}
+                and{" "}
+                <Link
+                  className="rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4"
+                  to="/privacy"
+                >
+                  Privacy Policy
+                </Link>
+                .
+              </p>
             </form>
           </>
         )}

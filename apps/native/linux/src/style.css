@@ -3083,6 +3083,19 @@ button.picture-badge:hover {
   text-decoration-line: none;
 }
 
+.legal-link,
+.legal-link label {
+  color: @caper_text_muted;
+  padding: 0;
+  text-decoration-line: none;
+}
+
+.legal-link:hover,
+.legal-link:hover label {
+  color: @caper_text;
+  text-decoration-line: underline;
+}
+
 /* As desktop's switch: a 42x24 pill, neutral off and terracotta on, with a
    light 18px knob; hover lifts the track, focus rings it in terracotta. */
 window.caper switch {

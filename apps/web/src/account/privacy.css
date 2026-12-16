@@ -344,6 +344,32 @@
     transition: none;
   }
 }
+.settings-legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.settings-legal-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  border-radius: var(--radius-small);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .settings-legal-links a:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+}
+.settings-legal-links a:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
 .settings-about-caper {
   display: flex;
   justify-content: center;
