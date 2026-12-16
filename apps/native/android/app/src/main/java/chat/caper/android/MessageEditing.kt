@@ -1,17 +1,22 @@
 package chat.caper.android
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -19,8 +24,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,7 +41,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** The draft with the caret after its last character, where editing continues. */
-private fun draftAtEnd(text: String) = TextFieldValue(text, TextRange(text.length))
+internal fun draftAtEnd(text: String) = TextFieldValue(text, TextRange(text.length))
 
 /**
  * Up in an empty composer edits the viewer's newest message in that composer's conversation, as on
@@ -51,81 +57,36 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
     }
 }
 
-@Composable internal fun MessageEditorDialog(message: ChatMessage, viewModel: CaperViewModel, close: () -> Unit) {
-    var baseline by remember(message.id) { mutableStateOf(message) }
-    var draft by remember(message.id) { mutableStateOf(draftAtEnd(message.content.text)) }
-    var removedIds by remember(message.id) { mutableStateOf(emptySet<String>()) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val field = remember { FocusRequester() }
-    val existingAttachments = baseline.content.attachments
-    val keptAttachments = existingAttachments.filterNot { it.id in removedIds }
-    fun save() {
-        if (saving || !validEditText(draft.text, keptAttachments.size)) return
-        saving = true; error = null
-        val attachmentsArg = if (removedIds.isNotEmpty()) keptAttachments else null
-        scope.launch {
-            try { viewModel.editMessage(baseline, draft.text, attachmentsArg); close() }
-            catch (failure: CancellationException) { throw failure }
-            catch (failure: Exception) { error = friendlyError(failure, "Edit could not be saved. Your draft is kept.") }
-            finally { saving = false }
-        }
-    }
-    Dialog(onDismissRequest = { if (!saving) close() }) {
-        // Runs in the dialog's own composition, once the field is attached.
-        LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
-        Surface(Modifier.swipeCancelsPresses(), color = SurfaceRaised, shape = DialogShape, border = BorderStroke(1.dp, Border)) {
-            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Edit message", style = MaterialTheme.typography.titleLarge)
-                    Text("Previous versions remain visible to people who can read this message.", color = TextMuted, fontSize = 12.sp)
+/** Recessed concentric "Editing message" banner docked above the composer, matching `ReplyDraft`. */
+@Composable internal fun EditDraftBanner(edit: ComposerEditState, onCancel: () -> Unit, onReload: () -> Unit) {
+    val innerShape = RoundedCornerShape(12.dp)
+    Box(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }
+            .clip(ComposerShape).background(SurfaceComposer).border(1.dp, Border, ComposerShape).padding(8.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().clip(innerShape).background(SurfaceConversation).border(1.dp, Border, innerShape)
+                .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.lucide_pencil), null, Modifier.size(14.dp), tint = TerracottaBright)
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = Text, fontWeight = FontWeight.Bold)) { append("Editing message") }
+                        append(if (edit.saving) " · Saving…" else " · Previous versions remain visible")
+                    },
+                    Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                val interactions = remember { MutableInteractionSource() }
+                IconButton(onCancel, Modifier.size(36.dp), enabled = !edit.saving, interactionSource = interactions) {
+                    Icon(painterResource(R.drawable.lucide_x), "Cancel editing", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
                 }
-                EmojiTextField(draft, { draft = it }, Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 300.dp).focusRequester(field), placeholder = { Text("Message") }, readOnly = saving,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
-                val count = draft.text.codePointCount(0, draft.text.length)
-                if (count >= 3000) Text("${"%,d".format(java.util.Locale.US, count)} / 4,000", color = counterTone(count), fontSize = 12.sp, style = TabularNumbers)
-                if (existingAttachments.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        existingAttachments.forEach { file ->
-                            val removed = file.id in removedIds
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    file.name,
-                                    Modifier.weight(1f),
-                                    color = if (removed) TextMuted else Text,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    textDecoration = if (removed) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
-                                )
-                                TextButton(
-                                    onClick = { removedIds = if (removed) removedIds - file.id else removedIds + file.id },
-                                    enabled = !saving,
-                                    shape = MaterialTheme.shapes.small,
-                                    colors = neutralTextButtonColors(),
-                                ) { Text(if (removed) "Restore" else "Remove") }
-                            }
-                        }
-                    }
-                }
-                error?.let { Text(it, color = ErrorText); TextButton(enabled = !saving, onClick = {
-                    saving = true; error = null
-                    scope.launch {
-                        try {
-                            baseline = viewModel.reloadMessage(baseline)
-                            draft = draftAtEnd(baseline.content.text)
-                            removedIds = emptySet()
-                            runCatching { field.requestFocus() }
-                        }
-                        catch (failure: CancellationException) { throw failure }
-                        catch (failure: Exception) { error = friendlyError(failure, "Couldn’t load the latest version.") }
-                        finally { saving = false }
-                    }
-                }, shape = MaterialTheme.shapes.small) { Text("Discard draft and load latest") } }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(close, enabled = !saving, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(::save, enabled = !saving && validEditText(draft.text, keptAttachments.size), shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) { PendingLabel("Save changes", "Saving…", saving) }
+            }
+            edit.error?.let { message ->
+                Text(message, color = ErrorText, fontSize = 12.sp)
+                TextButton(onReload, enabled = !edit.saving, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) {
+                    Text("Discard draft and load latest", fontSize = 12.sp)
                 }
             }
         }

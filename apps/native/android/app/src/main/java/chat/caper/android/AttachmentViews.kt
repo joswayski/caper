@@ -839,9 +839,9 @@ internal fun draftPreviewMedia(draft: DraftAttachmentUi): DraftPreviewMedia? {
     }
 }
 
-/** Shown from Send until the composer's staged files have uploaded and the message goes. */
-@Composable internal fun UploadWaitNotice() = Text(
-    "Uploading… Your message sends when every file is ready.",
+/** Shown from Send/Save until the composer's staged files have uploaded. */
+@Composable internal fun UploadWaitNotice(editing: Boolean = false) = Text(
+    if (editing) "Uploading… Your edit saves when every file is ready." else "Uploading… Your message sends when every file is ready.",
     Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = TextMuted, fontSize = 12.sp,
 )
 

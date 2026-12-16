@@ -1200,6 +1200,7 @@ import CaperCore
         // Typing goes on while a message is in flight; Return queues the next one behind it.
         composer.isEditable = !recording && ready && directBar.isHidden && chat.canInteract && chat.canSendMessages && !chat.sendRejected
             && (chat.sending || chat.pendingMessage == nil)
+            && !(chat.editingSession(inThread: inThread)?.saving ?? false)
         send.isEnabled = !recording && ready && directBar.isHidden && chat.canInteract && chat.canPressSend(inThread: inThread)
         let sendLabel = chat.sending ? "Sending…" : inThread ? "Send reply" : "Send"
         send.title = ""
@@ -1217,18 +1218,27 @@ import CaperCore
             composerField.isHidden = composerScroll.isHidden
             view.needsLayout = true
         }
-        voiceComposer.button.isHidden = hidden || barShown
+        let editing = chat.isEditing(inThread: inThread)
+        voiceComposer.button.isHidden = hidden || barShown || editing
         if voiceComposer.bar.isHidden == barShown {
             voiceComposer.bar.isHidden = !barShown
         }
         // Return sends in the channel's composer, as on web, Windows and Linux,
-        // so it has no Send button; a thread keeps Send reply, shown only while
-        // there is something to send (hidden, not disabled, otherwise).
-        let hideSend = composerScroll.isHidden || !inThread || !chat.composerHasContent(inThread: inThread)
+        // so it has no Send button; a thread keeps Send reply, and editing
+        // always shows Save changes so keyboard and pointer users have both.
+        let hideSend = composerScroll.isHidden || (!inThread && !editing) || !chat.composerHasContent(inThread: inThread)
         if send.isHidden != hideSend {
             send.isHidden = hideSend
             view.needsLayout = true
             if !hideSend { SendArrival.play(send) }
+        }
+        if editing {
+            send.setAccessibilityLabel("Save changes")
+            send.toolTip = "Save changes"
+            send.isEnabled = chat.canPressSend(inThread: inThread)
+        } else {
+            send.setAccessibilityLabel(inThread ? "Send reply" : "Send message")
+            send.toolTip = inThread ? "Send reply" : "Send message"
         }
         // Schedule message now lives inside the `+` menu instead of a separate clock button.
         if !schedule.isHidden {
@@ -1262,13 +1272,14 @@ import CaperCore
                 scheduledChevron.image = NSImage(systemSymbolName: chevron, accessibilityDescription: nil)
             }
         }
+        let editBlocksAttach = chat.editBlocksAttachments(inThread: inThread)
         attach.isHidden = composerScroll.isHidden || (!chat.canAttachFiles && (inThread || !chat.showsSchedule))
-        attach.isEnabled = (chat.canAttach || (!inThread && chat.showsSchedule)) && composer.isEditable
-        attach.toolTip = chat.canAttach ? "Attach files" : chat.attachUnavailableReason
-        attach.setAccessibilityValue(chat.canAttach ? "" : chat.attachUnavailableReason)
+        attach.isEnabled = ((chat.canAttach && !editBlocksAttach) || (!inThread && chat.showsSchedule)) && composer.isEditable
+        attach.toolTip = editBlocksAttach ? "GIF messages can’t include files." : chat.canAttach ? "Attach files" : chat.attachUnavailableReason
+        attach.setAccessibilityValue(editBlocksAttach ? "GIF messages can’t include files." : chat.canAttach ? "" : chat.attachUnavailableReason)
         emoji.isHidden = composerScroll.isHidden
         emoji.isEnabled = composer.isEditable
-        let hideGif = composerScroll.isHidden || chat.klipy == nil || !chat.canAttachFiles
+        let hideGif = composerScroll.isHidden || editing || chat.klipy == nil || !chat.canAttachFiles
         if gif.isHidden != hideGif { gif.isHidden = hideGif; view.needsLayout = true }
         gif.isEnabled = composer.isEditable && chat.canSendGif(inThread: inThread)
         picker.closeIfUnavailable(composer: composer)
@@ -1288,14 +1299,14 @@ import CaperCore
         status.cell?.truncatesLastVisibleLine = true
         join.isEnabled = joiningChannelID == nil
         join.title = joiningChannelID == model.selectedChannelID ? "Joining…" : "Join channel"
-        let hideBroadcast = !inThread || hidden
+        let hideBroadcast = !inThread || hidden || editing
         if broadcast.isHidden != hideBroadcast { broadcast.isHidden = hideBroadcast; view.needsLayout = true }
         let broadcastTitle = "Also send to \(model.selectedDirectMessage?.title ?? "#\(chat.channelName)")"
         if broadcast.title != broadcastTitle { broadcast.title = broadcastTitle; view.needsLayout = true }
         broadcast.setAccessibilityLabel(broadcast.title)
         broadcast.state = chat.threadBroadcast ? .on : .off
         broadcast.isEnabled = !recording && ready && chat.canInteract && chat.pendingMessage == nil
-        let hasQuote = !composerScroll.isHidden && chat.replyTargets[root ?? "channel"] != nil
+        let hasQuote = !composerScroll.isHidden && (editing || chat.replyTargets[root ?? "channel"] != nil)
         if hasQuote, replyDraft == nil {
             let banner = media.replyDraft(inThread: inThread)
             banner.heightChanged = { [weak self] in self?.view.needsLayout = true }
@@ -1593,7 +1604,7 @@ import CaperCore
         items.append(.separator())
         if dialogs.canEdit(current) {
             items.append(NavigationMenuItem("Edit message", symbol: "pencil", action: perform { [weak self] in
-                guard let self else { return }; self.dialogs.editMessage($0, in: self.presentationParent)
+                guard let self else { return }; self.model.chat.startEditing($0, inThread: self.inThread)
             }))
         }
         if current.forward == nil, (current.revision ?? 1) > 1 {
@@ -1864,6 +1875,10 @@ import CaperCore
             formatToolbar.dismiss()
             return true
         }
+        if event.keyCode == 53, model.chat.isEditing(inThread: inThread) {
+            model.chat.cancelEditing()
+            return true
+        }
         if event.keyCode == 53, model.chat.threadRootID != nil { closeThread(); return true }
         // Otherwise Escape marks the conversation read, as on every client.
         if event.keyCode == 53, event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
@@ -1898,11 +1913,12 @@ import CaperCore
     /// suggestions took the arrows first.
     private func editLastMessage(_ event: NSEvent) -> Bool {
         let chat = model.chat
-        guard event.keyCode == 126, event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
+        guard !chat.isEditing(inThread: inThread),
+              event.keyCode == 126, event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
               !composer.hasMarkedText(), suggestions.match == nil, composer.string.isEmpty,
               (inThread ? chat.threadAttachmentDrafts : chat.attachmentDrafts).isEmpty,
               let message = chat.lastEditableMessage(inThread: inThread) else { return false }
-        dialogs.editMessage(message, in: presentationParent)
+        chat.startEditing(message, inThread: inThread)
         return true
     }
     private func handleSuggestionKey(_ event: NSEvent) -> Bool {

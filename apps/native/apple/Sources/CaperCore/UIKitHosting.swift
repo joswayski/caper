@@ -291,6 +291,7 @@ private final class WeakController {
 @MainActor public enum UIKitComposerAccessories {
     /// Whether anything shows, so the composer collapses the space otherwise.
     public static func shows(chat: ChatModel, inThread: Bool = false) -> Bool {
+        if chat.isEditing(inThread: inThread) { return true }
         if let root = inThread ? chat.threadRootID : "channel", chat.replyTargets[root] != nil { return true }
         let owner = VoiceComposerID(chat: chat, inThread: inThread)
         let recorder = VoiceMessageRecorder.shared

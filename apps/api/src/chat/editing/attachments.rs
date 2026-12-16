@@ -250,6 +250,8 @@ pub(crate) struct CurrentFile {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Change {
     Keep,
+    /// A newly uploaded file added to the message during this edit.
+    Add,
     /// The slot's first-sent file returns ("undo all edits"); no upload.
     Restore {
         retire: String,
@@ -267,7 +269,7 @@ pub(crate) enum Change {
 pub(crate) struct PlannedFile {
     pub id: String,
     pub spoiler: bool,
-    pub source_slot: usize,
+    pub source_slot: Option<usize>,
     pub change: Change,
 }
 
@@ -281,7 +283,7 @@ impl Plan {
     pub(crate) fn uploads(&self) -> Vec<String> {
         self.files
             .iter()
-            .filter(|file| matches!(file.change, Change::Upload { .. }))
+            .filter(|file| matches!(file.change, Change::Upload { .. } | Change::Add))
             .map(|file| file.id.clone())
             .collect()
     }
@@ -299,7 +301,7 @@ impl Plan {
         self.files
             .iter()
             .filter_map(|file| match &file.change {
-                Change::Keep => None,
+                Change::Keep | Change::Add => None,
                 Change::Restore { retire } | Change::Upload { retire, .. } => Some(retire.clone()),
             })
             .chain(self.removed.iter().cloned())
@@ -318,62 +320,77 @@ impl Plan {
     }
 }
 
-/// Matches each entry to its slot in `current`, preserving relative order.
-/// A file may be kept (same id), replaced by a new upload, restored to the
-/// slot's first-sent file, or omitted to remove and retire it.
+/// Matches each entry to its slot in `current`, preserving relative order of
+/// existing files while allowing new uploads (`Change::Add`).
+/// An existing file may be kept (same id), replaced by a new upload, restored
+/// to the slot's first-sent file, or omitted to remove and retire it.
 pub(crate) fn plan(current: &[CurrentFile], changes: &[AttachmentChange]) -> Result<Plan, Refusal> {
-    if changes.len() > current.len() {
-        return Err(Refusal::Mismatch);
-    }
     let mut files = Vec::with_capacity(changes.len());
     let mut removed = Vec::new();
     let mut slot = 0usize;
     for change in changes {
-        let target_id = change.replaces.as_deref().unwrap_or(change.id.as_str());
-        let Some(offset) = current[slot..].iter().position(|now| now.id == target_id) else {
-            return Err(Refusal::Mismatch);
-        };
-        for skipped in &current[slot..slot + offset] {
-            removed.push(skipped.id.clone());
-        }
-        let matched_slot = slot + offset;
-        let now = &current[matched_slot];
-        slot = matched_slot + 1;
-        let planned = match &change.replaces {
-            None => Change::Keep,
-            Some(_) => {
-                if !matches!(now.kind.as_str(), "image" | "video") {
-                    return Err(Refusal::NotEditable);
-                }
-                if !now.available {
-                    return Err(Refusal::Unavailable);
-                }
-                let first = now.source.clone().unwrap_or_else(|| now.id.clone());
-                if change.id == first {
-                    if change.edit.is_some() {
-                        return Err(Refusal::RestoreWithEdit);
-                    }
-                    Change::Restore {
-                        retire: now.id.clone(),
-                    }
-                } else if current.iter().any(|file| file.id == change.id) {
-                    return Err(Refusal::Mismatch);
-                } else {
-                    Change::Upload {
-                        retire: now.id.clone(),
-                        source: first,
-                        kind: now.kind.clone(),
-                        edit: change.edit.clone().ok_or(Refusal::MissingEdit)?,
-                    }
-                }
+        if let Some(replaces) = change.replaces.as_deref() {
+            let Some(offset) = current[slot..].iter().position(|now| now.id == replaces) else {
+                return Err(Refusal::Mismatch);
+            };
+            for skipped in &current[slot..slot + offset] {
+                removed.push(skipped.id.clone());
             }
-        };
-        files.push(PlannedFile {
-            id: change.id.clone(),
-            spoiler: change.spoiler,
-            source_slot: matched_slot,
-            change: planned,
-        });
+            let matched_slot = slot + offset;
+            let now = &current[matched_slot];
+            slot = matched_slot + 1;
+            if !matches!(now.kind.as_str(), "image" | "video") {
+                return Err(Refusal::NotEditable);
+            }
+            if !now.available {
+                return Err(Refusal::Unavailable);
+            }
+            let first = now.source.clone().unwrap_or_else(|| now.id.clone());
+            let planned = if change.id == first {
+                if change.edit.is_some() {
+                    return Err(Refusal::RestoreWithEdit);
+                }
+                Change::Restore {
+                    retire: now.id.clone(),
+                }
+            } else if current.iter().any(|file| file.id == change.id) {
+                return Err(Refusal::Mismatch);
+            } else {
+                Change::Upload {
+                    retire: now.id.clone(),
+                    source: first,
+                    kind: now.kind.clone(),
+                    edit: change.edit.clone().ok_or(Refusal::MissingEdit)?,
+                }
+            };
+            files.push(PlannedFile {
+                id: change.id.clone(),
+                spoiler: change.spoiler,
+                source_slot: Some(matched_slot),
+                change: planned,
+            });
+        } else if let Some(offset) = current[slot..].iter().position(|now| now.id == change.id) {
+            for skipped in &current[slot..slot + offset] {
+                removed.push(skipped.id.clone());
+            }
+            let matched_slot = slot + offset;
+            slot = matched_slot + 1;
+            files.push(PlannedFile {
+                id: change.id.clone(),
+                spoiler: change.spoiler,
+                source_slot: Some(matched_slot),
+                change: Change::Keep,
+            });
+        } else if current[..slot].iter().any(|now| now.id == change.id) {
+            return Err(Refusal::Mismatch);
+        } else {
+            files.push(PlannedFile {
+                id: change.id.clone(),
+                spoiler: change.spoiler,
+                source_slot: None,
+                change: Change::Add,
+            });
+        }
     }
     for skipped in &current[slot..] {
         removed.push(skipped.id.clone());

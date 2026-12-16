@@ -223,12 +223,13 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         // A hardware keyboard's Up in an empty reply edits your newest message in this thread.
         composer.textView.canEditLast = { [weak self] in
             guard let self, self.presentedViewController == nil, !self.presentations.presenting,
+                  !self.chat.isEditing(inThread: true),
                   self.chat.threadAttachmentDrafts.isEmpty else { return false }
             return self.chat.lastEditableMessage(inThread: true) != nil
         }
         composer.textView.editLast = { [weak self] in
             guard let self, let message = self.chat.lastEditableMessage(inThread: true) else { return }
-            self.presentations.edit = message
+            self.chat.startEditing(message, inThread: true)
         }
         composer.attachTapped = { [weak self] in
             guard let self else { return }
@@ -544,18 +545,28 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         let ready = chat.threadRootID != nil && chat.canInteract && !chat.isPreview && !noSend
         composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
         composer.setAttachAllowed(chat.canAttachFiles)
-        composer.configure(prompt: "Reply to thread…", enabled: ready,
-                           hasContent: chat.composerHasContent(inThread: true), canSend: chat.canPressSend(inThread: true), sending: chat.sending,
-                           canAttach: chat.canAttach,
-                           attachReason: chat.canAttach ? AttachCapacity.hint(chat.threadAttachmentDrafts.count) : chat.attachUnavailableReason,
-                           canPickExpressions: ready)
+        let editing = chat.isEditing(inThread: true)
+        let editBlocksAttach = chat.editBlocksAttachments(inThread: true)
+        let canAttachNow = chat.canAttach && !editBlocksAttach
+        composer.configure(
+            prompt: editing ? "Edit message" : "Reply to thread…",
+            enabled: ready && !(chat.editingSession(inThread: true)?.saving ?? false),
+            hasContent: chat.composerHasContent(inThread: true),
+            canSend: chat.canPressSend(inThread: true),
+            sending: chat.sending || (chat.editingSession(inThread: true)?.saving ?? false),
+            canAttach: canAttachNow,
+            attachReason: editBlocksAttach ? "GIF messages can’t include files." : chat.canAttach ? AttachCapacity.hint(chat.threadAttachmentDrafts.count) : chat.attachUnavailableReason,
+            canPickExpressions: ready && !(chat.editingSession(inThread: true)?.saving ?? false),
+            editing: editing
+        )
         composer.show(draft: chat.threadDraft, conversation: "\(chat.editingContext):\(chat.threadRootID ?? "")")
         composer.refreshContext()
-        composer.textView.pasteAttachments = chat.canAttach ? { [weak chat] in chat?.pasteAttachments(inThread: true) ?? false } : nil
-        composer.showLinkPreview(ready ? composerPreview : nil)
+        composer.textView.pasteAttachments = canAttachNow ? { [weak chat] in chat?.pasteAttachments(inThread: true) ?? false } : nil
+        composer.showLinkPreview(ready && !editing ? composerPreview : nil)
         composer.showAccessories(ready && UIKitComposerAccessories.shows(chat: chat, inThread: true)
                                  ? composerAccessories : nil)
-        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.showsBar)
+        composer.showVoice(button: ready && !editing ? voice.button : nil, bar: voice.bar, recording: ready && !editing && voice.showsBar)
+        broadcast.isHidden = editing
 
         let on = chat.threadBroadcast
         let target = direct ? chat.channelName : "#\(chat.channelName)"

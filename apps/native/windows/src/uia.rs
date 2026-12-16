@@ -487,7 +487,7 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             if a.typing_label().is_some() {
                 out.push(Id::Typing);
             }
-            if a.reply.is_some() {
+            if a.reply.is_some() || a.edit_bar.is_some() {
                 out.extend([Id::Reply, Id::ReplyCancel]);
             }
             if a.c.has_conversation() {
@@ -851,7 +851,9 @@ fn exists(a: &App, id: Id) -> bool {
             (a.dialog.is_none() || a.dialog_emoji_open())
                 && a.picker.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
-        Id::Reply | Id::ReplyCancel => a.reply.is_some() && a.dialog.is_none(),
+        Id::Reply | Id::ReplyCancel => {
+            (a.reply.is_some() || a.edit_bar.is_some()) && a.dialog.is_none()
+        }
         Id::Older => a.dialog.is_none() && a.head_rect().is_some(),
         Id::Newer => a.dialog.is_none() && a.foot_rect().is_some(),
         Id::JumpLabel | Id::Jump => a.dialog.is_none() && a.jump_rect().is_some(),
@@ -1117,10 +1119,21 @@ fn name(a: &App, id: Id) -> String {
         Id::Gifs => "GIFs and stickers".into(),
         Id::Gif(part) => a.gifs.as_ref().map_or_else(String::new, |p| p.name(part)),
         Id::Pick(part) => a.picker.as_ref().map_or_else(String::new, |p| p.name(part)),
-        Id::Reply => a.reply.as_ref().map_or_else(String::new, |r| {
-            format!("Replying to {}: {}", r.target.author.name, r.target.text)
-        }),
-        Id::ReplyCancel => "Cancel reply".into(),
+        Id::Reply => {
+            if a.edit_bar.is_some() {
+                "Editing message".into()
+            } else {
+                a.reply.as_ref().map_or_else(String::new, |r| {
+                    format!("Replying to {}: {}", r.target.author.name, r.target.text)
+                })
+            }
+        }
+        Id::ReplyCancel => if a.edit_bar.is_some() {
+            "Cancel editing"
+        } else {
+            "Cancel reply"
+        }
+        .into(),
         Id::Newer => a.foot_head().label.into(),
         Id::JumpLabel => a.jump.text(),
         Id::Jump => a.jump.name(),
@@ -1251,18 +1264,6 @@ fn name(a: &App, id: Id) -> String {
                 }
                 DPart::Error => d.error.clone().unwrap_or_default(),
                 DPart::Reload => "Discard draft and load latest".into(),
-                DPart::EditAttachment(k) => d
-                    .message
-                    .as_deref()
-                    .and_then(|m| m.content.attachments.get(k))
-                    .map(|a| {
-                        if d.removed_attachments.contains(&a.id) {
-                            format!("Restore {}", a.name)
-                        } else {
-                            format!("Remove {}", a.name)
-                        }
-                    })
-                    .unwrap_or_else(|| "Toggle attachment".into()),
                 DPart::Cancel => d.cancel_label().into(),
                 DPart::Primary => d.primary_label().into(),
                 // web's Dialog names its X "Close {title}".
@@ -2233,7 +2234,6 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             }
             Id::Dialog(
                 DPart::Reload
-                | DPart::EditAttachment(_)
                 | DPart::Cancel
                 | DPart::Primary
                 | DPart::Close
@@ -2519,7 +2519,6 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                             DPart::Field
                                 | DPart::Number(_)
                                 | DPart::Reload
-                                | DPart::EditAttachment(_)
                                 | DPart::Cancel
                                 | DPart::Primary,
                         )
@@ -2867,7 +2866,13 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::MenuClose => a.close_menu(),
                 Id::Pick(part) => a.picker_activate(part),
                 Id::Gif(part) => a.gifs_activate(part),
-                Id::ReplyCancel => a.cancel_reply(),
+                Id::ReplyCancel => {
+                    if a.edit.is_some() {
+                        a.cancel_edit();
+                    } else {
+                        a.cancel_reply();
+                    }
+                }
                 Id::Waiting if a.note_bar => a.toggle_scheduled_list(),
                 Id::Scheduled(k) => a.scheduled_list_activate(k),
                 Id::Older => a.load_older(),
@@ -3801,8 +3806,7 @@ fn editable() -> Option<Id> {
             ) {
                 (
                     Some(
-                        Kind::Edit
-                        | Kind::StartDirect
+                        Kind::StartDirect
                         | Kind::Browse
                         | Kind::JoinInvite
                         | Kind::CreateSpace

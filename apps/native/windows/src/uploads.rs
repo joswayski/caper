@@ -729,6 +729,8 @@ pub fn tile(
 
 /// The notice while a send waits for its files, as on every client.
 pub const UPLOAD_WAIT: &str = "Uploading… Your message sends when every file is ready.";
+/// The notice while an inline edit waits for newly attached files.
+pub const EDIT_UPLOAD_WAIT: &str = "Uploading… Your edit saves when every file is ready.";
 
 /// Draws the box's files, notice (calm ones muted, errors in the error
 /// colour), Attach files, Dictate (`mic`: the box's
@@ -1064,6 +1066,12 @@ impl App {
         let failed = drafts.iter().filter(|d| d.upload.error.is_some()).count();
         let notice = drafts::failed_notice(failed)
             .or_else(|| self.attach_error.clone())
+            .or_else(|| {
+                self.edit
+                    .as_ref()
+                    .is_some_and(|e| e.waiting_uploads)
+                    .then(|| EDIT_UPLOAD_WAIT.to_string())
+            })
             .or_else(|| self.send_waiting.is_some().then(|| UPLOAD_WAIT.to_string()));
         let voice: Vec<bool> = drafts.iter().map(|d| d.upload.voice().is_some()).collect();
         let (tiles, top) = strip(&voice, bw, notice.is_some());
@@ -1128,7 +1136,7 @@ impl App {
 
     /// Whether the composer offers GIFs (KLIPY answered for this account).
     pub fn gif_shown(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| l.can_gif())
+        self.edit.is_none() && self.live.as_ref().is_some_and(|l| l.can_gif())
     }
 
     /// The composer box's control under client point (x, y).
@@ -1159,7 +1167,7 @@ impl App {
         }
         let (bx, by, bw, _) = self.box_rect();
         let (drafts, tiles, top, _) = self.box_files(bw);
-        if inside(mic_rect(top, bw), x - bx, y - by) {
+        if self.edit.is_none() && inside(mic_rect(top, bw), x - bx, y - by) {
             return Some(Part::Mic);
         }
         if self.preview_card().is_some()
@@ -1217,7 +1225,10 @@ impl App {
         if self.gif_shown() {
             out.push(Part::Gif);
         }
-        out.extend([Part::Emoji, Part::Mic]);
+        out.push(Part::Emoji);
+        if self.edit.is_none() {
+            out.push(Part::Mic);
+        }
         if self.preview_card().is_some() {
             out.push(Part::RemovePreview);
         }
@@ -1253,6 +1264,7 @@ impl App {
         match part {
             Part::Format(style) => style.name().into(),
             Part::Attach => match &self.live {
+                Some(_) if self.edit_blocks_attach() => "GIF messages can’t include files.".into(),
                 Some(live) if live.can_attach() => "Attach files".into(),
                 Some(live) => live.attach_unavailable().into(),
                 None => String::new(),
@@ -1314,11 +1326,36 @@ impl App {
                 }
                 return;
             }
-            Part::Attach => return self.open_attach_menu(),
-            Part::Gif => return self.toggle_gifs(None),
+            Part::Attach => {
+                if self.edit_blocks_attach() {
+                    self.attach_error = Some("GIF messages can’t include files.".into());
+                    self.drafts_changed();
+                    return;
+                }
+                if self.edit.is_some() {
+                    return self.pick_files();
+                }
+                return self.open_attach_menu();
+            }
+            Part::Gif => {
+                if self.edit.is_none() {
+                    self.toggle_gifs(None);
+                }
+                return;
+            }
             Part::Emoji => return self.toggle_composer_emoji(None),
-            Part::Schedule => return self.open_schedule(),
-            Part::Mic => return self.start_recording(),
+            Part::Schedule => {
+                if self.edit.is_none() {
+                    self.open_schedule();
+                }
+                return;
+            }
+            Part::Mic => {
+                if self.edit.is_none() {
+                    self.start_recording();
+                }
+                return;
+            }
             Part::RemovePreview => return self.remove_preview(),
             _ => {}
         }
@@ -1418,12 +1455,22 @@ impl App {
         if files.is_empty() {
             return false;
         }
+        if self.edit_blocks_attach() {
+            self.attach_error = Some("GIF messages can’t include files.".into());
+            self.drafts_changed();
+            return true;
+        }
         self.attach(files);
         true
     }
 
     fn attach(&mut self, files: Vec<(PathBuf, Option<Arc<Scratch>>)>) {
         if files.is_empty() {
+            return;
+        }
+        if self.edit_blocks_attach() {
+            self.attach_error = Some("GIF messages can’t include files.".into());
+            self.drafts_changed();
             return;
         }
         let Some(live) = &mut self.live else { return };
@@ -1481,6 +1528,24 @@ impl App {
         self.drafts_tick();
         self.thread_tools_changed();
         self.thread_files_changed();
+        if self.edit.as_ref().is_some_and(|e| e.waiting_uploads)
+            && let Some(live) = &self.live
+        {
+            let drafts = live.open_drafts();
+            if drafts.iter().any(|d| d.upload.error.is_some()) {
+                if let Some(e) = &mut self.edit {
+                    e.waiting_uploads = false;
+                    e.error = Some("Retry or remove the files that failed to upload.".into());
+                }
+                self.rebuild_edit_bar();
+            } else if drafts
+                .iter()
+                .all(|d| !d.upload.uploading && !d.upload.needs_upload())
+            {
+                self.save_edit();
+                return;
+            }
+        }
         if let Some((text, keys)) = &self.send_waiting
             && let Some(live) = &self.live
         {

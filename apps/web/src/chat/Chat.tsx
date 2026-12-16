@@ -42,7 +42,6 @@ import MessageActions, {
 } from "./MessageActions.tsx";
 import type { ReactorsTarget } from "./ReactorsPanel.tsx";
 import ThreadPanel from "./ThreadPanel.tsx";
-import MessageEditor from "./MessageEditor.tsx";
 import { lastEditableMessage } from "./edits.ts";
 import MessageSkeleton from "./MessageSkeleton.tsx";
 import MessageGif from "./MessageGif.tsx";
@@ -116,7 +115,7 @@ import { appGateway, type PresenceStatus } from "../gateway/client.ts";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
 import SquishyCaper from "../components/SquishyCaper";
-import Composer, { type ComposerHandle } from "./Composer.tsx";
+import Composer, { countCodePoints, type ComposerEdit, type ComposerHandle } from "./Composer.tsx";
 import {
   deviceTimeZone,
   getScheduled,
@@ -560,7 +559,32 @@ function Chat({
   const [forwardTarget, setForwardTarget] = useState<ForwardTarget>();
   const [conversationTarget, setConversationTarget] = useState<ForwardTarget>();
   const openingForward = useRef(false);
-  const [editTarget, setEditTarget] = useState<string>();
+  const [editSession, setEditSession] = useState<{
+    message: ChatMessage;
+    target: string;
+    focusKey: number;
+    text: string;
+    attachments: DraftAttachment[];
+    saving: boolean;
+    waiting?: boolean;
+    error?: string;
+    attachError?: string;
+  }>();
+  const latestEdit = useRef(editSession);
+  latestEdit.current = editSession;
+  const editUploads = useRef(new Map<string, AttachmentUpload>());
+  const editObjectUrls = useRef(new Set<string>());
+  const clearEditUploads = useCallback((cancel: boolean) => {
+    for (const upload of editUploads.current.values()) upload.release(cancel);
+    editUploads.current.clear();
+    for (const url of editObjectUrls.current) URL.revokeObjectURL(url);
+    editObjectUrls.current.clear();
+  }, []);
+  const cancelEdit = useCallback(() => {
+    clearEditUploads(true);
+    setEditSession(undefined);
+  }, [clearEditUploads]);
+  useEffect(() => () => clearEditUploads(true), [clearEditUploads]);
   const [historyTarget, setHistoryTarget] = useState<string>();
   const [deleteTarget, setDeleteTarget] = useState<string>();
   const [viewerTarget, setViewerTarget] = useState<ViewerTarget>();
@@ -632,7 +656,7 @@ function Chat({
     setMentionCard(undefined);
     setForwardTarget(undefined);
     setConversationTarget(undefined);
-    setEditTarget(undefined);
+    cancelEdit();
     setHistoryTarget(undefined);
     setDeleteTarget(undefined);
     setViewerTarget(undefined);
@@ -679,19 +703,19 @@ function Chat({
     setReactorsTarget(undefined);
     setForwardTarget(undefined);
     setConversationTarget(undefined);
-    setEditTarget(undefined);
+    cancelEdit();
     setHistoryTarget(undefined);
     setDeleteTarget(undefined);
     setReplyTargets({});
-  }, [state.author?.id, state.channelId]);
+  }, [state.author?.id, state.channelId, cancelEdit]);
   useEffect(() => {
     if (!readOnly) return;
-    setEditTarget(undefined);
+    cancelEdit();
     setDeleteTarget(undefined);
-  }, [readOnly]);
+  }, [readOnly, cancelEdit]);
   useEffect(() => {
     if (state.phase === "error") {
-      setEditTarget(undefined);
+      cancelEdit();
       setHistoryTarget(undefined);
       setDeleteTarget(undefined);
       // Pins close with the conversation rather than reopening after Try again.
@@ -811,7 +835,10 @@ function Chat({
     }
   };
   // A message deleted meanwhile, here or elsewhere, closes its editor and history.
-  const editMessage = findMessage(editTarget);
+  const editMessage = findMessage(editSession?.message.id);
+  useEffect(() => {
+    if (editSession && (!editMessage || editMessage.deletedAt)) cancelEdit();
+  }, [editSession, editMessage, cancelEdit]);
   const historyMessage = findMessage(historyTarget);
   const deleteMessage = findMessage(deleteTarget);
   // Forwarded originals live on the forwarding message; the viewer closes if either goes.
@@ -826,25 +853,50 @@ function Chat({
     (messageId: string, forwarded = false) =>
     (attachmentId: string, anchor: HTMLElement, onHideSpoiler?: ViewerTarget["onHideSpoiler"]) =>
       setViewerTarget({ messageId, attachmentId, anchor, forwarded, onHideSpoiler });
-  const openEdit = (messageId: string) => {
+  const existingEditDraft = (file: ChatAttachment): DraftAttachment => ({
+    key: `existing:${file.id}`,
+    name: file.name,
+    sourceSize: file.size,
+    progress: 1,
+    attachment: file,
+    spoiler: file.spoiler || undefined,
+    voice: isVoiceAttachment(file) ? { durationMs: file.durationMs ?? 0, waveform: file.waveform } : undefined,
+  });
+  const openEdit = (messageId: string, inThread = false) => {
     const target = findMessage(messageId);
-    if (!target || target.forward || isJoin(target)) return;
+    if (!target || target.forward || isJoin(target) || target.deletedAt || target.call) return;
     setActionTarget(undefined);
     setHistoryTarget(undefined);
-    setEditTarget(messageId);
+    setShowPins(false);
+    clearEditUploads(true);
+    let destination = "channel";
+    if (inThread && state.thread) {
+      destination = state.thread.rootId;
+    } else if (!isChannelMessage(target) && target.threadRootId) {
+      destination = target.threadRootId;
+      if (state.thread?.rootId !== target.threadRootId) openThread(target.threadRootId);
+    }
+    setEditSession({
+      message: target,
+      target: destination,
+      focusKey: Date.now(),
+      text: target.content.text,
+      attachments: attachmentsOf(target).map(existingEditDraft),
+      saving: false,
+    });
   };
   // Message actions offer Edit under the same conditions.
   const editLast = (threadRootId?: string) => {
     if (!canSend || state.phase !== "ready" || state.author?.isGuest) return false;
     const message = lastEditableMessage(state.messages, state.author?.id, threadRootId);
     if (!message) return false;
-    openEdit(message.id);
+    openEdit(message.id, !!threadRootId);
     return true;
   };
   const openHistory = (messageId: string) => {
     if (findMessage(messageId)?.forward) return;
     setActionTarget(undefined);
-    setEditTarget(undefined);
+    cancelEdit();
     setHistoryTarget(messageId);
   };
   const pin = async (messageId: string, active: boolean) => {
@@ -1748,6 +1800,214 @@ function Chat({
       void upload.setEdit(edit).catch(() => {});
     },
   });
+
+  const addEditFiles = (files: File[]) => {
+    const session = latestEdit.current;
+    const channel = state.channelId;
+    const settings = compression;
+    if (!session || !signedIn || !settings || !channel || !files.length) return;
+    if (gifOf(session.message.content)) {
+      setEditSession((current) =>
+        current ? { ...current, attachError: "GIF messages can’t include files." } : current,
+      );
+      return;
+    }
+    const room = MAX_ATTACHMENTS - session.attachments.length;
+    if (room <= 0) {
+      setEditSession((current) =>
+        current ? { ...current, attachError: `You can attach up to ${MAX_ATTACHMENTS} files.` } : current,
+      );
+      return;
+    }
+    const attachError =
+      files.length > room ? `Only ${room} more file${room === 1 ? "" : "s"} can be attached.` : undefined;
+    const added: DraftAttachment[] = [];
+    for (const file of files.slice(0, room)) {
+      const key = crypto.randomUUID();
+      const localKind =
+        file.type.startsWith("image/") && file.type !== "image/svg+xml"
+          ? ("image" as const)
+          : file.type.startsWith("video/")
+            ? ("video" as const)
+            : undefined;
+      const previewable =
+        localKind || file.type.startsWith("audio/") || ["application/pdf", "text/plain"].includes(file.type);
+      const localUrl = URL.createObjectURL(previewable ? file : new Blob([file], { type: "application/octet-stream" }));
+      editObjectUrls.current.add(localUrl);
+      const upload = new AttachmentUpload(channel, file, settings, (next) => {
+        setEditSession((current) =>
+          current
+            ? {
+                ...current,
+                attachments: current.attachments.map((item) => (item.key === key ? { ...item, ...next } : item)),
+              }
+            : current,
+        );
+      });
+      editUploads.current.set(key, upload);
+      added.push({
+        key,
+        name: file.name,
+        localUrl,
+        localKind,
+        sourceSize: file.size,
+        progress: 0,
+      });
+      void upload.ensure().catch(() => {});
+    }
+    setEditSession((current) =>
+      current ? { ...current, attachError, attachments: [...current.attachments, ...added] } : current,
+    );
+  };
+
+  const removeEditAttachment = (key: string) => {
+    const current = latestEdit.current;
+    if (!current || current.saving) return;
+    if (!key.startsWith("existing:")) {
+      const removed = current.attachments.find((item) => item.key === key);
+      const upload = editUploads.current.get(key);
+      editUploads.current.delete(key);
+      upload?.release(true);
+      for (const url of [removed?.localUrl, removed?.thumbnailUrl]) {
+        if (url && editObjectUrls.current.delete(url)) URL.revokeObjectURL(url);
+      }
+    }
+    setEditSession((session) =>
+      session
+        ? {
+            ...session,
+            attachError: undefined,
+            attachments: session.attachments.filter((item) => item.key !== key),
+          }
+        : session,
+    );
+  };
+
+  const retryEditAttachment = (key: string) => {
+    const upload = editUploads.current.get(key);
+    if (!upload) return;
+    setEditSession((session) =>
+      session
+        ? {
+            ...session,
+            error: undefined,
+            attachments: session.attachments.map((item) => (item.key === key ? { ...item, error: undefined } : item)),
+          }
+        : session,
+    );
+    void upload.ensure().catch(() => {});
+  };
+
+  const toggleEditSpoiler = (key: string) => {
+    setEditSession((session) =>
+      session
+        ? {
+            ...session,
+            attachments: session.attachments.map((item) =>
+              item.key === key ? { ...item, spoiler: !item.spoiler } : item,
+            ),
+          }
+        : session,
+    );
+  };
+
+  const saveEdit = async () => {
+    const session = latestEdit.current;
+    const client = clientRef.current;
+    if (!session || !client || session.saving) return;
+    const hasGif = !!gifOf(session.message.content);
+    if ((!session.text.trim() && session.attachments.length === 0 && !hasGif) || countCodePoints(session.text) > 4_000)
+      return;
+    const newItems = session.attachments.filter((item) => !item.key.startsWith("existing:"));
+    if (newItems.some((item) => item.error)) {
+      setEditSession((current) =>
+        current ? { ...current, error: "Retry or remove the files that failed to upload." } : current,
+      );
+      return;
+    }
+    const pending = newItems
+      .map((item) => ({ key: item.key, upload: editUploads.current.get(item.key) }))
+      .filter((entry): entry is { key: string; upload: AttachmentUpload } => !!entry.upload);
+    const needsUpload = pending.some((entry) => !entry.upload.state.attachment || entry.upload.stale);
+    setEditSession((current) =>
+      current ? { ...current, saving: true, waiting: needsUpload, error: undefined, attachError: undefined } : current,
+    );
+    try {
+      const uploadedByKey = new Map<string, ChatAttachment>();
+      if (pending.length) {
+        const results = await Promise.all(pending.map((entry) => entry.upload.ensure()));
+        pending.forEach((entry, index) => uploadedByKey.set(entry.key, results[index]));
+      }
+      const afterUpload = latestEdit.current;
+      if (!afterUpload || afterUpload.message.id !== session.message.id || clientRef.current !== client) return;
+      const nextAttachments = afterUpload.attachments.map((item) => {
+        const resolved = item.key.startsWith("existing:")
+          ? item.attachment!
+          : (uploadedByKey.get(item.key) ?? item.attachment!);
+        return { id: resolved.id, spoiler: !!item.spoiler };
+      });
+      const original = attachmentsOf(afterUpload.message).map((file) => ({
+        id: file.id,
+        spoiler: !!file.spoiler,
+      }));
+      const attachmentsChanged =
+        nextAttachments.length !== original.length ||
+        nextAttachments.some(
+          (item, index) => item.id !== original[index].id || item.spoiler !== original[index].spoiler,
+        );
+      await client.editMessage(
+        afterUpload.message.id,
+        afterUpload.text,
+        afterUpload.message.revision ?? 1,
+        attachmentsChanged ? nextAttachments : undefined,
+      );
+      clearEditUploads(false);
+      setEditSession(undefined);
+    } catch (failure) {
+      setEditSession((current) =>
+        current && current.message.id === session.message.id
+          ? {
+              ...current,
+              saving: false,
+              waiting: false,
+              error: failure instanceof Error ? failure.message : "Edit could not be saved. Your draft is kept.",
+            }
+          : current,
+      );
+    }
+  };
+
+  const reloadEdit = async () => {
+    const session = latestEdit.current;
+    const client = clientRef.current;
+    if (!session || !client || session.saving) return;
+    setEditSession((current) =>
+      current ? { ...current, saving: true, error: undefined, attachError: undefined } : current,
+    );
+    try {
+      const latest = await client.reloadMessage(session.message.id);
+      if (latestEdit.current?.message.id !== session.message.id || clientRef.current !== client) return;
+      clearEditUploads(true);
+      setEditSession({
+        message: latest,
+        target: session.target,
+        focusKey: Date.now(),
+        text: latest.content.text,
+        attachments: attachmentsOf(latest).map(existingEditDraft),
+        saving: false,
+      });
+    } catch (failure) {
+      setEditSession((current) =>
+        current && current.message.id === session.message.id
+          ? {
+              ...current,
+              saving: false,
+              error: failure instanceof Error ? failure.message : "Couldn’t load the latest version.",
+            }
+          : current,
+      );
+    }
+  };
 
   const refreshUrls = useCallback((ids: string[]) => {
     void refreshAttachmentUrls(ids).then((urls) => {
@@ -2655,36 +2915,83 @@ function Chat({
       onDiscard: composerCallbacks.onVoiceDiscard,
     };
   }, [signedIn, readOnly, composerCallbacks, sendOnStop, channelVoiceBlockedReason, channelVoiceStatus]);
-  const channelAttachmentsActive = (signedIn && access.attach) || channelDrafts.length > 0;
-  const channelAttachmentsDisabledReason = !access.attach
-    ? "You can’t attach files in this channel."
-    : compression === null || state.phase === "error" || readOnly || !signedIn
-      ? "File uploads are unavailable"
-      : "Checking file uploads…";
-  const channelAttachmentsError = attachErrors.channel;
-  const channelSendWaiting = !!uploadWaiting.channel;
+  const channelEditing = editSession?.target === "channel" ? editSession : undefined;
+  const threadEditing = state.thread && editSession?.target === state.thread.rootId ? editSession : undefined;
+  const buildComposerEdit = (session: typeof editSession): ComposerEdit | undefined => {
+    if (!session) return undefined;
+    const hasGif = !!gifOf(session.message.content);
+    const count = session.text.length < 3000 ? session.text.length : countCodePoints(session.text);
+    const hasFailedUpload = session.attachments.some((item) => !item.key.startsWith("existing:") && !!item.error);
+    return {
+      messageId: session.message.id,
+      focusKey: session.focusKey,
+      text: session.text,
+      saving: session.saving,
+      error: session.error,
+      hasGif,
+      canSave:
+        !session.saving &&
+        !hasFailedUpload &&
+        (Boolean(session.text.trim()) || session.attachments.length > 0 || hasGif) &&
+        count <= 4_000,
+      onChange: (text) =>
+        setEditSession((current) =>
+          current && current.message.id === session.message.id ? { ...current, text } : current,
+        ),
+      onSave: saveEdit,
+      onReload: reloadEdit,
+      onCancel: cancelEdit,
+    };
+  };
+  const channelEdit = buildComposerEdit(channelEditing);
+  const threadEdit = buildComposerEdit(threadEditing);
+  const channelAttachmentsActive =
+    (signedIn && access.attach) || (channelEditing ? channelEditing.attachments.length > 0 : channelDrafts.length > 0);
+  const channelAttachmentsDisabledReason =
+    channelEditing && gifOf(channelEditing.message.content)
+      ? "GIF messages can’t include files."
+      : !access.attach
+        ? "You can’t attach files in this channel."
+        : compression === null || state.phase === "error" || readOnly || !signedIn
+          ? "File uploads are unavailable"
+          : "Checking file uploads…";
+  const channelAttachmentsError = channelEditing ? channelEditing.attachError : attachErrors.channel;
+  const channelSendWaiting = channelEditing ? !!channelEditing.waiting : !!uploadWaiting.channel;
   const channelHasPendingSend = !!state.pendingSend;
   const channelAttachments = useMemo(
     () =>
       channelAttachmentsActive
-        ? {
-            enabled: canAttach,
-            // Like every client: checking while settings or the conversation load, else unavailable.
-            disabledReason: channelAttachmentsDisabledReason,
-            drafts: channelDrafts,
-            error: channelAttachmentsError,
-            sendWaiting: channelSendWaiting,
-            onAdd: composerCallbacks.onAdd,
-            onRemove: composerCallbacks.onRemove,
-            onRetry: composerCallbacks.onRetry,
-            onToggleSpoiler: composerCallbacks.onToggleSpoiler,
-            // A pending send carries these files; editing would cancel them under it.
-            editing: channelHasPendingSend ? undefined : draftEditing,
-            voice: channelVoice,
-          }
+        ? channelEditing
+          ? {
+              enabled: canAttach && !gifOf(channelEditing.message.content),
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: channelEditing.attachments,
+              error: channelAttachmentsError,
+              sendWaiting: channelSendWaiting,
+              onAdd: addEditFiles,
+              onRemove: removeEditAttachment,
+              onRetry: retryEditAttachment,
+              onToggleSpoiler: toggleEditSpoiler,
+            }
+          : {
+              enabled: canAttach,
+              // Like every client: checking while settings or the conversation load, else unavailable.
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: channelDrafts,
+              error: channelAttachmentsError,
+              sendWaiting: channelSendWaiting,
+              onAdd: composerCallbacks.onAdd,
+              onRemove: composerCallbacks.onRemove,
+              onRetry: composerCallbacks.onRetry,
+              onToggleSpoiler: composerCallbacks.onToggleSpoiler,
+              // A pending send carries these files; editing would cancel them under it.
+              editing: channelHasPendingSend ? undefined : draftEditing,
+              voice: channelVoice,
+            }
         : undefined,
     [
       channelAttachmentsActive,
+      channelEditing,
       canAttach,
       channelAttachmentsDisabledReason,
       channelDrafts,
@@ -2786,7 +3093,12 @@ function Chat({
           className="chat-panel"
           aria-labelledby="chat-heading"
           onDragEnter={(event) => {
-            if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+            if (
+              !canAttach ||
+              (channelEditing && gifOf(channelEditing.message.content)) ||
+              !carriesFiles(event.dataTransfer)
+            )
+              return;
             dragDepth.current += 1;
             setDropping(true);
           }}
@@ -2796,19 +3108,34 @@ function Chat({
             if (!dragDepth.current) setDropping(false);
           }}
           onDragOver={(event) => {
-            if (!canAttach || !carriesFiles(event.dataTransfer)) return;
+            if (
+              !canAttach ||
+              (channelEditing && gifOf(channelEditing.message.content)) ||
+              !carriesFiles(event.dataTransfer)
+            )
+              return;
             event.preventDefault();
             event.dataTransfer.dropEffect = "copy";
           }}
           onDrop={(event) => {
             endDrop();
-            if (!canAttach || !event.dataTransfer.files.length) return;
+            if (
+              !canAttach ||
+              (channelEditing && gifOf(channelEditing.message.content)) ||
+              !event.dataTransfer.files.length
+            )
+              return;
             event.preventDefault();
-            addFiles([...event.dataTransfer.files]);
+            if (channelEditing) addEditFiles([...event.dataTransfer.files]);
+            else addFiles([...event.dataTransfer.files]);
           }}
         >
-          {dropping && canAttach && (
-            <DropOverlay channelName={channelName} direct={direct} attached={channelDrafts.length} />
+          {dropping && canAttach && !(channelEditing && gifOf(channelEditing.message.content)) && (
+            <DropOverlay
+              channelName={channelName}
+              direct={direct}
+              attached={channelEditing ? channelEditing.attachments.length : channelDrafts.length}
+            />
           )}
           <header className="chat-heading">
             {headerLeading}
@@ -3043,7 +3370,6 @@ function Chat({
                     reactorsTarget ||
                     forwardTarget ||
                     conversationTarget ||
-                    editTarget ||
                     historyTarget ||
                     deleteTarget ||
                     mentionCard
@@ -3427,7 +3753,7 @@ function Chat({
               onDelete={() => {
                 actionTarget.anchor.focus({ preventScroll: true });
                 setActionTarget(undefined);
-                setEditTarget(undefined);
+                cancelEdit();
                 setHistoryTarget(undefined);
                 setDeleteTarget(actionMessage.id);
               }}
@@ -3446,10 +3772,8 @@ function Chat({
                   ? () => replyToMessage(actionMessage, actionTarget.inThread)
                   : undefined
               }
-              // The menu item is removed as the dialog opens; let the dialog return focus to the menu's trigger.
               onEdit={() => {
-                actionTarget.anchor.focus({ preventScroll: true });
-                openEdit(actionMessage.id);
+                openEdit(actionMessage.id, actionTarget.inThread);
               }}
               onHistory={() => {
                 actionTarget.anchor.focus({ preventScroll: true });
@@ -3605,6 +3929,7 @@ function Chat({
                 onPreviewChange={composerCallbacks.onPreviewChange}
                 onDraftPresence={setHasDraft}
                 onEditLast={composerCallbacks.onEditLast}
+                edit={channelEdit}
                 attachments={channelAttachments}
               />
             </div>
@@ -3615,6 +3940,7 @@ function Chat({
             accountId={accountId}
             state={state}
             onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+            edit={threadEdit}
             client={clientRef.current}
             channelName={channelName}
             direct={direct}
@@ -3632,24 +3958,42 @@ function Chat({
                 : undefined
             }
             attachments={
-              (signedIn && access.attach) || threadDrafts.length
-                ? {
-                    enabled: canAttach && !state.thread.loading,
-                    disabledReason: !access.attach
-                      ? "You can’t attach files in this channel."
-                      : compression === null || state.phase === "error" || readOnly || !signedIn
-                        ? "File uploads are unavailable"
-                        : "Checking file uploads…",
-                    drafts: threadDrafts,
-                    error: attachErrors[state.thread.rootId],
-                    sendWaiting: !!uploadWaiting[state.thread.rootId],
-                    onAdd: (files) => addFiles(files, state.thread?.rootId),
-                    onRemove: removeDraft,
-                    onRetry: retryUpload,
-                    onToggleSpoiler: toggleSpoiler,
-                    editing: state.pendingSend ? undefined : draftEditing,
-                    voice: voiceFor(state.thread.rootId),
-                  }
+              (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
+                ? threadEditing
+                  ? {
+                      enabled: canAttach && !state.thread.loading && !gifOf(threadEditing.message.content),
+                      disabledReason: gifOf(threadEditing.message.content)
+                        ? "GIF messages can’t include files."
+                        : !access.attach
+                          ? "You can’t attach files in this channel."
+                          : compression === null || state.phase === "error" || readOnly || !signedIn
+                            ? "File uploads are unavailable"
+                            : "Checking file uploads…",
+                      drafts: threadEditing.attachments,
+                      error: threadEditing.attachError,
+                      sendWaiting: !!threadEditing.waiting,
+                      onAdd: addEditFiles,
+                      onRemove: removeEditAttachment,
+                      onRetry: retryEditAttachment,
+                      onToggleSpoiler: toggleEditSpoiler,
+                    }
+                  : {
+                      enabled: canAttach && !state.thread.loading,
+                      disabledReason: !access.attach
+                        ? "You can’t attach files in this channel."
+                        : compression === null || state.phase === "error" || readOnly || !signedIn
+                          ? "File uploads are unavailable"
+                          : "Checking file uploads…",
+                      drafts: threadDrafts,
+                      error: attachErrors[state.thread.rootId],
+                      sendWaiting: !!uploadWaiting[state.thread.rootId],
+                      onAdd: (files) => addFiles(files, state.thread?.rootId),
+                      onRemove: removeDraft,
+                      onRetry: retryUpload,
+                      onToggleSpoiler: toggleSpoiler,
+                      editing: state.pendingSend ? undefined : draftEditing,
+                      voice: voiceFor(state.thread.rootId),
+                    }
                 : undefined
             }
             onReplyChange={(reference) => {
@@ -3659,19 +4003,6 @@ function Chat({
             renderMessage={renderMessage}
             arrivals={arrivals.current}
             onClose={closeThread}
-          />
-        )}
-        {state.phase === "ready" && canSend && editMessage && !editMessage.deletedAt && clientRef.current && (
-          <MessageEditor
-            key={editMessage.id}
-            message={editMessage}
-            people={mentionPeople}
-            specialMentions={!direct}
-            onSave={(text, revision, attachments) =>
-              clientRef.current!.editMessage(editMessage.id, text, revision, attachments)
-            }
-            onReload={() => clientRef.current!.reloadMessage(editMessage.id)}
-            onClose={() => setEditTarget(undefined)}
           />
         )}
         {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (

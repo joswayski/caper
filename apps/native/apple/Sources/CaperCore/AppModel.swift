@@ -5095,11 +5095,37 @@ public final class ChatModel {
     public var displayedPins: [ChatMessage] { profiled(mutations.pinned(messages: messages, confirmed: pinnedMessages)) }
     public var channelName = "general"
     public var spaceName = "Caper"
+    public struct ComposerEditSession: Equatable {
+        public var message: ChatMessage
+        public var targetKey: String
+        public var stashedDraft: String
+        public var stashedReply: MessageReply?
+        public var saving: Bool = false
+        public var waitingUploads: Bool = false
+        public var error: String?
+    }
+
+    public var composerEdit: ComposerEditSession?
+    private var stashedEditFiles: [AttachmentDraft] = []
+    private var stashedEditTarget: AttachmentTarget?
+
+    public func editingSession(inThread: Bool) -> ComposerEditSession? {
+        guard let edit = composerEdit else { return nil }
+        let key = inThread ? threadRootID : "channel"
+        return key != nil && edit.targetKey == key ? edit : nil
+    }
+
+    public func isEditing(inThread: Bool) -> Bool { editingSession(inThread: inThread) != nil }
+
+    public func editBlocksAttachments(inThread: Bool) -> Bool {
+        editingSession(inThread: inThread)?.message.content.gif != nil
+    }
+
     public var draft = "" {
         didSet {
             if oldValue != draft {
                 composerRevision += 1
-                if !syncingDraft {
+                if !syncingDraft && !isEditing(inThread: false) {
                     if let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil), persist: false) }
                     saveDrafts(immediate: draft.isEmpty)
                 }
@@ -5111,8 +5137,11 @@ public final class ChatModel {
     private var composerRevision = 0
     private var uploadSubmission: UUID?
     private var uploadSubmissionInThread = false
-    /// Send was pressed in this composer and the message goes once its files have uploaded.
-    public func uploadWaiting(inThread: Bool) -> Bool { uploadSubmission != nil && uploadSubmissionInThread == inThread }
+    /// Send or save was pressed in this composer and waits for staged files to upload.
+    public func uploadWaiting(inThread: Bool) -> Bool {
+        (uploadSubmission != nil && uploadSubmissionInThread == inThread)
+            || editingSession(inThread: inThread)?.waitingUploads == true
+    }
     public var loading = false
     public var loadingOlder = false
     public var olderError: String?
@@ -5194,6 +5223,13 @@ public final class ChatModel {
     /// Whether Send can be pressed now. Unlike `canSubmit`, files may still be
     /// preparing or uploading: `send` waits for them, as web and Android do.
     public func canPressSend(inThread: Bool) -> Bool {
+        if let edit = editingSession(inThread: inThread) {
+            guard !edit.saving, canSendMessages else { return false }
+            let files = attachmentFiles(inThread: inThread)
+            if files.contains(where: { $0.error != nil }) { return false }
+            let count = files.count + (edit.message.content.gif != nil ? 1 : 0)
+            return MessageValidation.error(for: inThread ? threadDraft : draft, attachmentCount: count) == nil
+        }
         if uploadSubmission != nil || delivery.rejected || !canSendMessages { return false }
         let root = inThread ? threadRootID : nil
         if inThread && root == nil { return false }
@@ -5213,6 +5249,7 @@ public final class ChatModel {
     /// send. Send is hidden, not disabled, without it; with it Send shows and
     /// `canPressSend` decides whether it is enabled.
     public func composerHasContent(inThread: Bool) -> Bool {
+        if isEditing(inThread: inThread) { return true }
         let root = inThread ? threadRootID : nil
         if inThread && root == nil { return false }
         if let pending = delivery.pending, pending.threadRootId == root { return true }
@@ -5414,11 +5451,11 @@ public final class ChatModel {
                 let changed = threadDrafts[threadRootID] != newValue
                 if changed { composerRevision += 1 }
                 threadDrafts[threadRootID] = newValue
-                if changed, !syncingDraft, let draftChannelID {
+                if changed, !syncingDraft && !isEditing(inThread: true), let draftChannelID {
                     threadDraftChannels[threadRootID] = draftChannelID
                     draftEdited(DraftKey(channelID: draftChannelID, threadRootID: threadRootID), persist: false)
                 }
-                if changed { saveDrafts(immediate: newValue.isEmpty) }
+                if changed && !isEditing(inThread: true) { saveDrafts(immediate: newValue.isEmpty) }
                 // As the channel draft: a sent or cleared reply starts over.
                 if newValue.isEmpty { removedThreadPreviewLinks[threadRootID] = nil }
             }
@@ -5690,7 +5727,193 @@ public final class ChatModel {
         }
         pinnedMessages = pinnedMessages.map { editSnapshots.overlay($0) }
         forwardSnapshots.seed((messages + pinnedMessages).filter { $0.isDeleted })
+        if message.isDeleted, composerEdit?.message.id == message.id { cancelEditing() }
         return true
+    }
+
+    /// Starts editing `message` directly inside the main or thread composer.
+    /// Existing attachments appear in the composer tray, and the unsent compose
+    /// draft, reply target, and staged files are stashed until save or cancel.
+    public func startEditing(_ message: ChatMessage, inThread: Bool = false) {
+        guard canEdit(message) else { return }
+        if composerEdit != nil { cancelEditing() }
+        let root = inThread ? threadRootID : (message.isChannelMessage ? nil : message.threadRootId)
+        let targetKey = root ?? "channel"
+        let openInThread = root != nil
+        if !inThread, let root {
+            threadRootID = root
+        }
+        let stashedDraft = openInThread ? threadDraft : draft
+        let stashedReply = replyTargets[targetKey]
+        replyTargets[targetKey] = nil
+        if let channelID {
+            if attachmentAccessIDs[channelID] == nil { attachmentAccessIDs[channelID] = UUID() }
+            if let target = composerTarget(inThread: openInThread) {
+                stashedEditTarget = target
+                stashedEditFiles = stagedFiles[target] ?? []
+                stagedFiles[target] = (message.content.attachments ?? []).map {
+                    AttachmentDraft(existing: $0, id: "edit:\($0.id)")
+                }
+                attachmentNotices[target] = nil
+            }
+        }
+        composerEdit = ComposerEditSession(
+            message: message,
+            targetKey: targetKey,
+            stashedDraft: stashedDraft,
+            stashedReply: stashedReply
+        )
+        let wasSyncing = syncingDraft
+        syncingDraft = true
+        restoredDraft = message.content.text
+        if openInThread { threadDraft = message.content.text } else { draft = message.content.text }
+        syncingDraft = wasSyncing
+        composerFocusRoot = root
+        composerFocusRequest = UUID()
+        if root == nil { closeThread() }
+        if !inThread, let root {
+            let request = composerFocusRequest
+            Task {
+                guard composerFocusRequest == request else { return }
+                await openThread(root)
+            }
+        }
+    }
+
+    public func cancelEditing() {
+        guard let session = composerEdit else { return }
+        composerEdit = nil
+        if let target = stashedEditTarget {
+            for draft in stagedFiles.removeValue(forKey: target) ?? [] {
+                abandon(draft, keepingUpload: false)
+            }
+            stagedFiles[target] = stashedEditFiles
+            attachmentNotices[target] = nil
+        }
+        stashedEditFiles = []
+        stashedEditTarget = nil
+        let openInThread = session.targetKey != "channel"
+        let wasSyncing = syncingDraft
+        syncingDraft = true
+        restoredDraft = session.stashedDraft
+        if openInThread {
+            if let root = threadRootID, root == session.targetKey { threadDraft = session.stashedDraft }
+            else { threadDrafts[session.targetKey] = session.stashedDraft }
+        } else {
+            draft = session.stashedDraft
+        }
+        syncingDraft = wasSyncing
+        replyTargets[session.targetKey] = session.stashedReply
+    }
+
+    public func saveComposerEdit(inThread: Bool) async {
+        guard let session = editingSession(inThread: inThread), !session.saving else { return }
+        let text = inThread ? threadDraft : draft
+        let target = stashedEditTarget ?? composerTarget(inThread: inThread)
+        var files = target.flatMap { stagedFiles[$0] } ?? []
+        if files.contains(where: { $0.error != nil }) {
+            composerEdit?.error = "Retry or remove the files that failed to upload."
+            return
+        }
+        let pending = files.filter { !$0.synced && ($0.preparing || $0.attachment == nil || $0.needsUpload) }
+        composerEdit?.saving = true
+        composerEdit?.waitingUploads = !pending.isEmpty
+        composerEdit?.error = nil
+        if !pending.isEmpty {
+            for item in pending {
+                if item.needsUpload { retryAttachmentDraft(id: item.id) }
+                if let task = uploadTasks[item.id] { await task.value }
+            }
+            guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
+            files = target.flatMap { stagedFiles[$0] } ?? []
+            if files.contains(where: { $0.error != nil || $0.attachment == nil }) {
+                composerEdit?.saving = false
+                composerEdit?.waitingUploads = false
+                composerEdit?.error = "Retry or remove the files that failed to upload."
+                return
+            }
+        }
+        let next: [EditAttachmentInput] = files.compactMap { item in
+            item.attachment.map { EditAttachmentInput(id: $0.id, spoiler: item.spoiler) }
+        }
+        let count = next.count + (session.message.content.gif != nil ? 1 : 0)
+        if let validationError = MessageValidation.error(for: text, attachmentCount: count) {
+            composerEdit?.saving = false
+            composerEdit?.waitingUploads = false
+            composerEdit?.error = validationError
+            return
+        }
+        let original: [EditAttachmentInput] = (session.message.content.attachments ?? []).map {
+            EditAttachmentInput(id: $0.id, spoiler: $0.spoiler)
+        }
+        do {
+            try await editMessage(session.message, text: text, attachments: next == original ? nil : next)
+            guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
+            let finished = composerEdit
+            composerEdit = nil
+            if let target = stashedEditTarget {
+                for item in stagedFiles.removeValue(forKey: target) ?? [] {
+                    abandon(item, keepingUpload: true)
+                }
+                stagedFiles[target] = stashedEditFiles
+                attachmentNotices[target] = nil
+            }
+            stashedEditFiles = []
+            stashedEditTarget = nil
+            if let finished {
+                let wasSyncing = syncingDraft
+                syncingDraft = true
+                restoredDraft = finished.stashedDraft
+                if finished.targetKey != "channel" {
+                    threadDraft = finished.stashedDraft
+                } else {
+                    draft = finished.stashedDraft
+                }
+                syncingDraft = wasSyncing
+                replyTargets[finished.targetKey] = finished.stashedReply
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
+            composerEdit?.saving = false
+            composerEdit?.waitingUploads = false
+            composerEdit?.error = FriendlyError.message(for: error)
+        }
+    }
+
+    public func reloadComposerEdit(inThread: Bool) async {
+        guard let session = editingSession(inThread: inThread), !session.saving else { return }
+        composerEdit?.saving = true
+        composerEdit?.error = nil
+        do {
+            let latest = try await reloadMessage(session.message)
+            guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
+            if let target = stashedEditTarget {
+                for item in stagedFiles.removeValue(forKey: target) ?? [] {
+                    abandon(item, keepingUpload: false)
+                }
+                stagedFiles[target] = (latest.content.attachments ?? []).map {
+                    AttachmentDraft(existing: $0, id: "edit:\($0.id)")
+                }
+                attachmentNotices[target] = nil
+            }
+            composerEdit?.message = latest
+            composerEdit?.saving = false
+            composerEdit?.waitingUploads = false
+            composerEdit?.error = nil
+            let wasSyncing = syncingDraft
+            syncingDraft = true
+            restoredDraft = latest.content.text
+            if inThread { threadDraft = latest.content.text } else { draft = latest.content.text }
+            syncingDraft = wasSyncing
+        } catch is CancellationError {
+            return
+        } catch {
+            guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
+            composerEdit?.saving = false
+            composerEdit?.error = FriendlyError.message(for: error)
+        }
     }
 
     func receiveGatewayState(_ state: GatewayState, error: String?) {
@@ -6266,6 +6489,10 @@ public final class ChatModel {
     /// `gif` sends a KLIPY GIF as its own message: no text or files, and the
     /// composer's draft and staged files stay. Retries resend the pending GIF.
     public func send(inThread: Bool = false, retryPending: Bool = false, gif: ChatGif? = nil) async {
+        if gif == nil, !retryPending, isEditing(inThread: inThread) {
+            await saveComposerEdit(inThread: inThread)
+            return
+        }
         if sending, !retryPending, gif == nil, uploadSubmission == nil, !delivery.rejected,
            !queuedSends.contains(where: { $0.inThread == inThread && $0.threadRootID == (inThread ? threadRootID : nil) }),
            let channelID, !inThread || threadRootID != nil, hasSendableDraft(inThread: inThread) {
@@ -6793,7 +7020,7 @@ public final class ChatModel {
     public var composerPreviewLink: String? { draftPreviewLink(inThread: false) }
     /// The same for either composer: the thread's reads the open thread's draft.
     public func draftPreviewLink(inThread: Bool) -> String? {
-        guard canInteract, currentAuthor?.isGuest == false else { return nil }
+        guard !isEditing(inThread: inThread), canInteract, currentAuthor?.isGuest == false else { return nil }
         return LinkEmbeds.previewLink(in: inThread ? threadDraft : draft)
     }
 
@@ -6825,6 +7052,7 @@ public final class ChatModel {
 
     /// Typing follows edits, not a draft restored on opening its conversation.
     public func draftChanged(_ value: String) {
+        if isEditing(inThread: false) { return }
         if let restored = restoredDraft {
             restoredDraft = nil
             if value == restored { return }
@@ -7177,6 +7405,9 @@ public final class ChatModel {
         adoptSavedDrafts()
         guard draftsAccountID != nil, draftSync.accept(server) else { return }
         let key = server.key, text = server.text
+        if let edit = composerEdit, key.channelID == channelID, (key.threadRootID ?? "channel") == edit.targetKey {
+            return
+        }
         syncingDraft = true
         defer { syncingDraft = false }
         if let attachments = server.attachments { applyServerFiles(attachments, to: key) }
@@ -7228,7 +7459,7 @@ public final class ChatModel {
     /// The clock button stays visible beside the conversation's composer for
     /// signed-in accounts, disabled until there is something to send.
     public var showsSchedule: Bool {
-        !isPreview && channelID != nil && session?.author.isGuest == false
+        !isEditing(inThread: false) && !isPreview && channelID != nil && session?.author.isGuest == false
     }
 
     /// Scheduling needs something to send and waits for staged files to finish uploading.
@@ -7413,6 +7644,7 @@ public final class ChatModel {
     /// changes the synced draft like typing.
     private func filesEdited(_ target: AttachmentTarget) {
         guard !syncingDraft else { return }
+        if composerEdit != nil, stashedEditTarget == target { return }
         let key = DraftKey(channelID: target.channelID, threadRootID: target.threadRootID)
         draftSync.filesKnown.insert(key)
         if let root = target.threadRootID { threadDraftChannels[root] = target.channelID }
@@ -7519,6 +7751,7 @@ public final class ChatModel {
     }
 
     private func clearLocal(preservingPending: Bool = false) {
+        cancelEditing()
         uploadSubmission = nil
         unreadThreads = [:]; unreadThreadChannel = nil; visibleThreadReply = nil
         queuedSends.removeAll(); autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
@@ -7835,7 +8068,7 @@ public final class ChatModel {
 
     /// Whether the GIF picker can send into this conversation now, as its composer could.
     public func canSendGif(inThread: Bool = false) -> Bool {
-        klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
+        !isEditing(inThread: inThread) && klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
             && !sending && uploadSubmission == nil && delivery.pending == nil && !delivery.rejected
             && (!inThread || (threadRootID != nil && !threadLoading))
     }
@@ -7897,6 +8130,11 @@ public final class ChatModel {
 
     func addAttachments(_ files: [LocalAttachmentFile], to target: AttachmentTarget) {
         guard attachmentAccessIDs[target.channelID] == target.accessID, !files.isEmpty else {
+            files.forEach { AttachmentStaging.remove($0.url) }
+            return
+        }
+        if let edit = composerEdit, stashedEditTarget == target, edit.message.content.gif != nil {
+            setAttachmentNotice("GIF messages can’t include files.", target: target)
             files.forEach { AttachmentStaging.remove($0.url) }
             return
         }

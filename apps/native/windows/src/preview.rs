@@ -162,7 +162,11 @@ pub fn draw(
 impl App {
     /// The card for the main composer's draft, when one is shown.
     pub fn preview_card(&self) -> Option<&Embed> {
-        if self.dm_bar().is_some() || self.rec().is_some() || !self.c.is_live() {
+        if self.edit.is_some()
+            || self.dm_bar().is_some()
+            || self.rec().is_some()
+            || !self.c.is_live()
+        {
             return None;
         }
         self.live.as_ref()?.preview.card()

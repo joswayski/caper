@@ -178,6 +178,12 @@ async fn persist_edit_with(
             .and_then(Value::as_array)
             .is_some_and(|list| !list.is_empty()),
     };
+    if gif.is_some() && has_attachments {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "send a gif on its own, without files",
+        ));
+    }
     let mut content = prepare_content(text, has_attachments || gif.is_some())?;
     if let Some(attachments) = &shown {
         content["attachments"] = attachments.clone();
@@ -369,9 +375,12 @@ async fn edited_files(
     plan.files
         .iter()
         .map(|file| {
-            let now = shown.get(file.source_slot).ok_or_else(unavailable)?;
             let mut described = match &file.change {
-                Change::Keep => now.clone(),
+                Change::Keep => {
+                    let slot = file.source_slot.ok_or_else(unavailable)?;
+                    shown.get(slot).ok_or_else(unavailable)?.clone()
+                }
+                Change::Add => uploads.next().ok_or_else(unavailable)?,
                 Change::Restore { .. } => restores.next().ok_or_else(unavailable)?,
                 Change::Upload { kind, .. } => {
                     let upload = uploads.next().ok_or_else(unavailable)?;
@@ -403,6 +412,10 @@ async fn record_files(
         let position = i16::try_from(position).map_err(|_| unavailable())?;
         match &file.change {
             Change::Keep => {}
+            Change::Add => placements.push(assets::Placement::Add {
+                id: &file.id,
+                position,
+            }),
             Change::Restore { .. } => placements.push(assets::Placement::Restore {
                 id: &file.id,
                 position,

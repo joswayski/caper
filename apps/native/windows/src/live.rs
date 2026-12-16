@@ -3115,6 +3115,86 @@ impl Live {
             .collect()
     }
 
+    /// Stashes the open channel's manual-send drafts while an inline edit owns
+    /// the composer, without cancelling their uploads.
+    pub fn stash_open_drafts(&mut self) -> Vec<crate::uploads::Draft> {
+        let mut kept = Vec::new();
+        let mut stashed = Vec::new();
+        for draft in self.drafts.drain(..) {
+            if self.is_open_draft(&draft) && draft.auto_send.is_none() {
+                stashed.push(draft);
+            } else {
+                kept.push(draft);
+            }
+        }
+        self.drafts = kept;
+        stashed
+    }
+
+    /// Restores drafts previously returned by `stash_open_drafts`.
+    pub fn restore_open_drafts(&mut self, drafts: Vec<crate::uploads::Draft>) {
+        self.drafts.extend(drafts);
+    }
+
+    /// Loads an edited message's current attachments as ready composer tiles
+    /// (`synced = true`, so removing them never cancels the server asset).
+    pub fn seed_edit_attachments(&mut self, message: &core::Message) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let mut added = Vec::new();
+        for attachment in &message.content.attachments {
+            self.draft_keys += 1;
+            let key = self.draft_keys;
+            added.push(key);
+            self.drafts.push(crate::uploads::Draft::new(
+                caper_client::drafts::Upload::synced(
+                    key,
+                    channel.clone(),
+                    None,
+                    attachment.clone(),
+                ),
+            ));
+        }
+        let Some(token) = &self.token else {
+            return;
+        };
+        for d in self.drafts.iter().filter(|d| added.contains(&d.upload.key)) {
+            if let Some(url) = d.upload.thumbnail_url() {
+                self.worker.send(Command::DraftThumbnail {
+                    key: d.upload.key,
+                    token: token.clone(),
+                    url: url.to_owned(),
+                });
+            }
+        }
+    }
+
+    /// Clears the open channel's edit drafts when an inline edit finishes or
+    /// cancels. Newly uploaded files are cancelled on the server only when
+    /// `cancel_new_uploads` is true; existing (`synced`) attachments are never
+    /// cancelled.
+    pub fn clear_edit_drafts(&mut self, cancel_new_uploads: bool) {
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for draft in self.drafts.drain(..) {
+            if self.is_open_draft(&draft) && draft.auto_send.is_none() {
+                removed.push(draft);
+            } else {
+                kept.push(draft);
+            }
+        }
+        self.drafts = kept;
+        for draft in removed {
+            self.cancel_draft_edit(draft.upload.key);
+            if cancel_new_uploads {
+                self.release_draft(draft);
+            } else {
+                draft.upload.abandon();
+            }
+        }
+    }
+
     /// Stages picked, dropped or pasted files in the open channel's
     /// composer and starts uploading them; at most ten. Returns the
     /// error to show when some (or all) did not fit.

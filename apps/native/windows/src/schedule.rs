@@ -1222,6 +1222,9 @@ impl App {
     /// message, disabled until there is something to send (a reply schedules as
     /// a reply).
     pub fn schedule_shown(&self) -> bool {
+        if self.edit.is_some() {
+            return false;
+        }
         let Some(live) = &self.live else { return false };
         live.schedule_channel().is_some() && self.c.is_live()
     }

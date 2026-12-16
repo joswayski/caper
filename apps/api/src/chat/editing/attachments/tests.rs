@@ -240,13 +240,13 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
             PlannedFile {
                 id: "A".into(),
                 spoiler: true,
-                source_slot: 0,
+                source_slot: Some(0),
                 change: Change::Keep
             },
             PlannedFile {
                 id: "N1".into(),
                 spoiler: false,
-                source_slot: 1,
+                source_slot: Some(1),
                 change: Change::Upload {
                     retire: "B".into(),
                     source: "B".into(),
@@ -257,7 +257,7 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
             PlannedFile {
                 id: "V".into(),
                 spoiler: true,
-                source_slot: 2,
+                source_slot: Some(2),
                 change: Change::Restore {
                     retire: "N0".into()
                 }
@@ -294,13 +294,44 @@ fn plans_keep_replace_restore_and_toggle_spoilers_slot_by_slot() {
     // Omitting files retires them while preserving remaining files' slots.
     let removed = super::plan(&current, &[change("A", false, None, None)]).unwrap();
     assert_eq!(removed.files.len(), 1);
-    assert_eq!(removed.files[0].source_slot, 0);
+    assert_eq!(removed.files[0].source_slot, Some(0));
     assert_eq!(removed.retired(), ["B", "N0"]);
     assert!(removed.changes(&current));
 
     let removed_first = super::plan(&current, &[change("N0", true, None, None)]).unwrap();
-    assert_eq!(removed_first.files[0].source_slot, 2);
+    assert_eq!(removed_first.files[0].source_slot, Some(2));
     assert_eq!(removed_first.retired(), ["A", "B"]);
+
+    // Adding newly uploaded files alongside kept or removed files.
+    let added = super::plan(
+        &current,
+        &[
+            change("A", false, None, None),
+            change("N0", false, None, None),
+            change("NEW1", true, None, None),
+        ],
+    )
+    .unwrap();
+    assert_eq!(added.files.len(), 3);
+    assert_eq!(
+        added.files[2],
+        PlannedFile {
+            id: "NEW1".into(),
+            spoiler: true,
+            source_slot: None,
+            change: Change::Add,
+        }
+    );
+    assert_eq!(added.uploads(), ["NEW1"]);
+    assert_eq!(added.retired(), ["B"]);
+    assert!(added.changes(&current));
+
+    // Adding files to a previously text-only message.
+    let added_to_text = super::plan(&[], &[change("NEW2", false, None, None)]).unwrap();
+    assert_eq!(added_to_text.files.len(), 1);
+    assert_eq!(added_to_text.uploads(), ["NEW2"]);
+    assert!(added_to_text.retired().is_empty());
+    assert!(added_to_text.changes(&[]));
 }
 
 #[test]
@@ -308,16 +339,7 @@ fn plans_refuse_lists_that_do_not_match_the_message() {
     let edit = Some(untouched());
     let current = [file("A", "image", None), file("B", "image", None)];
     for (changes, refusal) in [
-        // Files cannot be added after sending.
-        (
-            vec![
-                change("A", false, None, None),
-                change("B", false, None, None),
-                change("C", false, None, None),
-            ],
-            Refusal::Mismatch,
-        ),
-        // Reordered, or naming a file the message does not show.
+        // Reordered existing files.
         (
             vec![
                 change("B", false, None, None),

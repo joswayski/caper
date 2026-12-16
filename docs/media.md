@@ -1756,8 +1756,8 @@ display it.
 ### Attachments in other features
 
 A text edit keeps a message's attachments, and a message with files may be edited
-to empty text. Its author can replace its photos and videos or change spoilers,
-but not add or remove files (see
+to empty text. Its author can add new files, remove existing ones, replace its
+photos and videos, or change spoilers (see
 [Editing attachments after sending](#editing-attachments-after-sending)). A
 forward embeds a snapshot of its source message, including attachments, whose
 URLs are signed with the forward and refresh when it is reloaded. Pinned messages
@@ -1933,10 +1933,11 @@ it is searchable by name and space. Forward pickers still sort by name.
 
 ### Editing attachments after sending
 
-**API only:** the server accepts these edits, but no client offers them yet. The
-author of a message can replace any of its photos and videos with an edited
-render, put back the file first sent in that slot, and turn any file's spoiler on
-or off. Files can't be added, removed or reordered after sending.
+When editing a message in the composer, its author can add newly uploaded files
+(up to 10 total, unless the message carries a GIF), remove existing files, and
+toggle spoilers. The API also supports replacing a photo or video with an edited
+render or putting back the file first sent in that slot. Existing files keep
+their relative order.
 
 **Request.** The text edit `PUT /api/chat/channels/{channel}/messages/{message}`
 takes an optional `attachments` list: the message's files in their current order,

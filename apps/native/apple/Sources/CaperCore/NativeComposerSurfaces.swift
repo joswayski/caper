@@ -89,7 +89,8 @@ import AppKit
         replyText.maximumNumberOfLines = 2; replyText.lineBreakMode = .byWordWrapping
         replyText.cell?.truncatesLastVisibleLine = true
         cancel = AppKitKitButton("", kind: .plain) {
-            if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil }
+            if chat.isEditing(inThread: inThread) { chat.cancelEditing() }
+            else if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil }
         }
         cancel.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
@@ -232,12 +233,53 @@ import AppKit
     }
     private func render() {
         if onlyReply {
-            let state = replyDraftState(chat, inThread: inThread)
+            let edit = chat.editingSession(inThread: inThread)
+            let state = edit == nil ? replyDraftState(chat, inThread: inThread) : nil
             replyArrow.contentTintColor = AppKitKit.terracottaBright
             replyCard.layer?.backgroundColor = CaperThemeStore.conversationColor.cgColor
             reply.layer?.backgroundColor = AppKitKit.composer.cgColor
             cancel.contentTintColor = AppKitKit.muted
-            if let state {
+            if let edit {
+                replyArrow.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+                replyAvatar.isHidden = true
+                cancel.setAccessibilityLabel("Cancel editing")
+                cancel.toolTip = "Cancel editing"
+                cancel.isEnabled = !edit.saving
+                let heading = NSMutableAttributedString()
+                heading.append(NSAttributedString(string: "Editing message", attributes: [.font: AppKitKit.font(12, weight: .bold), .foregroundColor: AppKitKit.text]))
+                let suffix = edit.saving ? " · Saving…" : " · Previous versions remain visible"
+                heading.append(NSAttributedString(string: suffix, attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted]))
+                replyTitle.attributedStringValue = heading
+                if let error = edit.error {
+                    replyText.attributedStringValue = NSAttributedString(string: error, attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.error])
+                    replyText.isHidden = false
+                    let key = "edit-error:\(edit.message.id):\(error):\(edit.saving)"
+                    if key != lastShelfKey {
+                        lastShelfKey = key
+                        shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+                        replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                        let reload = AppKitKitButton("Discard draft and load latest", kind: .secondary) { [chat, inThread] in
+                            Task { await chat.reloadComposerEdit(inThread: inThread) }
+                        }
+                        reload.isEnabled = !edit.saving
+                        replyShelf.addArrangedSubview(reload)
+                        replyShelf.isHidden = false
+                    }
+                } else {
+                    replyText.stringValue = ""
+                    replyText.isHidden = true
+                    lastShelfKey = nil
+                    replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    replyShelf.isHidden = true
+                }
+                reply.isHidden = false
+            } else if let state {
+                replyArrow.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+                cancel.setAccessibilityLabel("Cancel reply")
+                cancel.toolTip = "Cancel reply"
+                cancel.isEnabled = true
                 let join = !state.hidden && state.reference.isJoin
                 replyAvatar.isHidden = state.hidden
                 if !state.hidden {
@@ -271,7 +313,11 @@ import AppKit
             }
         } else {
             notice.stringValue = (inThread ? chat.threadAttachmentNotice : chat.attachmentNotice) ?? ""
-            notice.isHidden = notice.stringValue.isEmpty; waiting.isHidden = !chat.uploadWaiting(inThread: inThread)
+            notice.isHidden = notice.stringValue.isEmpty
+            waiting.stringValue = chat.isEditing(inThread: inThread)
+                ? "Uploading… Your edit saves when every file is ready."
+                : "Uploading… Your message sends when every file is ready."
+            waiting.isHidden = !chat.uploadWaiting(inThread: inThread)
             files.isHidden = chat.attachmentFiles(inThread: inThread).isEmpty
             voice.render(); files.render()
         }
@@ -362,6 +408,7 @@ import UIKit
     private let replyShelf = UIStackView()
     private let replyCard = UIStackView()
     private let reply = UIStackView()
+    private var cancelButton: UIButton?
     private var shelfLoads: [Task<Void, Never>] = []
     private var lastShelfKey: String?
     private let files: UIKitStagedFiles
@@ -386,8 +433,12 @@ import UIKit
         replyArrow.widthAnchor.constraint(equalToConstant: 14).isActive = true
         replyArrow.heightAnchor.constraint(equalToConstant: 14).isActive = true
         replyTitle.numberOfLines = 1; replyText.numberOfLines = 2
-        let cancel = UIKitMessageDialog.button("×") { if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil } }
+        let cancel = UIKitMessageDialog.button("×") {
+            if chat.isEditing(inThread: inThread) { chat.cancelEditing() }
+            else if let root = inThread ? chat.threadRootID : "channel" { chat.replyTargets[root] = nil }
+        }
         cancel.accessibilityLabel = "Cancel reply"
+        self.cancelButton = cancel
         cancel.widthAnchor.constraint(equalToConstant: 36).isActive = true
         let head = UIStackView(arrangedSubviews: [replyArrow, replyAvatar, replyTitle, cancel])
         head.axis = .horizontal; head.alignment = .center; head.spacing = 6
@@ -540,8 +591,44 @@ import UIKit
         })
     }
     private func update() {
-        let state = replyDraftState(chat, inThread: inThread)
-        if let state {
+        let edit = chat.editingSession(inThread: inThread)
+        let state = edit == nil ? replyDraftState(chat, inThread: inThread) : nil
+        if let edit {
+            replyArrow.image = UIImage(systemName: "pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+            replyAvatar.isHidden = true
+            cancelButton?.accessibilityLabel = "Cancel editing"
+            cancelButton?.isEnabled = !edit.saving
+            let heading = NSMutableAttributedString()
+            heading.append(NSAttributedString(string: "Editing message", attributes: [.font: replyTitle.font!, .foregroundColor: UIColor(CaperTheme.text)]))
+            let suffix = edit.saving ? " · Saving…" : " · Previous versions remain visible"
+            heading.append(NSAttributedString(string: suffix, attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)]))
+            replyTitle.attributedText = heading
+            if let error = edit.error {
+                replyText.attributedText = NSAttributedString(string: error, attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.error)])
+                replyText.isHidden = false
+                let key = "edit-error:\(edit.message.id):\(error):\(edit.saving)"
+                if key != lastShelfKey {
+                    lastShelfKey = key
+                    shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+                    replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    let reload = UIKitMessageDialog.button("Discard draft and load latest") { [chat, inThread] in
+                        Task { await chat.reloadComposerEdit(inThread: inThread) }
+                    }
+                    reload.isEnabled = !edit.saving
+                    replyShelf.addArrangedSubview(reload)
+                    replyShelf.isHidden = false
+                }
+            } else {
+                replyText.isHidden = true
+                lastShelfKey = nil
+                replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                replyShelf.isHidden = true
+            }
+            reply.isHidden = false
+        } else if let state {
+            replyArrow.image = UIImage(systemName: "arrowshape.turn.up.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
+            cancelButton?.accessibilityLabel = "Cancel reply"
+            cancelButton?.isEnabled = true
             let join = !state.hidden && state.reference.isJoin
             replyAvatar.isHidden = state.hidden
             if !state.hidden {
@@ -573,6 +660,9 @@ import UIKit
             reply.isHidden = true
         }
         notice.text = inThread ? chat.threadAttachmentNotice : chat.attachmentNotice; notice.isHidden = notice.text == nil
+        waiting.text = chat.isEditing(inThread: inThread)
+            ? "Uploading… Your edit saves when every file is ready."
+            : "Uploading… Your message sends when every file is ready."
         waiting.isHidden = !chat.uploadWaiting(inThread: inThread); files.isHidden = chat.attachmentFiles(inThread: inThread).isEmpty
         voice.render(); files.render(); invalidateIntrinsicContentSize()
     }

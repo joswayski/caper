@@ -510,19 +510,21 @@ test("rows follow the account's quick reactions without re-rendering message bod
   }
 });
 
-test("Up in an empty composer edits your newest message, and Escape closes the editor", async () => {
+test("Up in an empty composer edits your newest message inline, and Escape cancels editing", async () => {
   await render(<Chat name="Viewer" signedIn identityReady channelId="channel" initialHistory={history} />);
   await act(async () => fixture.clients.at(-1)!.emit({ phase: "ready", author: history.messages[0].author }));
   const key = (target: Element, key: string, keyCode: number) =>
     act(async () => {
       target.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true }));
     });
-  await key(container.querySelector("#chat-message")!, "ArrowUp", 38);
-  const editor = document.querySelector<ComposerInput>("dialog.chat-edit-dialog #chat-edit-text");
-  expect(editor?.value).toBe(history.messages.at(-1)!.content.text);
-  // ProseMirror claims every Escape; the dialog must still see it as unhandled.
-  await key(editor!, "Escape", 27);
+  const composer = container.querySelector<ComposerInput>("#chat-message")!;
+  await key(composer, "ArrowUp", 38);
+  expect(container.querySelector(".chat-edit-draft")).not.toBeNull();
   expect(document.querySelector("dialog.chat-edit-dialog")).toBeNull();
+  expect(composer.value).toBe(history.messages.at(-1)!.content.text);
+  await key(composer, "Escape", 27);
+  expect(container.querySelector(".chat-edit-draft")).toBeNull();
+  expect(composer.value).toBe("");
 });
 
 test("a removed file added back within the grace period keeps its upload; later it is released", async () => {

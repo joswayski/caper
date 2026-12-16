@@ -2090,8 +2090,10 @@ pub(crate) async fn restorable(
         .ok_or_else(no_longer_editable)
 }
 
-/// Where a replacement goes when an edit changes a message's files.
+/// Where a file goes when an edit changes a message's files.
 pub(crate) enum Placement<'a> {
+    /// A newly uploaded file added to the message during an edit.
+    Add { id: &'a str, position: i16 },
     /// A new upload, rendered from `source` (the slot's first-sent file) as
     /// `edit` describes.
     Upload {
@@ -2126,6 +2128,13 @@ pub(crate) async fn replace_files(
     .map_err(failed)?;
     for placement in placements {
         let updated = match placement {
+            Placement::Add { id, position } => sqlx::query(
+                "UPDATE public.assets SET message_id=$1, position=$3
+                 WHERE external_id=$2 AND message_id IS NULL",
+            )
+            .bind(message_id)
+            .bind(id)
+            .bind(position),
             Placement::Upload {
                 id,
                 position,

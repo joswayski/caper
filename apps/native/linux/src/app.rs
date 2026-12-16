@@ -252,7 +252,8 @@ enum Compose {
     Edit {
         original: Box<Message>,
         request: u64,
-        removed_attachments: HashSet<String>,
+        stashed_text: String,
+        stashed_files: Vec<DraftFile>,
     },
 }
 
@@ -2388,10 +2389,21 @@ impl App {
     fn reset_conversation(&self, state: &mut State, bump_navigation: bool) {
         self.ui.composer.rich.end();
         // The composer's unsent text stays with its conversation (an edit
-        // in progress is not a draft).
-        if let Some(channel) = state.channel.clone()
-            && !matches!(state.compose, Some(Compose::Edit { .. }))
+        // in progress is not a draft). Leaving while editing cancels any new
+        // edit-only uploads and restores the conversation's stashed files.
+        if let Some(Compose::Edit {
+            stashed_text,
+            stashed_files,
+            ..
+        }) = state.compose.take()
         {
+            self.clear_edit_files(state, true);
+            state.files.extend(stashed_files);
+            state.files_revision += 1;
+            if let Some(channel) = state.channel.clone() {
+                state.drafts.set(&channel, &stashed_text);
+            }
+        } else if let Some(channel) = state.channel.clone() {
             let buffer = self.ui.composer.view.buffer();
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
             state.drafts.set(&channel, &text);
@@ -4090,6 +4102,17 @@ impl App {
             if paths.is_empty() || !Self::can_attach(&state) {
                 return;
             }
+            if !thread
+                && matches!(
+                    &state.compose,
+                    Some(Compose::Edit { original, .. }) if original.content.gif.is_some()
+                )
+            {
+                state.send_error = Some("GIF messages can’t include files.".into());
+                drop(state);
+                self.render();
+                return;
+            }
             let root = Self::composer_root(&state, thread);
             let (room, error) =
                 crate::uploads::room(Self::files_in(&state, root.as_deref()), paths.len());
@@ -4223,8 +4246,10 @@ impl App {
                 ChipAction::Edit(_) => {}
             }
             state.files_revision += 1;
-            // A removed or re-marked file changes the synced draft.
-            self.sync_drafts(&mut state);
+            // A removed or re-marked file changes the synced draft (not during an edit).
+            if !matches!(state.compose, Some(Compose::Edit { .. })) {
+                self.sync_drafts(&mut state);
+            }
         }
         self.render();
     }
@@ -4702,6 +4727,13 @@ impl App {
         files: &[caper_client::model::Attachment],
     ) {
         let state = &mut *state;
+        // Never overwrite an active inline message edit's files with synced drafts.
+        if applied.thread_root_id.is_none()
+            && state.channel.as_deref() == Some(applied.channel_id.as_str())
+            && matches!(state.compose, Some(Compose::Edit { .. }))
+        {
+            return;
+        }
         let mut added = Vec::new();
         let dropped = caper_client::drafts::adopt(
             &mut state.files,
@@ -4809,11 +4841,10 @@ impl App {
             let root = thread
                 .then(|| state.thread.as_ref().map(|thread| thread.root.clone()))
                 .flatten();
-            let files = !editing
-                && state
-                    .files
-                    .iter()
-                    .any(|file| file.channel == channel && file.thread_root_id == root);
+            let files = state
+                .files
+                .iter()
+                .any(|file| file.channel == channel && file.thread_root_id == root);
             if text.is_empty() && !files && !editing {
                 return;
             }
@@ -4841,23 +4872,38 @@ impl App {
             if !thread
                 && let Some(Compose::Edit {
                     original,
-                    removed_attachments,
+                    stashed_text,
+                    stashed_files,
                     ..
-                }) = &state.compose
+                }) = state.compose.take()
             {
-                let kept: Vec<(String, bool)> = original
+                let next: Vec<(String, bool)> = state
+                    .files
+                    .iter()
+                    .filter(|file| file.channel == channel && file.thread_root_id.is_none())
+                    .filter_map(|file| {
+                        file.attachment
+                            .as_ref()
+                            .map(|a| (a.id.clone(), file.spoiler))
+                    })
+                    .collect();
+                let kept_for_validation = next.len() + usize::from(original.content.gif.is_some());
+                if !caper_client::edits::valid_edit(text, kept_for_validation) {
+                    state.compose = Some(Compose::Edit {
+                        original,
+                        request: 0,
+                        stashed_text,
+                        stashed_files,
+                    });
+                    return;
+                }
+                let orig_files: Vec<(String, bool)> = original
                     .content
                     .attachments
                     .iter()
-                    .filter(|a| !removed_attachments.contains(&a.id))
                     .map(|a| (a.id.clone(), a.spoiler))
                     .collect();
-                if !caper_client::edits::valid_edit(text, kept.len()) {
-                    return;
-                }
-                let original = original.clone();
-                let removed = removed_attachments.clone();
-                let attachments = (!removed.is_empty()).then_some(kept);
+                let attachments = (next != orig_files).then_some(next);
                 state.edit_request += 1;
                 let request = state.edit_request;
                 self.worker.send(Command::EditMessage {
@@ -4872,7 +4918,8 @@ impl App {
                 state.compose = Some(Compose::Edit {
                     original,
                     request,
-                    removed_attachments: removed,
+                    stashed_text,
+                    stashed_files,
                 });
                 state.send_error = None;
                 state.edit_failed = false;
@@ -5069,21 +5116,84 @@ impl App {
         }
     }
 
-    fn cancel_compose(self: &Rc<Self>) {
-        let restore = {
-            let mut state = self.state.borrow_mut();
-            let editing = matches!(state.compose.take(), Some(Compose::Edit { .. }));
-            editing.then(|| {
-                state
-                    .channel
-                    .as_deref()
-                    .map(|channel| state.drafts.get(channel).to_owned())
-                    .unwrap_or_default()
-            })
+    fn clear_edit_files(&self, state: &mut State, cancel_new_uploads: bool) {
+        let Some(channel) = state.channel.clone() else {
+            return;
         };
-        if let Some(draft) = restore {
+        let mut kept = Vec::new();
+        let mut removed = Vec::new();
+        for file in state.files.drain(..) {
+            if file.channel == channel && file.thread_root_id.is_none() {
+                removed.push(file);
+            } else {
+                kept.push(file);
+            }
+        }
+        state.files = kept;
+        for file in removed {
+            if cancel_new_uploads {
+                self.release_file(state, file);
+            } else {
+                file.stop();
+            }
+        }
+        state.files_revision += 1;
+    }
+
+    fn seed_edit_files(&self, state: &mut State, message: &Message) {
+        let Some(channel) = state.channel.clone() else {
+            return;
+        };
+        let mut added = Vec::new();
+        for attachment in &message.content.attachments {
+            state.file_keys += 1;
+            let key = state.file_keys;
+            added.push(key);
+            state.files.push(DraftFile::synced(
+                key,
+                channel.clone(),
+                None,
+                attachment.clone(),
+            ));
+        }
+        if let Some(token) = state.token.clone() {
+            for file in state.files.iter().filter(|file| added.contains(&file.key)) {
+                if let Some(url) = file.thumbnail_url() {
+                    self.worker.send(Command::DraftThumbnail {
+                        key: file.key,
+                        token: token.clone(),
+                        url: url.to_owned(),
+                    });
+                }
+            }
+        }
+        state.files_revision += 1;
+    }
+
+    fn cancel_compose(self: &Rc<Self>) {
+        let restored = {
+            let mut state = self.state.borrow_mut();
+            match state.compose.take() {
+                Some(Compose::Edit {
+                    stashed_text,
+                    stashed_files,
+                    ..
+                }) => {
+                    self.clear_edit_files(&mut state, true);
+                    state.files.extend(stashed_files);
+                    state.files_revision += 1;
+                    state.send_error = None;
+                    state.edit_failed = false;
+                    Some(stashed_text)
+                }
+                _ => None,
+            }
+        };
+        if let Some(text) = restored {
             self.restoring.set(true);
-            self.ui.composer.view.buffer().set_text(&draft);
+            let buffer = self.ui.composer.view.buffer();
+            buffer.set_text(&text);
+            buffer.place_cursor(&buffer.end_iter());
             self.restoring.set(false);
         }
         self.render();
@@ -5111,7 +5221,8 @@ impl App {
             let mut state = self.state.borrow_mut();
             let Some(Compose::Edit {
                 original,
-                removed_attachments,
+                stashed_text,
+                stashed_files,
                 ..
             }) = state.compose.take()
             else {
@@ -5129,7 +5240,8 @@ impl App {
             state.compose = Some(Compose::Edit {
                 original,
                 request,
-                removed_attachments,
+                stashed_text,
+                stashed_files,
             });
             state.send_error = None;
             state.edit_failed = false;
@@ -5139,24 +5251,52 @@ impl App {
     }
 
     fn start_edit(self: &Rc<Self>, id: &str) {
+        if matches!(self.state.borrow().compose, Some(Compose::Edit { .. })) {
+            self.cancel_compose();
+        }
+        let stashed_text = self.ui.composer.text();
         let text = {
             let mut state = self.state.borrow_mut();
             let Some(message) = state.message(id).cloned() else {
                 return;
             };
-            if message.forward.is_some() || caper_client::joins::is_join(&message) {
+            if message.forward.is_some()
+                || message.call.is_some()
+                || message.is_deleted()
+                || caper_client::joins::is_join(&message)
+            {
                 return;
             }
+            let channel = state.channel.clone();
+            let mut kept = Vec::new();
+            let mut stashed_files = Vec::new();
+            for file in state.files.drain(..) {
+                if channel.as_deref() == Some(file.channel.as_str())
+                    && file.thread_root_id.is_none()
+                {
+                    stashed_files.push(file);
+                } else {
+                    kept.push(file);
+                }
+            }
+            state.files = kept;
+            self.seed_edit_files(&mut state, &message);
             let text = message.content.text.clone();
             state.compose = Some(Compose::Edit {
                 original: Box::new(message),
                 request: 0,
-                removed_attachments: HashSet::new(),
+                stashed_text,
+                stashed_files,
             });
+            state.send_error = None;
             state.edit_failed = false;
             text
         };
-        self.ui.composer.view.buffer().set_text(&text);
+        self.restoring.set(true);
+        let buffer = self.ui.composer.view.buffer();
+        buffer.set_text(&text);
+        buffer.place_cursor(&buffer.end_iter());
+        self.restoring.set(false);
         self.ui.composer.view.grab_focus();
         self.render();
     }
@@ -6971,12 +7111,24 @@ impl App {
                     // save expects its revision.
                     Ok(snapshot) if ours && reloaded => {
                         let text = snapshot.content.text.clone();
+                        let (stashed_text, stashed_files) = match state.compose.take() {
+                            Some(Compose::Edit {
+                                stashed_text,
+                                stashed_files,
+                                ..
+                            }) => (stashed_text, stashed_files),
+                            _ => (String::new(), Vec::new()),
+                        };
+                        self.clear_edit_files(state, true);
+                        self.seed_edit_files(state, &snapshot);
                         state.compose = Some(Compose::Edit {
                             original: snapshot.clone(),
                             request: 0,
-                            removed_attachments: HashSet::new(),
+                            stashed_text,
+                            stashed_files,
                         });
                         state.send_error = None;
+                        state.edit_failed = false;
                         // Written by `render`, outside this borrow.
                         state.restore_draft = Some(text);
                         if state.timeline.merge_edit_ack(*snapshot).is_err() {
@@ -6985,17 +7137,22 @@ impl App {
                     }
                     Ok(snapshot) => {
                         if ours {
-                            state.compose = None;
+                            if let Some(Compose::Edit {
+                                stashed_text,
+                                stashed_files,
+                                ..
+                            }) = state.compose.take()
+                            {
+                                self.clear_edit_files(state, false);
+                                state.files.extend(stashed_files);
+                                state.files_revision += 1;
+                                state.restore_draft = Some(stashed_text);
+                            } else {
+                                state.restore_draft = Some(String::new());
+                            }
                             state.returned_draft = None;
-                            // Cleared by `render`: the buffer's handlers read
-                            // the state.
-                            state.restore_draft = Some(
-                                state
-                                    .channel
-                                    .as_deref()
-                                    .map(|channel| state.drafts.get(channel).to_owned())
-                                    .unwrap_or_default(),
-                            );
+                            state.send_error = None;
+                            state.edit_failed = false;
                         }
                         if state.timeline.merge_edit_ack(*snapshot).is_err() {
                             self.reload(state);
@@ -8206,13 +8363,18 @@ impl App {
         ui.composer.view.set_sensitive(can_send);
         self.render_scheduled(&state, joined && can_send && state.channel.is_some());
         let attach = Self::can_attach(&state);
-        let editing = matches!(state.compose, Some(Compose::Edit { .. }));
-        ui.composer.attach.set_sensitive(attach && !editing);
+        let edit_gif = matches!(
+            &state.compose,
+            Some(Compose::Edit { original, .. }) if original.content.gif.is_some()
+        );
+        ui.composer.attach.set_sensitive(attach && !edit_gif);
         ui.thread_composer.attach.set_sensitive(attach);
         let attach_allowed = state.can_here(permissions::ATTACH_FILES);
         ui.composer.attach.set_visible(attach_allowed);
         ui.thread_composer.attach.set_visible(attach_allowed);
-        let why = if attach {
+        let why = if edit_gif {
+            "GIF messages can’t include files."
+        } else if attach {
             "Attach files"
         } else if !state.can_here(permissions::ATTACH_FILES) {
             "You don’t have permission to attach files in this channel."
@@ -8278,11 +8440,7 @@ impl App {
                 self.render_reply_shelf(0, &ui.compose_shelf, quote, &ui.window);
                 ui.compose_bar.set_visible(true);
             }
-            Some(Compose::Edit {
-                original,
-                removed_attachments,
-                ..
-            }) => {
+            Some(Compose::Edit { .. }) => {
                 ui.compose_arrow.set_visible(false);
                 ui.compose_label
                     .set_label("Editing message · Enter to save, Escape to cancel");
@@ -8291,40 +8449,7 @@ impl App {
                 while let Some(child) = ui.compose_shelf.first_child() {
                     ui.compose_shelf.remove(&child);
                 }
-                if original.content.attachments.is_empty() {
-                    ui.compose_shelf.set_visible(false);
-                } else {
-                    for file in &original.content.attachments {
-                        let removed = removed_attachments.contains(&file.id);
-                        let chip = gtk::Button::with_label(&if removed {
-                            format!("{} (removed) · Restore", file.name)
-                        } else {
-                            format!("{} · Remove", file.name)
-                        });
-                        chip.add_css_class("pill");
-                        let weak = Rc::downgrade(self);
-                        let id = file.id.clone();
-                        chip.connect_clicked(move |_| {
-                            let Some(app) = weak.upgrade() else {
-                                return;
-                            };
-                            {
-                                let mut state = app.state.borrow_mut();
-                                if let Some(Compose::Edit {
-                                    removed_attachments,
-                                    ..
-                                }) = &mut state.compose
-                                    && !removed_attachments.remove(&id)
-                                {
-                                    removed_attachments.insert(id.clone());
-                                }
-                            }
-                            app.render();
-                        });
-                        ui.compose_shelf.append(&chip);
-                    }
-                    ui.compose_shelf.set_visible(true);
-                }
+                ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(true);
             }
             None => {

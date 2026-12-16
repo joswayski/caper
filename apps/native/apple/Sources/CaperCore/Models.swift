@@ -1814,7 +1814,7 @@ struct EditSnapshots: Sendable {
         guard let snapshot = values[message.id], snapshot.channelId == message.channelId,
               (snapshot.revision ?? 1) > (message.revision ?? 1) else { return message }
         var result = message
-        // Keep existing attachments unless the edit carries a newer `attachmentsSeq` (e.g. removed files).
+        // Keep existing attachments unless the edit carries a newer `attachmentsSeq` (e.g. removed or added files).
         let attachments = message.content.attachments
         result.content = snapshot.content; result.revision = snapshot.revision
         let snapshotHasNewerAttachments: Bool = {

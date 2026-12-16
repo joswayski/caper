@@ -2172,39 +2172,38 @@ import XCTest
         copy("Copy link address", link, "Copy link address must exclude surrounding non-ASCII text")
 
         options(); item("Edit message").click()
-        let editor = app.textViews["message-edit-text"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
-        XCTAssertEqual(editor.value as? String, original)
-        XCTAssertFalse(composer.exists, "The on-demand editor hides background controls from accessibility")
+        let cancelEdit = app.buttons["Cancel editing"]
+        XCTAssertTrue(cancelEdit.waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, original)
         let save = app.buttons["Save changes"]
-        replace(editor, with: " \n\t")
+        replace(composer, with: " \n\t")
         XCTAssertFalse(save.isEnabled, "Whitespace-only edits cannot be saved")
-        replace(editor, with: String(repeating: "e\u{301}", count: 2000) + "🚀")
+        replace(composer, with: String(repeating: "e\u{301}", count: 2000) + "🚀")
         XCTAssertFalse(save.isEnabled, "The 4,000-character limit counts Unicode scalars, not graphemes")
         capture("message editor invalid draft wide", app: app)
-        app.buttons["Cancel"].click()
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 5))
+        cancelEdit.click()
+        XCTAssertTrue(cancelEdit.waitForNonExistence(timeout: 5))
         XCTAssertEqual(body.value as? String, original, "Cancelling an edit must retain the original")
         XCTAssertFalse(app.buttons["message-history-\(id)"].exists)
 
         options(); item("Edit message").click()
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertTrue(cancelEdit.waitForExistence(timeout: 5))
         let edited = "TEST FIXTURE — β-right 🥑\n\(link)\n終わり — END-29"
-        replace(editor, with: edited)
+        replace(composer, with: edited)
         XCTAssertTrue(save.isEnabled)
         let latest = original + "\nTEST FIXTURE — changed in another client"
         try await Self.control(["incomingEdit": ["channelId": "chan00000001", "messageId": id, "text": latest]])
         save.click()
         let conflict = app.staticTexts["message changed; reload it before editing again"]
         XCTAssertTrue(conflict.waitForExistence(timeout: 10), "The fixture must reject the stale expectedRevision")
-        XCTAssertEqual(editor.value as? String, edited, "A conflict must not discard the local draft")
+        XCTAssertEqual(composer.value as? String, edited, "A conflict must not discard the local draft")
         capture("message edit conflict wide", app: app)
         app.buttons["Discard draft and load latest"].click()
-        let reloaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", latest), object: editor)
+        let reloaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", latest), object: composer)
         XCTAssertEqual(XCTWaiter.wait(for: [reloaded], timeout: 10), .completed)
         XCTAssertFalse(conflict.exists)
-        replace(editor, with: edited); save.click()
-        XCTAssertTrue(editor.waitForNonExistence(timeout: 10))
+        replace(composer, with: edited); save.click()
+        XCTAssertTrue(cancelEdit.waitForNonExistence(timeout: 10))
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", edited), object: body)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
         let history = app.buttons["message-history-\(id)"]

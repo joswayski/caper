@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, Bell, BellOff, Send, X } from "lucide-react";
+import { ArrowLeft, Bell, BellOff, Check, Send, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import SquishyCaper from "../components/SquishyCaper";
@@ -16,11 +16,13 @@ import {
 } from "./client.ts";
 import { DraftAttachments } from "./Attachments.tsx";
 import {
+  EditDraftBanner,
   editLastKey,
   UploadWaitNotice,
   useLinkPreview,
   useQueuedSubmit,
   type ComposerAttachments,
+  type ComposerEdit,
 } from "./Composer.tsx";
 import DropOverlay from "./DropOverlay.tsx";
 import JumpToLatest from "./JumpToLatest.tsx";
@@ -79,6 +81,7 @@ export default function ThreadPanel({
   renderMessage,
   arrivals,
   onEditLast,
+  edit: activeEdit,
   onClose,
 }: {
   /** Whose saved replies to restore and keep; none in the signed-out simulation. */
@@ -119,6 +122,8 @@ export default function ThreadPanel({
   arrivals: Arrivals;
   /** Up in an empty reply: opens the viewer's newest message in this thread to edit, if any. */
   onEditLast?: () => boolean;
+  /** Active inline message edit in this thread's composer. */
+  edit?: ComposerEdit;
   onClose: () => void;
 }) {
   // Kept in the account's saved drafts, so switching conversations or reloading never drops a reply.
@@ -302,8 +307,10 @@ export default function ThreadPanel({
     if (next.length === previous.length && next.every((message, index) => message === previous[index])) return previous;
     return (previousReplies.current = next);
   }, [state.messages, rootId, windowStart, windowEnd]);
+  const editing = !!activeEdit;
   const draft = rootId ? (drafts[rootId] ?? { text: "", broadcast: false }) : { text: "", broadcast: false };
-  const preview = useLinkPreview(linkPreviews && !readOnly ? draft.text : "");
+  const inputText = activeEdit ? activeEdit.text : draft.text;
+  const preview = useLinkPreview(linkPreviews && !readOnly && !editing ? draft.text : "");
   const hasPreview = !!preview.embed;
   // The card grows the composer; a reader at the latest reply stays there.
   useLayoutEffect(() => {
@@ -365,7 +372,7 @@ export default function ThreadPanel({
   }, [rootId, readOnly, state.thread?.hasNewer]);
   useLayoutEffect(() => {
     resizeComposer.current?.();
-  }, [draft.text]);
+  }, [inputText]);
   const channelId = state.channelId;
   const update = (change: Partial<typeof draft>) => {
     if (rootId) {
@@ -408,18 +415,27 @@ export default function ThreadPanel({
     cursorToEnd.current = false;
     composer.current?.setSelectionRange(draft.text.length, draft.text.length);
   }, [draft.text]);
+  const editFocusId = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
+  useLayoutEffect(() => {
+    if (!editFocusId) return;
+    const input = composer.current;
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = input.scrollHeight;
+  }, [editFocusId]);
   // Leaving a thread saves what is still waiting for typing to stop.
   useEffect(() => () => flushDraftSync(), [rootId]);
   const chooseEmoji = (emoji: string) => {
     const input = composer.current;
-    const start = input?.selectionStart ?? draft.text.length;
+    const start = input?.selectionStart ?? inputText.length;
     if (!input?.replaceText(start, input.selectionEnd, emoji)) {
       setValidation("Messages must be 4,000 characters or fewer.");
     }
   };
   const suggestions = useComposerSuggestions({
     id: "chat-thread",
-    draft: draft.text,
+    draft: inputText,
     input: composer,
     people: mentionPeople,
     specialMentions,
@@ -466,6 +482,8 @@ export default function ThreadPanel({
   replyToRef.current = replyTo;
   const onReplyChangeRef = useRef(onReplyChange);
   onReplyChangeRef.current = onReplyChange;
+  const activeEditRef = useRef(activeEdit);
+  activeEditRef.current = activeEdit;
   useEffect(() => {
     setValidation(undefined);
     endDrop();
@@ -476,7 +494,7 @@ export default function ThreadPanel({
     follow.current = !state.thread?.focusMessageId;
     if (!touchLayout()) composer.current?.focus();
     const escape = (event: KeyboardEvent) => {
-      // Escape closes the innermost layer first: an active reply cancels before
+      // Escape closes the innermost layer first: an active edit or reply cancels before
       // closing the thread, and a menu/popover/dialog over the thread keeps it open.
       if (
         event.key === "Escape" &&
@@ -488,7 +506,10 @@ export default function ThreadPanel({
         )
       ) {
         event.preventDefault();
-        if (replyToRef.current) onReplyChangeRef.current(undefined);
+        const currentEdit = activeEditRef.current;
+        if (currentEdit) {
+          if (!currentEdit.saving) currentEdit.onCancel();
+        } else if (replyToRef.current) onReplyChangeRef.current(undefined);
         else onClose();
       }
     };
@@ -499,8 +520,7 @@ export default function ThreadPanel({
     };
   }, [rootId, onClose]);
   useEffect(() => {
-    if (rootId && !state.thread?.loading && !touchLayout() && !document.querySelector(".chat-edit-dialog[open]"))
-      composer.current?.focus();
+    if (rootId && !state.thread?.loading && !touchLayout()) composer.current?.focus();
   }, [rootId, state.thread?.loading]);
   // Before paint, as the channel composer does, so a sent reply never shows in
   // both the pending row and the box.
@@ -647,11 +667,17 @@ export default function ThreadPanel({
   const threadVoice = attachments?.voice;
   const sending = !!state.pendingSend && !state.sendError;
   const queued = useQueuedSubmit(sending, !!state.pendingSend && !sending);
-  const count = Array.from(draft.text).length;
+  const count = Array.from(inputText).length;
   const blocked = !!state.pendingSend && !pending;
   /** Send shows only with something to send: text, files, a voice message or a reply to retry. */
-  const sendable = !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
+  const sendable = editing ? !!activeEdit.canSave : !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
   const submit = async (overrideText?: string) => {
+    if (activeEdit) {
+      if (activeEdit.saving || !activeEdit.canSave) return;
+      setValidation(undefined);
+      await activeEdit.onSave();
+      return;
+    }
     if (
       !client ||
       readOnly ||
@@ -677,16 +703,25 @@ export default function ThreadPanel({
     }
   };
   const voice = useVoiceRecorder({
-    voice: threadVoice && {
-      ...threadVoice,
-      // A voice reply follows the "Also send to" choice like a typed one.
-      onRecorded: (recording) => threadVoice.onRecorded(recording, { broadcast: draft.broadcast }),
-      onSendVoice: (recording) =>
-        (threadVoice.onSendVoice ?? threadVoice.onRecorded)(recording, { broadcast: draft.broadcast }),
-    },
+    voice:
+      !editing && threadVoice
+        ? {
+            ...threadVoice,
+            // A voice reply follows the "Also send to" choice like a typed one.
+            onRecorded: (recording) => threadVoice.onRecorded(recording, { broadcast: draft.broadcast }),
+            onSendVoice: (recording) =>
+              (threadVoice.onSendVoice ?? threadVoice.onRecorded)(recording, { broadcast: draft.broadcast }),
+          }
+        : undefined,
     disabled:
-      !canAttach || readOnly || state.phase !== "ready" || !!state.thread?.loading || !!state.pendingSend || !client,
-    hasDraft: !!draft.text.trim(),
+      editing ||
+      !canAttach ||
+      readOnly ||
+      state.phase !== "ready" ||
+      !!state.thread?.loading ||
+      !!state.pendingSend ||
+      !client,
+    hasDraft: !!inputText.trim(),
     returnFocus: composer,
     onSendText: (text) => void submit(text),
   });
@@ -1063,6 +1098,14 @@ export default function ThreadPanel({
                 </button>
               </p>
             )}
+            {activeEdit?.error && (
+              <div className="chat-inline-error chat-edit-error" role="alert">
+                <span>{activeEdit.error}</span>{" "}
+                <button type="button" disabled={activeEdit.saving} onClick={() => void activeEdit.onReload()}>
+                  Discard draft and load latest
+                </button>
+              </div>
+            )}
             {(validation ?? attachments?.error) && (
               <p className="chat-inline-error" role="alert">
                 {validation ?? attachments?.error}
@@ -1111,21 +1154,29 @@ export default function ThreadPanel({
               <p className="chat-inline-error">Confirm or dismiss the pending message before sending a reply.</p>
             )}
             {voice.notice}
-            {attachments?.sendWaiting && <UploadWaitNotice />}
-            <div className="chat-composer-shell chat-thread-composer-shell" data-reply={replyTo ? "true" : undefined}>
-              {replyTo && (
-                <ReplyDraft
-                  reference={replyTo}
-                  hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== state.author?.id}
-                  onCancel={() => onReplyChange(undefined)}
-                />
+            {attachments?.sendWaiting && <UploadWaitNotice editing={editing} />}
+            <div
+              className="chat-composer-shell chat-thread-composer-shell"
+              data-reply={editing || replyTo ? "true" : undefined}
+              data-editing={editing ? "true" : undefined}
+            >
+              {activeEdit ? (
+                <EditDraftBanner edit={activeEdit} />
+              ) : (
+                replyTo && (
+                  <ReplyDraft
+                    reference={replyTo}
+                    hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== state.author?.id}
+                    onCancel={() => onReplyChange(undefined)}
+                  />
+                )
               )}
               {attachments && (
                 <DraftAttachments
                   drafts={attachments.drafts}
-                  onRemove={attachments.onRemove}
+                  onRemove={activeEdit?.saving ? undefined : attachments.onRemove}
                   onRetry={attachments.onRetry}
-                  onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
+                  onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments.onToggleSpoiler}
                   editing={attachments.editing}
                 />
               )}
@@ -1133,9 +1184,9 @@ export default function ThreadPanel({
                 <form
                   className="chat-thread-send-row"
                   data-attach={!!attachments || undefined}
-                  data-voice={!!attachments?.voice || undefined}
+                  data-voice={(!editing && !!attachments?.voice) || undefined}
                   data-dictating={voice.dictating}
-                  data-send={sendable || undefined}
+                  data-send={sendable || editing || undefined}
                   onSubmit={(event) => {
                     event.preventDefault();
                     // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
@@ -1143,17 +1194,19 @@ export default function ThreadPanel({
                     void submit();
                   }}
                 >
-                  <label className="chat-thread-broadcast">
-                    <input
-                      type="checkbox"
-                      checked={pending?.broadcast ?? draft.broadcast}
-                      disabled={!!pending}
-                      onChange={(event) => update({ broadcast: event.target.checked })}
-                    />
-                    <span>
-                      Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
-                    </span>
-                  </label>
+                  {!editing && (
+                    <label className="chat-thread-broadcast">
+                      <input
+                        type="checkbox"
+                        checked={pending?.broadcast ?? draft.broadcast}
+                        disabled={!!pending}
+                        onChange={(event) => update({ broadcast: event.target.checked })}
+                      />
+                      <span>
+                        Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
+                      </span>
+                    </label>
+                  )}
                   {attachments && (
                     <AttachmentPicker
                       title={
@@ -1163,16 +1216,16 @@ export default function ThreadPanel({
                             ? `You can attach up to ${MAX_ATTACHMENTS} files.`
                             : "Attach files"
                       }
-                      disabled={!canAttach || !!voice.dictating}
+                      disabled={!canAttach || !!activeEdit?.saving || !!voice.dictating}
                       count={attachments.drafts.length}
                       onAdd={attachments.onAdd}
-                      onVoiceNote={voice.startVoiceNote}
+                      onVoiceNote={!editing ? voice.startVoiceNote : undefined}
                       voiceNoteDisabled={!!attachments.voice?.blockedReason || !!voice.active}
                       voiceNoteReason={attachments.voice?.blockedReason}
                     />
                   )}
                   <span id="chat-thread-reply-label" className="sr-only">
-                    Reply to thread
+                    {editing ? "Edit message" : "Reply to thread"}
                   </span>
                   {suggestions.popup}
                   <MentionTextarea
@@ -1183,40 +1236,54 @@ export default function ThreadPanel({
                     people={mentionPeople}
                     specialMentions={specialMentions}
                     rows={1}
-                    value={draft.text}
-                    placeholder={voice.dictating === "empty" ? "" : "Reply to thread…"}
-                    enterKeyHint="send"
+                    value={inputText}
+                    placeholder={voice.dictating === "empty" ? "" : editing ? "Edit message" : "Reply to thread…"}
+                    enterKeyHint={editing ? "done" : "send"}
                     aria-describedby="chat-thread-composer-hint"
                     {...suggestions.textarea}
                     // Typing can start while history loads; submit still waits for it.
-                    disabled={state.phase !== "ready"}
+                    disabled={state.phase !== "ready" || !!activeEdit?.saving}
                     onValueChange={(value, input) => {
                       // Echo of a value set from outside (another thread or device): not an edit.
-                      if (value === draft.text) return;
+                      if (value === inputText) return;
+                      if (activeEdit) {
+                        activeEdit.onChange(value);
+                        suggestions.change(input);
+                        setValidation(undefined);
+                        return;
+                      }
                       update({ text: value });
                       queued.cancel();
                       suggestions.change(input);
                     }}
                     onBlur={suggestions.blur}
                     onPaste={(event) => {
-                      if (event.clipboardData.files.length && canAttach) {
+                      if (event.clipboardData.files.length && canAttach && !activeEdit?.saving) {
                         event.preventDefault();
                         attachments.onAdd([...event.clipboardData.files]);
                       }
                     }}
                     onKeyDown={(event) => {
                       if (suggestions.keyDown(event)) return;
-                      if (event.key === "Escape" && !event.nativeEvent.isComposing && replyTo) {
-                        event.preventDefault();
-                        onReplyChange(undefined);
-                        return;
+                      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                        if (activeEdit) {
+                          event.preventDefault();
+                          if (!activeEdit.saving) activeEdit.onCancel();
+                          return;
+                        }
+                        if (replyTo) {
+                          event.preventDefault();
+                          onReplyChange(undefined);
+                          return;
+                        }
                       }
                       if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                         event.preventDefault();
-                        if (sending) queued.queue();
+                        if (activeEdit) void submit();
+                        else if (sending) queued.queue();
                         else void submit();
                       }
-                      if (editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
+                      if (!editing && editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
                         event.preventDefault();
                     }}
                   />
@@ -1228,40 +1295,57 @@ export default function ThreadPanel({
                   {voice.inline ?? (
                     <div className="chat-thread-tools">
                       <EmojiButton
-                        disabled={state.phase !== "ready" || state.thread.loading}
+                        disabled={state.phase !== "ready" || state.thread.loading || !!activeEdit?.saving}
                         onSelect={chooseEmoji}
                         returnFocus={composer}
                         gifDisabled={!client || readOnly || !!state.pendingSend || state.sendRejected}
                         onSendGif={
-                          onSendGif &&
-                          ((gif, query) => {
-                            setValidation(undefined);
-                            onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
-                              setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
-                            );
-                          })
+                          !editing && onSendGif
+                            ? (gif, query) => {
+                                setValidation(undefined);
+                                onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
+                                  setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
+                                );
+                              }
+                            : undefined
                         }
                       />
-                      {voice.button}
+                      {!editing && voice.button}
                     </div>
                   )}
-                  {sendable && !voice.dictating && (
+                  {editing ? (
                     <button
                       type="submit"
+                      className="chat-composer-save"
                       disabled={
-                        sending ||
-                        blocked ||
-                        state.sendRejected ||
-                        state.phase !== "ready" ||
-                        state.thread.loading ||
-                        attachments?.sendWaiting
+                        activeEdit.saving || !activeEdit.canSave || state.phase !== "ready" || attachments?.sendWaiting
                       }
-                      aria-label="Send reply"
-                      // Keep the keyboard open: tapping send must not blur the draft.
+                      aria-label="Save changes"
+                      title="Save changes (Enter)"
                       onMouseDown={(event) => event.preventDefault()}
                     >
-                      <Send size={18} />
+                      <Check size={18} aria-hidden="true" />
                     </button>
+                  ) : (
+                    sendable &&
+                    !voice.dictating && (
+                      <button
+                        type="submit"
+                        disabled={
+                          sending ||
+                          blocked ||
+                          state.sendRejected ||
+                          state.phase !== "ready" ||
+                          state.thread.loading ||
+                          attachments?.sendWaiting
+                        }
+                        aria-label="Send reply"
+                        // Keep the keyboard open: tapping send must not blur the draft.
+                        onMouseDown={(event) => event.preventDefault()}
+                      >
+                        <Send size={18} />
+                      </button>
+                    )
                   )}
                   {count >= COUNTER_START && (
                     <small className="chat-counter" style={{ color: counterColor(count) }}>

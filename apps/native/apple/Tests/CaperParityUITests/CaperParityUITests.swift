@@ -683,10 +683,11 @@ final class CaperParityUITests: XCTestCase {
             case "Copy link":
                 assertCopied("https://caper.chat/m/chan00000001/chan00000001m01", in: app)
             case "Edit message":
-                let editor = try require(app.textViews["message-edit-text"], timeout: 5,
-                                         "Tapping the row's blank right side must open the editor")
-                XCTAssertEqual(editor.value as? String, text)
-                try require(app.buttons["Cancel"], timeout: 5, "Missing editor cancel action").tap()
+                let cancelEdit = try require(app.buttons["Cancel editing"], timeout: 5,
+                                             "Tapping the row's blank right side must start editing inline")
+                let composer = try require(app.textViews["message-composer"], timeout: 5, "Missing edit composer")
+                XCTAssertEqual(composer.value as? String, text)
+                cancelEdit.tap()
             default:
                 try require(app.buttons["Cancel reply"], timeout: 5,
                             "Tapping the row's blank right side must start a reply")

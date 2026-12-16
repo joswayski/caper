@@ -4500,6 +4500,7 @@ impl App {
         self.profile_drafts.clear();
         self.close_dm_menu();
         self.close_gifs(false);
+        self.cancel_edit();
         self.cancel_reply();
         self.close_thread();
         // Edited drafts stay on the server for the next sign-in.

@@ -223,6 +223,7 @@ import chat.caper.android.data.spaceKey
 import chat.caper.android.data.spaceMuted
 import chat.caper.android.data.OwnStatus
 import chat.caper.android.data.ownStatus
+import chat.caper.android.data.validEditText
 import chat.caper.android.data.directUnread
 import chat.caper.android.data.collapsesFor
 import chat.caper.android.data.groupBlocked
@@ -1043,10 +1044,16 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
     enabled: Boolean,
     visible: Boolean,
     onLongClick: (() -> Unit)? = null,
+    editing: Boolean = false,
 ) {
     if (!visible) return
     val shown = Modifier.entrance(MOTION_FAST, scale = 0.85f).then(modifier)
-    LabelTooltip(if (onLongClick != null) "Send (hold to schedule)" else "Send") {
+    val label = when {
+        editing -> "Save changes"
+        onLongClick != null -> "Send (hold to schedule)"
+        else -> "Send"
+    }
+    LabelTooltip(label) {
         val interactions = remember { MutableInteractionSource() }
         val bg = if (enabled) Action else SurfaceRaised
         val fg = if (enabled) OnAction else TextMuted
@@ -1059,19 +1066,28 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                     role = Role.Button,
                     interactionSource = interactions,
                     indication = null,
-                    onLongClickLabel = if (onLongClick != null) "Schedule message" else null,
-                    onLongClick = onLongClick,
+                    onLongClickLabel = if (!editing && onLongClick != null) "Schedule message" else null,
+                    onLongClick = if (editing) null else onLongClick,
                     onClick = onClick,
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            // The paper plane's weight sits up and right of its box: nudge it to look centred.
-            Icon(
-                painterResource(R.drawable.lucide_send),
-                null,
-                Modifier.offset(x = (-1).dp, y = 1.dp).size(17.dp).iconMotion(IconMotion.Send, interactions),
-                tint = fg,
-            )
+            if (editing) {
+                Icon(
+                    painterResource(R.drawable.lucide_check),
+                    null,
+                    Modifier.size(17.dp),
+                    tint = fg,
+                )
+            } else {
+                // The paper plane's weight sits up and right of its box: nudge it to look centred.
+                Icon(
+                    painterResource(R.drawable.lucide_send),
+                    null,
+                    Modifier.offset(x = (-1).dp, y = 1.dp).size(17.dp).iconMotion(IconMotion.Send, interactions),
+                    tint = fg,
+                )
+            }
         }
     }
 }
@@ -2607,8 +2623,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
     val target = AttachmentDraftTarget(channel.id, thread.rootId)
     val files = state.attachmentDrafts[target].orEmpty()
+    val edit = state.composerEdit?.takeIf { it.message.channelId == channel.id && it.rootId == thread.rootId }
+    val editBlocksAttach = edit?.message?.content?.gif != null
     val canAttach = state.canParticipate && state.uploadsEnabled && state.chatAuthorId != null && !thread.loading && thread.error == null &&
-        !state.messagesLoading && state.messagesError == null && state.sessionError == null && state.channelAllows(Permission.ATTACH_FILES)
+        !state.messagesLoading && state.messagesError == null && state.sessionError == null && state.channelAllows(Permission.ATTACH_FILES) && !editBlocksAttach
     // Send messages in this channel (always in DMs); without it the reply composer is a muted line.
     val canSend = state.channelAllows(Permission.SEND_MESSAGES)
     val dropping = remember(target) { mutableStateOf(false) }
@@ -2627,7 +2645,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // DMs are named after the other person, without a channel `#`.
     val direct = state.selectedChannel?.direct == true
     val conversation = "${if (direct) "" else "#"}${state.selectedChannel?.name.orEmpty()}"
-    BackHandler { viewModel.closeThread() }
+    BackHandler { if (edit != null) { if (!edit.saving) viewModel.cancelEditing() } else viewModel.closeThread() }
     // [preview] is the composer's link card; a retry resends the pending reply as it was.
     fun send(preview: LinkPreview? = null) {
         // With nothing typed, Enter retries this thread's unconfirmed reply. A reply sent while another message is
@@ -2713,12 +2731,27 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         Text(if (state.canParticipate && canSend) "No replies yet. Start the thread." else "No replies yet.", Modifier.padding(18.dp), color = TextMuted)
                     // Its own scope: a keystroke recomposes the composer, not the thread's timeline.
                     if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) { OwnRecomposeScope {
-                        state.replyTargets[thread.rootId]?.let { ReplyDraft(it, state) { viewModel.cancelReply(thread.rootId) } }
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        val activeDraft = if (edit != null) editDraft else draft
+                        val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
+                            if (edit != null) { editDraft = value; viewModel.updateComposerEditText(value.text) }
+                            else draft = value
+                        }
+                        if (edit != null) EditDraftBanner(edit, viewModel::cancelEditing, viewModel::reloadComposerEdit)
+                        else state.replyTargets[thread.rootId]?.let { ReplyDraft(it, state) { viewModel.cancelReply(thread.rootId) } }
                         state.attachmentErrors[target]?.let { Text(it, Modifier.padding(bottom = 6.dp), color = ErrorText, fontSize = 12.sp) }
-                        if (state.uploadSendTarget == target) UploadWaitNotice()
+                        if (edit?.waitingUploads == true) UploadWaitNotice(editing = true)
+                        else if (state.uploadSendTarget == target) UploadWaitNotice()
                         // Signed in, the reply's first link shows its card inside the field, like the channel composer's.
-                        val preview = rememberLinkPreview(if (state.account != null) draft.text else "", thread.rootId, viewModel::linkPreview)
-                        val sendReply = { send(preview) }
+                        val preview = rememberLinkPreview(if (edit == null && state.account != null) draft.text else "", thread.rootId, viewModel::linkPreview)
+                        val editValid = edit != null && !edit.saving &&
+                            validEditText(editDraft.text, files.size + if (edit.message.content.gif != null) 1 else 0) &&
+                            files.none { it.error != null }
+                        val sendReply = {
+                            if (edit != null) {
+                                if (editValid) { Haptics.tap(view); viewModel.saveComposerEdit() }
+                            } else send(preview)
+                        }
                         Box(Modifier.fillMaxWidth().easedHeight()) { DraftAttachmentStrip(files, viewModel::removeDraft, viewModel::retryDraft, edit = viewModel::editDraft, toggleSpoiler = viewModel::toggleDraftSpoiler, download = viewModel::downloadDraft) }
                         // A voice reply goes on its own; the draft text stays, "Also send to" applies to it and resets.
                         // Stopping stages the recording with the reply's files; with "send as soon as I stop" it goes on its own.
@@ -2731,14 +2764,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             send = sendVoiceReply,
                         ),
                             transcribe = viewModel::dictate,
-                            insert = { words -> dictateAtSelection(draft, words)?.let { draft = it; true } ?: false },
+                            insert = { words -> dictateAtSelection(activeDraft, words)?.let { updateActiveDraft(it); true } ?: false },
                             listen = viewModel::liveDictation,
                             onSendDraft = sendReply,
                             onSendVoiceDirect = sendVoiceReply)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = files.any { it.voice })
                         val broadcastChecked = pending?.broadcast ?: broadcast
                         // The label toggles too, as one checkbox control.
-                        Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+                        if (edit == null) Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
                             .toggleable(value = broadcastChecked, enabled = pending == null, role = Role.Checkbox, onValueChange = { broadcast = it }),
                             verticalAlignment = Alignment.CenterVertically) {
                             // Padded to the 48dp a checkbox with its own click handler would have.
@@ -2754,35 +2787,44 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         // One transformation per mention source, so typing and presence updates don't refilter the draft.
                         val source = rememberMentionSource(state)
                         val transformation = remember(source) { MentionVisualTransformation(source) }
-                        SuggestingComposer(draft, { draft = it }, source, thread.rootId, sendReply,
+                        SuggestingComposer(activeDraft, updateActiveDraft, source, thread.rootId, sendReply,
                             focusRequest = state.composerFocusRequest?.takeIf { it.channelId == state.selectedChannel?.id && it.rootId == thread.rootId },
                             focusEnabled = !thread.loading, consumeFocus = viewModel::consumeComposerFocus,
-                            editLast = { files.isEmpty() && viewModel.editLast(thread.rootId) }) { field, change ->
+                            editLast = { edit == null && files.isEmpty() && viewModel.editLast(thread.rootId) },
+                            onCancel = if (edit != null) ({ if (!edit.saving) viewModel.cancelEditing() }) else null) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                if (recorder.showsBar) {
+                                if (edit == null && recorder.showsBar) {
                                     VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
                                 } else {
-                                    val showSend = draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null
+                                    val showSend = edit != null || draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null
                                     Box(Modifier.fillMaxWidth().padding(4.dp)) {
-                                        EmojiTextField(draft, change, Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field), placeholder = { Text("Reply to thread…", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 5,
+                                        EmojiTextField(activeDraft, change, Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field),
+                                            placeholder = { Text(if (edit != null) "Edit message" else "Reply to thread…", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 5,
                                             keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
                                             visualTransformation = transformation,
                                             // Hidden without Attach files in this channel.
                                             leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                                 AttachButton(attachDisabledReason(state, target), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                     drawer = AttachDrawerHost(files, viewModel::removeDraft,
-                                                        canSend = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply,
-                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
+                                                        canSend = if (edit != null) editValid else !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply,
+                                                        startVoiceNote = if (edit == null && state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
                                             } } else null,
                                             trailingIcon = {
                                                 Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     // Sent at once as its own reply; the draft stays, and "Also send to" applies like a reply's.
-                                                    EmojiInsertButton(!thread.loading, load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
+                                                    EmojiInsertButton(!thread.loading && edit?.saving != true, load = viewModel::klipyPage, mediaAvailable = edit == null && state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
-                                                            !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
+                                                            edit == null && !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
                                                                 viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
-                                                        }) { emoji -> insertEmojiAtSelection(draft, emoji)?.let { draft = it } }
-                                                    if (showSend) {
+                                                        }) { emoji -> insertEmojiAtSelection(activeDraft, emoji)?.let(updateActiveDraft) }
+                                                    if (edit != null) {
+                                                        ComposerSendButton(
+                                                            sendReply, Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Save changes" },
+                                                            enabled = editValid,
+                                                            visible = true,
+                                                            editing = true,
+                                                        )
+                                                    } else if (showSend) {
                                                         val canRetryPending = pending != null && !pending.rejected && pending.error != null
                                                         ComposerSendButton(
                                                             {
@@ -2798,14 +2840,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                     }
                                                 }
                                             },
-                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading, colors = composerFieldColors(floating = true), shape = ComposerShape,
+                                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), enabled = !thread.loading && edit?.saving != true, colors = composerFieldColors(floating = true), shape = ComposerShape,
                                             below = preview.embed?.let { embed -> @Composable { ComposerLinkPreview(embed, preview.remove) } })
                                     }
                                 }
                             }
                         }
-                        DraftCounter(draft.text)
-                        if (state.pendingMessage?.rejected == true && pending == null) Text("Edit or dismiss the unsent message first.", color = TextMuted)
+                        DraftCounter(activeDraft.text)
+                        if (edit == null && state.pendingMessage?.rejected == true && pending == null) Text("Edit or dismiss the unsent message first.", color = TextMuted)
                     } } else Text(when {
                         state.canParticipate -> "You don’t have permission to send messages in this channel."
                         state.selectedDirect?.incoming == true -> "Accept the request to reply."
@@ -2905,10 +2947,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
     fun toggleBlock() { if (direct == null || directPeer == null) return; if (directBlocked) viewModel.unblock(directPeer.id) else confirmBlock = true }
     // Files dragged in from another app (split screen, freeform windows, desktop mode, ChromeOS).
+    val edit = state.composerEdit?.takeIf { it.message.channelId == channel.id && it.rootId == null }
+    val editBlocksAttach = edit?.message?.content?.gif != null
     val canAttach = joined && state.uploadsEnabled && state.chatAuthorId != null && !state.messagesLoading && state.messagesError == null && state.sessionError == null &&
-        state.channelAllows(Permission.ATTACH_FILES)
+        state.channelAllows(Permission.ATTACH_FILES) && !editBlocksAttach
     val target = AttachmentDraftTarget(channel.id)
     val dropping = remember(target) { mutableStateOf(false) }
+    BackHandler(enabled = edit != null) { if (edit?.saving != true) viewModel.cancelEditing() }
     Box(modifier.fillMaxHeight().attachmentDrop(canAttach, target, viewModel, dropping)) {
         Column(Modifier.fillMaxSize().background(SurfaceConversation)) {
             // Web waits a second before announcing a lost connection.
@@ -3163,19 +3208,33 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     else if (joined && !state.channelAllows(Permission.SEND_MESSAGES)) Text("You don’t have permission to send messages in this channel.",
                         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) { OwnRecomposeScope {
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        val activeDraft = if (edit != null) editDraft else draft
+                        val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
+                            if (edit != null) {
+                                editDraft = value
+                                viewModel.updateComposerEditText(value.text)
+                            } else {
+                                // Typing follows the text, not caret moves or selections.
+                                val edited = value.text != draft.text
+                                updateDraft(value); viewModel.reportActivity()
+                                if (edited) viewModel.setTyping(value.text.isNotBlank())
+                            }
+                        }
                         TypingLine(state.typingAuthors, bleed = 18.dp)
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
                         // This conversation's pending and failed scheduled messages, above the composer, listed under their bar.
                         val scheduled by viewModel.scheduledMessages.collectAsStateWithLifecycle()
                         val scheduledHere = scheduled.items.filter { it.channelId == channel.id }
-                        if (scheduledHere.isNotEmpty()) key(channel.id) { ScheduledBar(scheduledHere, scheduled, viewModel) }
+                        if (edit == null && scheduledHere.isNotEmpty()) key(channel.id) { ScheduledBar(scheduledHere, scheduled, viewModel) }
                         scheduled.error?.let { error ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(error, Modifier.weight(1f), color = ErrorText, fontSize = 12.sp)
                                 TextButton(viewModel::dismissScheduledError, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Dismiss", fontSize = 12.sp) }
                             }
                         }
-                        state.replyTargets["channel"]?.let { ReplyDraft(it, state) { viewModel.cancelReply() } }
+                        if (edit != null) EditDraftBanner(edit, viewModel::cancelEditing, viewModel::reloadComposerEdit)
+                        else state.replyTargets["channel"]?.let { ReplyDraft(it, state) { viewModel.cancelReply() } }
                         state.pendingMessage?.takeIf { it.error != null && it.threadRootId != state.thread?.rootId }?.let { pending ->
                             pending.threadRootId?.let { root ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3191,9 +3250,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                         }
                         state.attachmentError?.let { error -> Text(error, Modifier.padding(bottom = 6.dp), color = ErrorText, fontSize = 12.sp) }
-                        if (state.uploadSendTarget == AttachmentDraftTarget(channel.id)) UploadWaitNotice()
+                        if (edit?.waitingUploads == true) UploadWaitNotice(editing = true)
+                        else if (state.uploadSendTarget == AttachmentDraftTarget(channel.id)) UploadWaitNotice()
                         // Signed in, the draft's first link shows the card it will get inside the field, with × to send it without one.
-                        val preview = rememberLinkPreview(if (state.account != null) draft.text else "", channel.id, viewModel::linkPreview)
+                        val preview = rememberLinkPreview(if (edit == null && state.account != null) draft.text else "", channel.id, viewModel::linkPreview)
                         Box(Modifier.fillMaxWidth().easedHeight()) { DraftAttachmentStrip(state.drafts, viewModel::removeDraft, viewModel::retryDraft, edit = viewModel::editDraft, toggleSpoiler = viewModel::toggleDraftSpoiler, download = viewModel::downloadDraft) }
                         // A voice message goes on its own: the draft text and files stay in the composer.
                         // Stopping stages the recording with the draft's files; with "send as soon as I stop" it goes on its own.
@@ -3203,12 +3263,15 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             send = sendVoiceChannel,
                         ),
                             transcribe = viewModel::dictate,
-                            insert = { words -> dictateAtSelection(draft, words)?.let { updateDraft(it); viewModel.setTyping(true); true } ?: false },
+                            insert = { words -> dictateAtSelection(activeDraft, words)?.let { updateActiveDraft(it); true } ?: false },
                             listen = viewModel::liveDictation,
                             onSendVoiceDirect = sendVoiceChannel)
                         val voiceBlocked = voiceRecordBlocked(state.pendingMessage != null, stagedVoice = state.drafts.any { it.voice })
                         VoiceRecordingNotice(recorder)
                         val hasContent = draft.text.isNotBlank() || state.drafts.isNotEmpty()
+                        val editValid = edit != null && !edit.saving &&
+                            validEditText(editDraft.text, state.drafts.size + if (edit.message.content.gif != null) 1 else 0) &&
+                            state.drafts.none { it.error != null }
                         fun sendDraft() {
                             // A message sent while another is on its way follows it; behind a rejected one it waits.
                             if (hasContent && state.pendingMessage?.rejected != true) {
@@ -3221,9 +3284,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (viewModel.send(sent, unchanged = { draft.text == sent }, accepted = clear, suppressEmbeds = preview.removed(sent), embeds = listOfNotNull(card))) clear()
                             }
                         }
-                        recorder.onSendDraft = ::sendDraft
                         // Schedule message lives inside `+ → Schedule` and hold-to-schedule on Send.
-                        val showSchedule = state.account != null && state.chatAuthorId != null &&
+                        val showSchedule = edit == null && state.account != null && state.chatAuthorId != null &&
                             state.pendingMessage?.rejected != true && state.drafts.none { it.voice }
                         val canSchedule = showSchedule && hasContent && !scheduled.scheduling
                         var scheduleOpen by remember(channel.id) { mutableStateOf(false) }
@@ -3235,10 +3297,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             }
                             if (scheduling) Haptics.tap(view)
                         }
-                        if (scheduleOpen) {
+                        if (edit == null && scheduleOpen) {
                             ScheduleDialog(channel.id, viewModel, { scheduleOpen = false }, ::scheduleDraft)
                         }
                         fun submit() {
+                            if (edit != null) {
+                                if (editValid) { Haptics.tap(view); viewModel.saveComposerEdit() }
+                                return
+                            }
                             val pending = state.pendingMessage
                             // Web: Enter with nothing typed retries an unconfirmed send; a rejected one waits for Edit or Dismiss.
                             if (state.chatAuthorId != null) {
@@ -3246,36 +3312,34 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 else if (pending != null && pending.threadRootId == null && !pending.rejected && pending.error != null) viewModel.retryPending()
                             }
                         }
+                        recorder.onSendDraft = ::submit
                         // One transformation per mention source, so typing and presence updates don't refilter the draft.
                         val source = rememberMentionSource(state)
                         val transformation = remember(source) { MentionVisualTransformation(source) }
-                        SuggestingComposer(draft, {
-                            // Typing follows the text, not caret moves or selections.
-                            val edited = it.text != draft.text
-                            updateDraft(it); viewModel.reportActivity()
-                            if (edited) viewModel.setTyping(it.text.isNotBlank())
-                        }, source, channel.id, ::submit,
+                        SuggestingComposer(activeDraft, updateActiveDraft, source, channel.id, ::submit,
                             focusRequest = state.composerFocusRequest?.takeIf { it.channelId == channel.id && it.rootId == null && state.thread == null },
                             consumeFocus = viewModel::consumeComposerFocus,
-                            editLast = { state.drafts.isEmpty() && viewModel.editLast(null) }) { field, change ->
+                            editLast = { edit == null && state.drafts.isEmpty() && viewModel.editLast(null) },
+                            onCancel = if (edit != null) ({ if (!edit.saving) viewModel.cancelEditing() }) else null) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                if (recorder.showsBar) {
+                                if (edit == null && recorder.showsBar) {
                                     VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
                                 } else {
-                                    val showSend = hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null
+                                    val showSend = edit != null || hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null
                                     Box(Modifier.fillMaxWidth().padding(4.dp)) {
                                         EmojiTextField(
-                                            draft, change, modifier = Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field),
+                                            activeDraft, change, modifier = Modifier.fillMaxWidth().attachmentPaste(canAttach) { viewModel.addAttachments(it, target) }.then(field),
                                             keyboardAttachment = if (canAttach) { uri -> viewModel.addAttachments(listOf(uri), target).singleOrNull() } else null,
                                             // One line: a long channel or DM name would otherwise wrap and grow the empty field.
-                                            placeholder = { Text(if (channel.direct) "Message ${channel.name}" else "Message #${channel.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 6,
+                                            placeholder = { Text(if (edit != null) "Edit message" else if (channel.direct) "Message ${channel.name}" else "Message #${channel.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = 6,
                                             visualTransformation = transformation,
                                             // Hidden without Attach files in this channel.
                                             leadingIcon = if (state.channelAllows(Permission.ATTACH_FILES)) { {
                                                 AttachButton(attachDisabledReason(state), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                     drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
-                                                        canSend = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null, send = ::sendDraft,
-                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null,
+                                                        canSend = if (edit != null) editValid else hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
+                                                        send = if (edit != null) ::submit else ::sendDraft,
+                                                        startVoiceNote = if (edit == null && state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null,
                                                         schedule = if (showSchedule) { { scheduleOpen = true } } else null,
                                                         canSchedule = canSchedule), dock = dock)
                                             } } else null,
@@ -3283,14 +3347,22 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                             trailingIcon = {
                                                 Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                                     // Sent at once as its own message; the draft stays.
-                                                    EmojiInsertButton(!state.messagesLoading && state.messagesError == null,
-                                                        load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
+                                                    EmojiInsertButton(!state.messagesLoading && state.messagesError == null && edit?.saving != true,
+                                                        load = viewModel::klipyPage, mediaAvailable = edit == null && state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
-                                                            !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                            edit == null && !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
                                                         }) { emoji ->
-                                                        insertEmojiAtSelection(draft, emoji)?.let { updateDraft(it); viewModel.setTyping(true) }
+                                                        insertEmojiAtSelection(activeDraft, emoji)?.let(updateActiveDraft)
                                                     }
-                                                    if (showSend) {
+                                                    if (edit != null) {
+                                                        ComposerSendButton(
+                                                            ::submit,
+                                                            Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Save changes" },
+                                                            enabled = editValid,
+                                                            visible = true,
+                                                            editing = true,
+                                                        )
+                                                    } else if (showSend) {
                                                         val canRetryPending = state.pendingMessage?.let { it.threadRootId == null && !it.rejected && it.error != null } == true
                                                         ComposerSendButton(
                                                             ::submit,
@@ -3305,7 +3377,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                     }
                                                 }
                                             },
-                                            enabled = !state.messagesLoading && state.messagesError == null,
+                                            enabled = !state.messagesLoading && state.messagesError == null && edit?.saving != true,
                                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                                             colors = composerFieldColors(floating = true),
                                             shape = ComposerShape,
@@ -3315,7 +3387,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 }
                             }
                         }
-                        DraftCounter(draft.text)
+                        DraftCounter(activeDraft.text)
                     } }
                 }
             }
@@ -3339,6 +3411,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     focusEnabled: Boolean = true, consumeFocus: (String) -> Unit = {},
     /** A bare hardware Up in an empty field: opens your newest message to edit, if any (true consumes it). */
     editLast: () -> Boolean = { false },
+    /** Hardware Escape when no suggestion popup is open (e.g. cancelling an inline message edit). */
+    onCancel: (() -> Unit)? = null,
     content: @Composable (field: Modifier, change: (TextFieldValue) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -3434,6 +3508,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 // As in Discord and Slack; with suggestions open, Up moves through them instead.
                 event.key == Key.DirectionUp -> !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed && !event.isMetaPressed &&
                     draft.composition == null && draft.text.isEmpty() && editLast()
+                event.key == Key.Escape && onCancel != null -> { onCancel(); true }
                 else -> false
             }
             else when (event.key) {
@@ -3648,7 +3723,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     var pickerTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var conversationTarget by remember { mutableStateOf<ChatMessage?>(null) }
-    var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var historyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     // Message ID and the pressed chip's emoji.
@@ -3657,7 +3731,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     var mentionTarget by remember { mutableStateOf<MentionCard?>(null) }
     // A sheet or dialog over the history leaves focus nowhere when it closes; it returns to
     // this history's composer, as on web and Win32.
-    val covered = actionTarget != null || pickerTarget != null || forwardTarget != null || conversationTarget != null || editTarget != null ||
+    val covered = actionTarget != null || pickerTarget != null || forwardTarget != null || conversationTarget != null ||
         deleteTarget != null || historyTarget != null || reactorsTarget != null || mentionTarget != null
     var wasCovered by remember { mutableStateOf(false) }
     LaunchedEffect(covered) {
@@ -3762,19 +3836,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         mentionTarget = null
         forwardTarget = null
         conversationTarget = null
-        editTarget = null
         deleteTarget = null
         historyTarget = null
         blockTarget = null
         revealedRuns = emptySet()
         viewerHost.open = null
-    }
-    // Up in this timeline's empty composer opens Edit message, as the message actions do.
-    LaunchedEffect(state.editLastRequest) {
-        val request = state.editLastRequest?.takeIf { (it.rootId != null) == inThread } ?: return@LaunchedEffect
-        viewModel.consumeEditLast(request.id)
-        actionTarget = null
-        editTarget = request.message
     }
     HostedMediaViewer(viewerHost, state, viewModel::reportAttachmentFailure)
     // Web's chat phases: loading, failed first load, then the conversation.
@@ -4077,7 +4143,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             onPrefetchThread = if (inThread) null else ({ viewModel.prefetchThread(presented.threadRootId ?: presented.id) }),
             onReplyMessage = if (state.canParticipate && state.channelAllows(Permission.SEND_MESSAGES) && state.pendingMessage == null) ({ actionTarget = null; viewModel.replyTo(presented, inThread) }) else null,
             forward = { actionTarget = null; forwardTarget = presented },
-            onEdit = if (viewModel.canEdit(presented)) ({ actionTarget = null; editTarget = presented }) else null,
+            onEdit = if (viewModel.canEdit(presented)) ({ actionTarget = null; viewModel.startEditing(presented, inThread) }) else null,
             onDelete = if (viewModel.canDelete(presented)) ({ actionTarget = null; deleteTarget = presented }) else null,
             onHistory = { actionTarget = null; historyTarget = presented },
             onViewReactions = { presented.reactions.firstOrNull()?.let { reactorsTarget = presented.id to it.emoji }; actionTarget = null },
@@ -4094,11 +4160,6 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         )
     }
     blockTarget?.let { target -> BlockConfirmDialog(target, viewModel, { blockTarget = null }) }
-    editTarget?.let { target ->
-        // Closes if the message is deleted meanwhile.
-        if (viewModel.canEdit(state.messages.find { it.id == target.id } ?: target)) MessageEditorDialog(target, viewModel) { editTarget = null }
-        else LaunchedEffect(target.id) { editTarget = null }
-    }
     deleteTarget?.let { target -> key(target.id) { DeleteMessageDialog(target, viewModel) { deleteTarget = null } } }
     forwardTarget?.let { target -> key(target.id) { ForwardPickerSheet(target, viewModel) { forwardTarget = null } } }
     conversationTarget?.let { target ->
@@ -4771,7 +4832,6 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
 @Composable private fun PinnedMessages(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, close: () -> Unit) {
     val view = LocalView.current
     var conversationTarget by remember { mutableStateOf<ChatMessage?>(null) }
-    var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var deleteTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var historyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var actionTarget by remember { mutableStateOf<ChatMessage?>(null) }
@@ -4779,7 +4839,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var reactorsTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pinnerTarget by remember { mutableStateOf<ChatAuthor?>(null) }
-    LaunchedEffect(state.account?.id, state.selectedChannel?.id, state.selectedDirectId) { conversationTarget = null; editTarget = null; deleteTarget = null; historyTarget = null; pinnerTarget = null }
+    LaunchedEffect(state.account?.id, state.selectedChannel?.id, state.selectedDirectId) { conversationTarget = null; deleteTarget = null; historyTarget = null; pinnerTarget = null }
     val rowState = rememberMessageRowState(state)
     // Each pin is its own card: a gap keeps their washes from running together.
     LazyColumn(modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -4842,7 +4902,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             onPrefetchThread = { viewModel.prefetchThread(current.threadRootId ?: current.id) },
             onReplyMessage = { actionTarget = null; close(); viewModel.replyTo(current) },
             forward = { actionTarget = null; forwardTarget = current },
-            onEdit = if (viewModel.canEdit(current)) ({ actionTarget = null; editTarget = current }) else null,
+            onEdit = if (viewModel.canEdit(current)) ({ actionTarget = null; close(); viewModel.startEditing(current) }) else null,
             onDelete = if (viewModel.canDelete(current)) ({ actionTarget = null; deleteTarget = current }) else null,
             onHistory = { actionTarget = null; historyTarget = current },
             onViewReactions = { current.reactions.firstOrNull()?.let { reactorsTarget = current.id to it.emoji }; actionTarget = null })
@@ -4858,10 +4918,6 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
         state.displayedPins.firstOrNull { it.id == target.id && it.deletedAt == null && it.forward?.message != null }?.let { current ->
             key(target.id) { ForwardConversationSheet(current, viewModel) { conversationTarget = null } }
         }
-    }
-    editTarget?.let { target ->
-        if (viewModel.canEdit(state.pinnedMessages.find { it.id == target.id } ?: target)) MessageEditorDialog(target, viewModel) { editTarget = null }
-        else LaunchedEffect(target.id) { editTarget = null }
     }
     deleteTarget?.let { target -> key(target.id) { DeleteMessageDialog(target, viewModel) { deleteTarget = null } } }
     historyTarget?.let { target ->
@@ -5582,6 +5638,7 @@ internal const val DELETED_REPLY = "Original message was deleted."
  * or the conversation load, unavailable once either fails, and the attachment limit.
  */
 internal fun attachDisabledReason(state: AppUiState, target: AttachmentDraftTarget? = state.selectedChannel?.id?.let { AttachmentDraftTarget(it) }): String? = when {
+    state.composerEdit?.takeIf { it.message.channelId == target?.channelId && it.rootId == target?.threadRootId && it.message.content.gif != null } != null -> "GIF messages can’t include files."
     (state.uploadsChecked && !state.uploadsEnabled) || state.messagesError != null || state.sessionError != null -> "File uploads are unavailable"
     target?.threadRootId != null && state.thread?.error != null -> "File uploads are unavailable"
     !state.uploadsEnabled || state.chatAuthorId == null || state.messagesLoading || (target?.threadRootId != null && state.thread?.loading == true) -> "Checking file uploads…"

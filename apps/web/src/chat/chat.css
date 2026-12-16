@@ -1269,6 +1269,22 @@ button.chat-reply-source {
   padding-top: 5px;
   padding-bottom: 5px;
 }
+.chat-edit-draft {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+.chat-edit-draft-icon {
+  flex-shrink: 0;
+  color: var(--accent-bright);
+}
+.chat-composer-shell[data-editing="true"] form .chat-rich-input {
+  padding-right: 84px;
+}
+@media (pointer: coarse) {
+  .chat-composer-shell[data-editing="true"] form .chat-rich-input {
+    padding-right: 92px;
+  }
+}
 .chat-reply-draft-head {
   display: flex;
   align-items: center;
@@ -2758,7 +2774,7 @@ button.chat-mention-card-avatar {
   transform: scale(0.94);
 }
 /* The paper plane's weight sits up and right of its box: nudge it to look centred. */
-:is(.chat-composer-send, .chat-thread-send-row button[type="submit"]) svg {
+:is(.chat-composer-send, .chat-thread-send-row button[type="submit"]):not(.chat-composer-save) svg {
   translate: -1px 1px;
 }
 @media (pointer: coarse) {

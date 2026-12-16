@@ -12,7 +12,7 @@ import {
   type Ref,
 } from "react";
 import { LazyBoundary } from "../components/LazyBoundary.tsx";
-import { Send } from "lucide-react";
+import { Check, Pencil, Send, X } from "lucide-react";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import { DraftAttachments, type DraftAttachment, type DraftEditing } from "./Attachments.tsx";
 import { useComposerSuggestions } from "./ComposerSuggestions.tsx";
@@ -31,6 +31,46 @@ import { useVoiceRecorder, type VoiceComposer } from "./VoiceRecorder.tsx";
 const ScheduleDialogModal = lazy(() =>
   import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduleDialogModal })),
 );
+
+/** Active inline message edit in a composer; keeps the unsent compose draft untouched. */
+export interface ComposerEdit {
+  messageId: string;
+  /** Bumped on reload so the composer refocuses at the end of the latest text. */
+  focusKey: number;
+  text: string;
+  saving: boolean;
+  error?: string;
+  canSave: boolean;
+  hasGif?: boolean;
+  onChange: (text: string) => void;
+  onSave: () => Promise<void>;
+  onReload: () => Promise<void>;
+  onCancel: () => void;
+}
+
+export function EditDraftBanner({ edit }: { edit: ComposerEdit }) {
+  return (
+    <div className="chat-reply-draft chat-edit-draft" role="status">
+      <div className="chat-reply-draft-head">
+        <Pencil size={13} className="chat-edit-draft-icon" aria-hidden="true" />
+        <span className="chat-reply-draft-heading">
+          <strong>Editing message</strong>
+          <span className="chat-reply-draft-inline-text"> · Previous versions remain visible</span>
+        </span>
+        <button
+          type="button"
+          className="chat-reply-draft-cancel"
+          aria-label="Cancel editing"
+          title="Cancel (Esc)"
+          disabled={edit.saving}
+          onClick={edit.onCancel}
+        >
+          <X size={15} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 /** Files picked for the next message; the conversation owns their uploads. */
 export interface ComposerAttachments {
@@ -105,6 +145,8 @@ interface ComposerProps {
   replyDraft?: ReactNode;
   /** Escape while replying dismisses the active reply target before mark-as-read. */
   onCancelReply?: () => void;
+  /** Active inline message edit in this composer. */
+  edit?: ComposerEdit;
 }
 
 /**
@@ -179,10 +221,12 @@ export function useQueuedSubmit(busy: boolean, failed: boolean) {
   );
 }
 
-export function UploadWaitNotice() {
+export function UploadWaitNotice({ editing = false }: { editing?: boolean }) {
   return (
     <p className="chat-send-status chat-upload-wait" role="status">
-      Uploading… Your message sends when every file is ready.
+      {editing
+        ? "Uploading… Your edit saves when every file is ready."
+        : "Uploading… Your message sends when every file is ready."}
     </p>
   );
 }
@@ -225,9 +269,12 @@ const Composer = memo(function Composer({
   attachments,
   replyDraft,
   onCancelReply,
+  edit: activeEdit,
   linkPreviews = false,
 }: ComposerProps) {
+  const editing = !!activeEdit;
   const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
+  const value = activeEdit ? activeEdit.text : draft;
   const [validationError, setValidationError] = useState<string>();
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const sendHoldTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -236,7 +283,7 @@ const Composer = memo(function Composer({
   const people = useMemo(() => mentionMembers?.filter((member) => member.id !== authorId), [mentionMembers, authorId]);
   const suggestions = useComposerSuggestions({
     id: "chat",
-    draft,
+    draft: value,
     input: composerRef,
     people,
     specialMentions: !direct,
@@ -294,7 +341,16 @@ const Composer = memo(function Composer({
     cursorToEnd.current = false;
     composerRef.current?.setSelectionRange(draft.length, draft.length);
   }, [draft]);
-  const hasDraft = draft !== "";
+  const editFocusId = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
+  useLayoutEffect(() => {
+    if (!editFocusId) return;
+    const input = composerRef.current;
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = input.scrollHeight;
+  }, [editFocusId]);
+  const hasDraft = draft !== "" || editing;
   useEffect(() => {
     onDraftPresence(hasDraft);
   }, [hasDraft, onDraftPresence]);
@@ -317,7 +373,7 @@ const Composer = memo(function Composer({
       const clientHeight = composer.clientHeight;
       const scrollHeight = composer.scrollHeight;
       const border = height - clientHeight;
-      if (draft === "" && height > 0) baseHeightRef.current = height;
+      if (value === "" && height > 0) baseHeightRef.current = height;
       // Single-line typing that does not overflow needs no style writes or reflow.
       if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return false;
       // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
@@ -334,12 +390,12 @@ const Composer = memo(function Composer({
       composer.style.height = `${composer.scrollHeight + composer.offsetHeight - composer.clientHeight}px`;
       if (form) form.style.minHeight = "";
       const next = composer.offsetHeight;
-      if (draft === "" && next > 0) baseHeightRef.current = next;
+      if (value === "" && next > 0) baseHeightRef.current = next;
       return next !== height;
     });
   const resizeRef = useRef(resize);
   resizeRef.current = resize;
-  useLayoutEffect(resize, [draft]);
+  useLayoutEffect(resize, [value]);
   // Width changes rewrap the draft; observe them once rather than per keystroke.
   useLayoutEffect(() => {
     const composer = composerRef.current;
@@ -354,7 +410,7 @@ const Composer = memo(function Composer({
     return () => observer.disconnect();
   }, []);
 
-  const preview = useLinkPreview(linkPreviews ? draft : "");
+  const preview = useLinkPreview(linkPreviews && !editing ? draft : "");
   const hasPreview = !!preview.embed;
   const shownPreview = useRef(hasPreview);
   useLayoutEffect(() => {
@@ -362,6 +418,12 @@ const Composer = memo(function Composer({
     shownPreview.current = hasPreview;
   }, [hasPreview]);
   const submit = async (overrideText?: string) => {
+    if (activeEdit) {
+      if (activeEdit.saving || !activeEdit.canSave) return;
+      setValidationError(undefined);
+      await activeEdit.onSave();
+      return;
+    }
     if (!identityReady || sending || sendRejected || pendingSend?.threadRootId) return;
     setValidationError(undefined);
     const submitted = overrideText ?? (draft.trim() ? draft : (pendingSend?.text ?? draft));
@@ -391,16 +453,18 @@ const Composer = memo(function Composer({
 
   const chooseEmoji = (emoji: string) => {
     const input = composerRef.current;
-    const start = input?.selectionStart ?? draft.length;
+    const start = input?.selectionStart ?? value.length;
     if (!input?.replaceText(start, input.selectionEnd, emoji)) {
       setValidationError("Messages must be 4,000 characters or fewer.");
     }
   };
   // UTF-16 length is always >= code-point count, so short drafts never reach COUNTER_START.
-  const characterCount = draft.length < COUNTER_START ? draft.length : countCodePoints(draft);
+  const characterCount = value.length < COUNTER_START ? value.length : countCodePoints(value);
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
-  const sendable = !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
-  const showsSchedule = !!onSchedule;
+  const sendable = editing
+    ? !!activeEdit.canSave
+    : !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
+  const showsSchedule = !editing && !!onSchedule;
   const schedulable =
     showsSchedule &&
     identityReady &&
@@ -426,10 +490,10 @@ const Composer = memo(function Composer({
   const canAttach = !!attachments?.enabled;
   const showsPlus = !!attachments || showsSchedule;
   const voice = useVoiceRecorder({
-    voice: attachments?.voice,
+    voice: editing ? undefined : attachments?.voice,
     // One send at a time: a voice message waits for the pending one.
-    disabled: !canAttach || disabled || !identityReady || sending || sendRejected || !!pendingSend,
-    hasDraft: !!draft.trim(),
+    disabled: editing || !canAttach || disabled || !identityReady || sending || sendRejected || !!pendingSend,
+    hasDraft: !!value.trim(),
     returnFocus: composerRef,
     onSendText: (text) => void submit(text),
   });
@@ -445,30 +509,42 @@ const Composer = memo(function Composer({
 
   return (
     <>
+      {activeEdit?.error && (
+        <div className="chat-inline-error chat-edit-error" role="alert">
+          <span>{activeEdit.error}</span>{" "}
+          <button type="button" disabled={activeEdit.saving} onClick={() => void activeEdit.onReload()}>
+            Discard draft and load latest
+          </button>
+        </div>
+      )}
       {error && (
         <p className="chat-inline-error" role="alert">
           {error}
         </p>
       )}
       {voice.notice}
-      {attachments?.sendWaiting && <UploadWaitNotice />}
-      <div className="chat-composer-shell" data-reply={replyDraft ? "true" : undefined}>
-        {replyDraft}
+      {attachments?.sendWaiting && <UploadWaitNotice editing={editing} />}
+      <div
+        className="chat-composer-shell"
+        data-reply={editing || replyDraft ? "true" : undefined}
+        data-editing={editing ? "true" : undefined}
+      >
+        {activeEdit ? <EditDraftBanner edit={activeEdit} /> : replyDraft}
         {attachments && (
           <DraftAttachments
             drafts={attachments.drafts}
-            onRemove={attachments.onRemove}
+            onRemove={activeEdit?.saving ? undefined : attachments.onRemove}
             onRetry={attachments.onRetry}
-            onToggleSpoiler={sending ? undefined : attachments.onToggleSpoiler}
+            onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments.onToggleSpoiler}
             editing={attachments.editing}
           />
         )}
         {voice.voicePill ?? (
           <form
             data-attach={showsPlus || undefined}
-            data-voice={!!attachments?.voice || undefined}
+            data-voice={(!editing && !!attachments?.voice) || undefined}
             data-dictating={voice.dictating}
-            data-send={sendable || undefined}
+            data-send={sendable || editing || undefined}
             onSubmit={(event) => {
               event.preventDefault();
               // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
@@ -487,11 +563,16 @@ const Composer = memo(function Composer({
                         ? "Schedule message"
                         : "Attach files"
                 }
-                disabled={(!canAttach && !(showsSchedule && identityReady)) || disabled || !!voice.dictating}
+                disabled={
+                  (!canAttach && !(showsSchedule && identityReady)) ||
+                  disabled ||
+                  !!activeEdit?.saving ||
+                  !!voice.dictating
+                }
                 filesEnabled={!!attachments && canAttach}
                 count={attachments?.drafts.length ?? 0}
                 onAdd={attachments?.onAdd}
-                onVoiceNote={attachments ? voice.startVoiceNote : undefined}
+                onVoiceNote={!editing && attachments ? voice.startVoiceNote : undefined}
                 voiceNoteDisabled={!!attachments?.voice?.blockedReason || !!voice.active}
                 voiceNoteReason={attachments?.voice?.blockedReason}
                 onSchedule={showsSchedule ? () => setScheduleOpen(true) : undefined}
@@ -500,7 +581,7 @@ const Composer = memo(function Composer({
               />
             )}
             <span id="chat-message-label" className="sr-only">
-              Message {channelName}
+              {editing ? "Edit message" : `Message ${channelName}`}
             </span>
             {suggestions.popup}
             <MentionTextarea
@@ -510,102 +591,137 @@ const Composer = memo(function Composer({
               people={people}
               specialMentions={!direct}
               rows={1}
-              value={draft}
-              disabled={disabled}
-              enterKeyHint="send"
+              value={value}
+              disabled={disabled || !!activeEdit?.saving}
+              enterKeyHint={editing ? "done" : "send"}
               aria-describedby="chat-composer-hint"
               {...suggestions.textarea}
-              placeholder={voice.dictating === "empty" ? "" : `Message ${direct ? "" : "#"}${channelName}`}
-              onValueChange={(value, input) => {
+              placeholder={
+                voice.dictating === "empty"
+                  ? ""
+                  : editing
+                    ? "Edit message"
+                    : `Message ${direct ? "" : "#"}${channelName}`
+              }
+              onValueChange={(nextValue, input) => {
                 // Echo of a value set from outside (a restore or a draft from another
                 // device): not an edit, so no save and no typing indicator.
-                if (value === draft) return;
-                edit(value);
+                if (nextValue === value) return;
+                if (activeEdit) {
+                  activeEdit.onChange(nextValue);
+                  suggestions.change(input);
+                  setValidationError(undefined);
+                  return;
+                }
+                edit(nextValue);
                 queued.cancel();
                 suggestions.change(input);
                 setValidationError(undefined);
-                onTyping(!!value.trim());
+                onTyping(!!nextValue.trim());
               }}
               onBlur={() => {
                 suggestions.blur();
-                onTyping(false);
+                if (!editing) onTyping(false);
               }}
               onPaste={(event) => {
-                if (event.clipboardData.files.length && canAttach && !disabled) {
+                if (event.clipboardData.files.length && canAttach && !disabled && !activeEdit?.saving) {
                   event.preventDefault();
                   attachments.onAdd([...event.clipboardData.files]);
                 }
               }}
               onKeyDown={(event) => {
                 if (suggestions.keyDown(event)) return;
-                if (event.key === "Escape" && !event.nativeEvent.isComposing && onCancelReply) {
-                  event.preventDefault();
-                  onCancelReply();
-                  return;
+                if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                  if (activeEdit) {
+                    event.preventDefault();
+                    if (!activeEdit.saving) activeEdit.onCancel();
+                    return;
+                  }
+                  if (onCancelReply) {
+                    event.preventDefault();
+                    onCancelReply();
+                    return;
+                  }
                 }
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  if (sending) queued.queue();
+                  if (activeEdit) void submit();
+                  else if (sending) queued.queue();
                   else void submit();
                 }
-                if (editLastKey(event, draft, !!attachments?.drafts.length) && onEditLast?.()) event.preventDefault();
+                if (!editing && editLastKey(event, draft, !!attachments?.drafts.length) && onEditLast?.())
+                  event.preventDefault();
               }}
             />
             {voice.inline ?? (
               <div className="chat-composer-tools">
                 <EmojiButton
-                  disabled={disabled}
+                  disabled={disabled || !!activeEdit?.saving}
                   onSelect={chooseEmoji}
                   returnFocus={composerRef}
                   gifDisabled={!identityReady || sending || !!pendingSend}
                   onSendGif={
-                    onSendGif &&
-                    ((gif, query) => {
-                      setValidationError(undefined);
-                      void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
-                        setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
-                      );
-                    })
+                    !editing && onSendGif
+                      ? (gif, query) => {
+                          setValidationError(undefined);
+                          void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
+                            setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
+                          );
+                        }
+                      : undefined
                   }
                 />
-                {voice.button}
-                {/* Touch layouts swap Mic -> Send in one clean trailing slot;
-                  long-pressing Send opens Schedule message when available. */}
-                {sendable && (
+                {!editing && voice.button}
+                {editing ? (
                   <button
                     type="submit"
-                    className="chat-composer-send chat-composer-send-touch"
-                    aria-label="Send message"
-                    title={schedulable ? "Send (hold to schedule)" : "Send"}
-                    disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
-                    // Keep the keyboard open: tapping send must not blur the textarea.
+                    className="chat-composer-send chat-composer-save"
+                    aria-label="Save changes"
+                    title="Save changes (Enter)"
+                    disabled={disabled || activeEdit.saving || !activeEdit.canSave || attachments?.sendWaiting}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      if (sendLongPressed.current) {
-                        event.preventDefault();
-                        sendLongPressed.current = false;
-                      }
-                    }}
-                    onPointerDown={(event) => {
-                      sendLongPressed.current = false;
-                      if (!schedulable || attachments?.sendWaiting || event.button !== 0) return;
-                      clearSendHold();
-                      sendHoldTimer.current = setTimeout(() => {
-                        sendHoldTimer.current = undefined;
-                        sendLongPressed.current = true;
-                        haptics.hold();
-                        setScheduleOpen(true);
-                      }, 500);
-                    }}
-                    onPointerUp={clearSendHold}
-                    onPointerCancel={clearSendHold}
-                    onPointerLeave={clearSendHold}
-                    onContextMenu={(event) => {
-                      if (schedulable && !attachments?.sendWaiting) event.preventDefault();
-                    }}
                   >
-                    <Send size={16} aria-hidden="true" />
+                    <Check size={16} aria-hidden="true" />
                   </button>
+                ) : (
+                  /* Touch layouts swap Mic -> Send in one clean trailing slot;
+                    long-pressing Send opens Schedule message when available. */
+                  sendable && (
+                    <button
+                      type="submit"
+                      className="chat-composer-send chat-composer-send-touch"
+                      aria-label="Send message"
+                      title={schedulable ? "Send (hold to schedule)" : "Send"}
+                      disabled={disabled || !identityReady || sending || sendRejected || attachments?.sendWaiting}
+                      // Keep the keyboard open: tapping send must not blur the textarea.
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={(event) => {
+                        if (sendLongPressed.current) {
+                          event.preventDefault();
+                          sendLongPressed.current = false;
+                        }
+                      }}
+                      onPointerDown={(event) => {
+                        sendLongPressed.current = false;
+                        if (!schedulable || attachments?.sendWaiting || event.button !== 0) return;
+                        clearSendHold();
+                        sendHoldTimer.current = setTimeout(() => {
+                          sendHoldTimer.current = undefined;
+                          sendLongPressed.current = true;
+                          haptics.hold();
+                          setScheduleOpen(true);
+                        }, 500);
+                      }}
+                      onPointerUp={clearSendHold}
+                      onPointerCancel={clearSendHold}
+                      onPointerLeave={clearSendHold}
+                      onContextMenu={(event) => {
+                        if (schedulable && !attachments?.sendWaiting) event.preventDefault();
+                      }}
+                    >
+                      <Send size={16} aria-hidden="true" />
+                    </button>
+                  )
                 )}
               </div>
             )}

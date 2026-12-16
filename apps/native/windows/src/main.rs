@@ -419,6 +419,20 @@ pub enum Side {
     Space(usize),
 }
 
+/// Active inline message edit in the main composer. Stashes the channel's
+/// unsent draft text, reply target, and staged files so cancelling or saving
+/// restores them cleanly.
+pub struct EditCompose {
+    pub original: Box<caper_client::model::Message>,
+    pub stashed_text: Vec<u16>,
+    pub stashed_reply: Option<caper_client::model::MessageReply>,
+    pub stashed_drafts: Vec<uploads::Draft>,
+    pub request: u64,
+    pub busy: bool,
+    pub waiting_uploads: bool,
+    pub error: Option<String>,
+}
+
 pub struct App {
     pub hwnd: HWND,
     pub g: Gfx,
@@ -679,6 +693,8 @@ pub struct App {
     empty_squishy_key: Option<String>,
     empty_squishy_timer: bool,
     pub reply: Option<actions::ReplyBar>,
+    pub edit: Option<EditCompose>,
+    pub edit_bar: Option<actions::EditBar>,
     reply_p: Panel,
     /// "Waiting for @x to accept" above your own request's composer: its
     /// text and height.
@@ -1207,6 +1223,8 @@ impl App {
                 empty_squishy_key: None,
                 empty_squishy_timer: false,
                 reply: None,
+                edit: None,
+                edit_bar: None,
                 reply_p,
                 note: None,
                 note_bar: false,
@@ -1511,8 +1529,9 @@ impl App {
                         .as_ref()
                         .map(|id| self.drafts.get(id).encode_utf16().collect())
                         .unwrap_or_default();
-                    // A reply and Pins belong to the channel they were opened in.
+                    // A reply, inline edit, and Pins belong to the channel they were opened in.
                     if self.ids.open != ids.open {
+                        self.cancel_edit();
                         self.reply = None;
                         self.close_pins();
                     }
@@ -1659,6 +1678,9 @@ impl App {
                     // while sending: its entrance carries on, not again.
                     if self.ids.confirm(&m.client_message_id, &m.id) {
                         self.rows.rename(&m.client_message_id, &m.id);
+                    }
+                    if m.is_deleted() && self.edit.as_ref().is_some_and(|e| e.original.id == m.id) {
+                        self.cancel_edit();
                     }
                     if let Some(&i) = self.ids.rows.get(&m.id) {
                         // A shown message changed: rebuild only its row, and
@@ -2405,8 +2427,18 @@ impl App {
     /// composer or thread reply box showing one takes its text, caret at
     /// the end, without a typing indicator.
     fn show_drafts(&mut self, changed: Vec<caper_client::saved_drafts::Applied>) {
+        let editing_channel = self
+            .edit
+            .as_ref()
+            .and_then(|_| self.live.as_ref()?.channel.as_deref())
+            .map(str::to_owned);
         let mut files = false;
         for applied in &changed {
+            if applied.thread_root_id.is_none()
+                && editing_channel.as_deref() == Some(applied.channel_id.as_str())
+            {
+                continue;
+            }
             if let (Some(live), Some(attachments)) = (&mut self.live, &applied.files) {
                 live.adopt_draft_files(applied, attachments);
                 files = true;
@@ -2421,6 +2453,9 @@ impl App {
         {
             let units: Vec<u16> = text.encode_utf16().collect();
             if self.ids.open.as_deref() == Some(key.as_str()) {
+                if self.edit.is_some() {
+                    continue;
+                }
                 if self.composer.text != units {
                     if let Some(live) = &mut self.live {
                         live.typing.adopt(&text);
@@ -2442,17 +2477,21 @@ impl App {
     pub fn composer_changed(&mut self) {
         self.composer.caret_on = true;
         self.dirty.format = true;
-        // Kept on every change, so quitting or updating never loses it, and
-        // saved to the server once typing pauses.
-        if let Some(open) = &self.ids.open {
-            self.drafts
-                .set(open, &String::from_utf16_lossy(&self.composer.text));
-        }
-        self.sync_drafts();
-        self.preview_tick();
-        if let Some(live) = &mut self.live {
-            live.typed(&String::from_utf16_lossy(&self.composer.text));
-            self.arm_typing();
+        if let Some(e) = &mut self.edit {
+            e.waiting_uploads = false;
+        } else {
+            // Kept on every change, so quitting or updating never loses it, and
+            // saved to the server once typing pauses.
+            if let Some(open) = &self.ids.open {
+                self.drafts
+                    .set(open, &String::from_utf16_lossy(&self.composer.text));
+            }
+            self.sync_drafts();
+            self.preview_tick();
+            if let Some(live) = &mut self.live {
+                live.typed(&String::from_utf16_lossy(&self.composer.text));
+                self.arm_typing();
+            }
         }
         let (_, _, bw, _) = self.box_rect();
         if let Ok(h) = self.box_height(bw)
@@ -2789,8 +2828,7 @@ impl App {
                 f.focused
                     && matches!(
                         d.kind,
-                        overlay::Kind::Edit
-                            | overlay::Kind::StartDirect
+                        overlay::Kind::StartDirect
                             | overlay::Kind::Browse
                             | overlay::Kind::JoinInvite
                             | overlay::Kind::CreateSpace
@@ -3609,9 +3647,273 @@ impl App {
             .row_at(self.scroll_top + (y - self.history_y()) as f64)
     }
 
+    pub fn edit_blocks_attach(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|e| e.original.content.gif.is_some())
+    }
+
+    pub fn rebuild_edit_bar(&mut self) {
+        let Some(e) = &self.edit else {
+            self.edit_bar = None;
+            return;
+        };
+        let (_, _, bw, _) = self.box_rect();
+        match actions::EditBar::new(&self.g, bw.max(80.0), e.busy, e.error.as_deref()) {
+            Ok(bar) => self.edit_bar = Some(bar),
+            Err(err) => eprintln!("edit bar layout failed: {err:?}"),
+        }
+        self.dirty.layout = true;
+        self.dirty.reply = true;
+        self.events |= EV_SCREEN;
+        self.need = true;
+    }
+
+    pub fn start_edit(&mut self, message: caper_client::model::Message) {
+        if message.forward.is_some()
+            || message.call.is_some()
+            || message.is_deleted()
+            || caper_client::joins::is_join(&message)
+        {
+            return;
+        }
+        if self.edit.is_some() {
+            self.cancel_edit();
+        }
+        self.close_menu();
+        self.close_pins();
+        self.close_picker();
+        self.close_gifs(false);
+        self.suggest_dismiss();
+        let stashed_text = self.composer.text.clone();
+        let stashed_reply = self.reply.take().map(|r| r.target);
+        let stashed_drafts = self
+            .live
+            .as_mut()
+            .map(live::Live::stash_open_drafts)
+            .unwrap_or_default();
+        if let Some(live) = &mut self.live {
+            live.seed_edit_attachments(&message);
+        }
+        let text = gfx::wide(&message.content.text);
+        self.edit = Some(EditCompose {
+            original: Box::new(message),
+            stashed_text,
+            stashed_reply,
+            stashed_drafts,
+            request: 0,
+            busy: false,
+            waiting_uploads: false,
+            error: None,
+        });
+        self.attach_error = None;
+        self.composer.set_text(text);
+        self.composer.caret = self.composer.text.len();
+        self.composer.anchor = self.composer.caret;
+        self.set_composer_focus(true);
+        self.rebuild_edit_bar();
+        self.composer_changed();
+    }
+
+    pub fn cancel_edit(&mut self) {
+        let Some(edit) = self.edit.take() else {
+            return;
+        };
+        self.edit_bar = None;
+        if let Some(live) = &mut self.live {
+            live.clear_edit_drafts(true);
+            live.restore_open_drafts(edit.stashed_drafts);
+            live.typing
+                .adopt(&String::from_utf16_lossy(&edit.stashed_text));
+        }
+        self.composer.set_text(edit.stashed_text);
+        self.composer.caret = self.composer.text.len();
+        self.composer.anchor = self.composer.caret;
+        if let Some(target) = edit.stashed_reply {
+            let (_, _, bw, _) = self.box_rect();
+            self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
+        }
+        self.attach_error = None;
+        self.dirty.layout = true;
+        self.dirty.reply = true;
+        self.events |= EV_SCREEN;
+        self.composer_changed();
+    }
+
+    pub fn save_edit(&mut self) {
+        let Some(e) = self.edit.as_ref() else {
+            return;
+        };
+        if e.busy {
+            return;
+        }
+        let original = e.original.clone();
+        let text = String::from_utf16_lossy(&self.composer.text)
+            .trim()
+            .to_string();
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let drafts = live.open_drafts();
+        if drafts.iter().any(|d| d.upload.error.is_some()) {
+            if let Some(e) = &mut self.edit {
+                e.waiting_uploads = false;
+                e.error = Some("Retry or remove the files that failed to upload.".into());
+            }
+            self.rebuild_edit_bar();
+            return;
+        }
+        if drafts
+            .iter()
+            .any(|d| d.upload.uploading || d.upload.needs_upload())
+        {
+            if let Some(e) = &mut self.edit {
+                e.waiting_uploads = true;
+                e.error = None;
+            }
+            self.rebuild_edit_bar();
+            self.dirty.composer = true;
+            self.need = true;
+            return;
+        }
+        let next: Vec<(String, bool)> = drafts
+            .iter()
+            .filter_map(|d| {
+                d.upload
+                    .attachment
+                    .as_ref()
+                    .map(|a| (a.id.clone(), d.upload.spoiler))
+            })
+            .collect();
+        let kept_for_validation = next.len() + usize::from(original.content.gif.is_some());
+        if !caper_client::edits::valid_edit(&text, kept_for_validation) {
+            return;
+        }
+        let orig_files: Vec<(String, bool)> = original
+            .content
+            .attachments
+            .iter()
+            .map(|a| (a.id.clone(), a.spoiler))
+            .collect();
+        let attachments = (next != orig_files).then_some(next);
+        let req = live.edit(&original, text, attachments);
+        if let Some(e) = &mut self.edit {
+            e.request = req;
+            e.busy = true;
+            e.waiting_uploads = false;
+            e.error = None;
+        }
+        self.rebuild_edit_bar();
+        if let Err(err) = self.drain_live() {
+            eprintln!("edit save failed: {err:?}");
+        }
+    }
+
+    pub fn reload_edit(&mut self) {
+        let Some(e) = &mut self.edit else {
+            return;
+        };
+        if e.busy {
+            return;
+        }
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        e.busy = true;
+        e.waiting_uploads = false;
+        e.error = None;
+        e.request = live.reload_message(&e.original);
+        self.rebuild_edit_bar();
+        if let Err(err) = self.drain_live() {
+            eprintln!("edit reload failed: {err:?}");
+        }
+    }
+
+    pub fn edited(
+        &mut self,
+        request: u64,
+        reloaded: bool,
+        result: std::result::Result<Box<caper_client::model::Message>, String>,
+    ) {
+        let matches = self.edit.as_ref().is_some_and(|e| e.request == request);
+        if !matches {
+            return;
+        }
+        match result {
+            Ok(m)
+                if self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|e| e.original.author.id != m.author.id) =>
+            {
+                if let Some(e) = &mut self.edit {
+                    e.busy = false;
+                    e.error = Some("Message author mismatch.".into());
+                }
+                self.rebuild_edit_bar();
+            }
+            Ok(m) if reloaded => {
+                if let Some(live) = &mut self.live {
+                    live.clear_edit_drafts(true);
+                    live.seed_edit_attachments(&m);
+                }
+                let text = gfx::wide(&m.content.text);
+                if let Some(e) = &mut self.edit {
+                    e.original = m;
+                    e.busy = false;
+                    e.waiting_uploads = false;
+                    e.error = None;
+                }
+                self.composer.set_text(text);
+                self.composer.caret = self.composer.text.len();
+                self.composer.anchor = self.composer.caret;
+                self.set_composer_focus(true);
+                self.rebuild_edit_bar();
+                self.composer_changed();
+            }
+            Ok(_) => {
+                let Some(edit) = self.edit.take() else {
+                    return;
+                };
+                self.edit_bar = None;
+                if let Some(live) = &mut self.live {
+                    live.clear_edit_drafts(false);
+                    live.restore_open_drafts(edit.stashed_drafts);
+                    live.typing
+                        .adopt(&String::from_utf16_lossy(&edit.stashed_text));
+                }
+                self.composer.set_text(edit.stashed_text);
+                self.composer.caret = self.composer.text.len();
+                self.composer.anchor = self.composer.caret;
+                if let Some(target) = edit.stashed_reply {
+                    let (_, _, bw, _) = self.box_rect();
+                    self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
+                }
+                self.attach_error = None;
+                self.dirty.layout = true;
+                self.dirty.reply = true;
+                self.events |= EV_SCREEN;
+                self.composer_changed();
+            }
+            Err(err) => {
+                if let Some(e) = &mut self.edit {
+                    e.busy = false;
+                    e.waiting_uploads = false;
+                    e.error = Some(err);
+                }
+                self.set_composer_focus(true);
+                self.rebuild_edit_bar();
+            }
+        }
+    }
+
     /// Sends the composer's text and files (to the local development mock
     /// without a server). With files still uploading it goes when they finish.
     fn send(&mut self) -> Result<()> {
+        if self.edit.is_some() {
+            self.save_edit();
+            return Ok(());
+        }
         let text = String::from_utf16_lossy(&self.composer.text)
             .trim()
             .to_string();
@@ -5124,7 +5426,8 @@ impl App {
                     self.at_end = true;
                     self.need = true;
                 }
-                // As on web, Escape closes the thread when nothing else takes it.
+                // As on web, Escape cancels editing before closing the thread or marking read.
+                VK_ESCAPE if self.edit.is_some() => self.cancel_edit(),
                 VK_ESCAPE if self.thread.is_some() => self.dismiss_thread(),
                 // Otherwise it marks the conversation read, as on web.
                 VK_ESCAPE if !ctrl && !shift => return self.mark_open_read(),
@@ -5140,7 +5443,9 @@ impl App {
             // As web's textarea: Tab leaves for the sidebar (suggestions
             // took it first when open); Shift+Tab went to the history.
             VK_TAB if !ctrl && !shift => return self.tab_to_sidebar(),
-            VK_UP if !ctrl && !shift && self.edit_last(None) => return true,
+            VK_UP if !ctrl && !shift && self.edit.is_none() && self.edit_last(None) => {
+                return true;
+            }
             VK_RETURN if shift => self.composer.insert(&['\n' as u16]),
             VK_RETURN => {
                 if let Err(e) = self.send() {
@@ -5148,19 +5453,20 @@ impl App {
                 }
                 return true;
             }
-            // Escape dismisses the floating formatting toolbar first; otherwise
-            // it marks the conversation read and leaves the message box.
+            // Escape dismisses the floating formatting toolbar first, then an
+            // active inline edit or reply; otherwise it marks read and leaves.
             VK_ESCAPE if self.composer.shows_format() => {
                 self.composer.dismiss_format();
                 self.dirty.format = true;
                 self.need = true;
                 return true;
             }
-            VK_ESCAPE if self.reply.take().is_some() => {
-                self.dirty.layout = true;
-                self.dirty.reply = true;
-                self.events |= EV_SCREEN;
-                self.need = true;
+            VK_ESCAPE if self.edit.is_some() => {
+                self.cancel_edit();
+                return true;
+            }
+            VK_ESCAPE if self.reply.is_some() => {
+                self.cancel_reply();
                 return true;
             }
             VK_ESCAPE => {
@@ -7209,16 +7515,21 @@ impl App {
         }
         if d.composer {
             let (_, _, bw, bh) = self.box_rect();
-            let placeholder = format!("Message {}", c.place());
+            let placeholder = if self.edit.is_some() {
+                "Edit message".to_string()
+            } else {
+                format!("Message {}", c.place())
+            };
             let comp = &self.composer;
             let (drafts, tiles, top, notice) = self.box_files(bw);
             let open = self.gifs.as_ref().is_some_and(|p| p.root.is_none());
             let gif = self.gif_shown().then_some((bw, open));
             let emoji = self.emoji_open_for(None);
             let live = self.live.as_ref();
+            let can_attach = live.is_some_and(|l| l.can_attach()) && !self.edit_blocks_attach();
             let bar = self.dm_bar();
             let rec = self.rec().is_some();
-            let mic = (bw, self.mic_blocked().is_none());
+            let mic = (bw, self.edit.is_none() && self.mic_blocked().is_none());
             let schedule: Option<bool> = None;
             let voice = self.playback.view();
             let card = self.preview_card().cloned();
@@ -7237,15 +7548,20 @@ impl App {
                     return self.draw_rec(g, dc, bw);
                 }
                 comp.draw(g, dc, bw, bh, &placeholder)?;
-                if let Some(live) = live {
+                if live.is_some() {
                     uploads::draw(
                         g,
                         dc,
                         &drafts,
                         &tiles,
                         top,
-                        notice.as_deref().map(|n| (n, n == uploads::UPLOAD_WAIT)),
-                        live.can_attach(),
+                        notice.as_deref().map(|n| {
+                            (
+                                n,
+                                n == uploads::UPLOAD_WAIT || n == uploads::EDIT_UPLOAD_WAIT,
+                            )
+                        }),
+                        can_attach,
                         gif,
                         emoji,
                         schedule,

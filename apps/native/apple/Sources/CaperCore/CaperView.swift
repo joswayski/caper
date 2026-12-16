@@ -7177,7 +7177,10 @@ struct MessageActionsSheet: View {
             }.disabled(!chat.canInteract || chat.pendingMessage != nil)
             Divider()
             if chat.canEdit(message) {
-                Button { editing = true } label: {
+                Button {
+                    dismiss()
+                    chat.startEditing(message, inThread: inThread)
+                } label: {
                     CaperLabel("Edit message", icon: "pencil")
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())

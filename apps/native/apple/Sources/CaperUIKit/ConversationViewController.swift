@@ -758,12 +758,13 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // A hardware keyboard's Up in an empty composer edits your newest message here.
         composer.textView.canEditLast = { [weak self] in
             guard let self, self.presentedViewController == nil, !self.presentations.presenting,
+                  !self.model.chat.isEditing(inThread: false),
                   self.model.chat.attachmentDrafts.isEmpty else { return false }
             return self.model.chat.lastEditableMessage(inThread: false) != nil
         }
         composer.textView.editLast = { [weak self] in
             guard let self, let message = self.model.chat.lastEditableMessage(inThread: false) else { return }
-            self.presentations.edit = message
+            self.model.chat.startEditing(message, inThread: false)
         }
         composer.attachTapped = { [weak self] in
             guard let self else { return }
@@ -1445,19 +1446,28 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
         composer.setAttachAllowed(!isLive || chat.canAttachFiles)
         renderDirectBar()
-        composer.configure(prompt: isLive && (direct || model.visit?.direct == true) ? "Message \(chat.channelName)" : "Message #\(name.lowercased())", enabled: ready,
-                           hasContent: ready && chat.composerHasContent(inThread: false), canSend: ready && chat.canPressSend(inThread: false), sending: chat.sending,
-                           canAttach: chat.canAttach,
-                           attachReason: chat.canAttach ? AttachCapacity.hint(chat.attachmentDrafts.count) : chat.attachUnavailableReason,
-                           canPickExpressions: ready)
+        let editing = chat.isEditing(inThread: false)
+        let editBlocksAttach = chat.editBlocksAttachments(inThread: false)
+        let canAttachNow = chat.canAttach && !editBlocksAttach
+        composer.configure(
+            prompt: editing ? "Edit message" : isLive && (direct || model.visit?.direct == true) ? "Message \(chat.channelName)" : "Message #\(name.lowercased())",
+            enabled: ready && !(chat.editingSession(inThread: false)?.saving ?? false),
+            hasContent: ready && chat.composerHasContent(inThread: false),
+            canSend: ready && chat.canPressSend(inThread: false),
+            sending: chat.sending || (chat.editingSession(inThread: false)?.saving ?? false),
+            canAttach: canAttachNow,
+            attachReason: editBlocksAttach ? "GIF messages can’t include files." : chat.canAttach ? AttachCapacity.hint(chat.attachmentDrafts.count) : chat.attachUnavailableReason,
+            canPickExpressions: ready && !(chat.editingSession(inThread: false)?.saving ?? false),
+            editing: editing
+        )
         composer.show(draft: ready ? chat.draft : "", conversation: chat.editingContext)
         composer.refreshContext()
-        composer.textView.pasteAttachments = chat.canAttach ? { [weak chat] in chat?.pasteAttachments() ?? false } : nil
-        composer.showLinkPreview(ready ? composerPreview : nil)
+        composer.textView.pasteAttachments = canAttachNow ? { [weak chat] in chat?.pasteAttachments() ?? false } : nil
+        composer.showLinkPreview(ready && !editing ? composerPreview : nil)
         composer.showCount(ready ? chat.draft.unicodeScalars.count : 0)
         composer.showAccessories(ready && UIKitComposerAccessories.shows(chat: chat)
                                  ? composerAccessories : nil)
-        composer.showVoice(button: ready ? voice.button : nil, bar: voice.bar, recording: ready && voice.showsBar)
+        composer.showVoice(button: ready && !editing ? voice.button : nil, bar: voice.bar, recording: ready && !editing && voice.showsBar)
         composer.showSchedule(ready && chat.showsSchedule, enabled: chat.canSchedule)
     }
 

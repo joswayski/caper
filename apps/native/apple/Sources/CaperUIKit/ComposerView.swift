@@ -327,13 +327,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// `hasContent`: the composer holds something to send (`AppModel.composerHasContent`).
     /// Without it Send yields the single trailing slot inside the pill to the microphone.
-    func configure(prompt: String, enabled: Bool, hasContent: Bool, canSend: Bool, sending: Bool, canAttach: Bool, attachReason: String?, canPickExpressions: Bool) {
+    func configure(prompt: String, enabled: Bool, hasContent: Bool, canSend: Bool, sending: Bool, canAttach: Bool, attachReason: String?, canPickExpressions: Bool, editing: Bool = false) {
         placeholder.text = prompt
         textView.accessibilityLabel = prompt
         textView.isEditable = enabled
         if !enabled { suggestions.show(nil); formatBar.show(nil); textView.hideEmojiName() }
         send.isEnabled = enabled && canSend
-        send.accessibilityValue = sending ? "Sending" : nil
+        send.accessibilityLabel = editing ? "Save changes" : "Send message"
+        send.accessibilityValue = sending ? (editing ? "Saving" : "Sending") : nil
         // Disabled steps back to raised neutral chrome, not IconButton's fade.
         send.alpha = 1
         send.backgroundColor = send.isEnabled ? UIKitStyle.action : UIKitStyle.raised

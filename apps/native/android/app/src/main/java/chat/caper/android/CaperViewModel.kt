@@ -3228,6 +3228,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** [target]'s uploaded files as its draft saves them; a change is an edit like typing (docs/media.md "Draft sync" rule 4). */
     private fun syncDraftFiles(target: AttachmentDraftTarget) {
         if (accountToken == null) return
+        if (mutable.value.composerEdit != null && stashedEditTarget == target) return
         drafts.setFiles(target, DraftFiles.of(mutable.value.attachmentDrafts[target].orEmpty()))
     }
 
@@ -3510,6 +3511,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeThread(refocus: Boolean = true) {
         uploadSend?.cancel(); ++threadRequest
+        if (mutable.value.composerEdit?.rootId != null) cancelEditing()
         // Its reply box goes with it: focus returns to the channel composer, as on web and Win32.
         val channel = mutable.value.selectedChannel?.id
         mutable.value = mutable.value.copy(thread = null, markedUnread = mutable.value.markedUnread?.takeIf { it.rootId == null }, composerFocusRequest = if (refocus && channel != null)
@@ -4307,6 +4309,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (person == null && current.selectedChannel?.id == target?.channelId && !current.canParticipate) return emptyList()
         if (!current.uploadsEnabled || uris.isEmpty()) return emptyList()
         if (person != null && !profileDrafts[person].editable) return emptyList()
+        if (person == null && target != null && current.composerEdit != null && stashedEditTarget == target && current.composerEdit.message.content.gif != null) {
+            setAttachmentDrafts(target, current.attachmentDrafts[target].orEmpty(), "GIF messages can’t include files.")
+            return emptyList()
+        }
         val files = if (person == null) current.attachmentDrafts[target].orEmpty() else profileDrafts[person].files
         val room = AttachmentPolicy.MAX_ATTACHMENTS - files.size
         if (room <= 0) {
@@ -5104,6 +5110,175 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             // The server refuses quoting a deleted message, so a reply in progress lets it go.
             replyTargets = if (deleted) mutable.value.replyTargets.filterValues { it.id != message.id } else mutable.value.replyTargets,
         )
+        if (deleted && mutable.value.composerEdit?.message?.id == message.id) cancelEditing()
+    }
+
+    private var stashedEditTarget: AttachmentDraftTarget? = null
+    private var stashedEditFiles: List<DraftAttachmentUi> = emptyList()
+    private var stashedEditReply: Pair<String, MessageReply?>? = null
+
+    /** Starts editing [message] directly in the channel or thread composer. */
+    fun startEditing(message: ChatMessage, inThread: Boolean = false) {
+        val current = mutable.value
+        val latest = current.displayedMessages.firstOrNull { it.id == message.id } ?: message
+        if (!canEdit(latest)) return
+        if (current.composerEdit != null) cancelEditing()
+        val state = mutable.value
+        val root = if (inThread) state.thread?.rootId else if (latest.threadRootId != null && !latest.broadcast) latest.threadRootId else null
+        val target = AttachmentDraftTarget(latest.channelId, root)
+        val replyKey = root ?: "channel"
+        stashedEditTarget = target
+        stashedEditFiles = state.attachmentDrafts[target].orEmpty()
+        stashedEditReply = replyKey to state.replyTargets[replyKey]
+        val seeded = latest.content.attachments.map { syncedDraftTile("edit:${it.id}", it) }
+        val nextDrafts = state.attachmentDrafts + (target to seeded)
+        val nextErrors = state.attachmentErrors - target
+        val nextReplies = state.replyTargets - replyKey
+        val focus = ComposerFocusRequest(latest.channelId, root, UUID.randomUUID().toString())
+        mutable.value = state.copy(
+            attachmentDrafts = nextDrafts,
+            attachmentErrors = nextErrors,
+            replyTargets = nextReplies,
+            composerEdit = ComposerEditState(latest, rootId = root),
+            composerFocusRequest = focus,
+        )
+        if (root == null && state.thread != null) closeThread(refocus = false)
+        else if (!inThread && root != null && state.thread?.rootId != root) openThread(root)
+    }
+
+    fun updateComposerEditText(text: String) {
+        val current = mutable.value.composerEdit ?: return
+        if (current.text == text) return
+        mutable.value = mutable.value.copy(composerEdit = current.copy(text = text))
+    }
+
+    fun cancelEditing() {
+        val edit = mutable.value.composerEdit ?: return
+        val target = stashedEditTarget
+        val stashedFiles = stashedEditFiles
+        val stashedReply = stashedEditReply
+        stashedEditTarget = null
+        stashedEditFiles = emptyList()
+        stashedEditReply = null
+        val state = mutable.value
+        val nextDrafts = if (target != null) {
+            state.attachmentDrafts[target].orEmpty().forEach { abandonDraft(it) }
+            if (stashedFiles.isEmpty()) state.attachmentDrafts - target else state.attachmentDrafts + (target to stashedFiles)
+        } else state.attachmentDrafts
+        val nextErrors = if (target != null) state.attachmentErrors - target else state.attachmentErrors
+        val nextReplies = if (stashedReply != null) {
+            val (key, ref) = stashedReply
+            if (ref != null) state.replyTargets + (key to ref) else state.replyTargets - key
+        } else state.replyTargets
+        mutable.value = state.copy(
+            composerEdit = null,
+            attachmentDrafts = nextDrafts,
+            attachmentErrors = nextErrors,
+            replyTargets = nextReplies,
+        )
+    }
+
+    fun saveComposerEdit() {
+        val edit = mutable.value.composerEdit ?: return
+        if (edit.saving) return
+        val target = AttachmentDraftTarget(edit.message.channelId, edit.rootId)
+        val currentFiles = mutable.value.attachmentDrafts[target].orEmpty()
+        if (currentFiles.any { it.error != null }) {
+            mutable.value = mutable.value.copy(composerEdit = edit.copy(error = "Retry or remove the files that failed to upload."))
+            return
+        }
+        val pending = currentFiles.filter { !it.synced && (it.compressing || it.attachment == null) }
+        mutable.value = mutable.value.copy(composerEdit = edit.copy(saving = true, waitingUploads = pending.isNotEmpty(), error = null))
+        viewModelScope.launch {
+            try {
+                if (pending.isNotEmpty()) {
+                    pending.forEach { file -> uploadJobs[file.key]?.join() }
+                }
+                val active = mutable.value.composerEdit?.takeIf { it.message.id == edit.message.id } ?: return@launch
+                val files = mutable.value.attachmentDrafts[target].orEmpty()
+                if (files.any { it.error != null || it.attachment == null }) {
+                    mutable.value = mutable.value.copy(composerEdit = active.copy(saving = false, waitingUploads = false, error = "Retry or remove the files that failed to upload."))
+                    return@launch
+                }
+                val next = files.mapNotNull { file -> file.attachment?.copy(spoiler = file.spoiler) }
+                val keptCount = next.size + if (active.message.content.gif != null) 1 else 0
+                if (!validEditText(active.text, keptCount)) {
+                    mutable.value = mutable.value.copy(composerEdit = active.copy(saving = false, waitingUploads = false))
+                    return@launch
+                }
+                val orig = active.message.content.attachments
+                val changed = next.size != orig.size || next.zip(orig).any { (a, b) -> a.id != b.id || a.spoiler != b.spoiler }
+                editMessage(active.message, active.text, if (changed) next else null)
+                if (mutable.value.composerEdit?.message?.id != active.message.id) return@launch
+                val restoreTarget = stashedEditTarget
+                val restoreFiles = stashedEditFiles
+                val restoreReply = stashedEditReply
+                stashedEditTarget = null
+                stashedEditFiles = emptyList()
+                stashedEditReply = null
+                val state = mutable.value
+                val nextDrafts = if (restoreTarget != null) {
+                    // Uploads are now attached to the edited message; drop local scratch files without cancelling server assets.
+                    state.attachmentDrafts[restoreTarget].orEmpty().forEach { discardDraftFiles(it.key) }
+                    if (restoreFiles.isEmpty()) state.attachmentDrafts - restoreTarget else state.attachmentDrafts + (restoreTarget to restoreFiles)
+                } else state.attachmentDrafts
+                val nextReplies = if (restoreReply != null) {
+                    val (key, ref) = restoreReply
+                    if (ref != null) state.replyTargets + (key to ref) else state.replyTargets - key
+                } else state.replyTargets
+                mutable.value = state.copy(
+                    composerEdit = null,
+                    attachmentDrafts = nextDrafts,
+                    attachmentErrors = if (restoreTarget != null) state.attachmentErrors - restoreTarget else state.attachmentErrors,
+                    replyTargets = nextReplies,
+                )
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                val active = mutable.value.composerEdit?.takeIf { it.message.id == edit.message.id } ?: return@launch
+                mutable.value = mutable.value.copy(
+                    composerEdit = active.copy(
+                        saving = false,
+                        waitingUploads = false,
+                        error = friendlyError(failure, "Edit could not be saved. Your draft is kept."),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun reloadComposerEdit() {
+        val edit = mutable.value.composerEdit ?: return
+        if (edit.saving) return
+        val target = AttachmentDraftTarget(edit.message.channelId, edit.rootId)
+        mutable.value = mutable.value.copy(composerEdit = edit.copy(saving = true, error = null))
+        viewModelScope.launch {
+            try {
+                val latest = reloadMessage(edit.message)
+                val active = mutable.value.composerEdit?.takeIf { it.message.id == edit.message.id } ?: return@launch
+                mutable.value.attachmentDrafts[target].orEmpty().forEach { abandonDraft(it) }
+                val seeded = latest.content.attachments.map { syncedDraftTile("edit:${it.id}", it) }
+                mutable.value = mutable.value.copy(
+                    attachmentDrafts = mutable.value.attachmentDrafts + (target to seeded),
+                    attachmentErrors = mutable.value.attachmentErrors - target,
+                    composerEdit = active.copy(
+                        message = latest,
+                        text = latest.content.text,
+                        focusKey = UUID.randomUUID().toString(),
+                        saving = false,
+                        waitingUploads = false,
+                        error = null,
+                    ),
+                )
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                val active = mutable.value.composerEdit?.takeIf { it.message.id == edit.message.id } ?: return@launch
+                mutable.value = mutable.value.copy(
+                    composerEdit = active.copy(saving = false, error = friendlyError(failure, "Couldn’t load the latest version.")),
+                )
+            }
+        }
     }
 
     fun canEdit(message: ChatMessage): Boolean = message.forward == null && message.deletedAt == null && message.call == null && !isJoin(message) && mutable.value.canParticipate &&
@@ -5111,21 +5286,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         chatAuthor?.let { !it.isGuest && it.id == message.author.id } == true
 
     /**
-     * Up in an empty composer: opens Edit message for your newest message in the channel timeline, or in
+     * Up in an empty composer: starts inline editing for your newest message in the channel timeline, or in
      * the open thread [root], when Edit message would be offered for it. False leaves the key alone.
      */
     fun editLast(root: String?): Boolean {
         val state = mutable.value
+        if (state.composerEdit != null) return false
         if (root != null && state.thread?.rootId != root) return false
         val candidates = if (root == null) state.channelMessages else state.messages
         val message = lastEditableMessage(candidates, chatAuthor?.id, root)?.takeIf(::canEdit) ?: return false
         val presented = state.displayedMessages.firstOrNull { it.id == message.id } ?: message
-        mutable.value = state.copy(editLastRequest = chat.caper.android.model.EditLastRequest(root, presented, java.util.UUID.randomUUID().toString()))
+        startEditing(presented, inThread = root != null)
         return true
-    }
-
-    fun consumeEditLast(id: String) {
-        if (mutable.value.editLastRequest?.id == id) mutable.value = mutable.value.copy(editLastRequest = null)
     }
 
     suspend fun editMessage(message: ChatMessage, text: String, attachments: List<ChatAttachment>? = null): Unit {
@@ -6209,6 +6381,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 freshAttachmentUrls = emptyMap(), localAttachmentPreviews = emptyMap(),
             )
         }
+        cancelEditing()
         reactionWorkers.values.forEach { it.cancel() }
         reactionWorkers.clear(); reactionIntents.clear(); authoritativeReactionMessages.clear()
         reactorCache.clear()
@@ -6224,7 +6397,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             presenceLive = if (keepGateway) mutable.value.presenceLive else false,
             channelVisitUnread = nextVisitUnread,
             visit = null, feedbackShown = false,
-            thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerFocusRequest = null, editLastRequest = null,
+            thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerEdit = null, composerFocusRequest = null,
             contextStart = null, contextEnd = null, hasNewerMessages = false, loadingNewer = false,
             focusedMessageId = null, loadingMessageContext = false, messageContextError = null,
             loadingOlder = false, olderError = null, newerError = null, messagesLoading = false, messagesError = null, refreshError = null,

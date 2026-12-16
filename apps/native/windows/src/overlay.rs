@@ -351,7 +351,6 @@ impl Menu {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    Edit,
     Delete,
     /// Message history: its retained versions, compared word by word.
     History,
@@ -408,8 +407,6 @@ pub enum Part {
     Error,
     /// "Discard draft and load latest", after an edit failed.
     Reload,
-    /// Toggle removing/restoring existing attachment `k` in `Kind::Edit`.
-    EditAttachment(usize),
     Cancel,
     Primary,
     /// The history's parts: its Close button; a comparison column
@@ -581,7 +578,6 @@ impl Part {
             Self::Roles(k) => 300_000 + k as usize,
             Self::TypingEmoji(k) => 310_000 + k as usize,
             Self::SearchControl(k) => 320_000 + k as usize,
-            Self::EditAttachment(k) => 320_000 + k,
         }
     }
 
@@ -604,8 +600,6 @@ pub(crate) const CARD_PAD: f32 = 24.0;
 const BUTTON_H: f32 = 36.0;
 pub(crate) const FIELD_PAD_X: f32 = 10.0;
 const FIELD_PAD_Y: f32 = 8.0;
-/// The edit field shows this many lines, then scrolls.
-const FIELD_LINES: f32 = 6.0;
 pub(crate) const DIRECT_FIELD_H: f32 = 42.0;
 /// New message's `Part::LinkAction`s.
 pub const OPEN_GROUP: u8 = 1;
@@ -645,8 +639,6 @@ pub struct Dialog {
     pub message: Option<Box<core::Message>>,
     /// The edit's draft.
     pub field: Composer,
-    /// Attachment IDs marked for removal in `Kind::Edit`.
-    pub removed_attachments: std::collections::HashSet<String>,
     pub busy: bool,
     pub error: Option<String>,
     /// The request whose reply this dialog waits for.
@@ -766,31 +758,6 @@ pub(crate) fn stable_top(
 }
 
 impl Dialog {
-    pub fn edit(message: core::Message) -> Self {
-        let mut field = Composer::default();
-        field.text = gfx::wide(&message.content.text);
-        field.focused = true;
-        field.caret_on = true;
-        // Continue where the message ends, as on web.
-        field.caret = field.text.len();
-        field.anchor = field.caret;
-        Self::new(Kind::Edit, Some(message), field)
-    }
-
-    pub fn kept_edit_attachments(&self) -> Vec<(String, bool)> {
-        self.message
-            .as_deref()
-            .map(|m| {
-                m.content
-                    .attachments
-                    .iter()
-                    .filter(|a| !self.removed_attachments.contains(&a.id))
-                    .map(|a| (a.id.clone(), a.spoiler))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub fn delete(message: core::Message) -> Self {
         Self::new(Kind::Delete, Some(message), Composer::default())
     }
@@ -826,7 +793,6 @@ impl Dialog {
             kind,
             message: message.map(Box::new),
             field,
-            removed_attachments: std::collections::HashSet::new(),
             busy: false,
             error: None,
             request: 0,
@@ -900,7 +866,6 @@ impl Dialog {
             Kind::TypingStatus => "Typing status".into(),
             Kind::Schedule => self.schedule_name(Part::Title),
             Kind::Roles => self.roles_name(Part::Title),
-            Kind::Edit => "Edit message".into(),
             Kind::Delete => "Delete message?".into(),
             Kind::History => "Message history".into(),
             Kind::StartDirect => "New message".into(),
@@ -934,9 +899,6 @@ impl Dialog {
 
     pub fn note(&self) -> String {
         match self.kind {
-            Kind::Edit => {
-                "Previous versions remain visible to people who can read this message.".into()
-            }
             Kind::Delete => {
                 "This removes the message for everyone. This can\u{2019}t be undone.".into()
             }
@@ -1170,8 +1132,6 @@ impl Dialog {
 
     pub fn primary_label(&self) -> &'static str {
         match (self.kind, self.busy) {
-            (Kind::Edit, false) => "Save changes",
-            (Kind::Edit, true) => "Saving\u{2026}",
             (Kind::Delete, false) => "Delete",
             (Kind::Delete, true) => "Deleting\u{2026}",
             (Kind::History | Kind::Reactions, _) => "Close",
@@ -1204,38 +1164,6 @@ impl Dialog {
         }
     }
 
-    /// The edit's length, shown only as it nears the 4,000 limit, like the composers.
-    pub fn counter(&self) -> Option<String> {
-        let n = self.draft().chars().count();
-        (n >= 3000).then(|| format!("{},{:03} / 4,000", n / 1000, n % 1000))
-    }
-
-    /// The counter's colour: `muted` at 3,000, easing through gold and orange
-    /// to red near the limit, as web's counter.ts.
-    pub fn counter_color(n: usize, muted: u32) -> u32 {
-        let ramp = [
-            (0.0, muted),
-            (0.35, 0xE2C36B),
-            (0.65, 0xEDA361),
-            (1.0, 0xFF827C),
-        ];
-        // 0 at 3,000, 1 at 3,950; squared, so it stays near gray, then hurries toward red.
-        let linear = ((n as f32 - 3000.0) / 950.0).clamp(0.0, 1.0);
-        let warmth = linear * linear;
-        for pair in ramp.windows(2) {
-            let ((from, a), (to, b)) = (pair[0], pair[1]);
-            if warmth < to {
-                let t = (warmth - from) / (to - from);
-                let mix = |shift: u32| {
-                    let (a, b) = (((a >> shift) & 0xFF) as f32, ((b >> shift) & 0xFF) as f32);
-                    ((a + (b - a) * t).round() as u32) << shift
-                };
-                return mix(16) | mix(8) | mix(0);
-            }
-        }
-        ramp[ramp.len() - 1].1
-    }
-
     pub fn enabled(&self, part: Part) -> bool {
         if self.forwarding.is_some() {
             return self.forward_enabled(part);
@@ -1256,10 +1184,6 @@ impl Dialog {
             Part::Primary => {
                 !self.busy
                     && match self.kind {
-                        Kind::Edit => {
-                            let kept = self.kept_edit_attachments().len();
-                            caper_client::edits::valid_edit(&self.draft(), kept)
-                        }
                         Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel => true,
                         Kind::History | Kind::Browse | Kind::Reactions => false,
                         Kind::StartDirect => {
@@ -1324,7 +1248,6 @@ impl Dialog {
             Part::Member(_) | Part::Unsaved | Part::ManageRow(_) | Part::Profile(_) => true,
             Part::Cancel
             | Part::Reload
-            | Part::EditAttachment(_)
             | Part::Field
             | Part::Suggest(_)
             | Part::Channel(_)
@@ -1387,7 +1310,6 @@ impl Dialog {
                     p,
                     Part::Field
                         | Part::Reload
-                        | Part::EditAttachment(_)
                         | Part::Cancel
                         | Part::Primary
                         | Part::Release
@@ -1496,12 +1418,7 @@ impl Dialog {
         if self.kind == Kind::InvitePeople {
             return self.relayout_invite(g, w, h);
         }
-        let card_w = match self.kind {
-            Kind::Edit => 500.0_f32,
-            _ => 420.0,
-        }
-        .min(w - 48.0)
-        .max(200.0);
+        let card_w = 420.0_f32.min(w - 48.0).max(200.0);
         let inner = card_w - 2.0 * CARD_PAD;
         let mut parts = Vec::new();
         // New message's text input, card-relative, when it isn't the box's.
@@ -1616,26 +1533,6 @@ impl Dialog {
                 y += height(&l);
             }
         }
-        if self.kind == Kind::Edit {
-            y += 12.0;
-            self.field
-                .relayout_with(g, &g.formats.composer, 15.0, inner - 2.0 * FIELD_PAD_X)?;
-            let fh = FIELD_LINES * LINE + 2.0 * FIELD_PAD_Y;
-            parts.push((Part::Field, (0.0, y, inner, fh)));
-            y += fh;
-            if self.counter().is_some() {
-                y += 4.0 + 16.0;
-            }
-            if let Some(m) = self.message.as_deref()
-                && !m.content.attachments.is_empty()
-            {
-                y += 8.0;
-                for k in 0..m.content.attachments.len() {
-                    parts.push((Part::EditAttachment(k), (0.0, y, inner, 28.0)));
-                    y += 32.0;
-                }
-            }
-        }
         if self.kind == Kind::StartDirect {
             // "To", then the field: its pills (each with its ×) ahead of
             // the text input, which keeps the room after the last pill or
@@ -1717,12 +1614,6 @@ impl Dialog {
             let l = layout(g, e, &g.formats.error, inner)?;
             parts.push((Part::Error, (0.0, y, inner, height(&l))));
             y += height(&l);
-            if self.kind == Kind::Edit {
-                y += 6.0;
-                let l = layout(g, "Discard draft and load latest", &g.formats.button, 1e6)?;
-                parts.push((Part::Reload, (0.0, y, width(&l) + 24.0, 30.0)));
-                y += 30.0;
-            }
         }
         y += 20.0;
         let primary = layout(g, self.primary_label(), &g.formats.button, 1e6)?;
@@ -1870,21 +1761,6 @@ impl Dialog {
                         if self.kind == Kind::CreateChannel {
                             self.draw_channel_icon(dc, (x, y, pw, ph));
                         }
-                        if let Some(counter) = self.counter().filter(|_| self.kind == Kind::Edit) {
-                            let counter = layout(g, &counter, &g.formats.quote_meta, 1e6)?;
-                            let n = self.draft().chars().count();
-                            let brush = g.solid(Self::counter_color(
-                                n,
-                                crate::theme::palette().text_muted,
-                            ))?;
-                            crate::text::draw(
-                                dc,
-                                &counter,
-                                x + pw - width(&counter),
-                                y + ph + 4.0,
-                                &brush,
-                            );
-                        }
                     }
                     Part::Hint => {
                         let format = match self.kind {
@@ -1965,21 +1841,6 @@ impl Dialog {
                         (x, y, pw, ph),
                         Tone::Secondary,
                     )?,
-                    Part::EditAttachment(k) => {
-                        if let Some(file) = self
-                            .message
-                            .as_deref()
-                            .and_then(|m| m.content.attachments.get(*k))
-                        {
-                            let removed = self.removed_attachments.contains(&file.id);
-                            let label = if removed {
-                                format!("{} (removed) \u{b7} Restore", file.name)
-                            } else {
-                                format!("{} \u{b7} Remove", file.name)
-                            };
-                            self.button(g, dc, *part, &label, (x, y, pw, ph), Tone::Secondary)?;
-                        }
-                    }
                     Part::Cancel => self.button(
                         g,
                         dc,
@@ -2797,7 +2658,7 @@ impl App {
             Item::Reply => return self.select_reply(menu.row),
             Item::Thread => return self.reply_in_thread(&m.id),
             Item::Forward => return self.open_forward(&m.id, false),
-            Item::Edit if live.can_edit(&m) => self.open_dialog(Dialog::edit(m)),
+            Item::Edit if live.can_edit(&m) => return self.start_edit(m),
             Item::Delete if live.can_delete(&m) => self.open_dialog(Dialog::delete(m)),
             Item::History => return self.open_history(m),
             Item::Pin => live.pin(&m, true),
@@ -2825,8 +2686,7 @@ impl App {
         self.set_composer_focus(false);
         let editing = matches!(
             d.kind,
-            Kind::Edit
-                | Kind::StartDirect
+            Kind::StartDirect
                 | Kind::Browse
                 | Kind::JoinInvite
                 | Kind::CreateSpace
@@ -2880,7 +2740,7 @@ impl App {
         let Some(m) = live.last_editable(root) else {
             return false;
         };
-        self.open_dialog(Dialog::edit(m));
+        self.start_edit(m);
         true
     }
 
@@ -3263,29 +3123,12 @@ impl App {
                 d.error = None;
                 live.leave(&leave);
             }
-            Part::EditAttachment(k) if d.kind == Kind::Edit => {
-                if let Some(id) = d
-                    .message
-                    .as_deref()
-                    .and_then(|m| m.content.attachments.get(k))
-                    .map(|a| a.id.clone())
-                {
-                    if !d.removed_attachments.remove(&id) {
-                        d.removed_attachments.insert(id);
-                    }
-                    self.dialog_changed();
-                }
-            }
             Part::Primary | Part::Reload => {
                 let Some(live) = &mut self.live else { return };
                 d.busy = true;
                 d.error = None;
-                let edit_attachments =
-                    (!d.removed_attachments.is_empty()).then(|| d.kept_edit_attachments());
-                d.request = match (d.kind, part, d.message.as_deref()) {
-                    (Kind::Edit, Part::Reload, Some(m)) => live.reload_message(m),
-                    (Kind::Edit, _, Some(m)) => live.edit(m, d.draft(), edit_attachments),
-                    (Kind::Delete, _, Some(m)) => live.delete(m),
+                d.request = match (d.kind, d.message.as_deref()) {
+                    (Kind::Delete, Some(m)) => live.delete(m),
                     _ => d.request,
                 };
             }
@@ -3338,54 +3181,12 @@ impl App {
             | Part::SpaceEmoji(_)
             | Part::Schedule(_)
             | Part::Roles(_)
-            | Part::TypingEmoji(_)
-            | Part::EditAttachment(_) => {}
+            | Part::TypingEmoji(_) => {}
         }
         self.dialog_changed();
         if let Err(e) = self.drain_live() {
             eprintln!("dialog action failed: {e:?}");
         }
-    }
-
-    /// The reply to an edit or reload: a save closes the dialog, a reload
-    /// puts the latest text in it, a failure shows in it.
-    pub fn edited(
-        &mut self,
-        request: u64,
-        reloaded: bool,
-        result: std::result::Result<Box<core::Message>, String>,
-    ) {
-        let Some(d) = self
-            .dialog
-            .as_mut()
-            .filter(|d| d.kind == Kind::Edit && d.request == request)
-        else {
-            return;
-        };
-        d.busy = false;
-        match result {
-            Ok(m)
-                if d.message
-                    .as_ref()
-                    .is_some_and(|o| o.author.id != m.author.id) =>
-            {
-                d.error = Some("Message author mismatch.".into())
-            }
-            Ok(m) if reloaded => {
-                d.field.text = gfx::wide(&m.content.text);
-                d.field.caret = d.field.text.len();
-                d.field.anchor = d.field.caret;
-                d.field.focused = true;
-                d.removed_attachments.clear();
-                d.message = Some(m);
-            }
-            Ok(_) => return self.close_dialog(),
-            Err(e) => {
-                d.error = Some(e);
-                d.field.focused = true;
-            }
-        }
-        self.dialog_changed();
     }
 
     /// Opens "New direct message" (egui's `open_start_direct`).
@@ -3931,10 +3732,6 @@ impl App {
                     {
                         self.dialog_activate(Part::Primary)
                     }
-                    VK_RETURN if d.kind == Kind::Edit && d.field.focused && !d.busy => {
-                        d.field.insert(&['\n' as u16]);
-                        self.dialog_changed();
-                    }
                     _ if d.kind == Kind::InvitePeople && d.number_key(hwnd, vk, ctrl, shift) => {
                         self.dialog_changed();
                     }
@@ -3954,8 +3751,7 @@ impl App {
                     }
                     _ if d.field.focused
                         && !d.busy
-                        && d.field
-                            .edit_key(hwnd, vk, ctrl, shift, d.kind == Kind::Edit) =>
+                        && d.field.edit_key(hwnd, vk, ctrl, shift, false) =>
                     {
                         // A new query highlights its best match.
                         if d.switcher() {
@@ -3990,8 +3786,7 @@ impl App {
                 }
                 if matches!(
                     d.kind,
-                    Kind::Edit
-                        | Kind::StartDirect
+                    Kind::StartDirect
                         | Kind::Browse
                         | Kind::JoinInvite
                         | Kind::CreateSpace

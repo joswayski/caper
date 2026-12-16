@@ -1618,6 +1618,180 @@ impl ReplyBar {
     }
 }
 
+/// Recessed "Editing message" banner docked above the main composer, matching
+/// `ReplyBar`'s concentric shell. Shows inline edit errors and a reload action
+/// when a save fails.
+pub struct EditBar {
+    title: IDWriteTextLayout,
+    title_w: f32,
+    hint: IDWriteTextLayout,
+    error: Option<IDWriteTextLayout>,
+    error_y: f32,
+    reload_label: Option<IDWriteTextLayout>,
+    reload_rect: Option<Rect>,
+    pub height: f32,
+    pub cancel_hover: bool,
+    pub reload_hover: bool,
+}
+
+impl EditBar {
+    pub fn new(g: &Gfx, width: f32, busy: bool, error: Option<&str>) -> Result<Self> {
+        let card_x = REPLY_SHELL_PAD;
+        let card_w = (width - 2.0 * REPLY_SHELL_PAD).max(80.0);
+        let content_x = card_x + REPLY_CARD_PAD_X;
+        let content_w = (card_w - 2.0 * REPLY_CARD_PAD_X).max(40.0);
+        let pad_y = 5.0;
+        let head_left = REPLY_ARROW + 6.0;
+        let head_avail = (content_w - head_left - REPLY_CANCEL - 6.0).max(32.0);
+        let title = g.layout(
+            &gfx::wide("Editing message"),
+            &g.formats.quote_name,
+            head_avail,
+        )?;
+        let title_w = gfx::metrics(&title).widthIncludingTrailingWhitespace;
+        let hint_text = if busy {
+            " \u{b7} Saving\u{2026}"
+        } else {
+            " \u{b7} Enter to save, Escape to cancel"
+        };
+        let hint = g.layout(
+            &gfx::wide(hint_text),
+            &g.formats.quote_meta,
+            (head_avail - title_w).max(16.0),
+        )?;
+        let mut cursor_y = REPLY_SHELL_PAD + pad_y + REPLY_HEAD_H;
+        let mut error_layout = None;
+        let mut error_y = cursor_y;
+        let mut reload_label = None;
+        let mut reload_rect = None;
+        if let Some(msg) = error {
+            error_y = cursor_y + 4.0;
+            let err = g.layout(&gfx::wide(msg), &g.formats.quote_meta, content_w)?;
+            let eh = gfx::metrics(&err).height;
+            cursor_y = error_y + eh + 6.0;
+            let label = g.layout(
+                &gfx::wide("Discard draft and load latest"),
+                &g.formats.quote_name,
+                content_w,
+            )?;
+            let lm = gfx::metrics(&label);
+            let rw = (lm.widthIncludingTrailingWhitespace + 16.0).min(content_w);
+            let rh = 24.0;
+            reload_rect = Some((content_x, cursor_y, rw, rh));
+            cursor_y += rh;
+            error_layout = Some(err);
+            reload_label = Some(label);
+        }
+        let height = cursor_y + pad_y + REPLY_SHELL_PAD;
+        Ok(Self {
+            title,
+            title_w,
+            hint,
+            error: error_layout,
+            error_y,
+            reload_label,
+            reload_rect,
+            height,
+            cancel_hover: false,
+            reload_hover: false,
+        })
+    }
+
+    pub fn cancel_rect(bar: Rect) -> Rect {
+        ReplyBar::cancel_rect(bar)
+    }
+
+    pub fn reload_rect(&self, (x, y, _, _): Rect) -> Option<Rect> {
+        let (rx, ry, rw, rh) = self.reload_rect?;
+        Some((x + rx, y + ry, rw, rh))
+    }
+
+    pub fn draw(&self, g: &Gfx, dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32) -> Result<()> {
+        let h = self.height;
+        let shell = rect(x, y, x + w, y + h);
+        fill_round(dc, shell, RADIUS_COMPOSER, &g.brushes.composer);
+        stroke_round(dc, shell, RADIUS_COMPOSER, &g.brushes.border);
+        let card = rect(
+            x + REPLY_SHELL_PAD,
+            y + REPLY_SHELL_PAD,
+            x + w - REPLY_SHELL_PAD,
+            y + h - REPLY_SHELL_PAD,
+        );
+        fill_round(
+            dc,
+            card,
+            REPLY_CARD_RADIUS,
+            &g.solid(crate::theme::surface_conversation())?,
+        );
+        stroke_round(dc, card, REPLY_CARD_RADIUS, &g.brushes.border);
+
+        let pad_y = 5.0;
+        let hx = card.left + REPLY_CARD_PAD_X;
+        let hy = card.top + pad_y;
+        let iy = hy + (REPLY_HEAD_H - REPLY_ARROW) / 2.0;
+        icons::draw(
+            dc,
+            Icon::Pencil,
+            rect(hx, iy, hx + REPLY_ARROW, iy + REPLY_ARROW),
+            crate::theme::terracotta_bright(),
+            1.0,
+        );
+        let tx = hx + REPLY_ARROW + 6.0;
+        let ty = hy + 2.0;
+        crate::text::draw(dc, &self.title, tx, ty, &g.brushes.text);
+        crate::text::draw(dc, &self.hint, tx + self.title_w, ty, &g.brushes.muted);
+
+        if let Some(err) = &self.error {
+            crate::text::draw(dc, err, hx, y + self.error_y, &g.brushes.error);
+        }
+        if let (Some(label), Some((rx, ry, rw, rh))) = (&self.reload_label, self.reload_rect) {
+            let rr = rect(x + rx, y + ry, x + rx + rw, y + ry + rh);
+            fill_round(
+                dc,
+                rr,
+                RADIUS_ITEM,
+                if self.reload_hover {
+                    &g.brushes.hover
+                } else {
+                    &g.brushes.raised
+                },
+            );
+            stroke_round(dc, rr, RADIUS_ITEM, &g.brushes.border);
+            let lm = gfx::metrics(label);
+            crate::text::draw(
+                dc,
+                label,
+                rr.left + 8.0,
+                rr.top + (rh - lm.height) / 2.0,
+                &g.brushes.text,
+            );
+        }
+
+        let (cx, cy, s, _) = Self::cancel_rect((x, y, w, h));
+        if self.cancel_hover {
+            fill_round(
+                dc,
+                rect(cx, cy, cx + s, cy + s),
+                RADIUS_ITEM,
+                &g.brushes.hover,
+            );
+        }
+        let icon = (s - 14.0) / 2.0;
+        icons::draw(
+            dc,
+            Icon::Close,
+            rect(cx + icon, cy + icon, cx + s - icon, cy + s - icon),
+            if self.cancel_hover {
+                crate::theme::text()
+            } else {
+                crate::theme::text_muted()
+            },
+            1.0,
+        );
+        Ok(())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The window's side.
 
@@ -2267,16 +2441,24 @@ impl App {
         self.need = true;
     }
 
-    /// The reply panel's height and the gap under it; 0 without a reply.
+    /// The reply or edit banner's height and the gap under it; 0 without one.
     pub fn reply_h(&self) -> f32 {
-        self.reply.as_ref().map_or(0.0, |r| r.height + REPLY_GAP)
+        if let Some(b) = &self.edit_bar {
+            b.height + REPLY_GAP
+        } else {
+            self.reply.as_ref().map_or(0.0, |r| r.height + REPLY_GAP)
+        }
     }
 
-    /// The reply panel's rectangle (client DIPs), flush with the composer pill.
+    /// The reply or edit banner's rectangle (client DIPs), flush with the composer pill.
     pub fn reply_rect(&self) -> Option<Rect> {
-        let r = self.reply.as_ref()?;
+        let height = self
+            .edit_bar
+            .as_ref()
+            .map(|b| b.height)
+            .or_else(|| self.reply.as_ref().map(|r| r.height))?;
         let (bx, by, bw, _) = self.box_rect();
-        Some((bx, by - REPLY_GAP - r.height, bw.max(80.0), r.height))
+        Some((bx, by - REPLY_GAP - height, bw.max(80.0), height))
     }
 
     pub fn reply_cancel_rect(&self) -> Option<Rect> {
@@ -2284,6 +2466,9 @@ impl App {
     }
 
     pub fn reply_item_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.edit_bar.is_some() {
+            return None;
+        }
         let bar = self.reply_rect()?;
         self.reply.as_ref()?.hit_item(bar, x, y)
     }
@@ -2312,8 +2497,25 @@ impl App {
         }
     }
 
-    /// Clicks on the reply panel: its Cancel or any attachment/voice/file/embed item.
+    /// Clicks on the reply or edit banner: Cancel, Reload, or any reply item.
     pub fn reply_click(&mut self, x: f32, y: f32) -> bool {
+        if self.edit_bar.is_some() {
+            if self.reply_cancel_rect().is_some_and(|r| contains(r, x, y)) {
+                self.cancel_edit();
+                return true;
+            }
+            if let Some(bar) = self.reply_rect()
+                && self
+                    .edit_bar
+                    .as_ref()
+                    .and_then(|b| b.reload_rect(bar))
+                    .is_some_and(|r| contains(r, x, y))
+            {
+                self.reload_edit();
+                return true;
+            }
+            return self.reply_rect().is_some_and(|r| contains(r, x, y));
+        }
         if self.reply_cancel_rect().is_some_and(|r| contains(r, x, y)) {
             self.cancel_reply();
             return true;
@@ -2332,6 +2534,23 @@ impl App {
         let cancel_hover = pointer
             .zip(self.reply_cancel_rect())
             .is_some_and(|((x, y), r)| contains(r, x, y));
+        if self.edit_bar.is_some() {
+            let reload_rect = self
+                .reply_rect()
+                .and_then(|bar| self.edit_bar.as_ref()?.reload_rect(bar));
+            let reload_hover = pointer
+                .zip(reload_rect)
+                .is_some_and(|((x, y), r)| contains(r, x, y));
+            if let Some(b) = &mut self.edit_bar
+                && (b.cancel_hover != cancel_hover || b.reload_hover != reload_hover)
+            {
+                b.cancel_hover = cancel_hover;
+                b.reload_hover = reload_hover;
+                self.dirty.reply = true;
+                self.need = true;
+            }
+            return;
+        }
         let hover_item = pointer.and_then(|(x, y)| self.reply_item_at(x, y));
         if let Some(r) = &mut self.reply
             && (r.cancel_hover != cancel_hover || r.hover_item != hover_item)
@@ -2343,8 +2562,12 @@ impl App {
         }
     }
 
-    /// After the composer's width changed: lays the reply out again.
+    /// After the composer's width changed: lays the reply or edit banner out again.
     pub fn relayout_reply(&mut self) {
+        if self.edit.is_some() {
+            self.rebuild_edit_bar();
+            return;
+        }
         let (_, _, bw, _) = self.box_rect();
         if let Some(r) = self.reply.take() {
             match ReplyBar::new(&self.g, r.target, bw.max(80.0)) {
@@ -2402,8 +2625,16 @@ impl App {
         if std::mem::take(&mut self.dirty.reply) {
             let reply_rect = self.reply_rect();
             let playing_voice = self.playback.view().filter(|v| v.playing).map(|v| v.id);
-            match (&self.reply, reply_rect) {
-                (Some(r), Some((x, y, w, h))) => {
+            match (&self.edit_bar, &self.reply, reply_rect) {
+                (Some(b), _, Some((x, y, w, h))) => {
+                    self.reply_p.ensure(g, px(w), px(h))?;
+                    self.reply_p.offset((x * s).round(), (y * s).round())?;
+                    self.reply_p.draw(s, |dc| {
+                        unsafe { dc.Clear(Some(&D2D1_COLOR_F::default())) };
+                        b.draw(g, dc, 0.0, 0.0, w)
+                    })?;
+                }
+                (None, Some(r), Some((x, y, w, h))) => {
                     let media = self.live.as_mut().map(|live| &mut live.media);
                     self.reply_p.ensure(g, px(w), px(h))?;
                     self.reply_p.offset((x * s).round(), (y * s).round())?;

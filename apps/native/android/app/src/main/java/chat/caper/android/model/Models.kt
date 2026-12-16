@@ -865,8 +865,16 @@ fun voiceJoinUnavailableLabel(available: Boolean?): String? = when (available) {
  */
 data class ComposerFocusRequest(val channelId: String, val rootId: String?, val id: String, val keyboardOnly: Boolean = false, val typed: String = "")
 
-/** Up in an empty composer asked its timeline (the thread [rootId]'s, or the channel's) to edit [message]. */
-data class EditLastRequest(val rootId: String?, val message: ChatMessage, val id: String)
+/** Active inline message edit in either the channel composer (`rootId == null`) or a thread composer (`rootId != null`). */
+data class ComposerEditState(
+    val message: ChatMessage,
+    val rootId: String? = null,
+    val text: String = message.content.text,
+    val focusKey: String = java.util.UUID.randomUUID().toString(),
+    val saving: Boolean = false,
+    val waitingUploads: Boolean = false,
+    val error: String? = null,
+)
 
 data class AppUiState(
     val screen: SessionScreen = SessionScreen.Loading,
@@ -963,8 +971,8 @@ data class AppUiState(
     /** Messages sent while [pendingMessage] was in flight, oldest first; each goes once the one before is confirmed. */
     val queuedMessages: List<PendingMessageUi> = emptyList(),
     val replyTargets: Map<String, MessageReply> = emptyMap(),
+    val composerEdit: ComposerEditState? = null,
     val composerFocusRequest: ComposerFocusRequest? = null,
-    val editLastRequest: EditLastRequest? = null,
     val gateway: GatewayStatus = GatewayStatus.DISCONNECTED,
     val reactionSaves: Map<String, ReactionSaveUi> = emptyMap(),
     /** Your spaces' custom emoji as last loaded (`GET /api/emojis`); null before the first load. */

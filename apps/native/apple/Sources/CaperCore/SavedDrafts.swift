@@ -208,6 +208,25 @@ extension AttachmentDraft {
         refreshSynced(attachment)
     }
 
+    /// An attachment already on a message being edited in the composer: never
+    /// dropped even if its signed URL is absent or still processing, and never
+    /// cancelled on the server if removed from the edit draft.
+    init(existing attachment: ChatAttachment, id: String) {
+        if let synced = AttachmentDraft(synced: attachment, id: id) {
+            self = synced
+            return
+        }
+        let fallback = attachment.url.flatMap(URL.init(string:)) ?? URL(fileURLWithPath: "/dev/null")
+        self.init(id: id, name: attachment.name, kind: attachment.kind, localURL: fallback, sourceSize: attachment.size)
+        synced = true
+        preparing = false
+        progress = 1
+        storedSize = attachment.size
+        spoiler = attachment.spoiler
+        editable = false
+        self.attachment = attachment
+    }
+
     /// The server's copy of a synced tile: its attachment and, until it is
     /// downloaded for editing, the URLs it shows from.
     mutating func refreshSynced(_ server: ChatAttachment) {

@@ -645,7 +645,8 @@ final class CaperUIKitTests: XCTestCase {
         sent.press(forDuration: 0.8)
         XCTAssertTrue(app.descendants(matching: .any)["message-actions-sheet"].waitForExistence(timeout: 10))
         app.buttons["Edit message"].tap()
-        let field = app.descendants(matching: .any)["message-edit-text"]
+        XCTAssertTrue(app.buttons["Cancel editing"].waitForExistence(timeout: 10))
+        let field = app.textViews["message-composer"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText(" again")

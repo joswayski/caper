@@ -180,8 +180,7 @@ import Observation
             if chat.canEdit(message) {
                 button("Edit message", icon: "pencil") { [weak self] in
                     guard let self, chat.canEdit(self.current) else { return }
-                    let editor = UIKitMessageEditor(chat: chat, message: self.current) { [weak self] in self?.finish(nil) }
-                    UIKitHosting.sheet(editor, background: CaperTheme.raised); self.present(editor, animated: !CaperAccessibility.reduceMotion)
+                    self.afterClosing { chat.startEditing(self.current, inThread: self.inThread) }
                 }
             }
             if message.forward == nil, (message.revision ?? 1) > 1 {
