@@ -435,6 +435,8 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
             .build()
     }
     val known = attachment.width?.let { width -> attachment.height?.let { IntSize(width, it) } }
+    var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+    PauseAnimatableWhenHidden(animatable, paused = !active)
     ZoomableImage(active, loaded ?: known, Modifier.clearAndSetSemantics { contentDescription = attachment.name }) {
         if (loaded == null) when {
             preview != null -> AttachmentImage(attachment, preview, "display", Modifier.fillMaxSize(), ContentScale.Fit, onLoadFailed)
@@ -444,8 +446,12 @@ private class ViewerDismiss(private val scope: CoroutineScope) {
         if (!failed || preview == null) AsyncImage(
             model = request, contentDescription = attachment.name, imageLoader = AttachmentImages.loader(context),
             modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-            onSuccess = { loaded = IntSize(it.result.image.width, it.result.image.height) },
+            onSuccess = {
+                animatable = if (animate) it.result.image.animatableOrNull(context.resources) else null
+                loaded = IntSize(it.result.image.width, it.result.image.height)
+            },
             onError = { error ->
+                animatable = null
                 failed = true
                 onLoadFailed(attachment, error.result.throwable.httpStatus())
             },

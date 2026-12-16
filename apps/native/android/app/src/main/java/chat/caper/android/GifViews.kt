@@ -97,6 +97,8 @@ private fun klipyRequest(context: Context, url: String, animate: Boolean): Image
     val animate = !still
     var failed by remember(url) { mutableStateOf(false) }
     val request = remember(url, animate) { url?.let { klipyRequest(context, it, animate) } }
+    var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+    PauseAnimatableWhenHidden(animatable, paused = viewing)
     val shape = ItemShape
     Box(
         modifier.padding(top = 4.dp).widthIn(max = (gif.width * scale).coerceAtLeast(1f).dp).fillMaxWidth().aspectRatio(ratio)
@@ -108,7 +110,9 @@ private fun klipyRequest(context: Context, url: String, animate: Boolean): Image
         if (failed || request == null) Text("GIF unavailable", Modifier.padding(8.dp), color = TextMuted, fontSize = 12.sp)
         else AsyncImage(
             model = request, contentDescription = null, imageLoader = AttachmentImages.loader(context),
-            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit, onError = { failed = true },
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            onSuccess = { animatable = if (animate) it.result.image.animatableOrNull(context.resources) else null },
+            onError = { animatable = null; failed = true },
         )
     }
     // Like profile pictures, these are external media, not timeline assets to re-sign.
@@ -291,6 +295,8 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
     val context = LocalContext.current
     val url = if (still) item.tile.still ?: item.tile.url else item.tile.url
     val request = remember(url, still) { klipyRequest(context, url, animate = !still) }
+    var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+    PauseAnimatableWhenHidden(animatable)
     var failed by remember(url) { mutableStateOf(false) }
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
@@ -308,7 +314,9 @@ private fun adRequest(context: Context, gridWidth: Int): KlipyAdRequest {
         if (failed) Text("GIF unavailable", color = TextMuted, fontSize = 11.sp)
         else AsyncImage(
             model = request, contentDescription = null, imageLoader = AttachmentImages.loader(context),
-            modifier = Modifier.fillMaxSize(), contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop, onError = { failed = true },
+            modifier = Modifier.fillMaxSize(), contentScale = if (sticker) ContentScale.Fit else ContentScale.Crop,
+            onSuccess = { animatable = if (!still) it.result.image.animatableOrNull(context.resources) else null },
+            onError = { animatable = null; failed = true },
         )
     }
 }

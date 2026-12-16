@@ -95,10 +95,19 @@ import kotlinx.coroutines.launch
             val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(1, 1024)
             val animate = !reducedMotion()
             val request = remember(picture, px, animate) { pictureRequest(context, picture, px, animate, fit = true) }
+            var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+            PauseAnimatableWhenHidden(animatable)
             AsyncImage(
                 model = request, contentDescription = null, imageLoader = AttachmentImages.loader(context),
                 modifier = Modifier.size(size), contentScale = ContentScale.Fit,
-                onSuccess = { loaded = true }, onError = { loaded = false },
+                onSuccess = {
+                    animatable = if (animate) it.result.image.animatableOrNull(context.resources) else null
+                    loaded = true
+                },
+                onError = {
+                    animatable = null
+                    loaded = false
+                },
             )
         }
     }

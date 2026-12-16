@@ -965,13 +965,45 @@ class VoiceCallService : Service() {
             foregroundFlow.value = visible
             if (!visible) mutableSpeaking.value = emptySet()
         }
-        /** Outlives the service, so Leave still chimes as the call's service stops. */
+        /** Outlives the service briefly so Leave still chimes, then releases native SoundPool buffers once idle. */
         @Volatile private var sounds: VoiceSounds? = null
+        @Volatile private var incomingRinging = false
+        private val soundsIdleHandler: android.os.Handler? by lazy {
+            runCatching { android.os.Looper.getMainLooper()?.let { android.os.Handler(it) } }.getOrNull()
+        }
+        private val releaseIdleSoundsTask = Runnable { releaseIdleSoundsNow() }
+        private const val SOUNDS_IDLE_RELEASE_MS = 4_000L
+
         internal fun existingSounds(): VoiceSounds? = sounds
-        internal fun sharedSounds(context: Context): VoiceSounds? =
-            sounds ?: synchronized(this) {
+        internal fun sharedSounds(context: Context): VoiceSounds? {
+            soundsIdleHandler?.removeCallbacks(releaseIdleSoundsTask)
+            return sounds ?: synchronized(this) {
                 sounds ?: runCatching { VoiceSounds(context.applicationContext) }.getOrNull()?.also { sounds = it }
             }
+        }
+        internal fun setIncomingRinging(active: Boolean) {
+            incomingRinging = active
+            if (active) soundsIdleHandler?.removeCallbacks(releaseIdleSoundsTask)
+            else scheduleIdleSoundsRelease()
+        }
+        internal fun scheduleIdleSoundsRelease() {
+            if (sounds == null || incomingRinging) return
+            val phase = state.value.phase
+            if (phase != VoiceState.Phase.IDLE && phase != VoiceState.Phase.FAILED) return
+            soundsIdleHandler?.removeCallbacks(releaseIdleSoundsTask)
+            soundsIdleHandler?.postDelayed(releaseIdleSoundsTask, SOUNDS_IDLE_RELEASE_MS)
+        }
+        internal fun releaseIdleSoundsNow() {
+            soundsIdleHandler?.removeCallbacks(releaseIdleSoundsTask)
+            val phase = state.value.phase
+            if (incomingRinging || (phase != VoiceState.Phase.IDLE && phase != VoiceState.Phase.FAILED)) return
+            val toRelease = synchronized(this) {
+                val currentPhase = state.value.phase
+                if (incomingRinging || (currentPhase != VoiceState.Phase.IDLE && currentPhase != VoiceState.Phase.FAILED)) null
+                else sounds.also { sounds = null }
+            }
+            toRelease?.release()
+        }
         /** Turns your call's "Calling…" into "No answer" once it stops ringing the others. */
         private var ringTimeout: Job? = null
         private var ringPulse: Job? = null
@@ -987,6 +1019,11 @@ class VoiceCallService : Service() {
             mutableState.update { before -> ringing(block(before)).also { change = before to it } }
             change?.let { (before, after) ->
                 voiceSound(before, after)?.let { sounds?.play(it, after.outputVolume) }
+                if (after.phase == VoiceState.Phase.IDLE || after.phase == VoiceState.Phase.FAILED) {
+                    scheduleIdleSoundsRelease()
+                } else {
+                    soundsIdleHandler?.removeCallbacks(releaseIdleSoundsTask)
+                }
                 if (after.ring == CallRing.CALLING && before.ring != CallRing.CALLING) {
                     val call = after.channelId
                     ringTimeout?.cancel()

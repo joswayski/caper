@@ -669,11 +669,14 @@ private fun formatReplyVoiceMs(ms: Long): String {
             if (animate) decoderFactory(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) AnimatedImageDecoder.Factory() else GifDecoder.Factory())
         }.build()
     }
+    var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+    PauseAnimatableWhenHidden(animatable)
     AsyncImage(
         model = request, contentDescription = attachment.name, imageLoader = loader,
         modifier = modifier, contentScale = scale,
         onSuccess = { state ->
             val image = state.result.image
+            animatable = if (animate) image.animatableOrNull(context.resources) else null
             // Retain only preview/local stills or the first frame of an animated drawable so
             // steady-state inline images are not double-counted against Coil's memory budget.
             if (image.shareable) {
@@ -699,7 +702,10 @@ private fun formatReplyVoiceMs(ms: Long): String {
                 }
             }
         },
-        onError = { error -> if (data != null) onLoadFailed(attachment, error.result.throwable.httpStatus()) },
+        onError = { error ->
+            animatable = null
+            if (data != null) onLoadFailed(attachment, error.result.throwable.httpStatus())
+        },
     )
 }
 

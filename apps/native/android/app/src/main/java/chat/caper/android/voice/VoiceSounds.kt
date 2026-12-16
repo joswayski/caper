@@ -52,6 +52,7 @@ internal class VoiceSounds(context: Context) {
     private val lock = Any()
     private val loaded = HashSet<Int>()
     private val pending = HashMap<Int, Float>()
+    private var released = false
     private val pool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
@@ -61,10 +62,11 @@ internal class VoiceSounds(context: Context) {
         setOnLoadCompleteListener { pool, sampleId, status ->
             if (status != 0) return@setOnLoadCompleteListener
             val volume = synchronized(lock) {
+                if (released) return@synchronized null
                 loaded.add(sampleId)
                 pending.remove(sampleId)
             }
-            if (volume != null && volume > 0f) pool.play(sampleId, volume, volume, 1, 0, 1f)
+            if (volume != null && volume > 0f) runCatching { pool.play(sampleId, volume, volume, 1, 0, 1f) }
         }
     }
     private val ids = VoiceSound.entries.associateWith { sound -> context.assets.openFd(sound.asset).use { pool.load(it, 1) } }
@@ -80,19 +82,32 @@ internal class VoiceSounds(context: Context) {
         if (volume <= 0f) return 0
         val id = ids.getValue(sound)
         synchronized(lock) {
+            if (released) return 0
             if (id !in loaded) {
                 pending[id] = volume
                 return 0
             }
         }
-        return pool.play(id, volume, volume, 1, 0, 1f)
+        return runCatching { pool.play(id, volume, volume, 1, 0, 1f) }.getOrDefault(0)
     }
 
     /** Stops an active ring pulse and cancels any pending play for [sound]. */
     fun stop(streamId: Int, sound: VoiceSound? = null) {
-        if (sound != null) {
-            synchronized(lock) { pending.remove(ids.getValue(sound)) }
+        val isReleased = synchronized(lock) {
+            if (sound != null) pending.remove(ids.getValue(sound))
+            released
         }
-        if (streamId != 0) pool.stop(streamId)
+        if (!isReleased && streamId != 0) runCatching { pool.stop(streamId) }
+    }
+
+    /** Releases native SoundPool buffers once idle. Further plays on this instance are ignored. */
+    fun release() {
+        synchronized(lock) {
+            if (released) return
+            released = true
+            loaded.clear()
+            pending.clear()
+        }
+        runCatching { pool.release() }
     }
 }

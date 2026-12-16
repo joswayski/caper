@@ -306,6 +306,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         java.util.Collections.newSetFromMap(boundedMap<String, Boolean>(limit))
 
     private val presenceSnapshots = boundedMap<String, Map<String, String>>(128)
+    /** Isolated from root [AppUiState] so member online/idle churn does not recompose the whole screen. */
+    private val mutablePresence = MutableStateFlow<Map<String, String>>(emptyMap())
+    val presence: StateFlow<Map<String, String>> = mutablePresence
     private var presenceTimeout: Job? = null
     /** The account-wide profiles feed: open while signed in, home and in the foreground. */
     private var profileFeed: ProfileFeedClient? = null
@@ -565,6 +568,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         profileEvents.clear()
         cancelConversationOpening()
         conversationHistories.clear()
+        mutablePresence.value = emptyMap()
         mutable.value = AppUiState(screen = SessionScreen.Loading, busy = true)
         viewModelScope.launch {
             try {
@@ -805,6 +809,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun clearAccountCaches() {
         conversationHistories.clear()
+        mutablePresence.value = emptyMap()
         profileEvents.clear()
         profileEventCount = 0L
         lastChannelBySpace.clear()
@@ -2557,6 +2562,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             VoiceCallService.existingSounds()?.stop(incomingRingStream, chat.caper.android.voice.VoiceSound.RINGTONE)
             incomingRingStream = 0
         }
+        VoiceCallService.setIncomingRinging(false)
     }
 
     /**
@@ -2574,6 +2580,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = state.copy(incomingCall = call)
         incomingTimeout?.cancel()
         stopIncomingRingAudio()
+        VoiceCallService.setIncomingRinging(true)
         incomingRingJob = viewModelScope.launch {
             val soundPlayer = VoiceCallService.sharedSounds(getApplication())
             while (isActive && mutable.value.incomingCall == call) {
@@ -4816,7 +4823,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         gatewayChannelRequest = request
         gatewayChannel = channel
         val cachedPresence = presenceSpace?.let { presenceSnapshots[it] }
-        mutable.value = mutable.value.copy(presence = cachedPresence.orEmpty(), presenceLoading = presenceSpace != null && cachedPresence == null, presenceLive = false)
+        mutablePresence.value = cachedPresence.orEmpty()
+        mutable.value = mutable.value.copy(presenceLoading = presenceSpace != null && cachedPresence == null, presenceLive = false)
         presenceTimeout?.cancel()
         presenceTimeout = viewModelScope.launch {
             delay(10_000)
@@ -4855,7 +4863,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     val statuses = snapshot.members.associate { it.userId to it.shown }
                     if (presenceSpace != null) presenceSnapshots[presenceSpace] = statuses
                     presenceTimeout?.cancel()
-                    mutable.value = mutable.value.copy(presence = statuses, presenceLoading = false, presenceLive = true)
+                    mutablePresence.value = statuses
+                    if (mutable.value.presenceLoading || !mutable.value.presenceLive) {
+                        mutable.value = mutable.value.copy(presenceLoading = false, presenceLive = true)
+                    }
                 }
             } },
             onExtraPresence = { snapshot -> viewModelScope.launch {
@@ -6494,9 +6505,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         editSnapshots.clear()
         pinSnapshotCursor = null
         presenceTimeout?.cancel(); presenceTimeout = null
+        if (!keepGateway) mutablePresence.value = emptyMap()
         mutable.value = mutable.value.copy(
             selectedChannel = nextChannel, selectedDirectId = nextDirectId, messages = emptyList(), typingAuthors = emptyList(),
-            presence = if (keepGateway) mutable.value.presence else emptyMap(),
             presenceLoading = if (keepGateway) mutable.value.presenceLoading else false,
             presenceLive = if (keepGateway) mutable.value.presenceLive else false,
             channelVisitUnread = nextVisitUnread,

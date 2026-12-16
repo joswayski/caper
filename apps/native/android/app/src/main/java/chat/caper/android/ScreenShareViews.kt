@@ -225,11 +225,21 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
 /** A WebRTC video surface showing [track] whole, in the shared EGL context. */
 @Composable private fun ScreenSurface(track: VideoTrack, modifier: Modifier) {
     var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var heldEgl by remember { mutableStateOf(false) }
     val latestTrack by rememberUpdatedState(track)
     AndroidView(
         factory = { context ->
             SurfaceViewRenderer(context).apply {
-                ScreenVideo.egl?.eglBaseContext?.let { init(it, null) }
+                val egl = ScreenVideo.acquire()
+                if (egl != null) {
+                    try {
+                        init(egl.eglBaseContext, null)
+                        heldEgl = true
+                    } catch (error: Throwable) {
+                        ScreenVideo.release()
+                        throw error
+                    }
+                }
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
                 setEnableHardwareScaler(true)
                 renderer = this
@@ -239,6 +249,10 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
         onRelease = { view ->
             runCatching { latestTrack.removeSink(view) }
             view.release()
+            if (heldEgl) {
+                heldEgl = false
+                ScreenVideo.release()
+            }
         },
     )
     DisposableEffect(track, renderer) {

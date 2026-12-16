@@ -102,10 +102,19 @@ internal fun pictureRequest(context: Context, picture: Picture, px: Int, animate
     val px = with(LocalDensity.current) { size.roundToPx() }.coerceIn(1, 1024)
     val animate = !reducedMotion()
     val request = remember(picture, px, animate) { pictureRequest(context, picture, px, animate) }
+    var animatable by remember(request) { mutableStateOf<android.graphics.drawable.Animatable?>(null) }
+    PauseAnimatableWhenHidden(animatable)
     AsyncImage(
         model = request, contentDescription = contentDescription, imageLoader = AttachmentImages.loader(context),
         modifier = modifier, contentScale = ContentScale.Crop,
-        onSuccess = { loaded(true) }, onError = { loaded(false) },
+        onSuccess = {
+            animatable = if (animate) it.result.image.animatableOrNull(context.resources) else null
+            loaded(true)
+        },
+        onError = {
+            animatable = null
+            loaded(false)
+        },
     )
 }
 

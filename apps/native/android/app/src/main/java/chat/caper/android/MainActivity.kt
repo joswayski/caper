@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
             EmojiArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
             AttachmentImages.trimMemory(this)
+            VoiceCallService.releaseIdleSoundsNow()
             viewModel.trimMemory()
         }
     }
@@ -2175,10 +2176,11 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     // Your own row shows the status you picked at once, as your account avatar does, before the presence snapshot.
     val dndLabel = rememberDndLabel(state.notificationSettings?.pausedUntil)
     val ownId = state.account?.id
+    val presence by viewModel.presence.collectAsStateWithLifecycle()
     val ownPresence = ownId?.let { state.notificationSettings?.let { ownStatus(it.presence, dndLabel != null).shownPresence() } }
     fun statusOf(member: Member): String? =
         if (ownPresence != null && member.id == ownId && !unwatched(member)) ownPresence
-        else if (member.id in firstPage) state.presence[member.id] else if (member.id in watched) pages?.statuses?.get(member.id) else null
+        else if (member.id in firstPage) presence[member.id] else if (member.id in watched) pages?.statuses?.get(member.id) else null
     LaunchedEffect(query, paged) {
         if (!paged) return@LaunchedEffect
         if (query.isNotBlank()) delay(250)
@@ -2312,6 +2314,11 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
             }
         }
     }
+    val accountId = state.account?.id
+    val ownServerPresence by remember(viewModel, accountId, accountPresence) {
+        if (accountPresence && accountId != null) viewModel.presence.map { it[accountId] }.distinctUntilChanged()
+        else kotlinx.coroutines.flow.flowOf<String?>(null)
+    }.collectAsStateWithLifecycle(initialValue = if (accountPresence && accountId != null) viewModel.presence.value[accountId] else null)
     Box {
         Avatar(
             name, 30.dp,
@@ -2324,7 +2331,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         // Do Not Disturb replaces the presence dot with the moon at the bottom-right corner, matching every other client;
         // Invisible and Idle show what others see, and Online your live presence.
         val chosen = status?.shownPresence()
-        val shown = chosen ?: (if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it }
+        val shown = chosen ?: (if (accountPresence) ownServerPresence else local)?.let { if (it == "dnd") "online" else it }
         PresenceDot(shown, live = chosen != null || !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
     }
 }

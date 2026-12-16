@@ -56,6 +56,7 @@ class VoiceEngine(
     private val lock = Mutex()
     private val resources = VoiceResourceGate()
     private val connected = AtomicBoolean(false)
+    private val holdsEgl = AtomicBoolean(false)
     private var factory: PeerConnectionFactory? = null
     private var peer: PeerConnection? = null
     private lateinit var rtcConfiguration: PeerConnection.RTCConfiguration
@@ -176,7 +177,10 @@ class VoiceEngine(
                         time
                     }.createAudioDeviceModule()
                 // Screens travel as video; without EGL the call stays audio-only and cannot share or watch.
-                val egl = ScreenVideo.egl?.eglBaseContext
+                val acquiredEgl = if (holdsEgl.compareAndSet(false, true)) {
+                    ScreenVideo.acquire().also { if (it == null) holdsEgl.set(false) }
+                } else ScreenVideo.egl
+                val egl = acquiredEgl?.eglBaseContext
                 try {
                     factory = PeerConnectionFactory.builder().setAudioDeviceModule(audioModule).apply {
                         if (egl != null) {
@@ -188,6 +192,7 @@ class VoiceEngine(
                 finally { audioModule.release() }
             } } catch (error: Throwable) {
                 if (capture !== processor) processor.close()
+                if (factory == null && holdsEgl.compareAndSet(true, false)) ScreenVideo.release()
                 throw error
             }
             // A canceled HTTP join can have committed at the server without
@@ -832,6 +837,7 @@ class VoiceEngine(
             runCatching { peer?.dispose() }; peer = null
             runCatching { factory?.dispose() }; factory = null
             runCatching { capture?.close() }; capture = null
+            if (holdsEgl.compareAndSet(true, false)) ScreenVideo.release()
         }
         return token
     }
@@ -986,9 +992,36 @@ class ScreenShareRefused(message: String) : IllegalStateException(message)
 internal fun shareRefused(error: ApiException) =
     (error.status in 400..499 && error.status != 408) || (error.status == 503 && error.code == "api_draining")
 
-/** One EGL context for screen video: encoders, decoders and every viewer share it. */
+/**
+ * One shared EGL context for screen video: encoders, decoders and every viewer share it while
+ * active, and it is released once the last call and video surface drop their lease so idle
+ * sessions do not hold a GPU context forever.
+ */
 object ScreenVideo {
-    val egl: EglBase? by lazy { runCatching { EglBase.create() }.onFailure { Log.w("CaperVoice", "No EGL for screen video", it) }.getOrNull() }
+    private val lock = Any()
+    private var context: EglBase? = null
+    private var refs = 0
+
+    fun acquire(): EglBase? = synchronized(lock) {
+        val current = context ?: runCatching { EglBase.create() }
+            .onFailure { Log.w("CaperVoice", "No EGL for screen video", it) }
+            .getOrNull()
+            ?.also { context = it }
+        if (current != null) refs++
+        current
+    }
+
+    fun release() {
+        val toRelease = synchronized(lock) {
+            if (refs <= 0) return
+            refs--
+            if (refs == 0) context.also { context = null } else null
+        }
+        if (toRelease != null) runCatching { toRelease.release() }
+    }
+
+    val egl: EglBase?
+        get() = synchronized(lock) { context }
 }
 
 /**

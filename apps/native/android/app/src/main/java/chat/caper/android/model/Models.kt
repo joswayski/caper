@@ -954,7 +954,6 @@ data class AppUiState(
     /** A resync that failed while earlier messages stay visible. */
     val refreshError: String? = null,
     val typingAuthors: List<ChatAuthor> = emptyList(),
-    val presence: Map<String, String> = emptyMap(),
     val presenceLoading: Boolean = false,
     val presenceLive: Boolean = false,
     /** A large space's member list past its first page; read it through `currentMemberPages`, which drops another space's. */

@@ -13,6 +13,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import chat.caper.android.data.isAnimatedImage
 import coil3.ImageLoader
+import coil3.asDrawable
 import coil3.asImage
 import coil3.decode.DecodeResult
 import coil3.decode.Decoder
@@ -39,6 +40,43 @@ internal fun animatedDecoderFactory(): Decoder.Factory {
     val platform = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) AnimatedImageDecoder.Factory() else GifDecoder.Factory()
     return Decoder.Factory { result, options, loader -> apng.create(result, options, loader) ?: platform.create(result, options, loader) }
 }
+
+/**
+ * Returns the underlying [android.graphics.drawable.Animatable] for a decoded Coil image
+ * (`AnimatedImageDrawable`, `MovieDrawable`, or APNG `AnimationDrawable`), or null for stills.
+ */
+internal fun coil3.Image.animatableOrNull(resources: Resources): android.graphics.drawable.Animatable? {
+    val unwrapped = (this as? SizedCoilImage)?.delegate ?: this
+    return unwrapped.asDrawable(resources) as? android.graphics.drawable.Animatable
+}
+
+/**
+ * Pauses an animated Coil drawable whenever the activity is stopped (`ON_STOP`) or covered by
+ * an overlay ([LocalSpaceGlowPaused] or [paused]), and resumes it when visible again.
+ */
+@androidx.compose.runtime.Composable
+internal fun PauseAnimatableWhenHidden(
+    animatable: android.graphics.drawable.Animatable?,
+    paused: Boolean = false,
+) {
+    if (animatable == null) return
+    val covered = paused || LocalSpaceGlowPaused.current
+    androidx.lifecycle.compose.LifecycleStartEffect(animatable, covered) {
+        if (covered) {
+            if (animatable.isRunning) animatable.stop()
+        } else {
+            if (!animatable.isRunning) animatable.start()
+        }
+        onStopOrDispose {
+            if (animatable.isRunning) animatable.stop()
+        }
+    }
+}
+
+private class SizedCoilImage(
+    val delegate: coil3.Image,
+    override val size: Long,
+) : coil3.Image by delegate
 
 /**
  * Every composited APNG frame as an [AnimationDrawable], looping, with each frame's delay.
@@ -118,11 +156,6 @@ internal class ApngDecoder(private val result: SourceFetchResult, private val op
             canvasBitmap.recycle()
         }
     }
-
-    private class SizedCoilImage(
-        private val delegate: coil3.Image,
-        override val size: Long,
-    ) : coil3.Image by delegate
 
     class Factory : Decoder.Factory {
         override fun create(result: SourceFetchResult, options: Options, imageLoader: ImageLoader): Decoder? {
