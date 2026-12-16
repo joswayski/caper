@@ -27,10 +27,16 @@ const SUBPROCESSORS: ReadonlyArray<{ provider: string; role: string; details: st
       "Routes network traffic, stores attachments, avatars, space icons, and custom emoji in R2, carries real-time voice and screen-share media, and fetches link previews.",
   },
   {
-    provider: "OpenRouter & transcription models",
-    role: "Voice transcription & dictation",
+    provider: "turbopuffer",
+    role: "Search index",
     details:
-      "Transcribes voice messages and dictation audio (currently routing to Microsoft and ElevenLabs transcription models by default).",
+      "Stores search indexes for messages, attachments, video frames, transcripts, GIFs, and custom emoji so you can search across your conversations (US East).",
+  },
+  {
+    provider: "OpenRouter & AI model providers",
+    role: "Transcription & search embeddings",
+    details:
+      "Transcribes voice messages, dictation, and video audio (Microsoft and ElevenLabs models by default), and generates search embeddings for messages and media (Google Gemini embedding models).",
   },
   {
     provider: "KLIPY",
@@ -120,6 +126,12 @@ function Privacy() {
               <b className="text-content">Your spaces and channels</b>: spaces you create or join, channels, roles,
               permissions, space icons, custom emoji, invite links (and who joined through them), and space audit logs
               (visible to members with audit-log access).
+            </li>
+            <li>
+              <b className="text-content">Search and search history</b>: messages, voice notes, photos, GIFs, video
+              frames and spoken video audio, shared PDFs, link previews, and custom emoji are indexed so you can search
+              across your spaces and DMs. We also store your recent search queries per account so you can reuse them,
+              and you can delete individual searches or clear your search history at any time.
             </li>
             <li>
               <b className="text-content">Feedback requests</b>: if you mention{" "}
