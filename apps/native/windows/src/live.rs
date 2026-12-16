@@ -8521,7 +8521,6 @@ impl Live {
                 revision,
                 visit,
                 result,
-                ..
             } if epoch == self.account_epoch => {
                 // The visit's snapshot, taken as the channel opened, so the
                 // divider marks what was new then even as reads move on. A

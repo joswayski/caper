@@ -2658,6 +2658,21 @@ impl App {
                         return done;
                     }
                 }
+                if vk == VK_ESCAPE {
+                    let t = self.thread.as_mut()?;
+                    if t.composer.shows_format() {
+                        t.composer.dismiss_format();
+                        self.dirty.format = true;
+                        self.need = true;
+                        return done;
+                    }
+                    if t.reply.is_some() {
+                        self.cancel_thread_reply();
+                        return done;
+                    }
+                    self.dismiss_thread();
+                    return done;
+                }
                 let t = self.thread.as_mut()?;
                 match vk {
                     // As web's textarea: Tab moves on (the sidebar, past the
@@ -2673,22 +2688,6 @@ impl App {
                     VK_RETURN if shift => t.composer.insert(&['\n' as u16]),
                     VK_RETURN => {
                         self.send_thread_reply();
-                        return done;
-                    }
-                    // Escape dismisses the floating formatting toolbar first,
-                    // then closes the thread (suggestions and IME take it first).
-                    VK_ESCAPE if t.composer.shows_format() => {
-                        t.composer.dismiss_format();
-                        self.dirty.format = true;
-                        self.need = true;
-                        return done;
-                    }
-                    VK_ESCAPE if t.reply.is_some() => {
-                        self.cancel_thread_reply();
-                        return done;
-                    }
-                    VK_ESCAPE => {
-                        self.dismiss_thread();
                         return done;
                     }
                     _ if t.composer.edit_key(hwnd, vk, ctrl, shift, true) => {}

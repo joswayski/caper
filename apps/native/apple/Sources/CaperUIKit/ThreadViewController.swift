@@ -143,7 +143,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
                 let cell = collection.dequeueReusableCell(withReuseIdentifier: TimelineEdgeCell.reuse, for: path) as! TimelineEdgeCell
                 cell.retry = { [weak self] in
                     guard let self else { return }
-                    let older = !self.chat.threadReplies.isEmpty && self.chat.threadHasMore
+                    let older = self.chat.threadHasMore
+                        && self.chat.displayedThreadMessages.contains { $0.id != self.chat.threadRootID }
                     Task { await self.chat.loadThread(older: older) }
                 }
                 let chat = self.chat

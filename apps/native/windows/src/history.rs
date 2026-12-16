@@ -505,14 +505,19 @@ impl App {
             return Ok(());
         }
         // Only one row in a conversation can carry the "New messages" divider.
-        for prev in 0..self.c.messages.len() {
-            if self.c.messages[prev].unread {
-                self.c.messages[prev].unread = false;
-                if self.rows.replace(&self.g, &self.c, prev)? {
-                    self.drawn = None;
-                } else {
-                    self.redraw.push(prev);
-                }
+        let prev_unread: Vec<usize> = self
+            .c
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, msg)| msg.unread.then_some(idx))
+            .collect();
+        for prev in prev_unread {
+            self.c.messages[prev].unread = false;
+            if self.rows.replace(&self.g, &self.c, prev)? {
+                self.drawn = None;
+            } else {
+                self.redraw.push(prev);
             }
         }
         let m = &mut self.c.messages[i];
