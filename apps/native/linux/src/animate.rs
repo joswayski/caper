@@ -149,9 +149,12 @@ fn wake() {
 }
 
 pub fn window_inactive_or_minimized(widget: &gtk::Widget) -> bool {
-    let inactive = widget
-        .root()
-        .and_then(|root| root.downcast::<gtk::Window>().ok())
+    let Some(root) = widget.root() else {
+        return true;
+    };
+    let inactive = root
+        .downcast::<gtk::Window>()
+        .ok()
         .is_some_and(|window| !window.is_active());
     let minimized = widget
         .native()

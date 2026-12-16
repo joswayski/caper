@@ -70,7 +70,7 @@ fn build_squishy_area_with_caption(
     let drawn_at_rest = Rc::new(Cell::new(false));
     let tick_active = Rc::new(Cell::new(false));
     let ensure_tick: Rc<dyn Fn()> = {
-        let area_ref = area.clone();
+        let area_weak = area.downgrade();
         let tick_engine = engine.clone();
         let tick_batch = batcher.clone();
         let tick_report = on_report.clone();
@@ -79,6 +79,9 @@ fn build_squishy_area_with_caption(
         let tick_active = tick_active.clone();
         let sub = sub.clone();
         Rc::new(move || {
+            let Some(area_ref) = area_weak.upgrade() else {
+                return;
+            };
             if tick_active.replace(true) {
                 return;
             }
@@ -297,31 +300,44 @@ fn build_squishy_area_with_caption(
     }
     area.add_controller(keys);
 
-    // Re-arm the tick callback when the widget maps or its host window regains focus.
+    // Re-arm the tick callback when the widget maps or its host window regains focus,
+    // disconnecting the window signal on unmap so popovers do not leak handlers.
+    let active_signal: Rc<Cell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>> =
+        Rc::new(Cell::new(None));
     {
         let wake = ensure_tick.clone();
-        let watched_window = Rc::new(Cell::new(false));
+        let active_signal = active_signal.clone();
         area.connect_map(move |widget| {
-            if !watched_window.replace(true)
-                && let Some(window) = widget.root().and_downcast::<gtk::Window>()
+            if let Some((old_window, id)) = active_signal.take()
+                && let Some(window) = old_window.upgrade()
             {
+                window.disconnect(id);
+            }
+            if let Some(window) = widget.root().and_downcast::<gtk::Window>() {
                 let wake_focus = wake.clone();
-                window.connect_is_active_notify(move |w| {
+                let id = window.connect_is_active_notify(move |w| {
                     if w.is_active() {
                         wake_focus();
                     }
                 });
+                active_signal.set(Some((window.downgrade(), id)));
             }
             wake();
         });
     }
     ensure_tick();
 
-    // Flush any pending squishes as soon as the widget hides or unmaps.
+    // Flush any pending squishes and disconnect the host window signal on unmap.
     {
         let unmap_batch = batcher;
         let unmap_report = on_report;
+        let unmap_signal = active_signal;
         area.connect_unmap(move |_| {
+            if let Some((old_window, id)) = unmap_signal.take()
+                && let Some(window) = old_window.upgrade()
+            {
+                window.disconnect(id);
+            }
             if let Some((squishes, flings)) = unmap_batch.borrow_mut().take() {
                 unmap_report(squishes, flings);
             }

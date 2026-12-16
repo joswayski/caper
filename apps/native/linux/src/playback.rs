@@ -19,10 +19,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The clock while a voice message plays or loads, and while it's paused
-/// or failed (only checking that its card still shows).
+/// The clock while a voice message plays or loads. Paused or failed cards stop
+/// the timer completely and rely on widget unmap to detect removal.
 const PLAYING_TICK: Duration = Duration::from_millis(33);
-const IDLE_TICK: Duration = Duration::from_secs(1);
 
 /// The card's width: the desktop's, in a timeline wider than it.
 const WIDTH: i32 = 320;
@@ -278,21 +277,30 @@ impl Voice {
             } else {
                 voice.render();
             }
-            if voice.current.borrow().is_none() {
+            if voice.current.borrow().is_none()
+                || !matches!(state, Some(State::Loading | State::Playing))
+            {
                 voice.ticking.set((generation, None));
-                return glib::ControlFlow::Break;
-            }
-            let wanted = if matches!(state, Some(State::Loading | State::Playing)) {
-                PLAYING_TICK
-            } else {
-                IDLE_TICK
-            };
-            if wanted != period {
-                voice.tick_every(wanted);
                 return glib::ControlFlow::Break;
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    /// Stops playback if the active voice card left the widget tree while paused.
+    fn prune_unmapped(&self) {
+        self.cards.borrow_mut().retain(|card| {
+            card.wave
+                .upgrade()
+                .is_some_and(|wave| wave.is_mapped() && wave.root().is_some())
+        });
+        let shown =
+            self.current.borrow().as_ref().is_some_and(|current| {
+                self.cards.borrow().iter().any(|card| card.id == current.id)
+            });
+        if !shown && self.current.borrow().is_some() {
+            self.stop();
+        }
     }
 
     /// Whether `id` plays (or is starting), its position and any error.
@@ -497,6 +505,12 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
         played,
         scrub,
     });
+    let unmap_voice = Rc::downgrade(&voice);
+    wave.connect_unmap(move |_| {
+        if let Some(voice) = unmap_voice.upgrade() {
+            voice.prune_unmapped();
+        }
+    });
     voice.render();
     root
 }
@@ -617,6 +631,12 @@ pub fn chip(
         error: None,
         played,
         scrub: Rc::new(Cell::new(None)),
+    });
+    let unmap_voice = Rc::downgrade(&voice);
+    wave.connect_unmap(move |_| {
+        if let Some(voice) = unmap_voice.upgrade() {
+            voice.prune_unmapped();
+        }
     });
     voice.render();
     root

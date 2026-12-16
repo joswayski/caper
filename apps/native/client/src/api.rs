@@ -26,9 +26,9 @@ pub struct Api {
     /// large videos can finish, but a response that stops sending fails after
     /// [`MEDIA_STALL`] (see [`media_client`]).
     media: Client,
-    /// Presigned storage uploads: no credentials, no redirects, and no
-    /// deadline, since a large video on a slow uplink legitimately takes long.
-    upload: Client,
+    /// Presigned storage uploads: built lazily on first upload so idle
+    /// sessions don't spin up a dedicated reqwest runtime/TLS pool.
+    upload: Arc<std::sync::OnceLock<Client>>,
     /// The signed-in chat capability and the account token that minted it. It
     /// is bound to the account session, not a conversation, so navigation
     /// reuses it (like web and mobile) until the server refuses it or the
@@ -72,6 +72,8 @@ impl Api {
         crate::init_tls();
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
+            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(30))
             .redirect(Policy::none())
             .user_agent(concat!("Caper-Desktop/", env!("CARGO_PKG_VERSION")))
             .default_headers(client_label())
@@ -79,21 +81,11 @@ impl Api {
             .map_err(|_| "Could not initialize secure networking")?;
         let media = media_client(MEDIA_STALL)
             .map_err(|_| "Could not initialize secure networking".to_owned())?;
-        // reqwest's blocking client cannot bound an upload's idle time without
-        // also bounding its total time, so uploads keep no deadline; a stuck
-        // one shows its progress and can be removed from the composer.
-        let upload = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(None)
-            .tcp_keepalive(Duration::from_secs(30))
-            .redirect(Policy::none())
-            .build()
-            .map_err(|_| "Could not initialize secure networking")?;
         Ok(Self {
             base,
             client,
             media,
-            upload,
+            upload: Arc::new(std::sync::OnceLock::new()),
             chat_session: Arc::new(Mutex::new(None)),
         })
     }
@@ -2310,7 +2302,8 @@ impl Api {
     ) -> Result<(), UploadError> {
         let url = media_url(url)
             .ok_or_else(|| UploadError::new("Couldn\u{2019}t upload this file. Try again."))?;
-        let mut request = self.upload.put(url);
+        let upload = self.upload_client()?;
+        let mut request = upload.put(url);
         for (name, value) in headers {
             request = request.header(name, value);
         }
@@ -2323,6 +2316,25 @@ impl Api {
         } else {
             Err(UploadError::new("Storage refused the upload."))
         }
+    }
+
+    fn upload_client(&self) -> Result<&Client, UploadError> {
+        if let Some(client) = self.upload.get() {
+            return Ok(client);
+        }
+        // reqwest's blocking client cannot bound an upload's idle time without
+        // also bounding its total time, so uploads keep no deadline; a stuck
+        // one shows its progress and can be removed from the composer.
+        let built = Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(None)
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(Policy::none())
+            .build()
+            .map_err(|_| UploadError::new("Could not initialize secure networking."))?;
+        Ok(self.upload.get_or_init(|| built))
     }
 
     /// Download attachment media from a signed CDN URL (no credentials).
@@ -2706,6 +2718,8 @@ pub(crate) fn media_client(stall: Duration) -> reqwest::Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15).min(stall))
         .timeout(stall)
+        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(30))
         .redirect(Policy::none())
         .build()
 }

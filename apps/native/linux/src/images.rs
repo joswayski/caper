@@ -474,6 +474,33 @@ impl Images {
         Some(texture)
     }
 
+    /// Drops cached emoji textures that no widget currently displays and
+    /// resets the trim watermark (e.g. after closing the Emoji Picker).
+    pub fn trim_emoji(&self) {
+        let mut cells = self.emoji.borrow_mut();
+        cells.retain(|_, cell| cell.ref_count() > 1);
+        self.emoji_trim.set(EMOJI_KEPT.max(cells.len() * 2));
+    }
+
+    /// Releases unreferenced decoded textures, emoji cells, and cached media
+    /// when the window is minimized to background.
+    pub fn release_hidden(&self) {
+        self.trim_emoji();
+        *self.emoji_sheet.borrow_mut() = None;
+        self.media.trim_idle();
+        let mut guard = self.pictures.borrow_mut();
+        let pictures = &mut *guard;
+        pictures
+            .animations
+            .retain(|_, frames| Rc::strong_count(frames) > 1);
+        pictures.ready.retain(|key, (texture, _)| {
+            texture.ref_count() > 1 || pictures.animations.contains_key(key)
+        });
+        pictures
+            .used
+            .retain(|key, _| pictures.ready.contains_key(key));
+    }
+
     /// Cuts the cells `entries` will show, a sheet at a time. Only one
     /// decoded sheet is kept, and lists such as ranked suggestions or the
     /// picker's tabs mix sheets, so cutting them in list order could decode

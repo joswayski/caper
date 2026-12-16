@@ -492,6 +492,21 @@ impl Media {
         frames
     }
 
+    /// Releases cached decoded media no widget currently displays and drops
+    /// raw animation files (already cached on disk) when minimized or idle.
+    pub fn trim_idle(&self) {
+        let mut entries = self.entries.borrow_mut();
+        entries.retain(|_, entry| match entry {
+            Entry::Ready { frames, .. } => {
+                Rc::strong_count(frames) > 1
+                    || frames.iter().any(|(texture, _)| texture.ref_count() > 1)
+            }
+            _ => true,
+        });
+        drop(entries);
+        self.files.borrow().clear();
+    }
+
     fn wake(&self, key: &str, frames: &Rc<Frames>) {
         let waiters = self.waiters.borrow_mut().remove(key).unwrap_or_default();
         for picture in waiters.iter().filter_map(glib::WeakRef::upgrade) {

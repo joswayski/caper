@@ -8901,7 +8901,10 @@ impl App {
                         &viewer(true),
                     )
                 }
-                None => Vec::new(),
+                None => {
+                    state.thread_row_cache = rows::Cache::default();
+                    Vec::new()
+                }
             };
             let mut thread = thread;
             if let Some(focused) = &state.focused

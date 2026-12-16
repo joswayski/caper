@@ -124,39 +124,95 @@ pub fn blur(image: &Rgba) -> Option<Rgba> {
 }
 
 struct FetchPool {
-    sender: Sender<Box<dyn FnOnce() + Send>>,
+    shared: Arc<(std::sync::Mutex<FetchPoolState>, std::sync::Condvar)>,
+}
+
+struct FetchPoolState {
+    queue: VecDeque<Box<dyn FnOnce() + Send>>,
+    workers: usize,
+    idle: usize,
+    next_id: usize,
 }
 
 impl FetchPool {
     fn global() -> &'static Self {
         static POOL: std::sync::OnceLock<FetchPool> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| {
-            let (sender, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-            let shared = Arc::new(std::sync::Mutex::new(receiver));
-            for index in 0..MAX_FETCHES {
-                let rx = shared.clone();
-                let _ = std::thread::Builder::new()
-                    .name(format!("caper-media-{index}"))
-                    .spawn(move || {
-                        loop {
-                            let job = {
-                                let guard =
-                                    rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                guard.recv()
-                            };
-                            match job {
-                                Ok(job) => job(),
-                                Err(_) => break,
-                            }
-                        }
-                    });
-            }
-            Self { sender }
+        POOL.get_or_init(|| Self {
+            shared: Arc::new((
+                std::sync::Mutex::new(FetchPoolState {
+                    queue: VecDeque::new(),
+                    workers: 0,
+                    idle: 0,
+                    next_id: 0,
+                }),
+                std::sync::Condvar::new(),
+            )),
         })
     }
 
     fn submit(&self, job: Box<dyn FnOnce() + Send>) {
-        let _ = self.sender.send(job);
+        const IDLE_EXIT: Duration = Duration::from_secs(30);
+        let (lock, condvar) = &*self.shared;
+        let spawn_index = {
+            let mut state = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.queue.push_back(job);
+            if state.idle > 0 {
+                condvar.notify_one();
+                None
+            } else if state.workers < MAX_FETCHES {
+                state.workers += 1;
+                let id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1);
+                Some(id)
+            } else {
+                None
+            }
+        };
+        if let Some(index) = spawn_index {
+            let shared = self.shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("caper-media-{index}"))
+                .spawn(move || {
+                    let (lock, condvar) = &*shared;
+                    loop {
+                        let job = {
+                            let mut state = lock
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            loop {
+                                if let Some(job) = state.queue.pop_front() {
+                                    break Some(job);
+                                }
+                                state.idle += 1;
+                                let (guard, result) = condvar
+                                    .wait_timeout(state, IDLE_EXIT)
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                state = guard;
+                                state.idle -= 1;
+                                if let Some(job) = state.queue.pop_front() {
+                                    break Some(job);
+                                }
+                                if result.timed_out() {
+                                    state.workers -= 1;
+                                    break None;
+                                }
+                            }
+                        };
+                        match job {
+                            Some(job) => job(),
+                            None => break,
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                let mut state = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.workers = state.workers.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -639,14 +695,16 @@ impl<T: Textures> Media<T> {
         playing: bool,
         now: Instant,
     ) -> (ImageState<T::Id>, Option<Duration>) {
-        if matches!(
-            self.images.get(id),
-            Some(Entry::Ready {
-                animation: None,
-                static_gif: false,
-                ..
-            })
-        ) {
+        if playing
+            && matches!(
+                self.images.get(id),
+                Some(Entry::Ready {
+                    animation: None,
+                    static_gif: false,
+                    ..
+                })
+            )
+        {
             self.remove_entry(id);
         }
         if let Some(Entry::Ready {
@@ -672,12 +730,12 @@ impl<T: Textures> Media<T> {
                 let next = (playing && animation.frames.len() > 1).then_some(next);
                 return (ImageState::Ready(T::id(texture)), next);
             }
-            if *static_gif {
+            if *static_gif || !playing {
                 *used = self.frame;
                 return (ImageState::Ready(T::id(texture)), None);
             }
         }
-        (self.image_request(id, url, true), None)
+        (self.image_request(id, url, playing), None)
     }
 
     fn image_request(&mut self, id: &str, url: Option<&str>, gif: bool) -> ImageState<T::Id> {

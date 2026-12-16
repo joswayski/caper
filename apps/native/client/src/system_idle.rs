@@ -59,8 +59,11 @@ pub fn idle() -> Option<Duration> {
 #[cfg(target_os = "linux")]
 fn session_idle() -> Option<Duration> {
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use zbus::blocking::{Connection, connection::Builder};
     static SESSION: OnceLock<Option<Connection>> = OnceLock::new();
+    // 0 = unknown, 1 = GNOME Mutter, 2 = freedesktop ScreenSaver
+    static BACKEND: AtomicU8 = AtomicU8::new(0);
     let session = SESSION
         .get_or_init(|| {
             Builder::session()
@@ -76,23 +79,34 @@ fn session_idle() -> Option<Duration> {
             .call_method(Some(service), path, Some(interface), method, &())
             .ok()
     };
-    if let Some(reply) = ask(
-        "org.gnome.Mutter.IdleMonitor",
-        "/org/gnome/Mutter/IdleMonitor/Core",
-        "org.gnome.Mutter.IdleMonitor",
-        "GetIdletime",
-    ) && let Ok(ms) = reply.body().deserialize::<u64>()
+    let backend = BACKEND.load(Ordering::Relaxed);
+    if backend != 2
+        && let Some(reply) = ask(
+            "org.gnome.Mutter.IdleMonitor",
+            "/org/gnome/Mutter/IdleMonitor/Core",
+            "org.gnome.Mutter.IdleMonitor",
+            "GetIdletime",
+        )
+        && let Ok(ms) = reply.body().deserialize::<u64>()
     {
+        BACKEND.store(1, Ordering::Relaxed);
         return Some(Duration::from_millis(ms));
     }
-    let reply = ask(
+    if let Some(reply) = ask(
         "org.freedesktop.ScreenSaver",
         "/ScreenSaver",
         "org.freedesktop.ScreenSaver",
         "GetSessionIdleTime",
-    )?;
-    let ms = reply.body().deserialize::<u32>().ok()?;
-    Some(Duration::from_millis(ms.into()))
+    ) && let Ok(ms) = reply.body().deserialize::<u32>()
+    {
+        BACKEND.store(2, Ordering::Relaxed);
+        return Some(Duration::from_millis(ms.into()));
+    }
+    // Reset cached backend if the chosen service vanished so the next tick probes again.
+    if backend != 0 {
+        BACKEND.store(0, Ordering::Relaxed);
+    }
+    None
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]

@@ -6099,10 +6099,12 @@ impl App {
             }
             self.drawn = None;
             self.released = true;
-            avatars::release_hidden();
-            if let Some(live) = &mut self.live {
-                live.media.release_hidden();
-            }
+        }
+        // Releasing decoded avatar and media bitmaps does not alter already-painted
+        // DirectComposition surfaces, so taskbar minimize can free them too.
+        avatars::release_hidden();
+        if let Some(live) = &mut self.live {
+            live.media.release_hidden();
         }
         glow::release();
         text::release_hidden();

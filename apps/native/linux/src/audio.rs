@@ -1146,7 +1146,9 @@ impl App {
             {
                 return glib::ControlFlow::Break;
             }
-            app.render_report();
+            if own.upgrade().is_some_and(|w| w.is_active()) {
+                app.render_report();
+            }
             glib::ControlFlow::Continue
         });
         *self.report.borrow_mut() = Some(ReportDialog {

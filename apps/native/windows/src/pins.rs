@@ -703,7 +703,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_PINS);
         }
-        if self.pins.is_some() {
+        if self.pins.is_some() && !self.pause_gifs() {
             self.dirty.pins = true;
             self.need = true;
         }

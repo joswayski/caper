@@ -88,9 +88,16 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Frees the sheets [`batch`] kept: the picker closed.
+/// Frees the sheets [`batch`] kept: the picker closed. Also drops an enlarged
+/// emoji GPU atlas so browsing the picker does not leave tens of MiB of VRAM
+/// pinned while chat sits idle; visible chat emoji repopulate 1-2 pages on draw.
 pub fn release_sheets() {
     SHEETS_OPEN.with_borrow_mut(|s| *s = HashMap::new());
+    ATLAS.with_borrow_mut(|a| {
+        if a.as_ref().is_some_and(|atlas| atlas.pages.len() > 2) {
+            *a = None;
+        }
+    });
 }
 
 /// Frees the emoji artwork on the GPU and any decoded sheets while the window

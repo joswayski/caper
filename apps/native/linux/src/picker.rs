@@ -589,6 +589,7 @@ pub fn show(
     // The picker holds its own refill while open; the hook lets the
     // catalog and pictures reach it.
     let keep = fill.clone();
+    let images_close = images.clone();
     OPEN.with_borrow_mut(|open| *open = Some(fill.clone()));
     popover.connect_closed(move |_| {
         if let Some(id) = semantic_timer.borrow_mut().take() {
@@ -600,6 +601,8 @@ pub fn show(
                 *open = None;
             }
         });
+        let images_trim = images_close.clone();
+        glib::idle_add_local_once(move || images_trim.trim_emoji());
     });
     crate::app::popup(&popover, anchor);
     search.grab_focus();

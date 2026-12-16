@@ -128,9 +128,13 @@ impl<H: Host> Badge<H> {
             return;
         }
         state.revision = state.revision.wrapping_add(1);
-        state.due = Some(Instant::now() + AFTER_OBSERVED);
+        let next_due = Instant::now() + AFTER_OBSERVED;
+        let earlier = state.due.is_none_or(|due| next_due < due);
+        state.due = Some(next_due);
         state.show(&self.host, count);
-        self.shared.1.notify_one();
+        if earlier {
+            self.shared.1.notify_one();
+        }
     }
 }
 

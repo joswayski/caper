@@ -2310,36 +2310,99 @@ fn manage<H: Host>(
 }
 
 struct CommandPool {
-    sender: mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    name: &'static str,
+    max_workers: usize,
+    shared: Arc<(Mutex<PoolState>, std::sync::Condvar)>,
+}
+
+struct PoolState {
+    queue: std::collections::VecDeque<Box<dyn FnOnce() + Send>>,
+    workers: usize,
+    idle: usize,
+    next_id: usize,
 }
 
 impl CommandPool {
-    fn new(name: &'static str, workers: usize) -> Self {
-        let (sender, receiver) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let shared = Arc::new(Mutex::new(receiver));
-        for index in 0..workers {
-            let rx = shared.clone();
-            let _ = thread::Builder::new()
-                .name(format!("{name}-{index}"))
-                .spawn(move || {
-                    loop {
-                        let job = {
-                            let guard =
-                                rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            guard.recv()
-                        };
-                        match job {
-                            Ok(job) => job(),
-                            Err(_) => break,
-                        }
-                    }
-                });
+    fn new(name: &'static str, max_workers: usize) -> Self {
+        Self {
+            name,
+            max_workers: max_workers.max(1),
+            shared: Arc::new((
+                Mutex::new(PoolState {
+                    queue: std::collections::VecDeque::new(),
+                    workers: 0,
+                    idle: 0,
+                    next_id: 0,
+                }),
+                std::sync::Condvar::new(),
+            )),
         }
-        Self { sender }
     }
 
     fn submit(&self, job: Box<dyn FnOnce() + Send>) {
-        let _ = self.sender.send(job);
+        const IDLE_EXIT: Duration = Duration::from_secs(30);
+        let (lock, condvar) = &*self.shared;
+        let spawn_index = {
+            let mut state = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.queue.push_back(job);
+            if state.idle > 0 {
+                condvar.notify_one();
+                None
+            } else if state.workers < self.max_workers {
+                state.workers += 1;
+                let id = state.next_id;
+                state.next_id = state.next_id.wrapping_add(1);
+                Some(id)
+            } else {
+                None
+            }
+        };
+        if let Some(index) = spawn_index {
+            let shared = self.shared.clone();
+            let name = self.name;
+            let spawned = thread::Builder::new()
+                .name(format!("{name}-{index}"))
+                .spawn(move || {
+                    let (lock, condvar) = &*shared;
+                    loop {
+                        let job = {
+                            let mut state = lock
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            loop {
+                                if let Some(job) = state.queue.pop_front() {
+                                    break Some(job);
+                                }
+                                state.idle += 1;
+                                let (guard, result) = condvar
+                                    .wait_timeout(state, IDLE_EXIT)
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                state = guard;
+                                state.idle -= 1;
+                                if let Some(job) = state.queue.pop_front() {
+                                    break Some(job);
+                                }
+                                if result.timed_out() {
+                                    state.workers -= 1;
+                                    break None;
+                                }
+                            }
+                        };
+                        match job {
+                            Some(job) => job(),
+                            None => break,
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                let mut state = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.workers = state.workers.saturating_sub(1);
+            }
+        }
     }
 }
 

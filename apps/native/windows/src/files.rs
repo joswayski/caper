@@ -1049,6 +1049,7 @@ impl App {
         self.redraw.extend(std::mem::take(&mut self.gif_rows));
         self.dirty.thread |= self.thread.is_some();
         self.dirty.gifs |= self.gifs.is_some();
+        self.dirty.pins |= self.pins.is_some();
         // Animated avatars in the rail, sidebar and member list, likewise.
         let panels = std::mem::take(&mut self.avatar_panels);
         self.dirty.rail |= panels.rail;

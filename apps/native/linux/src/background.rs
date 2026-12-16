@@ -42,14 +42,25 @@ impl App {
             window.minimize();
             app.closed_away.set(true);
             app.announce_background();
+            let trim_app = Rc::downgrade(&app);
+            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                if let Some(app) = trim_app.upgrade()
+                    && !app.ui.window.is_active()
+                {
+                    app.images.release_hidden();
+                }
+            });
             glib::Propagation::Stop
         });
         let weak = Rc::downgrade(self);
         self.ui.window.connect_is_active_notify(move |window| {
-            if window.is_active()
-                && let Some(app) = weak.upgrade()
-            {
-                app.closed_away.set(false);
+            if window.is_active() {
+                window.remove_css_class("window-inactive");
+                if let Some(app) = weak.upgrade() {
+                    app.closed_away.set(false);
+                }
+            } else {
+                window.add_css_class("window-inactive");
             }
         });
     }

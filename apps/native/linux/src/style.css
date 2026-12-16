@@ -2525,6 +2525,11 @@ button.voice-speed:hover {
   animation: caper-breathe 2s ease-in-out infinite;
 }
 
+window.window-inactive .transcribing,
+window.window-inactive .typing-emojis > * {
+  animation: none;
+}
+
 button.transcript-toggle {
   padding: 0;
   min-height: 18px;

@@ -454,7 +454,7 @@ pub fn band(frame: &Frame) -> (f32, f32) {
 fn glow_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
         (threads > 1)
             .then(|| {
                 rayon::ThreadPoolBuilder::new()

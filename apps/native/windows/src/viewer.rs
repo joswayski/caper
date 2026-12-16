@@ -1395,16 +1395,24 @@ impl App {
     /// a notice running out. Pauses while minimized or hidden in the tray
     /// (`WM_ACTIVATE` resumes it when restored).
     pub fn viewer_tick(&mut self) {
-        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, IsIconic, IsWindowVisible,
+        };
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_VIEWER);
         }
         if unsafe { IsIconic(self.hwnd).as_bool() || !IsWindowVisible(self.hwnd).as_bool() } {
             return;
         }
+        let unfocused = unsafe { GetForegroundWindow() != self.hwnd };
         let Some(v) = &mut self.viewer else {
             return;
         };
+        // Park animated GIFs and silent looping clips while another window is in
+        // front (`WM_ACTIVATE` resumes `viewer_tick` on focus return).
+        if unfocused && (v.video.is_none() || v.current().animated) {
+            return;
+        }
         let mut next: Option<Duration> = None;
         let dc = self.g.dc.clone();
         let animated = v.current().animated;

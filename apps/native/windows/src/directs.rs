@@ -2092,7 +2092,7 @@ impl App {
             if self.empty_squishy_bounds.take().is_none() {
                 return Ok(());
             }
-            return self.empty_p.offset(-10_000.0, 0.0);
+            return self.empty_p.hide();
         }
         let scene_key = self
             .live
