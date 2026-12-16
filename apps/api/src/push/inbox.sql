@@ -55,9 +55,8 @@ WHERE c.deleted_at IS NULL AND c.space_id IS NULL
 
 -- section: my_threads
 SELECT DISTINCT p.channel_id, COALESCE(p.thread_root_id, p.id) AS root_id
-FROM public.chat_sessions ps
-JOIN public.messages p ON p.session_id=ps.id
-WHERE ps.user_id=$1 AND p.channel_id IN (SELECT id FROM visible WHERE joined)
+FROM public.messages p
+WHERE p.user_id=$1 AND p.channel_id IN (SELECT id FROM visible WHERE joined)
 UNION
 SELECT root.channel_id, ts.thread_root_id AS root_id
 FROM public.thread_subscriptions ts
@@ -67,14 +66,13 @@ WHERE ts.user_id=$1 AND ts.state='following' AND root.channel_id IN (SELECT id F
 -- section: message_activity
 SELECT 'm:' || m.id AS id,
     CASE WHEN mention.mentioned THEN 'mention' WHEN m.thread_root_id IS NOT NULL THEN 'reply' ELSE 'message' END AS kind,
-    m.created_at, author.user_id AS actor_id, m.id AS message_id, v.id AS channel_id, v.space_id,
+    m.created_at, m.user_id AS actor_id, m.id AS message_id, v.id AS channel_id, v.space_id,
     NULL::text AS emoji,
     (m.thread_root_id IS NULL OR m.channel_seq>COALESCE(tr.seq,0))
         AND (m.channel_seq>v.read_seq OR (m.thread_root_id IS NOT NULL AND participation.mine)) AS unread
 FROM visible v
 {messages}
-JOIN public.chat_sessions author ON author.id=m.session_id
-JOIN public.users u ON u.id=author.user_id AND u.deleted_at IS NULL
+JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
 LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=$1
 LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=m.thread_root_id AND ts.user_id=$1
 CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND (
@@ -92,27 +90,26 @@ CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND (
         OR m.payload->'content'->'mentions' @> '[{"type":"here"}]'::jsonb))),false) AS mentioned) mention
 CROSS JOIN LATERAL (SELECT m.thread_root_id IS NOT NULL AND v.joined AND COALESCE(ts.state, 'default') <> 'muted' AND (
     ts.state = 'following'
-    OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-              WHERE p.id=m.thread_root_id AND ps.user_id=$1)
-    OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-              WHERE p.thread_root_id=m.thread_root_id AND p.thread_root_id IS NOT NULL AND ps.user_id=$1)
+    OR EXISTS(SELECT 1 FROM public.messages p
+              WHERE p.id=m.thread_root_id AND p.user_id=$1)
+    OR EXISTS(SELECT 1 FROM public.messages p
+              WHERE p.thread_root_id=m.thread_root_id AND p.thread_root_id IS NOT NULL AND p.user_id=$1)
 ) AS mine) participation
-WHERE author.user_id<>$1
+WHERE m.user_id<>$1
     -- "Joined the space" messages are never activity.
     AND m.payload->'content'->>'event' IS NULL
-    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=m.user_id AND b.deleted_at IS NULL)
     AND (NOT v.muted OR mention.mentioned)
     AND ((v.joined AND (m.thread_root_id IS NULL OR m.broadcast)) OR mention.mentioned
         OR (m.thread_root_id IS NOT NULL AND participation.mine))
     {message_tail}
 
 -- section: mine
--- The account's own messages, found from its sessions by index. Starting
+-- The account's own messages, found by index on messages.user_id. Starting
 -- here instead of from every message in every visible channel keeps the
 -- reaction lookup proportional to what the account wrote.
-SELECT m.id, m.channel_id FROM public.chat_sessions author
-JOIN public.messages m ON m.session_id=author.id AND m.deleted_at IS NULL
-WHERE author.user_id=$1
+SELECT m.id, m.channel_id FROM public.messages m
+WHERE m.user_id=$1 AND m.deleted_at IS NULL
 
 -- section: reaction_activity
 SELECT 'r:' || r.id AS id, 'reaction'::text AS kind, r.created_at, r.user_id AS actor_id,

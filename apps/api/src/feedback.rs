@@ -199,20 +199,20 @@ const REPORTS: &str = "SELECT r.id, jsonb_build_object(
                 -- root and the newest later DM message are separate indexed
                 -- lookups (thread and channel timelines); the latest wins.
                 'answered', COALESCE((SELECT EXISTS(SELECT 1 FROM public.feedback_team t
-                        WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+                        WHERE t.user_id=a.user_id AND t.deleted_at IS NULL)
                     FROM (
-                        (SELECT a.session_id, a.channel_seq FROM public.messages a
+                        (SELECT a.user_id, a.channel_seq FROM public.messages a
                          WHERE a.thread_root_id=r.thread_root_id AND a.channel_id=r.channel_id
                          ORDER BY a.channel_seq DESC LIMIT 1)
                         UNION ALL
-                        SELECT root.session_id, root.channel_seq WHERE root.channel_id=r.channel_id
+                        SELECT root.user_id, root.channel_seq WHERE root.channel_id=r.channel_id
                         UNION ALL
-                        (SELECT a.session_id, a.channel_seq FROM public.messages a
+                        (SELECT a.user_id, a.channel_seq FROM public.messages a
                          WHERE COALESCE(lo.team_account OR hi.team_account, false)
                            AND a.channel_id=r.channel_id AND a.thread_root_id IS NULL
                            AND a.channel_seq>m.channel_seq AND a.id>r.message_id
                          ORDER BY a.channel_seq DESC LIMIT 1)
-                    ) a JOIN public.chat_sessions cs ON cs.id=a.session_id
+                    ) a
                     ORDER BY a.channel_seq DESC LIMIT 1), false)) AS report
          FROM public.feedback_reports r
          JOIN public.messages m ON m.id=r.message_id
@@ -225,9 +225,9 @@ const REPORTS: &str = "SELECT r.id, jsonb_build_object(
          LEFT JOIN public.users hi ON hi.id=d.high_user_id
          -- Archived until someone other than the team posts in the thread.
          CROSS JOIN LATERAL (SELECT r.archived_at IS NOT NULL AND NOT EXISTS(
-             SELECT 1 FROM public.messages a JOIN public.chat_sessions cs ON cs.id=a.session_id
+             SELECT 1 FROM public.messages a
              WHERE a.channel_id=r.channel_id AND a.thread_root_id=r.thread_root_id AND a.created_at>r.archived_at
-               AND NOT EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+               AND NOT EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=a.user_id AND t.deleted_at IS NULL)
          ) AS archived) z
          WHERE ($1::bigint IS NULL OR r.id<$1) AND z.archived = $2
            AND c.deleted_at IS NULL AND u.deleted_at IS NULL
@@ -250,7 +250,7 @@ pub(crate) async fn waiting_count(pool: &PgPool, user: i64) -> Result<i64, ApiEr
             SELECT DISTINCT ON (r.channel_id, r.thread_root_id)
                 r.message_id, r.channel_id, r.thread_root_id,
                 m.channel_seq AS message_seq,
-                root.session_id AS root_session_id,
+                root.user_id AS root_user_id,
                 root.channel_seq AS root_seq,
                 root.channel_id AS root_channel_id,
                 COALESCE(lo.team_account OR hi.team_account, false) AS team_dm
@@ -264,9 +264,9 @@ pub(crate) async fn waiting_count(pool: &PgPool, user: i64) -> Result<i64, ApiEr
             LEFT JOIN public.users lo ON lo.id=d.low_user_id
             LEFT JOIN public.users hi ON hi.id=d.high_user_id
             WHERE (r.archived_at IS NULL OR EXISTS(
-                SELECT 1 FROM public.messages a JOIN public.chat_sessions cs ON cs.id=a.session_id
+                SELECT 1 FROM public.messages a
                 WHERE a.channel_id=r.channel_id AND a.thread_root_id=r.thread_root_id AND a.created_at>r.archived_at
-                  AND NOT EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+                  AND NOT EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=a.user_id AND t.deleted_at IS NULL)
             ))
               AND c.deleted_at IS NULL AND u.deleted_at IS NULL
               AND (s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo))
@@ -274,20 +274,20 @@ pub(crate) async fn waiting_count(pool: &PgPool, user: i64) -> Result<i64, ApiEr
             ORDER BY r.channel_id, r.thread_root_id, r.id DESC
          ) threads
          WHERE NOT COALESCE((SELECT EXISTS(SELECT 1 FROM public.feedback_team t
-                 WHERE t.user_id=cs.user_id AND t.deleted_at IS NULL)
+                 WHERE t.user_id=a.user_id AND t.deleted_at IS NULL)
              FROM (
-                 (SELECT a.session_id, a.channel_seq FROM public.messages a
+                 (SELECT a.user_id, a.channel_seq FROM public.messages a
                   WHERE a.thread_root_id=threads.thread_root_id AND a.channel_id=threads.channel_id
                   ORDER BY a.channel_seq DESC LIMIT 1)
                  UNION ALL
-                 SELECT threads.root_session_id, threads.root_seq WHERE threads.root_channel_id=threads.channel_id
+                 SELECT threads.root_user_id, threads.root_seq WHERE threads.root_channel_id=threads.channel_id
                  UNION ALL
-                 (SELECT a.session_id, a.channel_seq FROM public.messages a
+                 (SELECT a.user_id, a.channel_seq FROM public.messages a
                   WHERE threads.team_dm
                     AND a.channel_id=threads.channel_id AND a.thread_root_id IS NULL
                     AND a.channel_seq>threads.message_seq AND a.id>threads.message_id
                   ORDER BY a.channel_seq DESC LIMIT 1)
-             ) a JOIN public.chat_sessions cs ON cs.id=a.session_id
+             ) a
              ORDER BY a.channel_seq DESC LIMIT 1), false)",
     )
     .fetch_one(pool)
@@ -342,8 +342,8 @@ mod tests {
             "INSERT INTO feedback_team(user_id) SELECT id FROM users WHERE external_id='team';
              INSERT INTO spaces(external_id,name,owner_id) SELECT 'feedback-space','Feedback',id FROM users WHERE external_id='reporter';
              INSERT INTO channels(external_id,name,space_id) SELECT 'feedback-channel','general',id FROM spaces WHERE external_id='feedback-space';
-             INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
-             SELECT 'report-'||n,c.id,s.id,gen_random_uuid(),'x'::bytea,n,'{\"content\":{\"text\":\"@feedback help\"}}'::jsonb
+             INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload)
+             SELECT 'report-'||n,c.id,s.id,s.user_id,gen_random_uuid(),'x'::bytea,n,'{\"content\":{\"text\":\"@feedback help\"}}'::jsonb
              FROM generate_series(1,56) n,channels c,chat_sessions s
              WHERE c.external_id='feedback-channel' AND s.external_id='reporter';
              UPDATE messages SET thread_root_id=(SELECT id FROM messages WHERE external_id='report-55') WHERE external_id='report-56';
@@ -432,8 +432,8 @@ mod tests {
             (58, "reporter", "report-2", 54),
             (59, "reporter", "report-1", 55),
         ] {
-            sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,thread_root_id)
-                SELECT $1,c.id,s.id,gen_random_uuid(),'x'::bytea,$2,'{}'::jsonb,m.id FROM channels c,chat_sessions s,messages m
+            sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,thread_root_id)
+                SELECT $1,c.id,s.id,s.user_id,gen_random_uuid(),'x'::bytea,$2,'{}'::jsonb,m.id FROM channels c,chat_sessions s,messages m
                 WHERE c.external_id='feedback-channel' AND s.external_id=$3 AND m.external_id=$4")
                 .bind(format!("reply-{seq}")).bind(seq as i64).bind(author).bind(root).execute(&pool).await.unwrap();
             assert_eq!(count().await.1["feedbackWaiting"], expected);

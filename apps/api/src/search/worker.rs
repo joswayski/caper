@@ -508,11 +508,10 @@ async fn run_upsert(
     fallback_space: Option<i64>,
 ) -> Result<(), String> {
     let row: Option<MessageRow> = sqlx::query_as(
-        "SELECT m.id, m.channel_id, c.space_id, cs.user_id, m.payload, m.created_at,
+        "SELECT m.id, m.channel_id, c.space_id, m.user_id, m.payload, m.created_at,
                 m.deleted_at, m.thread_root_id
          FROM public.messages m
          JOIN public.channels c ON c.id = m.channel_id
-         JOIN public.chat_sessions cs ON cs.id = m.session_id
          WHERE m.id = $1",
     )
     .bind(message_id)

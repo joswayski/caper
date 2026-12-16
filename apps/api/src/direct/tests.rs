@@ -56,9 +56,9 @@ async fn unread_counts_messages_not_activity_or_own_messages(pool: PgPool) {
         (9, 1, false, true, true),
     ] {
         let message: i64 = sqlx::query_scalar(
-            "INSERT INTO messages (external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,deleted_at,thread_root_id,broadcast)
-             VALUES ($1,$2,$3,$4,$5,$6,'{}',CASE WHEN $7 THEN now() END,$8,$9) RETURNING id",
-        ).bind(random_id(12)).bind(channel).bind(sessions[author]).bind(Uuid::new_v4())
+            "INSERT INTO messages (external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,deleted_at,thread_root_id,broadcast)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'{}',CASE WHEN $8 THEN now() END,$9,$10) RETURNING id",
+        ).bind(random_id(12)).bind(channel).bind(sessions[author]).bind(users[author]).bind(Uuid::new_v4())
             .bind(b"fixture".as_slice()).bind(seq).bind(deleted).bind(if threaded { root } else { None })
             .bind(broadcast).fetch_one(&pool).await.unwrap();
         if root.is_none() {

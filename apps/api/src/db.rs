@@ -393,11 +393,19 @@ mod tests {
                 WHERE s.external_id='upgrade-space' AND u.external_id='upgrade-peer';
              INSERT INTO chat_sessions(external_id,token_hash,name)
                 VALUES('upgrade-chat',decode('01','hex'),'Retained author');
+             INSERT INTO chat_sessions(external_id,token_hash,user_id,name)
+                SELECT 'upgrade-account-chat',decode('03','hex'),id,'Retained owner'
+                FROM users WHERE external_id='upgrade-owner';
              INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
                 SELECT 'upgrade-msg',c.id,s.id,'00000000-0000-4000-8000-000000000001',decode('02','hex'),1,
                     '{\"content\":{\"text\":\"Retained message\"}}'::jsonb
                 FROM channels c,chat_sessions s
-                WHERE c.external_id='upgrade-room' AND s.external_id='upgrade-chat';",
+                WHERE c.external_id='upgrade-room' AND s.external_id='upgrade-chat';
+             INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
+                SELECT 'upgrade-account-msg',c.id,s.id,'00000000-0000-4000-8000-000000000002',decode('04','hex'),2,
+                    '{\"content\":{\"text\":\"Account message\"}}'::jsonb
+                FROM channels c,chat_sessions s
+                WHERE c.external_id='upgrade-room' AND s.external_id='upgrade-account-chat';",
         )
         .await
         .unwrap();
@@ -422,6 +430,32 @@ mod tests {
             .await
             .unwrap(),
             "Retained message",
+        );
+        // Backfill populates messages.user_id for account messages and leaves legacy guests NULL.
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT user_id FROM messages WHERE external_id='upgrade-msg'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            None,
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT user_id FROM messages WHERE external_id='upgrade-account-msg'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT id FROM users WHERE external_id='upgrade-owner'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            ),
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM channel_joins")

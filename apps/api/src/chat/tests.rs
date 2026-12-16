@@ -1046,7 +1046,7 @@ async fn pins_are_shared_idempotent_authorized_and_transactional() {
     );
 
     // Disposable SQL fixtures bypass send rate limits, not production behavior.
-    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) SELECT 'pinfixture'||lpad(n::text,5,'0'),m.channel_id,m.session_id,md5(n::text)::uuid,m.request_hash,n,m.payload || jsonb_build_object('id','pinfixture'||lpad(n::text,5,'0'),'seq',n::text,'clientMessageId',md5(n::text)::uuid) FROM public.messages m CROSS JOIN generate_series(5,106) n WHERE m.external_id=$1")
+    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload) SELECT 'pinfixture'||lpad(n::text,5,'0'),m.channel_id,m.session_id,m.user_id,md5(n::text)::uuid,m.request_hash,n,m.payload || jsonb_build_object('id','pinfixture'||lpad(n::text,5,'0'),'seq',n::text,'clientMessageId',md5(n::text)::uuid) FROM public.messages m CROSS JOIN generate_series(5,106) n WHERE m.external_id=$1")
         .bind(message).execute(&pool).await.unwrap();
     pool.execute("UPDATE public.channels SET last_seq=106")
         .await

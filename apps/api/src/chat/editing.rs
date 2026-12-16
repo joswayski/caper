@@ -182,7 +182,7 @@ async fn persist_edit_with(
         crate::direct::authorize_interaction(&mut tx, channel_id, user).await?;
     }
     let row: Option<(i64, Value, Option<i64>)> = sqlx::query_as(
-        "SELECT m.id,m.payload,cs.user_id FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.external_id=$2 AND m.forward_source_id IS NULL AND m.deleted_at IS NULL FOR UPDATE OF m",
+        "SELECT m.id,m.payload,m.user_id FROM public.messages m WHERE m.channel_id=$1 AND m.external_id=$2 AND m.forward_source_id IS NULL AND m.deleted_at IS NULL FOR UPDATE OF m",
     )
     .bind(channel_id)
     .bind(message)
@@ -269,7 +269,7 @@ async fn persist_edit_with(
         return Ok(enrich_author(payload, avatar, current_name));
     }
     let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.message_versions v JOIN public.messages m ON m.id=v.message_id JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND cs.user_id=$2 AND v.revision>1 AND v.created_at>now()-interval '1 minute'",
+        "SELECT count(*) FROM public.message_versions v JOIN public.messages m ON m.id=v.message_id WHERE m.channel_id=$1 AND m.user_id=$2 AND v.revision>1 AND v.created_at>now()-interval '1 minute'",
     )
     .bind(channel_id)
     .bind(user)
@@ -495,7 +495,7 @@ async fn sources_page(
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (channel_id, _, _) = locked_channel(&mut tx, channel, user, false).await?;
     let row: Option<(i64, Value, Option<i64>)> = sqlx::query_as(
-        "SELECT m.id,m.payload,cs.user_id FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.external_id=$2 AND m.forward_source_id IS NULL AND m.deleted_at IS NULL",
+        "SELECT m.id,m.payload,m.user_id FROM public.messages m WHERE m.channel_id=$1 AND m.external_id=$2 AND m.forward_source_id IS NULL AND m.deleted_at IS NULL",
     )
     .bind(channel_id)
     .bind(message)
@@ -559,7 +559,7 @@ pub(super) async fn message(
     let mut tx = chat.pool.begin().await.map_err(database_error)?;
     let (channel_id, _, _) = locked_channel(&mut tx, &channel, user, false).await?;
     let (payload, avatar, name): (Value, Option<i16>, Option<String>) = sqlx::query_as(
-        "SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2",
+        "SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2",
     ).bind(channel_id).bind(message).fetch_optional(&mut *tx).await.map_err(database_error)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
     // Like history, never serve a forward's stored snapshot: its source may
@@ -611,7 +611,7 @@ async fn signed_versions_page(
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (channel_id, _, _) = locked_channel(&mut tx, channel, user, false).await?;
     let (id, payload, author): (i64, Value, Option<i64>) = sqlx::query_as(
-        "SELECT m.id,m.payload,cs.user_id FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL",
+        "SELECT m.id,m.payload,m.user_id FROM public.messages m WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL",
     )
     .bind(channel_id)
     .bind(message)

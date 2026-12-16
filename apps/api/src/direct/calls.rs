@@ -70,12 +70,13 @@ pub(crate) async fn start(
     });
     let hash = Sha256::digest(format!("\0call\0{id}").as_bytes()).to_vec();
     sqlx::query(
-        "INSERT INTO public.messages (external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO public.messages (external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(&id)
     .bind(channel)
     .bind(session)
+    .bind(actor)
     .bind(client_id)
     .bind(hash)
     .bind(seq)
@@ -108,7 +109,7 @@ pub(crate) async fn answered(
         "UPDATE public.messages SET payload=jsonb_set(payload,'{call,answered}','true')
          WHERE channel_id=$1 AND deleted_at IS NULL AND payload ? 'call'
            AND payload->'call'->>'endedAt' IS NULL
-           AND payload->'author'->>'id' IS DISTINCT FROM (SELECT external_id FROM public.users WHERE id=$2)",
+           AND user_id IS DISTINCT FROM $2",
     )
     .bind(channel)
     .bind(actor)

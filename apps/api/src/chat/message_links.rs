@@ -34,8 +34,7 @@ async fn resolve(
             "SELECT m.payload,u.avatar_id,u.display_name,s.external_id
              FROM public.messages m JOIN public.channels c ON c.id=m.channel_id
              LEFT JOIN public.spaces s ON s.id=c.space_id
-             JOIN public.chat_sessions cs ON cs.id=m.session_id
-             LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+             LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
              WHERE m.channel_id=$1 AND m.external_id=$2",
         )
         .bind(channel_id)

@@ -161,12 +161,12 @@ const SELECT: &str = "SELECT sm.external_id, c.external_id AS channel, sp.extern
         sm.status, sm.failure, m.external_id AS message,
         sm.reply_to,
         (SELECT COALESCE(ru.display_name, r.payload->'author'->>'name') FROM public.messages r
-           JOIN public.chat_sessions rs ON rs.id=r.session_id LEFT JOIN public.users ru ON ru.id=rs.user_id AND ru.deleted_at IS NULL
+           LEFT JOIN public.users ru ON ru.id=r.user_id AND ru.deleted_at IS NULL
          WHERE r.channel_id=sm.channel_id AND r.external_id=sm.reply_to AND r.deleted_at IS NULL) AS reply_author,
         sm.forward_channel, sm.forward_message,
         (SELECT COALESCE(fu.display_name, f.payload->'author'->>'name') FROM public.messages f
            JOIN public.channels fc ON fc.id=f.channel_id AND fc.deleted_at IS NULL
-           JOIN public.chat_sessions fs ON fs.id=f.session_id LEFT JOIN public.users fu ON fu.id=fs.user_id AND fu.deleted_at IS NULL
+           LEFT JOIN public.users fu ON fu.id=f.user_id AND fu.deleted_at IS NULL
          WHERE fc.external_id=sm.forward_channel AND f.external_id=sm.forward_message AND f.deleted_at IS NULL) AS forward_author
     FROM public.scheduled_messages sm
     JOIN public.channels c ON c.id=sm.channel_id
@@ -772,10 +772,10 @@ async fn time_zones(
            UNION SELECT high_user_id FROM public.direct_conversations WHERE channel_id=$1
            UNION SELECT user_id FROM public.direct_group_members WHERE channel_id=$1 AND deleted_at IS NULL),
          recent AS (
-           SELECT cs.user_id, max(m.channel_seq) AS seq FROM (
-             SELECT session_id, channel_seq FROM public.messages
+           SELECT m.user_id, max(m.channel_seq) AS seq FROM (
+             SELECT user_id, channel_seq FROM public.messages
              WHERE channel_id=$1 AND deleted_at IS NULL ORDER BY channel_seq DESC LIMIT 500) m
-           JOIN public.chat_sessions cs ON cs.id=m.session_id GROUP BY cs.user_id),
+           GROUP BY m.user_id),
          people AS (
            SELECT u.time_zone, u.display_name, count(*) OVER (PARTITION BY u.time_zone) AS members,
                   row_number() OVER (PARTITION BY u.time_zone

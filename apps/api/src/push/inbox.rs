@@ -496,8 +496,7 @@ pub(crate) async fn marked_unread(
             "INSERT INTO public.notification_inbox_reads(user_id,item_id)
              SELECT $1,'r:' || r.id FROM public.message_reactions r
              JOIN public.messages m ON m.id=r.message_id
-             JOIN public.chat_sessions author ON author.id=m.session_id AND author.user_id=$1
-             WHERE m.channel_id=$2 AND r.seq>$3 AND r.seq<=$4 AND r.user_id<>$1 AND r.deleted_at IS NULL
+             WHERE m.channel_id=$2 AND m.user_id=$1 AND r.seq>$3 AND r.seq<=$4 AND r.user_id<>$1 AND r.deleted_at IS NULL
              ON CONFLICT DO NOTHING",
         )
         .bind(user)

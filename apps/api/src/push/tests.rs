@@ -4447,8 +4447,8 @@ async fn notification_inbox_pages_equal_timestamps_without_skipping_after_reads(
     // seed normally so only these copies contribute to the unread page.
     sqlx::query("INSERT INTO public.channel_reads(channel_id,user_id,seq) SELECT channel_id,$2,channel_seq FROM public.messages WHERE external_id=$1")
         .bind(&seed).bind(bob.id).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,created_at)
-        SELECT lpad(n::text,15,'0'),m.channel_id,m.session_id,gen_random_uuid(),m.request_hash,m.channel_seq+n,m.payload,now()
+    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,created_at)
+        SELECT lpad(n::text,15,'0'),m.channel_id,m.session_id,m.user_id,gen_random_uuid(),m.request_hash,m.channel_seq+n,m.payload,now()
         FROM public.messages m CROSS JOIN generate_series(1,45) n WHERE m.external_id=$1")
         .bind(&seed).execute(&pool).await.unwrap();
     sqlx::query("UPDATE public.channels SET last_seq=last_seq+45 WHERE external_id=$1")
@@ -4479,8 +4479,8 @@ async fn notification_inbox_pages_equal_timestamps_without_skipping_after_reads(
         json!({"ids":ids}),
     )
     .await;
-    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,created_at)
-        SELECT 'newarrival00001',m.channel_id,m.session_id,gen_random_uuid(),m.request_hash,m.channel_seq+46,m.payload,now()
+    sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,created_at)
+        SELECT 'newarrival00001',m.channel_id,m.session_id,m.user_id,gen_random_uuid(),m.request_hash,m.channel_seq+46,m.payload,now()
         FROM public.messages m WHERE m.external_id=$1")
         .bind(&seed).execute(&pool).await.unwrap();
     let mut next =

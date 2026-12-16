@@ -206,8 +206,8 @@ pub(crate) async fn forward_as(
     )
     .to_vec();
     let existing: Option<(i64, Option<i64>, Vec<u8>, Value)> = sqlx::query_as(
-        "SELECT m.session_id, cs.user_id, m.request_hash, m.payload
-         FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id
+        "SELECT m.session_id, m.user_id, m.request_hash, m.payload
+         FROM public.messages m
          WHERE m.channel_id = $1 AND m.client_message_id = $2",
     )
     .bind(destination_id)
@@ -241,7 +241,7 @@ pub(crate) async fn forward_as(
     // Scheduled forwards skip the send budgets and don't count toward them,
     // like scheduled sends.
     if rate_limited {
-        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute' AND NOT m.scheduled")
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR m.user_id=$3) FROM public.messages m WHERE m.channel_id=$1 AND m.created_at>now()-interval '1 minute' AND NOT m.scheduled")
             .bind(destination_id).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
         if global >= 120 || personal >= 30 {
             return Err(ApiError::new(
@@ -252,7 +252,7 @@ pub(crate) async fn forward_as(
     }
     // Each reaction, edit or reply on an original rewrites every forward of it,
     // so bound that fan-out per original and per forwarding account.
-    let (forwards, yours): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR cs.user_id=$3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.forward_source_id=$1 AND m.deleted_at IS NULL")
+    let (forwards, yours): (i64, i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE m.session_id=$2 OR m.user_id=$3) FROM public.messages m WHERE m.forward_source_id=$1 AND m.deleted_at IS NULL")
         .bind(source).bind(session).bind(user).fetch_one(&mut **tx).await.map_err(database_error)?;
     if forwards >= MAX_FORWARDS || yours >= MAX_FORWARDS_PER_ACCOUNT {
         return Err(ApiError::new(
@@ -272,8 +272,8 @@ pub(crate) async fn forward_as(
     let content = with_mentions(tx, content, &found, destination_space_id, user).await?;
     let seq = head + 1;
     let payload = json!({"id":random_id(15),"channelId":channel,"seq":seq.to_string(),"author":{"id":author_id,"name":name,"isGuest":false,"avatarId":avatar_id},"content":content,"createdAt":Utc::now().to_rfc3339(),"clientMessageId":input.client_message_id,"forward":forward,"forwardSeq":seq.to_string()});
-    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id,scheduled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")
-        .bind(payload["id"].as_str()).bind(destination_id).bind(session).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).bind(!rate_limited).fetch_one(&mut **tx).await.map_err(database_error)?;
+    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,forward_source_id,scheduled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id")
+        .bind(payload["id"].as_str()).bind(destination_id).bind(session).bind(user).bind(input.client_message_id).bind(hash).bind(seq).bind(&payload).bind(source).bind(!rate_limited).fetch_one(&mut **tx).await.map_err(database_error)?;
     // A forward is a new message in the destination, so it notifies like one.
     if user.is_some() {
         crate::push::enqueue(tx, message_id)
@@ -328,7 +328,7 @@ async fn source_snapshot(
 ) -> Result<Option<Value>, ApiError> {
     // The selected wrapper is the grant, not just a way to find the original.
     // Recheck under channel locks: deletion may have won while we waited.
-    let row: Option<(Value, i64, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,c.last_seq,u.avatar_id,u.display_name FROM public.messages m JOIN public.messages selected ON selected.external_id=$2 AND selected.deleted_at IS NULL JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.id=$1 AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)")
+    let row: Option<(Value, i64, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,c.last_seq,u.avatar_id,u.display_name FROM public.messages m JOIN public.messages selected ON selected.external_id=$2 AND selected.deleted_at IS NULL JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.id=$1 AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)")
         .bind(source).bind(selected).fetch_optional(&mut **tx).await.map_err(database_error)?;
     Ok(row.map(|(message, head, avatar, name)| json!({"message":shared_message(enrich_author(message,avatar,name.as_deref())),"seq":head.to_string()})))
 }
@@ -357,8 +357,7 @@ pub(super) async fn hydrate(
                 c.last_seq,u.avatar_id,u.display_name
          FROM public.messages f JOIN public.messages m ON m.id=f.forward_source_id
          JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id
-         JOIN public.chat_sessions cs ON cs.id=m.session_id
-         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
          WHERE f.external_id=ANY($1)")
         .bind(ids).fetch_all(&mut **tx).await.map_err(database_error)?;
     let snapshots: std::collections::HashMap<_, _> = rows.into_iter().map(|(id, payload, head, avatar, name)| {
@@ -401,7 +400,7 @@ async fn thread(
         .bind(id).bind(&message).fetch_optional(&mut *tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     // One repeatable snapshot for the root, replies, and their source cursor.
     // The destination grant authorizes only direct children of this original.
-    let rows: Vec<(Value, Option<i16>, i64, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,c.last_seq,u.display_name FROM public.messages root JOIN public.channels c ON c.id=root.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id JOIN public.messages m ON m.channel_id=root.channel_id AND (m.id=root.id OR m.thread_root_id=root.id) JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE root.id=$1 AND root.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL) AND (m.id=root.id OR $2::bigint IS NULL OR m.channel_seq<$2) ORDER BY (m.id=root.id) DESC,m.channel_seq DESC LIMIT $3")
+    let rows: Vec<(Value, Option<i16>, i64, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,c.last_seq,u.display_name FROM public.messages root JOIN public.channels c ON c.id=root.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id JOIN public.messages m ON m.channel_id=root.channel_id AND (m.id=root.id OR m.thread_root_id=root.id) LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE root.id=$1 AND root.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL) AND (m.id=root.id OR $2::bigint IS NULL OR m.channel_seq<$2) ORDER BY (m.id=root.id) DESC,m.channel_seq DESC LIMIT $3")
         .bind(source).bind(before).bind(PAGE+2).fetch_all(&mut *tx).await.map_err(database_error)?;
     let mut root = Value::Null;
     let mut source = Value::Null;
@@ -576,8 +575,7 @@ pub(crate) async fn project_sources(
          JOIN public.messages source ON source.id=f.forward_source_id
          JOIN public.channels c ON c.id=f.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id
          JOIN public.channels sc ON sc.id=source.channel_id LEFT JOIN public.spaces ss ON ss.id=sc.space_id
-         JOIN public.chat_sessions cs ON cs.id=source.session_id
-         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         LEFT JOIN public.users u ON u.id=source.user_id AND u.deleted_at IS NULL
          WHERE f.channel_id=ANY($2)
            AND f.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)
          ORDER BY f.channel_id,f.id")

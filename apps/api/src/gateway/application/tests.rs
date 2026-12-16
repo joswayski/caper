@@ -1005,8 +1005,8 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         let pool = pool.clone();
         let chat = chat.clone();
         async move {
-            let message: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id")
-                .bind(crate::auth::random_id(15)).bind(channel).bind(session).bind(Uuid::new_v4()).bind(vec![1u8]).bind(seq)
+            let message: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id")
+                .bind(crate::auth::random_id(15)).bind(channel).bind(session).bind(sender).bind(Uuid::new_v4()).bind(vec![1u8]).bind(seq)
                 .bind(json!({"content":{"version":1,"type":"text","text":"private preview"}})).fetch_one(&pool).await.unwrap();
             let id = sqlx::query_scalar::<_, i64>("INSERT INTO public.notifications(user_id,kind,message_id,channel_id,space_id,actor_id) VALUES($1,'channel.message',$2,$3,$4,$5) RETURNING id")
                 .bind(user).bind(message).bind(channel).bind(space).bind(sender).fetch_one(&pool).await.unwrap();
@@ -1353,8 +1353,8 @@ async fn chat_replay_conceals_files_an_edit_replaced(pool: sqlx::PgPool) {
         .bind(&channel).bind(space).fetch_one(&pool).await.unwrap();
     let session: i64 = sqlx::query_scalar("INSERT INTO public.chat_sessions(external_id,token_hash,user_id,name) VALUES($1,$2,$3,'Reader') RETURNING id")
         .bind(crate::auth::random_id(12)).bind(Sha256::digest(b"replay-chat").to_vec()).bind(user).fetch_one(&pool).await.unwrap();
-    let message: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) VALUES('replayed',$1,$2,$3,$4,1,'{}') RETURNING id")
-        .bind(channel_id).bind(session).bind(Uuid::new_v4()).bind(vec![1u8]).fetch_one(&pool).await.unwrap();
+    let message: i64 = sqlx::query_scalar("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload) VALUES('replayed',$1,$2,$3,$4,$5,1,'{}') RETURNING id")
+        .bind(channel_id).bind(session).bind(user).bind(Uuid::new_v4()).bind(vec![1u8]).fetch_one(&pool).await.unwrap();
     for (id, retired) in [("first-sent", true), ("render", false)] {
         sqlx::query("INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,message_id,kind,content_type,filename,byte_size,uploaded_at,retired_at) VALUES($1,$2,'attachment',$3,$4,'image','image/avif','photo.avif',10,now(),CASE WHEN $5 THEN now() END)")
             .bind(id).bind(user).bind(channel_id).bind(message).bind(retired).execute(&pool).await.unwrap();

@@ -45,8 +45,8 @@ async fn list(
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "WITH roots AS (
            SELECT DISTINCT COALESCE(m.thread_root_id,m.id) AS id
-           FROM public.chat_sessions s JOIN public.messages m ON m.session_id=s.id AND m.channel_id=$1
-           WHERE s.user_id=$2
+           FROM public.messages m
+           WHERE m.user_id=$2 AND m.channel_id=$1
            UNION
            SELECT ts.thread_root_id AS id
            FROM public.thread_subscriptions ts
@@ -59,13 +59,13 @@ async fn list(
          LEFT JOIN public.thread_reads r ON r.thread_root_id=root.id AND r.user_id=$2
          JOIN LATERAL (
            SELECT reply.channel_seq AS seq
-           FROM public.messages reply JOIN public.chat_sessions author ON author.id=reply.session_id
+           FROM public.messages reply
            WHERE reply.thread_root_id=root.id AND reply.channel_seq>COALESCE(r.seq,0)
-             AND reply.deleted_at IS NULL AND author.user_id<>$2
-             AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=author.user_id AND u.deleted_at IS NULL)
+             AND reply.deleted_at IS NULL AND reply.user_id<>$2
+             AND EXISTS(SELECT 1 FROM public.users u WHERE u.id=reply.user_id AND u.deleted_at IS NULL)
              AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$2 AND ir.item_id='m:' || reply.id AND ir.revoked_at IS NULL)
              AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$2
-                            AND b.blocked_id=author.user_id AND b.deleted_at IS NULL)
+                            AND b.blocked_id=reply.user_id AND b.deleted_at IS NULL)
            ORDER BY reply.channel_seq DESC LIMIT 1
          ) latest ON true
          WHERE root.channel_id=$1 AND root.thread_root_id IS NULL
@@ -167,8 +167,8 @@ async fn get_subscription(
         .id;
     let row: Option<(Option<String>, bool)> = sqlx::query_as(
         "SELECT ts.state,
-                (EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND ps.user_id=$3)) AS participating
+                (EXISTS(SELECT 1 FROM public.messages p
+                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND p.user_id=$3)) AS participating
          FROM public.messages root
          LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=root.id AND ts.user_id=$3
          WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL",
@@ -207,8 +207,8 @@ async fn set_subscription(
     let (channel_id, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
     let row: Option<(i64, bool)> = sqlx::query_as(
         "SELECT root.id,
-                (EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND ps.user_id=$3)) AS participating
+                (EXISTS(SELECT 1 FROM public.messages p
+                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND p.user_id=$3)) AS participating
          FROM public.messages root
          WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL",
     )

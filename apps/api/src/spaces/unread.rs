@@ -35,7 +35,7 @@ pub(super) async fn list(
               -- messages_mentions instead of walking each unread history. OFFSET 0
               -- keeps the planner from pushing the per-channel join into this scan.
               SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
-              FROM (SELECT channel_id,channel_seq,session_id,thread_root_id,broadcast,payload FROM public.messages
+              FROM (SELECT channel_id,channel_seq,user_id,thread_root_id,broadcast,payload FROM public.messages
                     WHERE forward_source_id IS NULL AND deleted_at IS NULL
                       AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || messages.id AND ir.revoked_at IS NULL)
                       AND (
@@ -45,9 +45,8 @@ pub(super) async fn list(
                       )
                     OFFSET 0) m
               JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
-              JOIN public.chat_sessions cs ON cs.id=m.session_id
-              JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
-              WHERE cs.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
+              JOIN public.users author ON author.id=m.user_id AND author.deleted_at IS NULL
+              WHERE m.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
                 AND (
                   m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
                   OR EXISTS(SELECT 1 FROM my_roles mr
@@ -55,7 +54,7 @@ pub(super) async fn list(
                               AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
                 )
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
-                     WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
+                     WHERE b.blocker_id=$1 AND b.blocked_id=m.user_id AND b.deleted_at IS NULL)
               GROUP BY v.id
             )
             SELECT v.space,v.channel,GREATEST(latest.seq,mention.seq),v.read_seq,
@@ -74,15 +73,14 @@ pub(super) async fn list(
                        OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','here'))
                        OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
               FROM public.messages m
-              JOIN public.chat_sessions cs ON cs.id=m.session_id
-              JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
+              JOIN public.users author ON author.id=m.user_id AND author.deleted_at IS NULL
               WHERE v.joined AND m.channel_id=v.id AND m.channel_seq>v.read_seq AND m.deleted_at IS NULL
-                AND (m.thread_root_id IS NULL OR m.broadcast) AND cs.user_id<>$1
+                AND (m.thread_root_id IS NULL OR m.broadcast) AND m.user_id<>$1
                 -- Join messages never count as unread.
                 AND m.payload->'content'->>'event' IS NULL
                 AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
-                     WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
+                     WHERE b.blocker_id=$1 AND b.blocked_id=m.user_id AND b.deleted_at IS NULL)
             ) latest ON true
             LEFT JOIN mentioned mention ON mention.id=v.id
             WHERE latest.seq IS NOT NULL OR mention.seq IS NOT NULL
@@ -242,10 +240,9 @@ pub(super) async fn read_space(
            WHERE c.space_id=$1 AND c.deleted_at IS NULL AND public.can_view_channel(c.id, $2)
          ), roots AS (
            SELECT DISTINCT COALESCE(m.thread_root_id, m.id) AS id
-           FROM public.chat_sessions s
-           JOIN public.messages m ON m.session_id=s.id
+           FROM public.messages m
            JOIN readable rc ON rc.id=m.channel_id
-           WHERE s.user_id=$2
+           WHERE m.user_id=$2
            UNION
            SELECT ts.thread_root_id AS id
            FROM public.thread_subscriptions ts

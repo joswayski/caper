@@ -229,7 +229,7 @@ pub(super) async fn expand(
     // Edits never enqueue. Guests, demo spaces, deleted conversations and
     // messages older than a day (a stopped worker) notify nobody.
     let source: Option<Source> = sqlx::query_as(
-        "SELECT m.channel_id, c.space_id, cs.user_id AS author, m.thread_root_id, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
+        "SELECT m.channel_id, c.space_id, m.user_id AS author, m.thread_root_id, (m.thread_root_id IS NOT NULL AND NOT m.broadcast) AS thread_reply,
                 -- A forward's note shows its mentions but never notifies them.
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'content'->'mentions' END AS mentions,
                 CASE WHEN m.forward_source_id IS NULL THEN m.payload->'replyTo'->'author'->>'id' END AS reply_to_author,
@@ -237,7 +237,6 @@ pub(super) async fn expand(
                  AND m.deleted_at IS NULL AND m.created_at > now() - interval '24 hours') AS sendable,
                 EXISTS(SELECT 1 FROM public.feedback_reports r WHERE r.message_id=m.id) AS reported
          FROM public.messages m
-         JOIN public.chat_sessions cs ON cs.id=m.session_id
          JOIN public.channels c ON c.id=m.channel_id
          LEFT JOIN public.spaces s ON s.id=c.space_id
          WHERE m.id=$1",
@@ -396,8 +395,8 @@ async fn resolve(
          SELECT u.id, u.external_id, candidates.joined,
                 COALESCE($4::bigint IS NOT NULL AND COALESCE(ts.state, 'default') <> 'muted' AND (
                     ts.state = 'following'
-                    OR EXISTS(SELECT 1 FROM public.messages p JOIN public.chat_sessions ps ON ps.id=p.session_id
-                              WHERE (p.id=$4 OR p.thread_root_id=$4) AND ps.user_id=u.id)
+                    OR EXISTS(SELECT 1 FROM public.messages p
+                              WHERE (p.id=$4 OR p.thread_root_id=$4) AND p.user_id=u.id)
                 ), false) AS thread_subscribed,
                 COALESCE($4::bigint IS NOT NULL AND ts.state = 'muted', false) AS thread_muted,
                 ARRAY(

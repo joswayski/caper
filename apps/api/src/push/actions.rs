@@ -167,8 +167,8 @@ async fn reply(
     // (the response was lost). Each attempt mints its own chat session, so
     // recognize this account's earlier send of the same text here.
     let sent: Option<String> = sqlx::query_scalar(
-        "SELECT m.external_id FROM public.messages m JOIN public.chat_sessions s ON s.id=m.session_id
-         WHERE m.channel_id=$1 AND m.client_message_id=$2 AND s.user_id=$3 AND m.request_hash=$4",
+        "SELECT m.external_id FROM public.messages m
+         WHERE m.channel_id=$1 AND m.client_message_id=$2 AND m.user_id=$3 AND m.request_hash=$4",
     )
     .bind(target.channel_id)
     .bind(input.client_message_id)

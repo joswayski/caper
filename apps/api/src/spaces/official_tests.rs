@@ -224,8 +224,8 @@ async fn official_space_offer_join_messages_and_unread() {
     // An ordinary message from them does count.
     sqlx::query(
         "WITH joined AS (SELECT * FROM public.messages WHERE payload->'content'->>'event'='joined'),
-         ordinary AS (INSERT INTO public.messages (external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
-           SELECT 'x'||external_id,channel_id,session_id,gen_random_uuid(),request_hash,channel_seq+1,payload #- '{content,event}' FROM joined
+         ordinary AS (INSERT INTO public.messages (external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload)
+           SELECT 'x'||external_id,channel_id,session_id,user_id,gen_random_uuid(),request_hash,channel_seq+1,payload #- '{content,event}' FROM joined
            RETURNING channel_id)
          UPDATE public.channels SET last_seq=last_seq+1 WHERE id IN (SELECT channel_id FROM ordinary)",
     )

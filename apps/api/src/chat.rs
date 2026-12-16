@@ -511,7 +511,7 @@ async fn signed_conversation_window(
     .map_err(database_error)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     let thread_root: Option<(i64, Value, Option<i16>, Option<String>)> = if let Some(root) = root {
-        Some(sqlx::query_as("SELECT m.id,m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.thread_root_id IS NULL")
+        Some(sqlx::query_as("SELECT m.id,m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.thread_root_id IS NULL")
             .bind(channel_id).bind(root).fetch_optional(&mut *tx).await.map_err(database_error)?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "thread not found"))?)
     } else {
@@ -541,13 +541,13 @@ async fn signed_conversation_window(
         upper = upper.min(anchor);
     }
     let mut rows: Vec<(Value, Option<i16>, Option<String>)> = match (root_id, after) {
-        (None, None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq DESC LIMIT $3")
+        (None, None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq DESC LIMIT $3")
             .bind(channel_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (None, Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT $4")
+        (None, Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT $4")
             .bind(channel_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (Some(root_id), None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq <= $3 ORDER BY m.channel_seq DESC LIMIT $4")
+        (Some(root_id), None) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq <= $3 ORDER BY m.channel_seq DESC LIMIT $4")
             .bind(channel_id).bind(root_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (Some(root_id), Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT $5")
+        (Some(root_id), Some(after)) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT $5")
             .bind(channel_id).bind(root_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
     };
     let page_size = if anchor.is_some() { 31 } else { PAGE as usize };
@@ -560,9 +560,9 @@ async fn signed_conversation_window(
     }
     if let Some(anchor) = anchor {
         let mut following: Vec<(Value, Option<i16>, Option<String>)> = match root_id {
-            None => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT 31")
+            None => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT 31")
                 .bind(channel_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
-            Some(root_id) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT 31")
+            Some(root_id) => sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT 31")
                 .bind(channel_id).bind(root_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
         };
         newer = following.len() > 30;
@@ -595,7 +595,7 @@ async fn signed_conversation_window(
     // the first page and live events, so skip rebuilding them per scroll.
     let mut pins: Vec<Value> = Vec::new();
     if before.is_none() && after.is_none() {
-        let rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")
+        let rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")
             .bind(channel_id).fetch_all(&mut *tx).await.map_err(database_error)?;
         pins = rows
             .into_iter()
@@ -1444,8 +1444,8 @@ pub(crate) async fn send_as(
         Sha256::digest(format!("{text}\0{}", attachment_ids.join(",")).as_bytes()).to_vec()
     };
     let existing: Option<(i64, Option<i64>, Vec<u8>, Value)> = sqlx::query_as(
-        "SELECT m.session_id, cs.user_id, m.request_hash, m.payload
-         FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id
+        "SELECT m.session_id, m.user_id, m.request_hash, m.payload
+         FROM public.messages m
          WHERE m.channel_id = $1 AND m.client_message_id = $2",
     )
     .bind(channel_id)
@@ -1494,7 +1494,7 @@ pub(crate) async fn send_as(
     // delivery adds the source's current files and mentions.
     let reference = if let Some(reply_to) = reply_to {
         let target: Option<(Value, Option<i16>, Option<String>)> = sqlx::query_as(
-            "SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+            "SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
              WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL AND
                (($3::bigint IS NULL AND (m.thread_root_id IS NULL OR m.broadcast)) OR m.id=$3 OR m.thread_root_id=$3)",
         )
@@ -1535,7 +1535,7 @@ pub(crate) async fn send_as(
     // instead, so a burst due at one minute goes out on time without
     // blocking people typing.
     if rate_limited {
-        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR cs.user_id = $3) FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute' AND NOT m.scheduled")
+        let (global, personal): (i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE m.session_id = $2 OR m.user_id = $3) FROM public.messages m WHERE m.channel_id = $1 AND m.created_at > now() - interval '1 minute' AND NOT m.scheduled")
             .bind(channel_id).bind(session_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
         if global >= CHANNEL_MESSAGES_PER_MINUTE || personal >= PERSONAL_MESSAGES_PER_MINUTE {
             return Err(ApiError::new(
@@ -1618,8 +1618,8 @@ pub(crate) async fn send_as(
         .await
         .map_err(database_error)?;
     }
-    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload, thread_root_id, broadcast, scheduled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id")
-        .bind(id).bind(channel_id).bind(session_id).bind(client_id).bind(hash).bind(seq).bind(&payload).bind(thread_root.as_ref().map(|row| row.0)).bind(broadcast).bind(!rate_limited).fetch_one(&mut *tx).await.map_err(database_error)?;
+    let message_id: i64 = sqlx::query_scalar("INSERT INTO public.messages (external_id, channel_id, session_id, user_id, client_message_id, request_hash, channel_seq, payload, thread_root_id, broadcast, scheduled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id")
+        .bind(id).bind(channel_id).bind(session_id).bind(user_id).bind(client_id).bind(hash).bind(seq).bind(&payload).bind(thread_root.as_ref().map(|row| row.0)).bind(broadcast).bind(!rate_limited).fetch_one(&mut *tx).await.map_err(database_error)?;
     assets::link(&mut *tx, attachment_ids, message_id).await?;
     if let (true, Some(reporter)) = (reported, user_id) {
         let thread = thread_root.as_ref().map_or(message_id, |row| row.0);
@@ -1679,8 +1679,8 @@ pub(crate) async fn announce_join(
         return Ok(false);
     };
     let recent: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id
-         WHERE m.channel_id=$1 AND cs.user_id=$2 AND m.created_at > now()-interval '1 day'
+        "SELECT EXISTS(SELECT 1 FROM public.messages m
+         WHERE m.channel_id=$1 AND m.user_id=$2 AND m.created_at > now()-interval '1 day'
            AND m.payload->'content'->>'event'='joined')",
     )
     .bind(channel_id)
@@ -1721,8 +1721,8 @@ pub(crate) async fn announce_join(
     if crate::feedback::team_member(tx, Some(user)).await? {
         payload["author"]["admin"] = json!(true);
     }
-    sqlx::query("INSERT INTO public.messages (external_id, channel_id, session_id, client_message_id, request_hash, channel_seq, payload) VALUES ($1,$2,$3,$4,$5,$6,$7)")
-        .bind(&id).bind(channel_id).bind(session).bind(client_id)
+    sqlx::query("INSERT INTO public.messages (external_id, channel_id, session_id, user_id, client_message_id, request_hash, channel_seq, payload) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(&id).bind(channel_id).bind(session).bind(user).bind(client_id)
         .bind(Sha256::digest(b"\0joined\0").as_slice()).bind(seq).bind(&payload)
         .execute(&mut **tx).await.map_err(database_error)?;
     sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
@@ -2065,7 +2065,7 @@ async fn persist_pin(
     }
     type PinTargetRow = (i64, Value, Option<i16>, Option<String>, Option<i64>, bool);
     let row: Option<PinTargetRow> = sqlx::query_as(
-        "SELECT m.id,m.payload,u.avatar_id,u.display_name,m.thread_root_id,m.broadcast FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m")
+        "SELECT m.id,m.payload,u.avatar_id,u.display_name,m.thread_root_id,m.broadcast FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m")
         .bind(channel_id).bind(message).fetch_optional(&mut *tx).await.map_err(database_error)?;
     let (message_id, mut payload, message_avatar, message_name, thread_root_id, broadcast) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
@@ -2264,8 +2264,7 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         "SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name
          FROM public.channel_events e
          LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id'
-         LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id
-         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
          WHERE e.published_at IS NULL
          ORDER BY e.channel_id,e.seq
          LIMIT 64",
@@ -2305,8 +2304,7 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
          JOIN unnest($1::bigint[], $2::bigint[]) AS p(channel_id, seq)
            ON e.channel_id=p.channel_id AND e.seq=p.seq
          LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id'
-         LEFT JOIN public.chat_sessions cs ON cs.id=m.session_id
-         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+         LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
          WHERE e.published_at IS NULL
          ORDER BY e.channel_id,e.seq
          FOR UPDATE OF e SKIP LOCKED",

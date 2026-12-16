@@ -113,9 +113,9 @@ pub(super) async fn persist_delete(
             Option<String>,
         ),
     >(
-        "SELECT m.id,m.payload,cs.user_id,m.deleted_at IS NOT NULL,m.channel_seq,m.thread_root_id,u.avatar_id,u.display_name
-         FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id
-         LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL
+        "SELECT m.id,m.payload,m.user_id,m.deleted_at IS NOT NULL,m.channel_seq,m.thread_root_id,u.avatar_id,u.display_name
+         FROM public.messages m
+         LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
          WHERE m.channel_id=$1 AND m.external_id=$2 FOR UPDATE OF m",
     )
     .bind(channel_id)
@@ -159,7 +159,7 @@ pub(super) async fn persist_delete(
     }
     // Your own deletions, or every deletion in the channel for a moderator's.
     let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id WHERE m.channel_id=$1 AND ($3 OR cs.user_id=$2) AND m.deleted_at>now()-interval '1 minute'",
+        "SELECT count(*) FROM public.messages m WHERE m.channel_id=$1 AND ($3 OR m.user_id=$2) AND m.deleted_at>now()-interval '1 minute'",
     )
     .bind(channel_id)
     .bind(deleter)

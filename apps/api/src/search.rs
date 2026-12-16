@@ -917,10 +917,9 @@ async fn query_postgres_fallback(
                 m.created_at
          FROM public.messages m
          JOIN public.channels c ON c.id = m.channel_id
-         JOIN public.chat_sessions cs ON cs.id = m.session_id
          WHERE m.channel_id = ANY($1)
            AND m.deleted_at IS NULL
-           AND ($2::bigint[] IS NULL OR cs.user_id = ANY($2))
+           AND ($2::bigint[] IS NULL OR m.user_id = ANY($2))
            AND ($3::boolean IS NULL OR (jsonb_typeof(m.payload->'pin') = 'object') = $3)
            AND ($4::boolean IS NULL OR (m.thread_root_id IS NOT NULL) = $4)
            AND ($5::timestamptz IS NULL OR m.created_at >= $5)
@@ -1019,8 +1018,7 @@ async fn hydrate_hits(
     let rows: Vec<HydratedRow> = sqlx::query_as(
         "SELECT m.id, m.channel_id, m.payload, u.avatar_id, u.display_name, u.avatar_asset
          FROM public.messages m
-         JOIN public.chat_sessions cs ON cs.id = m.session_id
-         LEFT JOIN public.users u ON u.id = cs.user_id AND u.deleted_at IS NULL
+         LEFT JOIN public.users u ON u.id = m.user_id AND u.deleted_at IS NULL
          WHERE m.id = ANY($1)
            AND m.channel_id = ANY($2)
            AND m.deleted_at IS NULL",

@@ -528,8 +528,8 @@ async fn unread_navigation_tracks_only_visible_messages_and_monotonic_channel_re
     ] {
         let session: i64 = sqlx::query_scalar("INSERT INTO chat_sessions(external_id,token_hash,user_id,name) VALUES($1,$2,$3,'Test') RETURNING id")
             .bind(random_id(12)).bind(random_id(16).as_bytes()).bind(users[author].user.id).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) SELECT $1,id,$2,$3,''::bytea,$4,$5 FROM channels WHERE external_id=$6")
-            .bind(random_id(12)).bind(session).bind(Uuid::new_v4()).bind(seq).bind(json!({"content":{"mentions":mentions}})).bind(channel).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload) SELECT $1,id,$2,$3,$4,''::bytea,$5,$6 FROM channels WHERE external_id=$7")
+            .bind(random_id(12)).bind(session).bind(users[author].user.id).bind(Uuid::new_v4()).bind(seq).bind(json!({"content":{"mentions":mentions}})).bind(channel).execute(&pool).await.unwrap();
     }
     // Non-broadcast replies need a personal mention. Broadcast replies are
     // channel messages; copied mention metadata on forwards never notifies.
@@ -538,7 +538,7 @@ async fn unread_navigation_tracks_only_visible_messages_and_monotonic_channel_re
         .bind(json!({"content":{"mentions":[{"type":"user","id":reader.user.external_id}]}}))
         .execute(&pool).await.unwrap();
     for (seq, broadcast) in [(4, false), (5, false), (6, true)] {
-        sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,thread_root_id,broadcast) SELECT $1,m.channel_id,m.session_id,$2,''::bytea,$3,m.payload,m.id,$4 FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='other1234567' AND m.channel_seq=2")
+        sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,thread_root_id,broadcast) SELECT $1,m.channel_id,m.session_id,m.user_id,$2,''::bytea,$3,m.payload,m.id,$4 FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='other1234567' AND m.channel_seq=2")
             .bind(random_id(12)).bind(Uuid::new_v4()).bind(seq).bind(broadcast).execute(&pool).await.unwrap();
     }
     pool.execute("UPDATE messages SET payload='{}'::jsonb WHERE channel_id=(SELECT id FROM channels WHERE external_id='other1234567') AND channel_seq=4").await.unwrap();
@@ -547,9 +547,9 @@ async fn unread_navigation_tracks_only_visible_messages_and_monotonic_channel_re
         .bind(json!({"content":{"mentions":[]},"replyTo":{"id":"quoted","author":{"id":reader.user.external_id}}}))
         .execute(&pool).await.unwrap();
     pool.execute("UPDATE messages SET thread_root_id=(SELECT m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='quiet1234567' AND m.channel_seq=4) WHERE channel_seq=7").await.unwrap();
-    sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) SELECT $1,m.channel_id,m.session_id,$2,''::bytea,9,m.payload,m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='quiet1234567' AND m.channel_seq=7")
+    sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) SELECT $1,m.channel_id,m.session_id,m.user_id,$2,''::bytea,9,m.payload,m.id FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='quiet1234567' AND m.channel_seq=7")
         .bind(random_id(12)).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,deleted_at) SELECT $1,m.channel_id,m.session_id,$2,''::bytea,10,m.payload,now() FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='quiet1234567' AND m.channel_seq=7")
+    sqlx::query("INSERT INTO messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,deleted_at) SELECT $1,m.channel_id,m.session_id,m.user_id,$2,''::bytea,10,m.payload,now() FROM messages m JOIN channels c ON c.id=m.channel_id WHERE c.external_id='quiet1234567' AND m.channel_seq=7")
         .bind(random_id(12)).bind(Uuid::new_v4()).execute(&pool).await.unwrap();
     let state = AppState::with_database(
         Config::test(false),

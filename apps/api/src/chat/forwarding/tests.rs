@@ -710,8 +710,8 @@ async fn live_forwards_are_destination_authorized_flattened_and_replayable(pool:
             .fetch_one(&pool)
             .await
             .unwrap();
-    let alice_session: i64 =
-        sqlx::query_scalar("SELECT id FROM public.chat_sessions WHERE external_id='alice'")
+    let (alice_session, alice_user): (i64, Option<i64>) =
+        sqlx::query_as("SELECT id, user_id FROM public.chat_sessions WHERE external_id='alice'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -725,8 +725,8 @@ async fn live_forwards_are_destination_authorized_flattened_and_replayable(pool:
     .await
     .unwrap();
     for n in existing..10 {
-        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,'{}'::jsonb,$7)")
-            .bind(format!("capped-{n}")).bind(channels[1]).bind(alice_session).bind(Uuid::new_v4())
+        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8)")
+            .bind(format!("capped-{n}")).bind(channels[1]).bind(alice_session).bind(alice_user).bind(Uuid::new_v4())
             .bind(b"hash".as_slice()).bind(10_000 + n).bind(original_id).execute(&pool).await.unwrap();
     }
     let mut another = input.clone();
@@ -829,8 +829,8 @@ async fn batched_hydration_and_projection_preserve_sources_and_unavailability(po
         let payload = json!({"id":format!("source-{index}"),"author":{"id":"author","name":"Old name","avatarId":0},
             "content":{"version":1,"type":"text","text":format!("Current source {index}")},
             "threadRootId":"private-root","thread":{"replyCount":9},"pin":{"author":"private"},"pinSeq":"8"});
-        sources.push(sqlx::query_scalar::<_, i64>("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload) VALUES($1,$2,$3,$4,$5,1,$6) RETURNING id")
-            .bind(format!("source-{index}")).bind(channel).bind(session).bind(Uuid::new_v4()).bind(b"hash".as_slice()).bind(payload).fetch_one(&pool).await.unwrap());
+        sources.push(sqlx::query_scalar::<_, i64>("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload) VALUES($1,$2,$3,$4,$5,$6,1,$7) RETURNING id")
+            .bind(format!("source-{index}")).bind(channel).bind(session).bind(user).bind(Uuid::new_v4()).bind(b"hash".as_slice()).bind(payload).fetch_one(&pool).await.unwrap());
     }
     let destination: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name,last_seq) VALUES('destination',$1,'destination',149) RETURNING id")
         .bind(spaces[0]).fetch_one(&pool).await.unwrap();
@@ -840,8 +840,8 @@ async fn batched_hydration_and_projection_preserve_sources_and_unavailability(po
         let message = json!({"id":format!("forward-{index}"),"seq":(100 + index).to_string(),
             "content":{"text":format!("Note {index}")},"forwardSeq":"7",
             "forward":{"message":{"content":{"text":"Stale source"}},"seq":"1"}});
-        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-            .bind(message["id"].as_str()).bind(destination).bind(session).bind(Uuid::new_v4()).bind(b"hash".as_slice())
+        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+            .bind(message["id"].as_str()).bind(destination).bind(session).bind(user).bind(Uuid::new_v4()).bind(b"hash".as_slice())
             .bind(100 + index as i64).bind(&message).bind(sources[index % sources.len()]).execute(&pool).await.unwrap();
         page.push(message);
     }
@@ -1109,8 +1109,8 @@ async fn deleting_a_forward_revokes_its_original_and_frees_its_slot(pool: PgPool
     tx.commit().await.unwrap();
     assert_eq!(head().await.unwrap(), before);
     // Deleted forwards don't hold one of the account's forward slots.
-    let sharer: i64 =
-        sqlx::query_scalar("SELECT id FROM public.chat_sessions WHERE external_id='sharer'")
+    let (sharer, sharer_user): (i64, Option<i64>) =
+        sqlx::query_as("SELECT id, user_id FROM public.chat_sessions WHERE external_id='sharer'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -1120,8 +1120,8 @@ async fn deleting_a_forward_revokes_its_original_and_frees_its_slot(pool: PgPool
         .await
         .unwrap();
     for n in 1..MAX_FORWARDS_PER_ACCOUNT {
-        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,'{}'::jsonb,$7)")
-            .bind(format!("slot-{n}")).bind(channels[1]).bind(sharer).bind(Uuid::new_v4())
+        sqlx::query("INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,forward_source_id) VALUES($1,$2,$3,$4,$5,$6,$7,'{}'::jsonb,$8)")
+            .bind(format!("slot-{n}")).bind(channels[1]).bind(sharer).bind(sharer_user).bind(Uuid::new_v4())
             .bind(b"hash".as_slice()).bind(10_000 + n).bind(source).execute(&pool).await.unwrap();
     }
     let last = persist_forward(&pool, "shared", "sharer", input(Uuid::new_v4()))

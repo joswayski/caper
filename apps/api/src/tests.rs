@@ -472,10 +472,10 @@ async fn account_quick_reactions_follow_the_last_30_days_of_own_reactions(pool: 
     let mut messages = Vec::new();
     for seq in 1..=8_i64 {
         messages.push(sqlx::query_scalar::<_, i64>(
-            "INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload)
-             VALUES ($1,$2,$3,gen_random_uuid(),'\\x00',$4,'{}') RETURNING id",
+            "INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload)
+             VALUES ($1,$2,$3,$4,gen_random_uuid(),'\\x00',$5,'{}') RETURNING id",
         )
-        .bind(format!("quick-message-{seq}")).bind(channel).bind(session).bind(seq)
+        .bind(format!("quick-message-{seq}")).bind(channel).bind(session).bind(reactor).bind(seq)
         .fetch_one(&pool).await.unwrap());
     }
     // (user, emoji, message index, age in days, removed)
@@ -3984,11 +3984,11 @@ async fn stats_count_live_records_of_all_time(pool: sqlx::PgPool) {
         let pool = pool.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "INSERT INTO public.messages(external_id,channel_id,session_id,client_message_id,request_hash,channel_seq,payload,created_at,deleted_at)
-                 VALUES ('stats-message-'||$4::int8,$1,$2,gen_random_uuid(),'\\x00',$4,'{}',now()-make_interval(days => $3::int),CASE WHEN $5 THEN now() END)
+                "INSERT INTO public.messages(external_id,channel_id,session_id,user_id,client_message_id,request_hash,channel_seq,payload,created_at,deleted_at)
+                 VALUES ('stats-message-'||$4::int8,$1,$2,$6,gen_random_uuid(),'\\x00',$4,'{}',now()-make_interval(days => $3::int),CASE WHEN $5 THEN now() END)
                  RETURNING id",
             )
-            .bind(channel).bind(session).bind(age_days as i32).bind(seq).bind(deleted)
+            .bind(channel).bind(session).bind(age_days as i32).bind(seq).bind(deleted).bind(owner)
             .fetch_one(&pool).await.unwrap()
         }
     };
