@@ -70,8 +70,8 @@ final class SquishyCaperTests: XCTestCase {
             }
             if recovery > 0.2 && recovery < 0.8 {
                 sawMidRecovery = true
-                XCTAssertGreaterThan(engine.cheekAlpha(), 0.2)
-                XCTAssertLessThan(engine.cheekAlpha(), 0.62)
+                XCTAssertGreaterThan(engine.blushOpacity, 0.2)
+                XCTAssertLessThan(engine.blushOpacity, 0.62)
             }
             if recovery > 0.7 {
                 lateSpinRate = dSpin

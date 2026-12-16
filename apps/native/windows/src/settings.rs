@@ -3164,13 +3164,6 @@ impl App {
                         s.hover = None;
                         s.pressed = None;
                         s.notice.clear();
-                        if prev == Tab::Voice {
-                            self.audio_closed();
-                        } else if next == Tab::Voice
-                            && let Some(live) = &mut self.live
-                        {
-                            live.voice.refresh_devices();
-                        }
                         if prev == Tab::About {
                             unsafe {
                                 let _ = KillTimer(Some(self.hwnd), clicker::TIMER_CLICKER);
@@ -3189,6 +3182,13 @@ impl App {
                             unsafe {
                                 SetTimer(Some(self.hwnd), clicker::TIMER_CLICKER, 16, None);
                             }
+                        }
+                        if prev == Tab::Voice {
+                            self.audio_closed();
+                        } else if next == Tab::Voice
+                            && let Some(live) = &mut self.live
+                        {
+                            live.voice.refresh_devices();
                         }
                         self.settings_changed();
                         self.events |= EV_SCREEN | EV_FOCUS;

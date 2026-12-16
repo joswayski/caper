@@ -545,7 +545,7 @@ private fun Modifier.waveform(
             ) {
                 Text(
                     label,
-                    color = if (status.speed != 1f) CaperText else TextMuted,
+                    color = if (status.speed != 1f) Text else TextMuted,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     style = TabularNumbers,
