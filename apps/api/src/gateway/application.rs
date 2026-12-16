@@ -383,6 +383,101 @@ struct ProfileFeed {
     events: broadcast::Sender<Arc<str>>,
 }
 
+/// Pod-wide broadcast of user external IDs whose `PersonFeed` value changed,
+/// replacing up to 200 boxed `unfold` streams per idle `presence_subscription`.
+struct PresenceUpdates(broadcast::Sender<Arc<str>>);
+
+impl Default for PresenceUpdates {
+    fn default() -> Self {
+        Self(broadcast::channel(256).0)
+    }
+}
+
+struct SessionBatch {
+    queried: std::collections::HashSet<Vec<u8>>,
+    valid: HashMap<Vec<u8>, i64>,
+}
+
+type SessionBatchCell = Arc<tokio::sync::OnceCell<Result<SessionBatch, ()>>>;
+
+const SESSION_RECHECK: Duration = Duration::from_secs(5);
+
+struct SpaceRosterBatch {
+    queried_users: std::collections::HashSet<i64>,
+    allowed_users: std::collections::HashSet<i64>,
+    roster: Arc<Vec<String>>,
+}
+
+type SpaceRosterCell = Arc<tokio::sync::OnceCell<Result<Option<SpaceRosterBatch>, ()>>>;
+
+/// Shared `all_members` space roster check: collapses N viewers watching the
+/// same space on this pod into one Postgres query per `PERIODIC_RECHECK`.
+#[derive(Default)]
+struct SpaceRosterFeed {
+    viewers: Mutex<HashMap<i64, usize>>,
+    batch: Mutex<Option<(tokio::time::Instant, SpaceRosterCell)>>,
+}
+
+impl SpaceRosterFeed {
+    fn current_batch(&self) -> SpaceRosterCell {
+        let mut current = self.batch.lock().unwrap();
+        match &*current {
+            Some((at, cell)) if at.elapsed() < PERIODIC_RECHECK => cell.clone(),
+            _ => {
+                let cell = SpaceRosterCell::default();
+                *current = Some((tokio::time::Instant::now(), cell.clone()));
+                cell
+            }
+        }
+    }
+
+    fn prune_expired(&self) {
+        let mut current = self.batch.lock().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed() >= PERIODIC_RECHECK)
+        {
+            *current = None;
+        }
+    }
+}
+
+struct SpaceRosterGuard {
+    feed: Arc<SpaceRosterFeed>,
+    user: i64,
+}
+
+impl Drop for SpaceRosterGuard {
+    fn drop(&mut self) {
+        let mut viewers = self.feed.viewers.lock().unwrap();
+        if let Some(count) = viewers.get_mut(&self.user) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                viewers.remove(&self.user);
+            }
+        }
+    }
+}
+
+struct SessionGuard<'a> {
+    app: &'a Application,
+    hash: Option<Vec<u8>>,
+}
+
+impl Drop for SessionGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(hash) = &self.hash {
+            let mut active = self.app.active_sessions.lock().unwrap();
+            if let Some(count) = active.get_mut(hash) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    active.remove(hash);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Application {
     state: Option<AppState>,
@@ -393,6 +488,10 @@ pub(super) struct Application {
     idle_seconds: u64,
     channels: Mutex<HashMap<String, Arc<ChannelFeed>>>,
     people: Mutex<HashMap<String, Arc<PersonFeed>>>,
+    presence_updates: PresenceUpdates,
+    space_rosters: Mutex<HashMap<String, Arc<SpaceRosterFeed>>>,
+    active_sessions: Mutex<HashMap<Vec<u8>, usize>>,
+    session_check: Mutex<Option<(tokio::time::Instant, SessionBatchCell)>>,
     notifications: Mutex<HashMap<i64, Arc<NotificationFeed>>>,
     profiles: Mutex<HashMap<i64, Arc<ProfileFeed>>>,
     rooms: Mutex<HashMap<String, Arc<RoomFeed>>>,
@@ -679,13 +778,51 @@ impl Application {
         self.presence_wake.notify_one();
     }
 
+    fn enroll_session(&self, hash: Option<&[u8]>) -> SessionGuard<'_> {
+        let hash = hash.map(|h| {
+            let key = h.to_vec();
+            *self
+                .active_sessions
+                .lock()
+                .unwrap()
+                .entry(key.clone())
+                .or_default() += 1;
+            key
+        });
+        SessionGuard { app: self, hash }
+    }
+
+    fn session_batch_cell(&self) -> SessionBatchCell {
+        let mut current = self.session_check.lock().unwrap();
+        match &*current {
+            Some((at, cell)) if at.elapsed() < SESSION_RECHECK => cell.clone(),
+            _ => {
+                let cell = SessionBatchCell::default();
+                *current = Some((tokio::time::Instant::now(), cell.clone()));
+                cell
+            }
+        }
+    }
+
+    fn space_roster(&self, space: &str, user: i64) -> SpaceRosterGuard {
+        let feed = self
+            .space_rosters
+            .lock()
+            .unwrap()
+            .entry(space.to_owned())
+            .or_default()
+            .clone();
+        *feed.viewers.lock().unwrap().entry(user).or_default() += 1;
+        SpaceRosterGuard { feed, user }
+    }
+
     fn update_people(&self, values: Vec<Value>) {
         let feeds = self.people.lock().unwrap();
         for value in values {
             if let Some(id) = value["userId"].as_str()
                 && let Some(feed) = feeds.get(id)
             {
-                feed.value.send_if_modified(|old| {
+                let changed = feed.value.send_if_modified(|old| {
                     if *old == value {
                         false
                     } else {
@@ -693,6 +830,9 @@ impl Application {
                         true
                     }
                 });
+                if changed {
+                    let _ = self.presence_updates.0.send(Arc::from(id));
+                }
             }
         }
     }
@@ -798,6 +938,29 @@ impl Application {
                     if feeds.capacity() > 64 && feeds.len() * 4 < feeds.capacity() {
                         let target = feeds.len() * 2;
                         feeds.shrink_to(target);
+                    }
+                }
+                {
+                    let active_rosters: Vec<Arc<SpaceRosterFeed>> = {
+                        let mut rosters = app.space_rosters.lock().unwrap();
+                        rosters.retain(|_, feed| Arc::strong_count(feed) > 1);
+                        if rosters.capacity() > 64 && rosters.len() * 4 < rosters.capacity() {
+                            let target = rosters.len() * 2;
+                            rosters.shrink_to(target);
+                        }
+                        rosters.values().cloned().collect()
+                    };
+                    for roster in active_rosters {
+                        roster.prune_expired();
+                    }
+                }
+                {
+                    let mut check = app.session_check.lock().unwrap();
+                    if check
+                        .as_ref()
+                        .is_some_and(|(at, _)| at.elapsed() >= SESSION_RECHECK)
+                    {
+                        *check = None;
                     }
                 }
                 tokio::time::sleep(Duration::from_secs(15)).await;
@@ -984,6 +1147,50 @@ impl Identity {
             }
         }
         Ok(())
+    }
+
+    /// Periodic 10s heartbeat check batched pod-wide across connected sockets,
+    /// falling back to [`Self::check`] if this socket connected after the batch
+    /// snapshot was taken or if the batch query failed.
+    async fn check_batched(&self, state: &Gateway) -> Result<(), ApiError> {
+        let Some(hash) = &self.hash else {
+            return Ok(());
+        };
+        let cell = state.application.session_batch_cell();
+        let batch = cell
+            .get_or_init(|| async {
+                let hashes: Vec<Vec<u8>> = state
+                    .application
+                    .active_sessions
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                if hashes.is_empty() {
+                    return Ok(SessionBatch {
+                        queried: std::collections::HashSet::new(),
+                        valid: HashMap::new(),
+                    });
+                }
+                let valid = crate::spaces::session_users(&state.chat.pool, &hashes)
+                    .await
+                    .map_err(|_| ())?;
+                Ok(SessionBatch {
+                    queried: hashes.into_iter().collect(),
+                    valid,
+                })
+            })
+            .await;
+        if let Ok(batch) = batch
+            && batch.queried.contains(hash)
+        {
+            return match batch.valid.get(hash).copied() {
+                Some(user) if self.user == Some(user) => Ok(()),
+                _ => Err(unauthorized()),
+            };
+        }
+        self.check(state).await
     }
 
     /// Resolves once the owning connection's shared auth watch reports failure
@@ -1254,6 +1461,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     });
     let (auth_tx, auth_rx) = watch::channel(true);
     identity.auth = Some(auth_rx);
+    let _session_guard = state.application.enroll_session(identity.hash.as_deref());
     let mut subscriptions: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut commands = tokio::task::JoinSet::new();
     // `{tag}:{uuid}`: notification delivery tells this sign-in session apart.
@@ -1283,7 +1491,7 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
             }
             _ = timer.tick() => {
                 budget = 60;
-                if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check(&state).await.is_err() {
+                if last_heartbeat.elapsed() > Duration::from_secs(30) || identity.check_batched(&state).await.is_err() {
                     auth_tx.send_replace(false);
                     break;
                 }
@@ -1967,8 +2175,12 @@ async fn presence_subscription(
     let space = sub.space_id.as_deref().ok_or_else(invalid)?;
     let user = identity.user.ok_or_else(unauthorized)?;
     let mut ids = Vec::new();
+    let mut id_set = std::collections::HashSet::<String>::new();
     let mut feeds = Vec::new();
-    let mut changes = futures_util::stream::select_all(Vec::new());
+    let mut presence_events = state.application.presence_updates.0.subscribe();
+    let roster_guard = sub
+        .all_members
+        .then(|| state.application.space_roster(space, user));
     // Hash of the last snapshot sent (32 bytes vs ~15 KiB serialized JSON).
     // `None` until the first snapshot is sent.
     let mut last: Option<[u8; 32]> = None;
@@ -1990,55 +2202,98 @@ async fn presence_subscription(
                 if last.is_none() {
                     identity.check(state).await?;
                 }
-                // Anchor authorization on the space, not the returned members: an empty
-                // roster must never let a removed requester keep a subscription alive.
-                // "All members" is the space's first member page, the one its
-                // payload lists (owner first, then by username); clients watch
-                // later pages they load by id. Its cost never grows with the space.
-                let permitted: Option<Vec<String>> = sqlx::query_scalar("SELECT ARRAY(SELECT u.external_id FROM public.space_members m JOIN public.users u ON u.id=m.user_id WHERE m.space_id=s.id AND m.deleted_at IS NULL AND u.deleted_at IS NULL AND ($4 OR u.external_id=ANY($2)) ORDER BY (u.id=s.owner_id) DESC,u.username,u.id LIMIT $5) FROM public.spaces s WHERE s.external_id=$1 AND s.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members own WHERE own.space_id=s.id AND own.user_id=$3 AND own.deleted_at IS NULL)")
-                    .bind(space).bind(&sub.user_ids).bind(user).bind(sub.all_members).bind(crate::spaces::MEMBER_PAGE).fetch_optional(&state.chat.pool).await
-                    .map_err(|error| {
-                        tracing::warn!(event_name = "presence_roster_failed", %error, "presence roster check failed");
-                        chat::unavailable()
-                    })?;
-                let permitted = permitted
-                    .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "presence subscription denied"))?;
-                // Fail closed on removed memberships, including subscriptions established
-                // before a privacy change. Never return global population snapshots.
-                let unique: std::collections::HashSet<_> = sub.user_ids.iter().collect();
-                if !sub.all_members && permitted.len() != unique.len() {
-                    return Err(ApiError::new(
-                        StatusCode::FORBIDDEN,
-                        "presence subscription denied",
-                    ));
-                }
-                let next_ids = if sub.all_members {
-                    permitted
+                // For `all_members` rechecks, share one Postgres query per space
+                // across viewers waking within `PERIODIC_RECHECK` on this pod.
+                let batched = if let Some(guard) = &roster_guard {
+                    let cell = guard.feed.current_batch();
+                    let result = cell
+                        .get_or_init(|| async {
+                            let viewers: Vec<i64> = guard
+                                .feed
+                                .viewers
+                                .lock()
+                                .unwrap()
+                                .keys()
+                                .copied()
+                                .collect();
+                            let row: Option<(Vec<String>, Vec<i64>)> = sqlx::query_as(
+                                "SELECT \
+                                    ARRAY(SELECT u.external_id FROM public.space_members m JOIN public.users u ON u.id=m.user_id WHERE m.space_id=s.id AND m.deleted_at IS NULL AND u.deleted_at IS NULL ORDER BY (u.id=s.owner_id) DESC,u.username,u.id LIMIT $2), \
+                                    ARRAY(SELECT own.user_id FROM public.space_members own WHERE own.space_id=s.id AND own.user_id=ANY($3) AND own.deleted_at IS NULL) \
+                                 FROM public.spaces s WHERE s.external_id=$1 AND s.deleted_at IS NULL",
+                            )
+                            .bind(space)
+                            .bind(crate::spaces::MEMBER_PAGE)
+                            .bind(&viewers)
+                            .fetch_optional(&state.chat.pool)
+                            .await
+                            .map_err(|error| {
+                                tracing::warn!(event_name = "presence_roster_failed", %error, "presence roster check failed");
+                            })?;
+                            Ok(row.map(|(roster, allowed)| SpaceRosterBatch {
+                                queried_users: viewers.into_iter().collect(),
+                                allowed_users: allowed.into_iter().collect(),
+                                roster: Arc::new(roster),
+                            }))
+                        })
+                        .await;
+                    match result {
+                        Ok(None) => {
+                            return Err(ApiError::new(
+                                StatusCode::FORBIDDEN,
+                                "presence subscription denied",
+                            ));
+                        }
+                        Ok(Some(batch)) if batch.queried_users.contains(&user) => {
+                            if !batch.allowed_users.contains(&user) {
+                                return Err(ApiError::new(
+                                    StatusCode::FORBIDDEN,
+                                    "presence subscription denied",
+                                ));
+                            }
+                            Some((*batch.roster).clone())
+                        }
+                        _ => None,
+                    }
                 } else {
-                    sub.user_ids.clone()
+                    None
+                };
+                let next_ids = if let Some(roster) = batched {
+                    roster
+                } else {
+                    // Anchor authorization on the space, not the returned members: an empty
+                    // roster must never let a removed requester keep a subscription alive.
+                    // "All members" is the space's first member page, the one its
+                    // payload lists (owner first, then by username); clients watch
+                    // later pages they load by id. Its cost never grows with the space.
+                    let permitted: Option<Vec<String>> = sqlx::query_scalar("SELECT ARRAY(SELECT u.external_id FROM public.space_members m JOIN public.users u ON u.id=m.user_id WHERE m.space_id=s.id AND m.deleted_at IS NULL AND u.deleted_at IS NULL AND ($4 OR u.external_id=ANY($2)) ORDER BY (u.id=s.owner_id) DESC,u.username,u.id LIMIT $5) FROM public.spaces s WHERE s.external_id=$1 AND s.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members own WHERE own.space_id=s.id AND own.user_id=$3 AND own.deleted_at IS NULL)")
+                        .bind(space).bind(&sub.user_ids).bind(user).bind(sub.all_members).bind(crate::spaces::MEMBER_PAGE).fetch_optional(&state.chat.pool).await
+                        .map_err(|error| {
+                            tracing::warn!(event_name = "presence_roster_failed", %error, "presence roster check failed");
+                            chat::unavailable()
+                        })?;
+                    let permitted = permitted
+                        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "presence subscription denied"))?;
+                    // Fail closed on removed memberships, including subscriptions established
+                    // before a privacy change. Never return global population snapshots.
+                    let unique: std::collections::HashSet<_> = sub.user_ids.iter().collect();
+                    if !sub.all_members && permitted.len() != unique.len() {
+                        return Err(ApiError::new(
+                            StatusCode::FORBIDDEN,
+                            "presence subscription denied",
+                        ));
+                    }
+                    if sub.all_members {
+                        permitted
+                    } else {
+                        sub.user_ids.clone()
+                    }
                 };
                 if last.is_none() || ids != next_ids {
                     ids = next_ids;
+                    id_set = ids.iter().cloned().collect();
                     feeds = ids.iter().map(|id| state.application.person(id)).collect();
                     dirty = true;
-                    // Rebuild watches with the roster so newly added members are tracked
-                    // and removed feeds can be reclaimed by the existing repair loop.
-                    changes = futures_util::stream::select_all(
-                        feeds
-                            .iter()
-                            .map(|feed| {
-                                futures_util::stream::unfold(
-                                    feed.value.subscribe(),
-                                    |mut receiver| async move {
-                                        receiver.changed().await.ok()?;
-                                        receiver.borrow_and_update();
-                                        Some(((), receiver))
-                                    },
-                                )
-                                .boxed()
-                            })
-                            .collect::<Vec<_>>(),
-                    );
                     let missing: Vec<String> = ids
                         .iter()
                         .zip(&feeds)
@@ -2092,7 +2347,13 @@ async fn presence_subscription(
             Err(error) => return Err(error),
         }
         tokio::select! {
-            _ = changes.next(), if !changes.is_empty() && failing.is_none() => dirty = true,
+            changed = presence_events.recv(), if !id_set.is_empty() && failing.is_none() => {
+                match changed {
+                    Ok(changed_id) if id_set.contains(&*changed_id) => dirty = true,
+                    Err(broadcast::error::RecvError::Lagged(_)) => dirty = true,
+                    _ => {}
+                }
+            }
             _ = timer.tick(), if failing.is_none() => recheck = true,
             _ = tokio::time::sleep(Duration::from_secs(2)), if failing.is_some() => dirty = true,
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
@@ -2248,7 +2509,7 @@ async fn execute(
                 state
                     .application
                     .router
-                    .get_or_init(|| crate::app(app.clone()))
+                    .get_or_init(|| crate::gateway_command_app(app.clone()))
                     .clone()
             })
             .ok_or_else(chat::unavailable)?;

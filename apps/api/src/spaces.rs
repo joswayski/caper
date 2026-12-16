@@ -121,6 +121,29 @@ pub(crate) async fn session_user(pool: &PgPool, token_hash: &[u8]) -> Result<i64
     .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"))
 }
 
+/// Batched equivalent of [`session_user`] for periodic gateway heartbeat sweeps:
+/// resolves every still-valid session token in `token_hashes` in chunked queries.
+pub(crate) async fn session_users(
+    pool: &PgPool,
+    token_hashes: &[Vec<u8>],
+) -> Result<std::collections::HashMap<Vec<u8>, i64>, ApiError> {
+    let mut valid = std::collections::HashMap::with_capacity(token_hashes.len());
+    for chunk in token_hashes.chunks(256) {
+        let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+            "SELECT a.token_hash, u.id FROM public.account_sessions a
+             JOIN public.users u ON u.id = a.user_id
+             WHERE a.token_hash = ANY($1) AND a.revoked_at IS NULL AND a.expires_at > now()
+               AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL",
+        )
+        .bind(chunk)
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+        valid.extend(rows);
+    }
+    Ok(valid)
+}
+
 pub(crate) async fn session_user_identity(
     pool: &PgPool,
     token_hash: &[u8],

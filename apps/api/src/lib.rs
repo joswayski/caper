@@ -1332,6 +1332,22 @@ pub fn app(state: AppState) -> Router {
     app_router(state, Router::new())
 }
 
+/// Lightweight router for `--gateway` WebSocket command dispatch: mounts only
+/// the media and typing routes that `gateway::application::execute` dispatches,
+/// avoiding constructing the full ~80-route API router on gateway pods.
+pub(crate) fn gateway_command_app(state: AppState) -> Router {
+    Router::new()
+        .merge(channel_media::routes())
+        .merge(chat::typing_route())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            sign_picture_urls,
+        ))
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(BODY_LIMIT))
+        .with_state(state)
+}
+
 fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
     let protected = Router::new()
         .route("/api/account/me", get(account_me))

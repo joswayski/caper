@@ -70,11 +70,14 @@ enum ReadError {
     Schema,
 }
 
+const MAX_IDLE_TRANSACTIONS: usize = 2;
+const TRANSACTION_IDLE_TTL: Duration = Duration::from_secs(60);
+
 pub(super) struct ValkeyStore {
     client: redis::Client,
     reads: Mutex<(u64, MultiplexedConnection)>,
     repairing: Mutex<()>,
-    transactions: Mutex<Vec<MultiplexedConnection>>,
+    transactions: Mutex<Vec<(MultiplexedConnection, tokio::time::Instant)>>,
     slots: Semaphore,
     room_locks: std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     key: String,
@@ -267,7 +270,11 @@ impl ValkeyStore {
         let _permit = self.slots.acquire().await.map_err(|_| unavailable())?;
         // WATCH is connection-scoped. Never clone/share this connection while
         // a transaction is in progress; errors/cancellation discard it.
-        let pooled = self.transactions.lock().await.pop();
+        let pooled = {
+            let mut pool = self.transactions.lock().await;
+            pool.retain(|(_, returned_at)| returned_at.elapsed() < TRANSACTION_IDLE_TTL);
+            pool.pop().map(|(conn, _)| conn)
+        };
         let mut connection = match pooled {
             Some(connection) => connection,
             None => Self::open_multiplexed(&self.client).await?,
@@ -312,7 +319,7 @@ impl ValkeyStore {
                         .await
                         .is_ok()
                     {
-                        self.transactions.lock().await.push(connection);
+                        self.return_transaction(connection).await;
                     }
                     return Err(error);
                 }
@@ -329,7 +336,7 @@ impl ValkeyStore {
                     .query_async::<()>(&mut connection)
                     .await
                     .map_err(|_| unavailable())?;
-                self.transactions.lock().await.push(connection);
+                self.return_transaction(connection).await;
                 return Ok((result, false, false));
             }
             let mut transaction = redis::pipe();
@@ -368,11 +375,19 @@ impl ValkeyStore {
                 .await
                 .map_err(|_| unavailable())?;
             if committed.is_some() {
-                self.transactions.lock().await.push(connection);
+                self.return_transaction(connection).await;
                 return Ok((result, notify, cleanup_changed));
             }
             tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             backoff_ms = (backoff_ms * 2).min(50);
+        }
+    }
+
+    async fn return_transaction(&self, connection: MultiplexedConnection) {
+        let mut pool = self.transactions.lock().await;
+        pool.retain(|(_, returned_at)| returned_at.elapsed() < TRANSACTION_IDLE_TTL);
+        if pool.len() < MAX_IDLE_TRANSACTIONS {
+            pool.push((connection, tokio::time::Instant::now()));
         }
     }
 

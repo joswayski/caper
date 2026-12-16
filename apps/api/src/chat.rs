@@ -236,6 +236,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(crate::scheduled::chat_routes())
 }
 
+pub(crate) fn typing_route() -> Router<AppState> {
+    Router::new().route("/api/chat/channels/{channel}/typing", post(typing))
+}
+
 pub(crate) fn enabled(state: &AppState) -> Result<&Chat, ApiError> {
     state.chat.as_ref().ok_or_else(unavailable)
 }
