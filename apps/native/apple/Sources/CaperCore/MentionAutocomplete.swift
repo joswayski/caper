@@ -143,6 +143,8 @@ struct MentionSegment: Equatable {
     /// A highlighted person (`user` entry), which opens the mention card;
     /// nil for plain text and the `@everyone`/`@here`/`@feedback` pills.
     var user: MentionPill? = nil
+    /// Resolved role RGB color for `@role` mentions, if any.
+    var roleColor: Int? = nil
 }
 
 /// A person's pill in message text: the `user` entry it resolved to.
@@ -368,11 +370,13 @@ enum MentionAutocomplete {
     static func segments(in text: String, mentions: [MessageMention]) -> [MentionSegment] {
         guard !mentions.isEmpty else { return text.isEmpty ? [] : [MentionSegment(text: text, highlighted: false)] }
         let scalars = text.unicodeScalars
-        var matched: [(range: Range<String.Index>, user: MentionPill?)] = tokens(in: text)
+        var matched: [(range: Range<String.Index>, user: MentionPill?, roleColor: Int?)] = tokens(in: text)
             .filter { isHighlighted(name: $0.name, mentions: mentions) }
             .map { token in
                 let feedback = isFeedbackAlias(token.name) && mentions.contains(.feedback)
-                return (token.range, feedback ? nil : user(named: token.name, in: mentions))
+                let resolvedUser = feedback ? nil : user(named: token.name, in: mentions)
+                let resolvedRoleColor = feedback || resolvedUser != nil ? nil : roleColor(named: token.name, in: mentions)
+                return (token.range, resolvedUser, resolvedRoleColor)
             }
         let channelNames = Set(mentions.compactMap { mention -> String? in
             if case let .channel(_, name) = mention { return name.lowercased() }
@@ -380,7 +384,7 @@ enum MentionAutocomplete {
         })
         if !channelNames.isEmpty {
             for token in channelTokens(in: text) where channelNames.contains(token.name) {
-                matched.append((token.range, nil))
+                matched.append((token.range, nil, nil))
             }
             matched.sort { $0.range.lowerBound < $1.range.lowerBound }
         }
@@ -391,7 +395,7 @@ enum MentionAutocomplete {
             if cursor < item.range.lowerBound {
                 segments.append(MentionSegment(text: string(scalars[cursor..<item.range.lowerBound]), highlighted: false))
             }
-            segments.append(MentionSegment(text: string(scalars[item.range]), highlighted: true, user: item.user))
+            segments.append(MentionSegment(text: string(scalars[item.range]), highlighted: true, user: item.user, roleColor: item.roleColor))
             cursor = item.range.upperBound
         }
         if cursor < scalars.endIndex {
@@ -406,6 +410,20 @@ enum MentionAutocomplete {
         for mention in mentions {
             if case let .user(id, username) = mention, username.lowercased() == name {
                 return MentionPill(id: id, username: username)
+            }
+        }
+        return nil
+    }
+
+    /// The role RGB color a highlighted `@role` token resolved to, if any.
+    static func roleColor(named name: String, in mentions: [MessageMention]) -> Int? {
+        let name = name.lowercased()
+        for mention in mentions {
+            if case let .role(_, roleName, color) = mention {
+                let lower = roleName.lowercased()
+                if lower == name || lower.replacingOccurrences(of: " ", with: "_") == name {
+                    return color
+                }
             }
         }
         return nil

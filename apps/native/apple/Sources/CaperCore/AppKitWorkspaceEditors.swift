@@ -9,7 +9,7 @@ import AppKit
     private let results = AppKitKit.label("", size: 12), failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private let limit = AppKitSettingsDialog.note("You have reached your space limit.")
     private var save: AppKitKitButton!, invite: AppKitKitButton!, join: AppKitKitButton?
-    private var shownMembers: [Member] = [], shownInvitations: [Member] = []
+    private var shownMembers: [Member] = [], shownInvitations: [Member] = [], shownRoles: [SpaceRole] = []
     private var memberPending: Bool?
     private var started = false
     private var icon: AppKitSpaceIcon?
@@ -90,9 +90,9 @@ import AppKit
         results.isHidden = results.stringValue.isEmpty
         failure.stringValue = state.error ?? ""; failure.isHidden = state.error == nil
         if !state.pending, state.refocusMember { state.refocusMember = false; window?.makeFirstResponder(people.field) }
-        let members = state.model.detail?.members ?? [], invitations = state.model.pendingMembers
-        guard shownMembers != members || shownInvitations != invitations || memberPending != state.pending else { return }
-        shownMembers = members; shownInvitations = invitations; memberPending = state.pending
+        let members = state.model.detail?.members ?? [], invitations = state.model.pendingMembers, roles = state.model.detail?.roles ?? []
+        guard shownMembers != members || shownInvitations != invitations || shownRoles != roles || memberPending != state.pending else { return }
+        shownMembers = members; shownInvitations = invitations; shownRoles = roles; memberPending = state.pending
         membership.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let model = state.model
         if model.canSeeInvitations {

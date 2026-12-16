@@ -1707,6 +1707,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
             TPart::Field => (22, 3),
             TPart::Send => (22, 4),
             TPart::Gif => (22, 5),
+            TPart::Attach => (22, 21),
             TPart::Emoji => (22, 6),
             TPart::Format(crate::composer::Style::Bold) => (22, 7),
             TPart::Format(crate::composer::Style::Italic) => (22, 8),
@@ -2443,6 +2444,8 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | EPart::AddText
                                 | EPart::CustomColor
                                 | EPart::Open
+                                | EPart::Spoiler
+                                | EPart::Remove
                         )
                         | Id::Control(..)
                         | Id::Jump
@@ -3978,6 +3981,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | TPart::Tool(..)
             | TPart::Upload(_)
             | TPart::Format(_)
+            | TPart::Attach
             | TPart::Gif
             | TPart::Emoji
             | TPart::RemovePreview
@@ -4031,7 +4035,9 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
             | EPart::Color(_)
             | EPart::Smaller
             | EPart::Larger
-            | EPart::CustomColor,
+            | EPart::CustomColor
+            | EPart::Spoiler
+            | EPart::Remove,
         ) => name(a, id),
         // The scheduled list's icon-only Edit and Delete.
         Id::Scheduled(k) if crate::schedule::is_list_icon(k) => name(a, id),

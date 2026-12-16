@@ -531,6 +531,7 @@ pub fn author_profile(
             kind: "user".into(),
             id: Some(author.id.clone()),
             username: None,
+            color: None,
         },
         me,
         members,
@@ -556,6 +557,7 @@ mod tests {
             kind: kind.into(),
             id: id.map(Into::into),
             username: username.map(Into::into),
+            color: None,
         }
     }
 
@@ -692,6 +694,7 @@ mod composer_tests {
             kind: kind.into(),
             id: id.map(Into::into),
             username: username.map(Into::into),
+            color: None,
         }
     }
 

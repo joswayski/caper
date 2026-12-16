@@ -279,7 +279,17 @@ public enum NativePresentation {
                                 attributes[.inlineCodeFill] = true
                                 result.append(NSAttributedString(string: slice, attributes: attributes))
                             } else if segment.highlighted {
-                                attributes[.backgroundColor] = highlightColor
+                                if let rgb = segment.roleColor {
+                                    #if os(macOS)
+                                    let roleColor = NSColor(caperRGB: rgb)
+                                    #else
+                                    let roleColor = UIColor(caperRGB: rgb)
+                                    #endif
+                                    attributes[.foregroundColor] = roleColor
+                                    attributes[.backgroundColor] = roleColor.withAlphaComponent(quoted ? ReplyMentions.quietAlpha : 0.15)
+                                } else {
+                                    attributes[.backgroundColor] = highlightColor
+                                }
                                 if !quoted { attributes[mentionAttribute] = segment.user?.id ?? "" }
                                 result.append(NSAttributedString(string: slice, attributes: attributes))
                             } else {

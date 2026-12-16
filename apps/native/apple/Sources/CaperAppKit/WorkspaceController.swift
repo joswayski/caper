@@ -615,6 +615,7 @@ import QuartzCore
                 pendingError: pendingError, sendRejected: sendRejected,
                 sendUploadFailed: sendUploadFailed, canEditPending: canEditPending,
                 canInteract: chat.canInteract, reactionErrors: chat.reactionErrors, pinErrors: chat.pinErrors, pendingPins: chat.pendingPins,
+                unreadThreads: chat.unreadThreadRoots,
                 canReact: chat.canAddReactions, canReply: chat.canSendMessages)
             self.timeline.setEditingMessageID(chat.composerEdit?.message.id)
             self.updateEmptyState(visible: visible, pending: pending)
@@ -1448,6 +1449,8 @@ import QuartzCore
 
     private func showAttachMenu() {
         let menu = NSMenu()
+        let editing = model.chat.isEditing(inThread: inThread)
+        let editBlocksAttach = model.chat.editBlocksAttachments(inThread: inThread)
         let count = (inThread ? model.chat.threadAttachmentDrafts : model.chat.attachmentDrafts).count
         if model.chat.canAttachFiles {
             if count >= AttachmentPolicy.maxAttachments {
@@ -1455,11 +1458,13 @@ import QuartzCore
                     .caperSymbol = "info.circle"
             }
             let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
-            item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = count < AttachmentPolicy.maxAttachments
-            let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
-            voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
+            item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = !editBlocksAttach && count < AttachmentPolicy.maxAttachments
+            if !editing {
+                let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
+                voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
+            }
         }
-        if !inThread && model.chat.showsSchedule {
+        if !editing && !inThread && model.chat.showsSchedule {
             let scheduleItem = menu.addItem(withTitle: "Schedule message", action: #selector(scheduleFromMenu), keyEquivalent: "")
             scheduleItem.target = self; scheduleItem.caperSymbol = "clock"
             scheduleItem.isEnabled = composer.isEditable && model.chat.canSchedule
@@ -1873,8 +1878,10 @@ import QuartzCore
     }
     private func handleComposerKey(_ event: NSEvent) -> Bool {
         guard !composer.hasMarkedText() else { return false }
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           let key = event.charactersIgnoringModifiers, let item = MessageFormattingAction.shortcut(key) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command || flags == [.command, .shift],
+           let key = event.charactersIgnoringModifiers,
+           let item = MessageFormattingAction.shortcut(key, shift: flags.contains(.shift)) {
             formatDraft(item.style); return true
         }
         if handleSuggestionKey(event) { return true }
@@ -1892,7 +1899,11 @@ import QuartzCore
         // Otherwise Escape marks the conversation read, as on every client.
         if event.keyCode == 53, event.modifierFlags.intersection([.shift, .option, .control, .command]).isEmpty,
            model.markOpenConversationRead() { return true }
-        if event.keyCode == 36, !event.modifierFlags.contains(.shift) { submit(); return true }
+        if (event.keyCode == 36 || event.keyCode == 76),
+           !event.modifierFlags.contains(.shift),
+           !MessageFormatting.inOpenCodeBlock(composer.string, selection: composer.selectedRange()) {
+            submit(); return true
+        }
         return false
     }
     // MARK: Go menu (CaperAppKitApp): quick switcher, conversation stepping, call keys
@@ -2484,7 +2495,7 @@ private final class AppKitTypingDots: NSView {
             button.isEnabled = allowed
             button.isActive = pressed.contains(item.style)
             button.toolTip = allowed
-                ? (item.key.map { "\(item.title) (⌘\($0.uppercased()))" } ?? item.title)
+                ? (item.key.map { "\(item.title) (⌘\(item.shift ? "⇧" : "")\($0.uppercased()))" } ?? item.title)
                 : "This selection cannot be formatted without changing its text or link"
             button.applyTheme()
         }

@@ -39,9 +39,9 @@ pub struct Row {
     /// What selection copies and screen readers read.
     pub plain: String,
     pub plain16: Vec<u16>,
-    pub mentions: Vec<(u32, u32)>,
+    pub mentions: Vec<(u32, u32, Option<u32>)>,
     /// A forwarded original's mentions: a quiet wash that opens nothing.
-    pub quiet_mentions: Vec<(u32, u32)>,
+    pub quiet_mentions: Vec<(u32, u32, Option<u32>)>,
     /// Links: UTF-16 start, length and address. Those inside a hidden
     /// spoiler are left out, as are its mentions, until it is revealed.
     pub links: Vec<(u32, u32, String)>,
@@ -324,7 +324,7 @@ impl ForwardCard {
             if let Some((c, row)) = &mut card.original {
                 let (_, spans, _) = c.plain(0);
                 unsafe {
-                    for &(s, l) in &row.mentions {
+                    for &(s, l, _) in &row.mentions {
                         row.text.SetFontWeight(
                             DWRITE_FONT_WEIGHT_NORMAL,
                             text_range(s as usize, l as usize),
@@ -975,9 +975,13 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 SpanKind::Spoiler => gfx::join_range(&mut spoiled, s, l),
                 SpanKind::Quote => gfx::join_range(&mut quotes, s, l),
                 SpanKind::Link => text.SetDrawingEffect(&g.brushes.link, r)?,
-                SpanKind::Mention => {
+                SpanKind::Mention(color) => {
                     text.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r)?;
-                    mentions.push((s as u32, l as u32));
+                    if let Some(rgb) = color {
+                        let brush = g.solid(rgb)?;
+                        text.SetDrawingEffect(&brush, r)?;
+                    }
+                    mentions.push((s as u32, l as u32, color));
                 }
             }
         }
@@ -992,7 +996,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             .iter()
             .any(|&(s, l, hidden)| hidden && p < s + l && s < p + n)
     };
-    mentions.retain(|&(s, l)| !hidden(s, l));
+    mentions.retain(|&(s, l, _)| !hidden(s, l));
     let links = hrefs
         .into_iter()
         .map(|(s, l, href)| (s as u32, l as u32, href))
@@ -1874,15 +1878,15 @@ impl Rows {
         let k = row
             .mentions
             .iter()
-            .position(|&(s, l)| p >= s && p < s + l)?;
+            .position(|&(s, l, _)| p >= s && p < s + l)?;
         let (mut start, mut end) = (row.mentions[k].0, row.mentions[k].0 + row.mentions[k].1);
-        for &(s, l) in row.mentions[..k].iter().rev() {
+        for &(s, l, _) in row.mentions[..k].iter().rev() {
             if s + l != start {
                 break;
             }
             start = s;
         }
-        for &(s, l) in &row.mentions[k + 1..] {
+        for &(s, l, _) in &row.mentions[k + 1..] {
             if s != end {
                 break;
             }
@@ -2624,11 +2628,23 @@ fn draw_content(
             };
             fill(s, l, brush, 1.0, RADIUS_SMALL);
         }
-        for &(s, l) in &row.mentions {
-            fill(s, l, &g.brushes.mention, 2.0, RADIUS_SMALL);
+        for &(s, l, color) in &row.mentions {
+            if let Some(rgb) = color
+                && let Ok(brush) = g.solid_alpha(rgb, 0.16)
+            {
+                fill(s, l, &brush, 2.0, RADIUS_SMALL);
+            } else {
+                fill(s, l, &g.brushes.mention, 2.0, RADIUS_SMALL);
+            }
         }
-        for &(s, l) in &row.quiet_mentions {
-            fill(s, l, &g.brushes.mention_quiet, 2.0, RADIUS_SMALL);
+        for &(s, l, color) in &row.quiet_mentions {
+            if let Some(rgb) = color
+                && let Ok(brush) = g.solid_alpha(rgb, 0.12)
+            {
+                fill(s, l, &brush, 2.0, RADIUS_SMALL);
+            } else {
+                fill(s, l, &g.brushes.mention_quiet, 2.0, RADIUS_SMALL);
+            }
         }
         for &(s, l, _) in &row.links {
             fill(s, l, &g.brushes.link_bg, 2.0, RADIUS_SMALL);

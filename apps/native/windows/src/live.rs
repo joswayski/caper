@@ -528,6 +528,7 @@ pub fn set_join(row: &mut model::Message, join: model::Join) {
             text: join.name.clone(),
             style: crate::formatting::BOLD,
             mention: false,
+            mention_color: None,
             href: None,
         },
         Span::Text(caper_client::joins::SUFFIX.into()),
@@ -10555,6 +10556,7 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                 text: "\n".into(),
                 style: 0,
                 mention: false,
+                mention_color: None,
                 href: None,
             });
         }
@@ -10595,14 +10597,19 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                 };
                 let pills: Vec<_> = caper_client::mentions::highlights(&visible, mentions)
                     .into_iter()
-                    .map(|(range, _)| range)
-                    .filter(|r| !in_code(r.start))
+                    .filter(|(r, _)| !in_code(r.start))
+                    .map(|(range, m)| {
+                        let color = (m.kind == "role")
+                            .then_some(m.color.filter(|&c| c > 0))
+                            .flatten();
+                        (range, color)
+                    })
                     .collect();
                 let mut links = Vec::new();
                 let mut gap = 0;
                 for (start, end) in pills
                     .iter()
-                    .map(|p| (p.start, p.end))
+                    .map(|(p, _)| (p.start, p.end))
                     .chain([(visible.len(), visible.len())])
                 {
                     let mut offset = gap;
@@ -10625,12 +10632,13 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                             text: visible[range].to_owned(),
                             style,
                             mention: false,
+                            mention_color: None,
                             href: None,
                         });
                         continue;
                     }
                     // Linear sweep over disjoint sorted `pills` and `links` (O(R + P + L)).
-                    while p_idx < pills.len() && pills[p_idx].end <= range.start {
+                    while p_idx < pills.len() && pills[p_idx].0.end <= range.start {
                         p_idx += 1;
                     }
                     while l_idx < links.len() && links[l_idx].0.end <= range.start {
@@ -10640,19 +10648,19 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                     let mut pi = p_idx;
                     let mut li = l_idx;
                     while pos < range.end {
-                        while pi < pills.len() && pills[pi].end <= pos {
+                        while pi < pills.len() && pills[pi].0.end <= pos {
                             pi += 1;
                         }
                         while li < links.len() && links[li].0.end <= pos {
                             li += 1;
                         }
-                        let in_pill = pi < pills.len() && pills[pi].start <= pos;
+                        let in_pill = pi < pills.len() && pills[pi].0.start <= pos;
                         let in_link = li < links.len() && links[li].0.start <= pos;
                         let mut next = range.end;
                         if in_pill {
-                            next = next.min(pills[pi].end);
-                        } else if pi < pills.len() && pills[pi].start < next {
-                            next = pills[pi].start;
+                            next = next.min(pills[pi].0.end);
+                        } else if pi < pills.len() && pills[pi].0.start < next {
+                            next = pills[pi].0.start;
                         }
                         if in_link {
                             next = next.min(links[li].0.end);
@@ -10663,6 +10671,7 @@ pub fn spans(text: &str, mentions: &[core::Mention]) -> Vec<Span> {
                             text: visible[pos..next].to_owned(),
                             style,
                             mention: in_pill,
+                            mention_color: in_pill.then(|| pills[pi].1).flatten(),
                             href: in_link.then(|| links[li].1.clone()),
                         });
                         pos = next;
@@ -10718,6 +10727,7 @@ pub fn message(
                 text: "This message was deleted.".into(),
                 style: crate::formatting::ITALIC,
                 mention: false,
+                mention_color: None,
                 href: None,
             }]
         } else {
@@ -12220,6 +12230,7 @@ mod tests {
             kind: "user".into(),
             id: Some("member000001".into()),
             username: Some("maya".into()),
+            color: None,
         };
         let text = "hi @maya and @nobody, see **@maya's** https://x.example";
         let pills: Vec<String> = spans(text, std::slice::from_ref(&maya))
@@ -12242,6 +12253,7 @@ mod tests {
             kind: "user".into(),
             id: Some("member000001".into()),
             username: Some("maya".into()),
+            color: None,
         };
         let inline = spans(
             "use `@maya` and `https://x.example`",

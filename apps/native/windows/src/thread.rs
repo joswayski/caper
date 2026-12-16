@@ -103,6 +103,8 @@ pub enum Part {
     Broadcast,
     Field,
     Format(composer::Style),
+    /// Attach files, at the start of the box's first line.
+    Attach,
     /// Send a GIF, inside the box before Insert emoji.
     Gif,
     /// Insert emoji, at the end of the box's first line.
@@ -220,7 +222,11 @@ impl Pane {
             jump_glide: None,
             wheel: Default::default(),
             width,
-            composer: Composer::formatted(),
+            composer: {
+                let mut c = Composer::formatted();
+                c.inset.0 = crate::uploads::ATTACH_W;
+                c
+            },
             has_files: false,
             attach_error: None,
             send_waiting: None,
@@ -828,11 +834,15 @@ fn send_local(width: f32, h: f32, box_h: f32) -> Rect {
     )
 }
 
-/// The reply box's text width, beside Insert emoji, Send a GIF (when it is
-/// shown) and Send (`send`).
+/// The reply box's text width, beside Attach files, Insert emoji, Send a GIF
+/// (when it is shown) and Send (`send`).
 fn text_w(width: f32, gif: bool, send: bool) -> f32 {
     let gif_w = if gif { crate::uploads::GIF_W } else { 0.0 };
-    box_w(width, send) - 2.0 * composer::PAD - crate::uploads::EMOJI_W - gif_w
+    box_w(width, send)
+        - 2.0 * composer::PAD
+        - crate::uploads::ATTACH_W
+        - crate::uploads::EMOJI_W
+        - gif_w
 }
 
 /// Insert emoji, relative to the box, at the end of its first line.
@@ -1150,8 +1160,11 @@ impl App {
     pub fn thread_text_origin(&self) -> (f32, f32) {
         let (x, y, _, _) = self.thread_box_rect().unwrap_or_default();
         let scroll = self.thread.as_ref().map_or(0.0, |t| t.composer.scroll());
-        let top = self.thread.as_ref().map_or(0.0, |t| t.composer.inset.1);
-        (x + composer::PAD, y + composer::PAD + top - scroll)
+        let (left, top) = self
+            .thread
+            .as_ref()
+            .map_or((0.0, 0.0), |t| t.composer.inset);
+        (x + composer::PAD + left, y + composer::PAD + top - scroll)
     }
 
     /// A part's rectangle in client DIPs, while it is on screen.
@@ -1248,6 +1261,11 @@ impl App {
                 let (fx, fy, _, _) = self.thread_format_bar_rect()?;
                 let (x, y, w, h) = composer::format_bar_button_local(style);
                 Some((fx + x, fy + y, w, h))
+            }
+            Part::Attach => {
+                let (bx, by, _, _) = self.thread_box_rect()?;
+                let r = crate::uploads::attach_rect(t.composer.inset.1);
+                Some((bx + r.left, by + r.top, r.right - r.left, r.bottom - r.top))
             }
             Part::Gif => {
                 if !t.gif {
@@ -1378,6 +1396,7 @@ impl App {
                 out.push(Part::Upload(U::Open(i)));
             }
         }
+        out.push(Part::Attach);
         if t.gif {
             out.push(Part::Gif);
         }
@@ -1575,6 +1594,7 @@ impl App {
                 format!("{action} {}", d.upload.name)
             }
             Part::Format(style) => style.name().into(),
+            Part::Attach => "Attach files".into(),
             Part::Gif => "Send a GIF".into(),
             Part::Emoji => "Insert emoji".into(),
             Part::RemovePreview => "Remove link preview".into(),
@@ -1597,6 +1617,7 @@ impl App {
         match part {
             Part::Older => !t.loading,
             Part::Send => t.can_send(),
+            Part::Attach => self.live.as_ref().is_some_and(|l| l.can_attach()),
             Part::Tool(i, tool) => self
                 .thread_tools(i)
                 .iter()
@@ -2357,6 +2378,7 @@ impl App {
                 self.need = true;
             }
             Part::Field => self.set_thread_focus(true),
+            Part::Attach => self.pick_thread_files(),
             Part::Gif => {
                 let root = self.thread.as_ref().map(|t| t.root.clone());
                 self.toggle_gifs(root);
@@ -2384,7 +2406,13 @@ impl App {
             let gif = [t.hover, hover].iter().any(|h| {
                 matches!(
                     h,
-                    Some(Part::Gif | Part::Emoji | Part::RemovePreview | Part::Upload(_))
+                    Some(
+                        Part::Attach
+                            | Part::Gif
+                            | Part::Emoji
+                            | Part::RemovePreview
+                            | Part::Upload(_)
+                    )
                 )
             });
             let format = [t.hover, hover]
@@ -2756,7 +2784,9 @@ impl App {
                         self.set_composer_focus(true);
                         return done;
                     }
-                    VK_RETURN if shift => t.composer.insert(&['\n' as u16]),
+                    VK_RETURN if shift || t.composer.in_open_code_block() => {
+                        t.composer.insert(&['\n' as u16])
+                    }
                     VK_RETURN => {
                         self.send_thread_reply();
                         return done;
@@ -2864,6 +2894,7 @@ impl App {
                 .is_some_and(|p| p.root.as_deref() == Some(t.root.as_str()));
             let lit = open || t.hover == Some(Part::Gif);
             let emoji = self.emoji_open_for(Some(t.root.as_str())) || t.hover == Some(Part::Emoji);
+            let can_attach = self.live.as_ref().is_some_and(|l| l.can_attach());
             let upload_hover = match t.hover {
                 Some(Part::Upload(p)) => Some(p),
                 _ => None,
@@ -2891,6 +2922,36 @@ impl App {
                         },
                     );
                 }
+                let a = crate::uploads::attach_rect(t.composer.inset.1);
+                let attach_hover = can_attach && t.hover == Some(Part::Attach);
+                if attach_hover {
+                    fill_round(dc, a, RADIUS_PILL, &g.brushes.hover);
+                }
+                let attach_color = if attach_hover {
+                    crate::theme::text()
+                } else if can_attach {
+                    crate::theme::text_muted()
+                } else {
+                    crate::theme::border()
+                };
+                crate::icon_motion::draw(
+                    dc,
+                    Icon::Plus,
+                    rect(
+                        (a.left + a.right) / 2.0 - 9.0,
+                        (a.top + a.bottom) / 2.0 - 9.0,
+                        (a.left + a.right) / 2.0 + 9.0,
+                        (a.top + a.bottom) / 2.0 + 9.0,
+                    ),
+                    attach_color,
+                    1.0,
+                    (
+                        crate::icon_motion::Surface::ThreadBox,
+                        crate::icon_motion::Kind::Plus,
+                        0,
+                    ),
+                    attach_hover,
+                );
                 if t.gif {
                     let (x, y, w, h) = gif_local(t.width, t.has_content());
                     let y = y + t.composer.inset.1;

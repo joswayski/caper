@@ -490,7 +490,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         if switched { followingTail = true; jumpCount = 0; arriving.removeAll() }
         else if !chat.threadHasNewer {
             // Others' replies: a faint tap, and counted while the reader is up in the thread.
-            let arrived = JumpToLatest.arrivals(replies, previousIDs: shownReplyIDs, viewerID: viewer)
+            let arrived = JumpToLatest.arrivals(replies, previousIDs: shownReplyIDs, viewerID: viewer, blockedIDs: chat.blockedAuthorIDs)
             if arrived > 0 { CaperHaptics.arrival() }
             if !followingTail { jumpCount += arrived }
         }

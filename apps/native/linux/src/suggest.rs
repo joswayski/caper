@@ -92,7 +92,8 @@ impl Popup {
         popover.set_child(Some(&list));
         popover.set_parent(&composer.root);
         let tag = gtk::TextTag::builder().name("mention").build();
-        tag.set_foreground(Some("#F3F4F5"));
+        let theme = crate::settings::active_theme();
+        tag.set_foreground(Some(&theme.text.primary));
         tag.set_background(Some("rgba(85, 122, 56, 0.28)"));
         composer.view.buffer().tag_table().add(&tag);
         let popup = Rc::new(Self {
@@ -131,6 +132,12 @@ impl Popup {
         });
         composer.view.add_controller(focus);
         popup
+    }
+
+    /// Re-applies active theme colors to the composer's `@mention` highlight tag.
+    pub fn apply_theme(&self) {
+        let theme = crate::settings::active_theme();
+        self.tag.set_foreground(Some(&theme.text.primary));
     }
 
     fn text(&self) -> String {

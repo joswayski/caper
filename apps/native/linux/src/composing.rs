@@ -34,48 +34,48 @@ const QUOTE_INDENT: i32 = 15;
 
 /// The toolbar, in web's order: each style bit, its name, its Lucide icon's
 /// SVG elements and its shortcut key. A gap comes before Quote.
-const TOOLS: [(i32, &str, &str, Option<char>); 8] = [
+const TOOLS: [(i32, &str, &str, Option<&str>); 8] = [
     (
         BOLD,
         "Bold",
         r#"<path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/>"#,
-        Some('B'),
+        Some("Ctrl+B"),
     ),
     (
         ITALIC,
         "Italic",
         r#"<line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/>"#,
-        Some('I'),
+        Some("Ctrl+I"),
     ),
     (
         UNDERLINE,
         "Underline",
         r#"<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/>"#,
-        Some('U'),
+        Some("Ctrl+U"),
     ),
     (
         STRIKETHROUGH,
         "Strikethrough",
         r#"<path d="M16 5.5C15.2 4.5 13.7 4 12 4c-2.6 0-4.5 1.4-4.5 3.4 0 1.4.8 2.4 2.4 3"/><path d="M14.5 13.5c1.5.7 2.2 1.7 2.2 3.1 0 2.1-2 3.4-4.7 3.4-2 0-3.7-.7-4.6-1.8"/><line x1="3" x2="21" y1="12" y2="12" stroke-width="2.2"/>"#,
-        None,
+        Some("Ctrl+Shift+X"),
     ),
     (
         CODE,
         "Inline code",
         r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#,
-        Some('E'),
+        Some("Ctrl+E"),
     ),
     (
         QUOTE,
         "Quote",
         r#"<path d="M17 6H3"/><path d="M21 12H8"/><path d="M21 18H8"/><path d="M3 12v6"/>"#,
-        None,
+        Some("Ctrl+Shift+>"),
     ),
     (
         CODE_BLOCK,
         "Code block",
         r#"<path d="M10 9.5 8 12l2 2.5"/><path d="m14 9.5 2 2.5-2 2.5"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#,
-        None,
+        Some("Ctrl+Shift+C"),
     ),
     (
         SPOILER,
@@ -86,14 +86,25 @@ const TOOLS: [(i32, &str, &str, Option<char>); 8] = [
 ];
 
 /// A toolbar button's tooltip, as web's title.
-fn tool_tip(name: &str, key: Option<char>, allowed: bool) -> String {
+fn tool_tip(name: &str, key: Option<&str>, allowed: bool) -> String {
     match key {
         _ if !allowed => {
             "This selection cannot be formatted without changing its text or link".into()
         }
-        Some(key) => format!("{name} · Ctrl+{key}"),
+        Some(key) => format!("{name} · {key}"),
         None => name.into(),
     }
+}
+
+/// Whether the caret sits inside an unclosed fenced ```` ``` ```` code block.
+pub fn in_open_code_block(buffer: &gtk::TextBuffer) -> bool {
+    let cursor = buffer.iter_at_mark(&buffer.get_insert());
+    let before = buffer.text(&buffer.start_iter(), &cursor, true);
+    let fences = before
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count();
+    fences % 2 == 1
 }
 
 /// What typing left in a field: its source, the caret the last key left, and
@@ -605,15 +616,19 @@ impl Rich {
         }
         let buffer = view.buffer();
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
         match key {
             gdk::Key::Escape if !control && self.open.get() => {
                 self.dismissed.set(true);
                 self.hide_bar(true);
             }
-            gdk::Key::b | gdk::Key::B if control => self.toggle(BOLD),
-            gdk::Key::i | gdk::Key::I if control => self.toggle(ITALIC),
-            gdk::Key::u | gdk::Key::U if control => self.toggle(UNDERLINE),
-            gdk::Key::e | gdk::Key::E if control => self.toggle(CODE),
+            gdk::Key::b | gdk::Key::B if control && !shift => self.toggle(BOLD),
+            gdk::Key::i | gdk::Key::I if control && !shift => self.toggle(ITALIC),
+            gdk::Key::u | gdk::Key::U if control && !shift => self.toggle(UNDERLINE),
+            gdk::Key::e | gdk::Key::E if control && !shift => self.toggle(CODE),
+            gdk::Key::x | gdk::Key::X if control && shift => self.toggle(STRIKETHROUGH),
+            gdk::Key::c | gdk::Key::C if control && shift => self.toggle(CODE_BLOCK),
+            gdk::Key::greater | gdk::Key::period if control && shift => self.toggle(QUOTE),
             // GTK moves arrows through the layout, which leaves out
             // invisible text and can land among hidden delimiters.
             gdk::Key::Left | gdk::Key::Right | gdk::Key::KP_Left | gdk::Key::KP_Right
@@ -662,6 +677,20 @@ impl Rich {
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
+    }
+
+    /// Re-applies active theme colors to composer formatting tags and toolbar icons.
+    pub fn apply_theme(&self) {
+        let theme = crate::settings::active_theme();
+        self.tags[5].set_background(Some(&theme.borders.default));
+        self.tags[7].set_background(Some(&theme.surfaces.raised));
+        self.tags[8].set_background(Some(&theme.surfaces.frame));
+        for (button, (_, _, icon, _)) in self.tools.borrow().iter().zip(TOOLS) {
+            let image = crate::images::lucide_image(icon, &theme.text.muted, 17);
+            image.set_halign(gtk::Align::Center);
+            image.set_valign(gtk::Align::Center);
+            button.set_child(Some(&image));
+        }
     }
 
     /// Style bit `style` on, or off, for the selection, as web's toolbar

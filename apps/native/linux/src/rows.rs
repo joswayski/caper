@@ -745,6 +745,8 @@ pub struct Cache {
     viewer: Option<Viewed>,
     /// The date order and clock the cached rows' times and days were written in.
     dates: Option<(dates::DateOrder, dates::Clock)>,
+    /// Active theme ID the cached Pango markup colors were baked for.
+    theme: Option<String>,
     rows: HashMap<String, Kept>,
 }
 
@@ -773,8 +775,10 @@ impl Cache {
                     && blocked == viewer.blocked
             });
         let order = (dates::current(), dates::current_clock());
-        if !same || self.dates != Some(order) {
+        let theme = crate::settings::active_theme().id;
+        if !same || self.dates != Some(order) || self.theme.as_deref() != Some(theme.as_str()) {
             self.dates = Some(order);
+            self.theme = Some(theme);
             self.rows.clear();
             self.viewer = Some((
                 viewer.me.map(str::to_owned),
@@ -3517,6 +3521,7 @@ mod tests {
             kind: "user".into(),
             id: Some("id".into()),
             username: Some("maya".into()),
+            color: None,
         };
         // A mention pill and a link: both `<a>` tags.
         message.markup =

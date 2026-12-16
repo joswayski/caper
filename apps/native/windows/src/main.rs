@@ -746,7 +746,7 @@ pub struct App {
     redraw_head: bool,
     /// The open "Upload a file" dialog, a send waiting for the composer's
     /// files (its text and files), and why files could not be attached.
-    file_dialog: Option<std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>>,
+    file_dialog: Option<uploads::FileDialog>,
     send_waiting: Option<(Vec<u16>, Vec<u64>)>,
     attach_error: Option<String>,
     head_hover: bool,
@@ -5504,7 +5504,9 @@ impl App {
             VK_UP if !ctrl && !shift && self.edit.is_none() && self.edit_last(None) => {
                 return true;
             }
-            VK_RETURN if shift => self.composer.insert(&['\n' as u16]),
+            VK_RETURN if shift || self.composer.in_open_code_block() => {
+                self.composer.insert(&['\n' as u16])
+            }
             VK_RETURN => {
                 if let Err(e) = self.send() {
                     eprintln!("send failed: {e:?}");

@@ -876,11 +876,13 @@ impl App {
         DateFormat::from_value(&self.prefs.get::<String>(dates::KEY).unwrap_or_default())
     }
 
-    /// Saves and applies a date format; open messages are written again.
+    /// Saves and applies a date format; open messages, schedules, DND and inbox update.
     fn apply_date_format(self: &Rc<Self>, format: DateFormat) {
         self.prefs.set(dates::KEY, format.value());
         dates::set(format);
-        self.render_rows();
+        self.render();
+        self.render_inbox();
+        self.render_settings();
     }
 
     /// This device's time format.
@@ -893,11 +895,13 @@ impl App {
         )
     }
 
-    /// Saves and applies a time format; open messages are written again.
+    /// Saves and applies a time format; open messages, schedules, DND and inbox update.
     fn apply_time_format(self: &Rc<Self>, format: TimeFormat) {
         self.prefs.set(dates::TIME_KEY, format.value());
         dates::set_time(format);
-        self.render_rows();
+        self.render();
+        self.render_inbox();
+        self.render_settings();
     }
 
     pub(super) fn apply_theme_preset(self: &Rc<Self>, id: &str) {
@@ -915,6 +919,11 @@ impl App {
         self.ui
             .rail_glow
             .set_sidebar(crate::glow::rgb(&doc.surfaces.sidebar));
+        self.ui.composer.rich.apply_theme();
+        self.ui.thread_composer.rich.apply_theme();
+        for popup in self.suggestions.borrow().iter() {
+            popup.apply_theme();
+        }
         self.render_rows();
     }
 

@@ -34,6 +34,8 @@ import CaperCore
         let text: String
         var member: Member? = nil
         var status: PresenceStatus = .unknown
+        /// Highest colored role's RGB color, so role-color edits invalidate realized rows.
+        var color: Int? = nil
         var quiet = false
         var raised = false
         /// A loaded member past the watched ones ("More members"): no status dot.
@@ -194,14 +196,14 @@ import CaperCore
     }
 
     private func append(_ text: String, height: CGFloat = MemberHeading.height, member: Member? = nil,
-                        status: PresenceStatus = .unknown, quiet: Bool = false, raised: Bool = false,
+                        status: PresenceStatus = .unknown, color: Int? = nil, quiet: Bool = false, raised: Bool = false,
                         unwatched: Bool = false, loadMore: Bool = false) {
         let y = entries.last.map { $0.y + $0.height } ?? 4
         // A heading after member rows starts a new group 12 points below them,
         // as web's sections; the gap belongs to the heading, so a raised group's
         // wash stays continuous.
         let gap: CGFloat = member == nil && entries.last?.member != nil ? MemberHeading.gap : 0
-        entries.append(Entry(y: y, height: height + gap, text: text, member: member, status: status, quiet: quiet, raised: raised,
+        entries.append(Entry(y: y, height: height + gap, text: text, member: member, status: status, color: color, quiet: quiet, raised: raised,
                              unwatched: unwatched, loadMore: loadMore))
     }
 
@@ -219,7 +221,7 @@ import CaperCore
             for snapshot in rows {
                 let member = model.profiled(snapshot)
                 append(member.displayName, height: MemberRow.height, member: member, status: model.memberStatus(for: member),
-                    quiet: quiet, raised: raised)
+                    color: model.detail?.roleColor(of: member), quiet: quiet, raised: raised)
             }
         }
         // A large space's loaded members past the 400 watched by id: listed, without status.
@@ -228,7 +230,8 @@ import CaperCore
         append("More members  \(unwatched.count)", raised: raised)
         for snapshot in unwatched {
             let member = model.profiled(snapshot)
-            append(member.displayName, height: MemberRow.height, member: member, quiet: quiet, raised: raised, unwatched: true)
+            append(member.displayName, height: MemberRow.height, member: member, color: model.detail?.roleColor(of: member),
+                   quiet: quiet, raised: raised, unwatched: true)
         }
     }
 

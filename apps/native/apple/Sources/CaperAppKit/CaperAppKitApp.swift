@@ -272,6 +272,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             if item.style == .quote { editMenu.addItem(.separator()) }
             let entry = editMenu.addItem(withTitle: ComposerTextView.formatMenuTitle(item),
                                          action: ComposerTextView.formatSelector(item.style), keyEquivalent: item.key ?? "")
+            if item.shift { entry.keyEquivalentModifierMask = [.command, .shift] }
             entry.image = item.image(size: 16)
         }
         edit.submenu = editMenu; menu.addItem(edit)

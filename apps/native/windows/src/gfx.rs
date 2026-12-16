@@ -549,6 +549,11 @@ impl Gfx {
         Ok(brush)
     }
 
+    /// A translucent brush of colour `c` at opacity `alpha`.
+    pub fn solid_alpha(&self, c: u32, alpha: f32) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.dc.CreateSolidColorBrush(&color(c, alpha), None) }
+    }
+
     pub fn layout(
         &self,
         text: &[u16],

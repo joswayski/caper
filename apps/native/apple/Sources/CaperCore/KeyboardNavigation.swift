@@ -69,6 +69,7 @@ public enum KeyboardNavigation {
     /// and End exist only on the Mac.
     public static let shortcuts: [(title: String, rows: [(action: String, keys: String)])] = {
         var navigation: [(action: String, keys: String)] = [
+            ("Search messages, media, and files", "⌘F"),
             ("Quick switcher", "⌘K"),
             ("Previous or next conversation", "⌥↑ / ⌥↓"),
             ("Previous or next unread conversation", "⌥⇧↑ / ⌥⇧↓"),
@@ -85,6 +86,7 @@ public enum KeyboardNavigation {
         #endif
         navigation.append(("Keyboard shortcuts", "⌘/"))
         conversation.append(("Bold, italic, underline, code", "⌘B / ⌘I / ⌘U / ⌘E"))
+        conversation.append(("Strikethrough, code block, quote", "⌘⇧X / ⌘⇧C / ⌘⇧>"))
         return [
             ("Navigation", navigation),
             ("Conversation", conversation),

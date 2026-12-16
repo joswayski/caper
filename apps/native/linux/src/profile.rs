@@ -475,6 +475,16 @@ impl App {
                 card.details.append(&button);
             }
         }
+        if !profile.me
+            && !card.menu_only
+            && let Some(member) = state
+                .detail
+                .as_ref()
+                .and_then(|d| d.members.iter().find(|m| m.id == person))
+            && let Some(roles_button) = self.member_roles_button(&state, member)
+        {
+            card.details.append(&roles_button);
+        }
         if let Some(status) = &open.status {
             let status = label(status, &["muted", "small"]);
             status.set_wrap(true);
@@ -816,6 +826,7 @@ impl super::State {
                     kind: "user".into(),
                     id: Some(id.to_owned()),
                     username: None,
+                    color: None,
                 },
                 me,
                 members,

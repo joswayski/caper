@@ -18,7 +18,7 @@ import AppKit
         files.update(message.content.attachments ?? [])
         if !(message.content.attachments ?? []).isEmpty { append(files) }
         if let gif = message.content.gif { append(AppKitMessageGIF(gif, show: show)) }
-        if !(message.content.embeds ?? []).isEmpty { embeds.update(message.content.embeds ?? []); append(embeds) }
+        if message.content.suppressEmbeds != true, !(message.content.embeds ?? []).isEmpty { embeds.update(message.content.embeds ?? []); append(embeds) }
         if MentionAutocomplete.asksFeedback(message) {
             let label = AppKitKit.label(FeedbackInbox.notified, size: 11, color: AppKitKit.muted)
             label.setAccessibilityIdentifier("feedback-notified-\(message.id)"); append(label)
@@ -64,7 +64,7 @@ import AppKit
             let preview = AppKitOriginalMessage(original, show: show)
             card.addArrangedSubview(preview); AppKitKit.fillWidth(preview, of: card)
             preview.heightChanged = { [weak self] in self?.heightChanged?() }
-            if !original.isDeleted, let cards = original.content.embeds, !cards.isEmpty {
+            if !original.isDeleted, original.content.suppressEmbeds != true, let cards = original.content.embeds, !cards.isEmpty {
                 let embeds = AppKitMessageEmbeds(); embeds.update(cards)
                 card.addArrangedSubview(embeds); AppKitKit.fillWidth(embeds, of: card)
             }
@@ -178,7 +178,8 @@ import UIKit
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     public static func shows(_ message: ChatMessage) -> Bool {
-        !message.isDeleted && (!(message.content.attachments ?? []).isEmpty || message.content.gif != nil || !(message.content.embeds ?? []).isEmpty || message.forward != nil || MentionAutocomplete.asksFeedback(message)
+        let hasEmbeds = message.content.suppressEmbeds != true && !(message.content.embeds ?? []).isEmpty
+        return !message.isDeleted && (!(message.content.attachments ?? []).isEmpty || message.content.gif != nil || hasEmbeds || message.forward != nil || MentionAutocomplete.asksFeedback(message)
             || MessageLinkCards.hasLinks(message))
     }
     public static func shows(_ pending: PendingMessage) -> Bool { !pending.attachments.isEmpty || pending.gif != nil || !pending.embeds.isEmpty }
@@ -217,7 +218,7 @@ import UIKit
         stack.accessibilityIdentifier = "message-link-card-\(target.messageID)"
         stack.addArrangedSubview(UIKitMessageDialog.label("Linked message", size: 11))
         stack.addArrangedSubview(UIKitOriginalMessage(source, show: { [weak self] in self?.show($0) }))
-        if !source.isDeleted, let cards = source.content.embeds, !cards.isEmpty {
+        if !source.isDeleted, source.content.suppressEmbeds != true, let cards = source.content.embeds, !cards.isEmpty {
             let embeds = UIKitMessageEmbeds(); embeds.update(cards); stack.addArrangedSubview(embeds)
         }
         let jump = UIKitMessageDialog.button("Jump to message") { if !SwipeTapGuard.swiping { MessageLinkCards.shared.jump(target) } }
@@ -244,7 +245,7 @@ import UIKit
         if let value {
             if let gif { gif.update(value) } else { gif = UIKitMessageGIF(value, show: { [weak self] in self?.show($0) }) }; gif?.alpha = pending == nil ? 1 : 0.7
         } else { gif?.removeFromSuperview(); gif = nil }
-        let cards = message?.isDeleted == true ? [] : message?.content.embeds ?? pending?.embeds ?? []
+        let cards = (message?.isDeleted == true || message?.content.suppressEmbeds == true) ? [] : message?.content.embeds ?? pending?.embeds ?? []
         embeds.update(cards)
         var rows: [UIView] = []
         if !attachments.isEmpty, let files { rows.append(files) }; if let gif { rows.append(gif) }; if !cards.isEmpty { rows.append(embeds) }

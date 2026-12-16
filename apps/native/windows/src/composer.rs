@@ -410,6 +410,17 @@ impl Composer {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
+    /// Whether the caret sits inside an open fenced code block (```), so Enter
+    /// inserts a newline rather than sending the message.
+    pub fn in_open_code_block(&self) -> bool {
+        let before = String::from_utf16_lossy(&self.text[..self.caret.min(self.text.len())]);
+        let fences = before
+            .lines()
+            .filter(|line| line.trim_start().starts_with("```"))
+            .count();
+        fences % 2 == 1
+    }
+
     /// The text as laid out: a formatted composer's visible text, and the
     /// IME's composition at the caret.
     pub fn display(&self) -> Vec<u16> {

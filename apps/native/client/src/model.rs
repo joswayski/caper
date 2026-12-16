@@ -1750,6 +1750,8 @@ pub struct Mention {
     pub id: Option<String>,
     #[serde(default, alias = "name", skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
 }
 
 /// Mentions only decorate text, so a missing, `null` or unexpected list, or an
@@ -4507,6 +4509,7 @@ mod tests {
             kind: "user".into(),
             id: Some("peer".into()),
             username: Some("peer".into()),
+            color: None,
         }];
         let pin = Pin {
             author: original.author.clone(),
@@ -5870,16 +5873,19 @@ mod tests {
                     kind: "user".into(),
                     id: Some("user00000001".into()),
                     username: Some("alice".into()),
+                    color: None,
                 },
                 Mention {
                     kind: "everyone".into(),
                     id: None,
                     username: None,
+                    color: None,
                 },
                 Mention {
                     kind: "channel".into(),
                     id: Some("chan00000001".into()),
                     username: None,
+                    color: None,
                 },
             ]
         );

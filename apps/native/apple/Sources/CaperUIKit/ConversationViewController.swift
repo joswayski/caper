@@ -1075,7 +1075,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             ? Set(items.compactMap(\.rowID).filter { rows[$0] == nil }) : []
         // Others' messages arriving at the live end: a faint tap, and counted while the reader is up in it.
         if !switched, live, self.live, !model.chat.hasNewer {
-            let arrived = JumpToLatest.arrivals(messages, previousIDs: shownMessageIDs, viewerID: viewerID)
+            let arrived = JumpToLatest.arrivals(messages, previousIDs: shownMessageIDs, viewerID: viewerID, blockedIDs: model.chat.blockedAuthorIDs)
             if arrived > 0 { CaperHaptics.arrival() }
             if !atTail { jumpCount += arrived }
         } else if switched { jumpCount = 0 }

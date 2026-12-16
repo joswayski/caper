@@ -1626,6 +1626,9 @@ impl App {
                 }
                 if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                     && !modifiers.contains(gdk::ModifierType::SHIFT_MASK)
+                    && !view
+                        .upgrade()
+                        .is_some_and(|view| crate::composing::in_open_code_block(&view.buffer()))
                 {
                     app.send_message(thread);
                     return glib::Propagation::Stop;

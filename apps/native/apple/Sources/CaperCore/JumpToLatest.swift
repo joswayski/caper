@@ -58,9 +58,9 @@ public enum JumpToLatest {
     }
 
     /// Other people's messages in `next` that arrived at the live end since
-    /// `previousIDs`: after the last previously loaded message, not deleted.
-    public static func arrivals(_ next: [ChatMessage], previousIDs: Set<String>, viewerID: String?) -> Int {
+    /// `previousIDs`: after the last previously loaded message, not deleted or blocked.
+    public static func arrivals(_ next: [ChatMessage], previousIDs: Set<String>, viewerID: String?, blockedIDs: Set<String> = []) -> Int {
         guard let lastKnown = next.lastIndex(where: { previousIDs.contains($0.id) }) else { return 0 }
-        return next[(lastKnown + 1)...].filter { !previousIDs.contains($0.id) && !$0.isDeleted && $0.author.id != viewerID }.count
+        return next[(lastKnown + 1)...].filter { !previousIDs.contains($0.id) && !$0.isDeleted && $0.author.id != viewerID && !blockedIDs.contains($0.author.id) }.count
     }
 }

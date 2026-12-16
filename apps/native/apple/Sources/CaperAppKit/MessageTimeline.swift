@@ -36,6 +36,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var reactionErrors: [String: String] = [:]
     private var pinErrors: [String: String] = [:]
     private var pendingPins: Set<String> = []
+    private var unreadThreads: Set<String> = []
     private var followEnd = true
     private var selection: [String: (text: String, range: NSRange)] = [:]
     private var focusedID: String?
@@ -238,6 +239,7 @@ enum PendingAction { case retry, edit, dismiss }
                 pending: PendingMessage? = nil, pendingAuthor: ChatAuthor? = nil, pendingError: String? = nil,
                 sendRejected: Bool = false, sendUploadFailed: Bool = false, canEditPending: Bool = true,
                 canInteract: Bool = false, reactionErrors: [String: String] = [:], pinErrors: [String: String] = [:], pendingPins: Set<String> = [],
+                unreadThreads: Set<String> = [],
                 canReact: Bool = true, canReply: Bool = true) {
         let changedConversation = self.conversationID != conversationID
         let anchor = geometry.anchor(at: contentView.bounds.minY)
@@ -266,7 +268,7 @@ enum PendingAction { case retry, edit, dismiss }
         // Other people's messages that arrive at the live end while the reader
         // is up in the history count on Jump to latest.
         let arrived = changedConversation || followEnd || !live ? 0
-            : JumpToLatest.arrivals(messages, previousIDs: Set(self.messages.map(\.id)), viewerID: viewerID)
+            : JumpToLatest.arrivals(messages, previousIDs: Set(self.messages.map(\.id)), viewerID: viewerID, blockedIDs: blocked)
         let previous = Dictionary(uniqueKeysWithValues: entries.enumerated().map { (key($0.element), $0.offset) })
         var invalid = Set<String>()
         for (index, entry) in next.enumerated() {
@@ -279,6 +281,7 @@ enum PendingAction { case retry, edit, dismiss }
                 self.reactionErrors[$0] != reactionErrors[$0]
                     || self.pinErrors[$0] != pinErrors[$0]
                     || self.pendingPins.contains($0) != pendingPins.contains($0)
+                    || self.unreadThreads.contains($0) != unreadThreads.contains($0)
             } ?? false
             // Deleting or inserting a predecessor (or pending send) can change
             // grouping even when this message itself has not changed.
@@ -329,6 +332,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.reactionErrors = reactionErrors
         self.pinErrors = pinErrors
         self.pendingPins = pendingPins
+        self.unreadThreads = unreadThreads
         if arrived > 0 { jump.count += arrived }
         if changedConversation {
             dismissHover?()
@@ -698,6 +702,7 @@ enum PendingAction { case retry, edit, dismiss }
                 continued: continues(at: index, in: entries, pending: activePending, author: pendingAuthor), day: revealedBlocked ? nil : day, newMessages: newMessages,
                 viewerID: viewerID, revealedBlocked: revealedBlocked, canInteract: canInteract, inThread: inThread,
                 reactionError: reactionErrors[message.id], pinError: pinErrors[message.id], pinPending: pendingPins.contains(message.id),
+                threadUnread: unreadThreads.contains(message.threadRootId ?? message.id),
                 canReact: canReact, canReply: canReply, react: react)
             row.setActionActive(message.id == activeMessageID)
             row.setEditing(message.id == editingMessageID)
@@ -808,6 +813,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var editPendingButton: NativeButton?
     private var dismissPendingButton: NativeButton?
     private var pinPending = false
+    private var threadUnread = false
     private var layoutWidth: CGFloat = 0
     private var compact: Bool { layoutWidth < 260 }
     private var textInset: CGFloat { compact ? 20 : 68 }
@@ -1163,7 +1169,7 @@ enum PendingAction { case retry, edit, dismiss }
         pendingRejected = false; pendingUploadFailed = false; pendingCanEdit = true
         blockedRun = nil; revealedBlocked = false; toggleBlocked = nil
         callLine = nil; grouped = false; continued = false; viewerID = nil
-        showsAdmin = false; showsGuest = false; pinPending = false
+        showsAdmin = false; showsGuest = false; pinPending = false; threadUnread = false
         canInteract = false; canReact = true; canReply = true
         layoutWidth = 0; trackingRect = nil
         hovered = false; menuOpen = false; actionActive = false; activeMenu = nil
@@ -1435,7 +1441,7 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
-    func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, canReact: Bool = true, canReply: Bool = true, react: ((String, String) -> Void)?) {
+    func configure(_ message: ChatMessage, grouped: Bool, continued: Bool = false, day: String?, newMessages: Bool = false, viewerID: String?, revealedBlocked: Bool, canInteract: Bool, inThread: Bool, inPins: Bool = false, reactionError: String?, pinError: String?, pinPending: Bool, threadUnread: Bool = false, canReact: Bool = true, canReply: Bool = true, react: ((String, String) -> Void)?) {
         let wasPending = self.pending != nil
         // A call record or join announcement has no author/time header of its own.
         let callLine = message.isDeleted ? nil : CallRecord.line(message, viewerID: viewerID)
@@ -1445,7 +1451,7 @@ enum PendingAction { case retry, edit, dismiss }
         let linkCards: [MessageLinkCards.Card] = showsLinks ? MessageLinkCards.shared.cards(for: message, in: self).map { $0.card } : []
         if !showsLinks { MessageLinkCards.shared.hide(in: self) }
         let wasJoin = self.isJoin
-        guard wasPending || wasJoin != isJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || self.canReact != canReact || self.canReply != canReply || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending || self.joinInPins != inPins else { return }
+        guard wasPending || wasJoin != isJoin || self.message != message || self.linkCards != linkCards || self.grouped != grouped || self.continued != continued || self.day.stringValue != (day ?? "") || unread.isHidden == newMessages || self.viewerID != viewerID || self.revealedBlocked != revealedBlocked || self.canInteract != canInteract || self.canReact != canReact || self.canReply != canReply || reactionFailure.stringValue != (reactionError ?? "") || pinFailure.stringValue != (pinError ?? "") || self.pinPending != pinPending || self.threadUnread != threadUnread || self.joinInPins != inPins else { return }
         if !isJoin { leaveJoin() }
         let range = body.selectedRange()
         // Another message, or edited text, hides its spoilers again.
@@ -1484,6 +1490,7 @@ enum PendingAction { case retry, edit, dismiss }
         self.canInteract = canInteract
         self.canReact = canReact; self.canReply = canReply
         self.pinPending = pinPending
+        self.threadUnread = threadUnread
         self.showsAdmin = message.author.isAdmin
         self.showsGuest = message.author.isGuest
         blockedRun = nil; self.revealedBlocked = revealedBlocked
@@ -1502,8 +1509,9 @@ enum PendingAction { case retry, edit, dismiss }
             let thread = ensureThread()
             let count = message.thread?.replyCount ?? 0
             thread.isHidden = false
-            thread.title = message.threadRootId != nil ? "View thread" : "\(count) \(count == 1 ? "reply" : "replies")"
-            thread.setAccessibilityLabel(thread.title)
+            let base = message.threadRootId != nil ? "View thread" : "\(count) \(count == 1 ? "reply" : "replies")"
+            thread.title = threadUnread ? "\(base) · ● Unread" : base
+            thread.setAccessibilityLabel(threadUnread ? "\(base), unread" : base)
             thread.setAccessibilityIdentifier("thread-summary-\(message.id)")
         } else {
             threadButton?.isHidden = true

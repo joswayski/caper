@@ -70,6 +70,8 @@ struct Piece {
     link: Option<String>,
     /// A mention pill, with the account id its link opens for a person.
     pill: Option<Option<String>>,
+    /// Custom RGB role color for a `@role` mention pill, when the role has one.
+    pill_color: Option<u32>,
     /// The pill is drawn quietly and opens nothing (`Body::quiet`).
     quiet: bool,
     /// The contiguous spoiler it belongs to, which reveals as one.
@@ -125,6 +127,14 @@ impl Body {
                                 .flatten()
                         })
                         .collect();
+                    let pill_colors: Vec<Option<u32>> = highlighted
+                        .iter()
+                        .map(|(_, mention)| {
+                            (mention.kind == "role")
+                                .then_some(mention.color.filter(|&c| c > 0))
+                                .flatten()
+                        })
+                        .collect();
                     let mut links: Vec<(Range<usize>, String)> = Vec::new();
                     let mut gap_start = 0;
                     for gap_end in pills
@@ -152,6 +162,7 @@ impl Body {
                                 style,
                                 link: None,
                                 pill: None,
+                                pill_color: None,
                                 quiet: false,
                                 spoiler: None,
                             });
@@ -192,6 +203,7 @@ impl Body {
                                 style,
                                 link: in_link.then(|| links[li].1.clone()),
                                 pill: in_pill.then(|| people[pi].map(str::to_owned)),
+                                pill_color: in_pill.then(|| pill_colors[pi]).flatten(),
                                 quiet: false,
                                 spoiler: None,
                             });
@@ -391,7 +403,13 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
                     }
                 }
                 if piece.quiet && piece.pill.is_some() {
-                    out.push_str(&format!("<span {}>", spans.quiet_mention));
+                    if let Some(rgb) = piece.pill_color {
+                        out.push_str(&format!(
+                            "<span background=\"#{rgb:06x}\" bgalpha=\"15%\" underline=\"none\">"
+                        ));
+                    } else {
+                        out.push_str(&format!("<span {}>", spans.quiet_mention));
+                    }
                     close.push("</span>");
                 } else if let Some(person) = &piece.pill {
                     if let Some(id) = person {
@@ -401,7 +419,13 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
                         ));
                         close.push("</a>");
                     }
-                    out.push_str(&format!("<span {}>", spans.mention));
+                    if let Some(rgb) = piece.pill_color {
+                        out.push_str(&format!(
+                            "<span background=\"#{rgb:06x}\" bgalpha=\"20%\" foreground=\"#{rgb:06x}\" weight=\"500\" underline=\"none\">"
+                        ));
+                    } else {
+                        out.push_str(&format!("<span {}>", spans.mention));
+                    }
                     close.push("</span>");
                 }
             }
@@ -621,6 +645,7 @@ mod tests {
             kind: "user".into(),
             id: Some("id".into()),
             username: Some(name.into()),
+            color: None,
         }
     }
 

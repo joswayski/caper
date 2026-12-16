@@ -66,6 +66,13 @@ const ON_FACE: u32 = 0xF4F4F6;
 /// while a file has no fraction to show.
 pub const TIMER_DRAFTS: usize = 51;
 
+/// An open native file picker and its target composer (`None` for the channel
+/// composer, `Some(root)` for an open thread).
+pub struct FileDialog {
+    pub thread_root: Option<String>,
+    pub rx: Receiver<Vec<PathBuf>>,
+}
+
 /// A voice message sends separately, retaining its id across uncertain failures.
 pub struct AutoSend {
     pub client_id: String,
@@ -1410,15 +1417,39 @@ impl App {
         if self.file_dialog.is_some() || !self.live.as_ref().is_some_and(|l| l.can_attach()) {
             return;
         }
-        self.file_dialog = Some(pick(self.hwnd));
+        self.file_dialog = Some(FileDialog {
+            thread_root: None,
+            rx: pick(self.hwnd),
+        });
+    }
+
+    /// Attach files to the open thread via the system dialog.
+    pub fn pick_thread_files(&mut self) {
+        let Some(root) = self.thread.as_ref().map(|t| t.root.clone()) else {
+            return;
+        };
+        if self.file_dialog.is_some() || !self.live.as_ref().is_some_and(|l| l.can_attach()) {
+            return;
+        }
+        self.file_dialog = Some(FileDialog {
+            thread_root: Some(root),
+            rx: pick(self.hwnd),
+        });
     }
 
     /// The dialog's choice, once made.
     pub fn poll_file_dialog(&mut self) {
-        let Some(rx) = &self.file_dialog else { return };
-        if let Ok(paths) = rx.try_recv() {
-            self.file_dialog = None;
-            self.attach(paths.into_iter().map(|p| (p, None)).collect());
+        let result = self.file_dialog.as_ref().and_then(|d| d.rx.try_recv().ok());
+        let Some(paths) = result else { return };
+        let target = self.file_dialog.take().and_then(|d| d.thread_root);
+        let files = paths.into_iter().map(|p| (p, None)).collect();
+        match target {
+            Some(root) => {
+                if self.thread.as_ref().is_some_and(|t| t.root == root) {
+                    self.attach_thread(&root, files);
+                }
+            }
+            None => self.attach(files),
         }
     }
 
@@ -1465,11 +1496,22 @@ impl App {
         if files.is_empty() {
             return false;
         }
-        if let Some(live) = &mut self.live {
-            self.attach_error = live.add_files(files, Some(root.as_str()));
+        self.attach_thread(&root, files);
+        true
+    }
+
+    fn attach_thread(&mut self, root: &str, files: Vec<(PathBuf, Option<Arc<Scratch>>)>) {
+        if files.is_empty() {
+            return;
+        }
+        let Some(live) = &mut self.live else { return };
+        let error = live.add_files(files, Some(root));
+        if let Some(t) = &mut self.thread
+            && t.root == root
+        {
+            t.attach_error = error;
         }
         self.drafts_changed();
-        true
     }
 
     fn attach(&mut self, files: Vec<(PathBuf, Option<Arc<Scratch>>)>) {

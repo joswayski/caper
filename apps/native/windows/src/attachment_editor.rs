@@ -51,6 +51,8 @@ pub enum Part {
     AddText,
     CustomColor,
     Open,
+    Spoiler,
+    Remove,
 }
 
 impl Part {
@@ -77,6 +79,8 @@ impl Part {
             Self::AddText => 23,
             Self::CustomColor => 24,
             Self::Open => 25,
+            Self::Spoiler => 26,
+            Self::Remove => 27,
         }
     }
 }
@@ -121,6 +125,8 @@ pub struct Editor {
     color_picker: Option<Receiver<Option<[u8; 3]>>>,
     /// A private profile photo, not an eager message upload.
     profile_picture: Option<Arc<Scratch>>,
+    /// Whether this staged message attachment is marked as a spoiler.
+    spoiler: bool,
 }
 
 fn inside(r: D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -182,6 +188,7 @@ impl Editor {
             opening: None,
             color_picker: None,
             profile_picture: None,
+            spoiler: false,
         }
     }
 
@@ -426,6 +433,9 @@ impl Editor {
                 && self.opening.is_none()
                 && (!self.initial.is_edited() || self.prepared.is_some());
         }
+        if matches!(p, Part::Spoiler | Part::Remove) {
+            return !self.busy && self.profile_picture.is_none();
+        }
         if self.busy || self.still.is_none() {
             return false;
         }
@@ -479,6 +489,13 @@ impl Editor {
             Part::AddText => "Apply text".into(),
             Part::CustomColor => "Custom color".into(),
             Part::Open => "Open in default app".into(),
+            Part::Spoiler => if self.spoiler {
+                "Unmark spoiler"
+            } else {
+                "Mark as spoiler"
+            }
+            .into(),
+            Part::Remove => "Remove".into(),
         }
     }
 
@@ -498,6 +515,9 @@ impl Editor {
             Part::Reset,
             Part::Open,
         ];
+        if self.profile_picture.is_none() {
+            buttons.extend([Part::Spoiler, Part::Remove]);
+        }
         // Reserve tool options even in viewing mode: choosing Draw or Text
         // must not move the picture under the pointer.
         buttons.extend((0..edit::COLORS.len()).map(Part::Color));
@@ -512,6 +532,8 @@ impl Editor {
             let width = match p {
                 Part::Cancel => 132.0,
                 Part::Open => 148.0,
+                Part::Spoiler => 128.0,
+                Part::Remove => 84.0,
                 Part::CustomColor => 104.0,
                 Part::Rotate | Part::Erase | Part::AddText => 104.0,
                 _ => 72.0,
@@ -661,6 +683,7 @@ impl Editor {
                                 | (Tool::Text, Part::Text)
                         )
                         || matches!(p, Part::Color(i) if edit::COLORS[*i] == self.color)
+                        || (*p == Part::Spoiler && self.spoiler)
                     {
                         &g.brushes.terracotta
                     } else {
@@ -735,7 +758,8 @@ impl App {
             }
             return synced;
         };
-        let editor = Editor::new(self.hwnd, key, u.source_name.clone(), path, u.edit.clone());
+        let mut editor = Editor::new(self.hwnd, key, u.source_name.clone(), path, u.edit.clone());
+        editor.spoiler = u.spoiler;
         self.set_composer_focus(false);
         self.set_thread_focus(false);
         self.close_menu();
@@ -905,6 +929,31 @@ impl App {
         }
         if p == Part::Cancel {
             return self.close_attachment_editor();
+        }
+        if p == Part::Remove {
+            let key = e.key;
+            self.close_attachment_editor();
+            if let Some(live) = &mut self.live {
+                live.remove_draft(key);
+            }
+            self.attach_error = None;
+            if let Some(t) = &mut self.thread {
+                t.attach_error = None;
+            }
+            self.drafts_changed();
+            return;
+        }
+        if p == Part::Spoiler {
+            let key = e.key;
+            e.spoiler = !e.spoiler;
+            e.focus = p;
+            if let Some(live) = &mut self.live {
+                live.toggle_spoiler(key);
+            }
+            self.drafts_changed();
+            self.events |= EV_SCREEN | EV_FOCUS;
+            self.attachment_editor_changed();
+            return;
         }
         e.end();
         e.focus = p;

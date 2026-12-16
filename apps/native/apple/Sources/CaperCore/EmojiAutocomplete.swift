@@ -944,7 +944,7 @@ public final class ComposerTextView: NSTextView {
     }
     /// "B — Bold" for styles with a shortcut, otherwise the style's name.
     nonisolated public static func formatMenuTitle(_ item: MessageFormattingAction) -> String {
-        item.key.map { "\($0.uppercased()) — \(item.title)" } ?? item.title
+        item.key.map { "\(item.shift ? "⇧" : "")\($0.uppercased()) — \(item.title)" } ?? item.title
     }
     /// The Edit menu's formatting items show which styles the selection has.
     public override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -966,6 +966,7 @@ public final class ComposerTextView: NSTextView {
             for item in MessageFormattingAction.all {
                 if item.style == .quote { menu.insertItem(.separator(), at: index); index += 1 }
                 let entry = NSMenuItem(title: Self.formatMenuTitle(item), action: Self.formatSelector(item.style), keyEquivalent: item.key ?? "")
+                if item.shift { entry.keyEquivalentModifierMask = [.command, .shift] }
                 entry.target = self
                 entry.image = item.image(size: 16)
                 entry.state = pressed.contains(item.style) ? .on : .off
@@ -1218,17 +1219,22 @@ struct NativeMessageTextEditor: NSViewRepresentable {
         }
         @MainActor func handle(_ event: NSEvent) -> Bool {
             guard let view, !view.hasMarkedText() else { return false }
-            if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-               let key = event.charactersIgnoringModifiers, let item = MessageFormattingAction.shortcut(key) {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if (flags == .command || flags == [.command, .shift]),
+               let key = event.charactersIgnoringModifiers,
+               let item = MessageFormattingAction.shortcut(key, shift: flags.contains(.shift)) {
                 format(item.style); return true
             }
             let key = event.keyCode
             if parent.controller.match != nil {
                 if key == 125 || key == 126 { parent.controller.move(down: key == 125); return true }
-                if (key == 36 || key == 48) && !event.modifierFlags.contains(.shift) { accept(parent.controller.selected); return true }
+                if (key == 36 || key == 76 || key == 48) && !event.modifierFlags.contains(.shift) { accept(parent.controller.selected); return true }
                 if key == 53 { dismissed = true; parent.controller.update(nil); return true }
             }
-            if key == 36 && parent.submitOnReturn && !event.modifierFlags.contains(.shift) { parent.submit(); return true }
+            if (key == 36 || key == 76) && parent.submitOnReturn && !event.modifierFlags.contains(.shift)
+                && !MessageFormatting.inOpenCodeBlock(view.string, selection: view.selectedRange()) {
+                parent.submit(); return true
+            }
             return false
         }
         @MainActor func format(_ style: MessageStyle) {

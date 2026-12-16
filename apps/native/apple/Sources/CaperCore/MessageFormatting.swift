@@ -29,18 +29,20 @@ public struct MessageFormattingAction: Sendable {
     public let icon: String
     /// The lowercase Command shortcut, if any.
     public let key: String?
+    /// Whether the shortcut requires Shift (e.g. ⌘⇧X, ⌘⇧C, ⌘⇧>).
+    public let shift: Bool
     /// Quote, Code block and Spoiler follow the inline styles after a divider.
     public var block: Bool { style == .quote || style == .codeBlock || style == .spoiler }
 
     public static let all: [MessageFormattingAction] = [
-        .init(style: .bold, title: "Bold", icon: "bold", key: "b"),
-        .init(style: .italic, title: "Italic", icon: "italic", key: "i"),
-        .init(style: .underline, title: "Underline", icon: "underline", key: "u"),
-        .init(style: .strikethrough, title: "Strikethrough", icon: "strikethrough", key: nil),
-        .init(style: .code, title: "Inline code", icon: "code", key: "e"),
-        .init(style: .quote, title: "Quote", icon: "text-quote", key: nil),
-        .init(style: .codeBlock, title: "Code block", icon: "square-code", key: nil),
-        .init(style: .spoiler, title: "Spoiler", icon: "eye-off", key: nil),
+        .init(style: .bold, title: "Bold", icon: "bold", key: "b", shift: false),
+        .init(style: .italic, title: "Italic", icon: "italic", key: "i", shift: false),
+        .init(style: .underline, title: "Underline", icon: "underline", key: "u", shift: false),
+        .init(style: .strikethrough, title: "Strikethrough", icon: "strikethrough", key: "x", shift: true),
+        .init(style: .code, title: "Inline code", icon: "code", key: "e", shift: false),
+        .init(style: .quote, title: "Quote", icon: "text-quote", key: ">", shift: true),
+        .init(style: .codeBlock, title: "Code block", icon: "square-code", key: "c", shift: true),
+        .init(style: .spoiler, title: "Spoiler", icon: "eye-off", key: nil, shift: false),
     ]
 
     #if os(macOS)
@@ -63,9 +65,14 @@ public struct MessageFormattingAction: Sendable {
     }
     #endif
 
-    /// The action for a Command shortcut (B, I, U or E).
-    public static func shortcut(_ key: String) -> MessageFormattingAction? {
-        all.first { $0.key == key.lowercased() }
+    /// The action for a Command (or Command+Shift) shortcut.
+    public static func shortcut(_ key: String, shift: Bool = false) -> MessageFormattingAction? {
+        let lower = key.lowercased()
+        return all.first { action in
+            guard action.shift == shift, let expected = action.key else { return false }
+            if expected == ">" { return lower == ">" || lower == "." }
+            return expected == lower
+        }
     }
 }
 
@@ -200,6 +207,18 @@ public enum MessageFormatting {
     public static func normalizedSelection(_ text: String, selection: NSRange) -> NSRange {
         let parsed = projection(text)
         return parsed.sourceRange(parsed.visibleRange(selection))
+    }
+
+    /// Whether the caret sits inside an unclosed fenced code block (```), so
+    /// Enter inserts a newline instead of sending the message.
+    public static func inOpenCodeBlock(_ text: String, selection: NSRange) -> Bool {
+        let ns = text as NSString
+        let end = min(max(selection.location, 0), ns.length)
+        let before = ns.substring(to: end)
+        let fences = before.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { $0.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("```") }
+            .count
+        return fences % 2 == 1
     }
 
     static func copiedText(_ text: String, selection: NSRange) -> String {

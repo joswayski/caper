@@ -40,7 +40,7 @@ import Observation
 
     var dirty: Bool {
         guard let role = editing else { return false }
-        return name != role.name || color != role.color || bits != role.bits
+        return (!role.everyone && (name != role.name || color != role.color)) || bits != role.bits
     }
     var nameError: String? {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +78,7 @@ import Observation
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines), color = color, bits = bits
         run { [self] in
             let saved = try await model.updateRole(role, name: !role.everyone && name != role.name ? name : nil,
-                                                   color: color != role.color ? .some(color) : nil,
+                                                   color: !role.everyone && color != role.color ? .some(color) : nil,
                                                    permissions: bits != role.bits ? bits : nil)
             if editingID == saved.id { self.name = saved.name; self.color = saved.color; self.bits = saved.bits }
         }
@@ -247,7 +247,7 @@ import Observation
         (model.detail?.orderedRoles ?? []).filter { role in !role.everyone && !overwrites.contains { $0.type == .role && $0.targetId == role.id } }
     }
     var addableMembers: [Member] {
-        (model.detail?.members ?? []).filter { member in !overwrites.contains { $0.type == .member && $0.targetId == member.id } }
+        (model.detail?.members ?? []).filter { member in !member.owner && !overwrites.contains { $0.type == .member && $0.targetId == member.id } }
     }
 
     func canSet(_ permission: Int64) -> Bool { live && canEdit && !pending && model.canGrant(permission) }
@@ -324,7 +324,9 @@ import Observation
         return model.assignableRoles.map { ($0, held.contains($0.id)) }
     }
     static func shows(_ model: AppModel, member: Member) -> Bool {
-        model.can(Permission.manageRoles) && model.detail?.space.demo != true && !model.assignableRoles.isEmpty
+        guard model.can(Permission.manageRoles), model.detail?.space.demo != true, !model.assignableRoles.isEmpty,
+              !member.owner, let detail = model.detail else { return false }
+        return model.isOwner || detail.rank(roleIds: member.roleIds) < model.viewerRank
     }
     /// Gives or takes `role`; a failure shows as the workspace error.
     static func toggle(_ model: AppModel, member: Member, role: SpaceRole) {
@@ -493,7 +495,11 @@ extension NSColor {
         name.isEnabled = editable && !role.everyone && !state.pending
         let showsNameError = editable && !role.everyone && state.dirty && state.nameError != nil
         nameError.stringValue = state.nameError ?? ""; nameError.isHidden = !showsNameError
-        for swatch in swatches { swatch.chosen = swatch.color == state.color; swatch.isEnabled = editable && !state.pending }
+        for swatch in swatches {
+            swatch.chosen = swatch.color == state.color
+            swatch.isHidden = role.everyone
+            swatch.isEnabled = editable && !role.everyone && !state.pending
+        }
         for (permission, row) in toggles {
             row.isOn = SpacePermissions.has(state.bits, permission.value)
             row.isEnabled = state.canToggle(permission.value)
@@ -901,7 +907,8 @@ extension UIColor {
             swatch.layer.borderWidth = chosen ? 2 : (color == nil ? 1 : 0)
             swatch.layer.borderColor = UIColor(chosen ? CaperTheme.text : CaperTheme.border).cgColor
             swatch.accessibilityTraits = chosen ? [.button, .selected] : .button
-            swatch.isEnabled = editable && !state.pending
+            swatch.isHidden = role.everyone
+            swatch.isEnabled = editable && !role.everyone && !state.pending
         }
         for (permission, toggle) in toggles {
             toggle.isOn = SpacePermissions.has(state.bits, permission.value)

@@ -66,6 +66,8 @@ pub enum Span {
         style: i32,
         /// A resolved `@` mention, drawn as a pill.
         mention: bool,
+        /// Custom RGB color for a `@role` mention pill, when the role has one.
+        mention_color: Option<u32>,
         href: Option<String>,
     },
     /// A fenced code block header or syntax-highlighted token.
@@ -384,6 +386,7 @@ impl Conversation {
                 text,
                 style,
                 mention,
+                mention_color,
                 href,
             } = span
             {
@@ -400,11 +403,13 @@ impl Conversation {
                     (on(CODE_BLOCK), SpanKind::CodeBlock),
                     (on(SPOILER), SpanKind::Spoiler),
                     (on(QUOTE), SpanKind::Quote),
-                    (*mention, SpanKind::Mention),
                 ] {
                     if on {
                         spans.push((start, len, kind));
                     }
+                }
+                if *mention {
+                    spans.push((start, len, SpanKind::Mention(*mention_color)));
                 }
                 if let Some(href) = href {
                     spans.push((start, len, SpanKind::Link));
@@ -435,7 +440,7 @@ impl Conversation {
                 Span::Rich { .. } | Span::CodeBlock { .. } => unreachable!("handled above"),
                 Span::Mention(a) => (
                     format!("@{}", self.members[*a].name),
-                    Some(SpanKind::Mention),
+                    Some(SpanKind::Mention(None)),
                 ),
             };
             len16 += text.encode_utf16().count();
@@ -470,7 +475,7 @@ pub enum SpanKind {
     /// A quoted line (and the newline between two of them).
     Quote,
     Link,
-    Mention,
+    Mention(Option<u32>),
 }
 
 // ---------------------------------------------------------------------------

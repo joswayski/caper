@@ -858,6 +858,7 @@ impl App {
             kind: "user".into(),
             id: Some(peer.id.clone()),
             username: Some(peer.username.clone()),
+            color: None,
         };
         self.open_profile(peer.id, entry, None, x, y);
         if let Some(card) = &mut self.profile {
@@ -971,6 +972,7 @@ impl App {
                 kind: "user".into(),
                 id: Some(a.id.clone()),
                 username: None,
+                color: None,
             };
             (a.id.clone(), entry, Some(a))
         };
@@ -1007,6 +1009,7 @@ impl App {
             kind: "user".into(),
             id: Some(id.clone()),
             username: None,
+            color: None,
         };
         self.open_profile(id, entry, None, x, y);
     }
