@@ -201,13 +201,21 @@ pub(crate) async fn read(
                        -- The team answering in a DM it visits, personal notes included.
                        OR (NOT n.actor_id IN(d.low_user_id,d.high_user_id) AND public.feedback_access(ch.id,n.actor_id))))
                    OR public.direct_group_member(ch.id,n.user_id))
-                   AND COALESCE(r.seq,0)<m.channel_seq
+                   AND (CASE
+                     WHEN m.thread_root_id IS NOT NULL AND NOT COALESCE(m.broadcast,false) THEN COALESCE(tr.seq,0)<m.channel_seq
+                     WHEN m.thread_root_id IS NOT NULL THEN COALESCE(tr.seq,0)<m.channel_seq AND COALESCE(r.seq,0)<m.channel_seq
+                     ELSE COALESCE(r.seq,0)<m.channel_seq
+                   END)
                  ELSE NOT s.demo
                    AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=n.user_id AND sm.deleted_at IS NULL)
                    AND public.can_view_channel(ch.id,n.user_id)
                    AND (n.kind IN ('mention.user','feedback') OR EXISTS(SELECT 1 FROM public.channel_joins cj
                      WHERE cj.channel_id=ch.id AND cj.user_id=n.user_id AND cj.deleted_at IS NULL))
-                   AND COALESCE(cr.seq,0)<m.channel_seq
+                   AND (CASE
+                     WHEN m.thread_root_id IS NOT NULL AND NOT COALESCE(m.broadcast,false) THEN COALESCE(tr.seq,0)<m.channel_seq
+                     WHEN m.thread_root_id IS NOT NULL THEN COALESCE(tr.seq,0)<m.channel_seq AND COALESCE(cr.seq,0)<m.channel_seq
+                     ELSE COALESCE(cr.seq,0)<m.channel_seq
+                   END)
                  END
                  -- The feedback team, visiting where it was asked for.
                  OR (n.kind='feedback' AND (s.id IS NULL OR NOT s.demo)
@@ -234,6 +242,7 @@ pub(crate) async fn read(
          LEFT JOIN public.notification_overrides so ON so.user_id=n.user_id AND so.space_id=ch.space_id
          LEFT JOIN public.direct_reads r ON r.channel_id=n.channel_id AND r.user_id=n.user_id
          LEFT JOIN public.channel_reads cr ON cr.channel_id=n.channel_id AND cr.user_id=n.user_id
+         LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=n.user_id
          WHERE n.user_id=$1 AND n.id>$2 AND n.id<=$3 ORDER BY n.id LIMIT 128"
     ).bind(user).bind(after).bind(head).fetch_all(pool).await?;
     let mut messages: Vec<_> = rows

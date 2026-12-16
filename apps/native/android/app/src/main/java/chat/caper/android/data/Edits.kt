@@ -55,7 +55,8 @@ internal fun MessageVersions.validated(messageId: String, before: Int?): Message
     versions.forEachIndexed { index, value ->
         require(value.revision > 0 && (before == null || value.revision < before) &&
             (index == 0 || value.revision < versions[index - 1].revision) &&
-            value.content.version == 1 && value.content.type == "text" && validEditText(value.content.text) &&
+            value.content.version == 1 && value.content.type == "text" &&
+            validEditText(value.content.text, value.content.attachments.size + if (value.content.gif != null) 1 else 0) &&
             runCatching { Instant.parse(value.createdAt) }.isSuccess) { "Invalid message version." }
     }
     return this

@@ -79,6 +79,13 @@ LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.us
 LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=m.thread_root_id AND ts.user_id=$1
 CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND (
     m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1)))
+    OR (v.space_id IS NOT NULL AND EXISTS(
+        SELECT 1 FROM public.space_member_roles smr
+        JOIN public.space_roles sr ON sr.id=smr.role_id
+        WHERE smr.space_id=v.space_id AND smr.user_id=$1
+          AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
+          AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',sr.external_id))
+    ))
     OR m.payload->'replyTo'->'author'->>'id'=(SELECT external_id FROM public.users WHERE id=$1)
     OR (v.joined AND (m.thread_root_id IS NULL OR m.broadcast) AND (
         m.payload->'content'->'mentions' @> '[{"type":"everyone"}]'::jsonb

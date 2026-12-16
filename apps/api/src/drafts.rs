@@ -26,7 +26,7 @@ pub(crate) const READABLE: &str = "c.deleted_at IS NULL AND (
     OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
         JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
         WHERE d.channel_id=c.id AND $1 IN (d.low_user_id,d.high_user_id)
-          AND d.accepted_at IS NOT NULL
+          AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
           AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
               AND ((b.blocker_id=d.low_user_id AND b.blocked_id=d.high_user_id)
@@ -197,8 +197,7 @@ async fn save(
     let pool = pool(&state)?;
     let user = principal.user.id;
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "conversation not found");
-    let clearing =
-        input.text.is_empty() && input.attachment_ids.as_ref().is_some_and(Vec::is_empty);
+    let clearing = input.text.is_empty() && input.attachment_ids.as_ref().is_none_or(Vec::is_empty);
     let target: Option<(i64, Option<i64>, bool)> = sqlx::query_as(&format!(
         "SELECT c.id, root.id,
                 (c.space_id IS NULL OR (public.channel_permissions(c.id, $1) & {}) <> 0) AS can_send

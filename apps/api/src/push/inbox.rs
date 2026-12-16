@@ -159,10 +159,7 @@ fn list_sql(unread: bool, filter: Filter) -> String {
         let mut tail = String::new();
         match filter {
             Filter::Mentions => {
-                tail.push_str(
-                    "\n    AND m.forward_source_id IS NULL \
-                     AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1)))",
-                );
+                tail.push_str("\n    AND mention.mentioned");
             }
             Filter::Threads => {
                 tail.push_str("\n    AND m.thread_root_id IS NOT NULL");

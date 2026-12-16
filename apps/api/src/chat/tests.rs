@@ -21,7 +21,12 @@ fn text_limits_count_unicode_and_preserve_literal_text() {
     assert!(prepare_text(&"🙂".repeat(4000)).is_ok());
     assert!(prepare_text(&"🙂".repeat(4001)).is_err());
     assert!(prepare_text(" \n\t").is_err());
-    assert!(prepare_text("a\0b").is_err());
+    assert_eq!(
+        prepare_text("first\r\nsecond\rthird").unwrap()["text"],
+        "first\nsecond\nthird"
+    );
+    let err = prepare_text("a\0b").unwrap_err();
+    assert_eq!(err.message, "message contains an unsupported character");
 }
 
 #[test]

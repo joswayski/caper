@@ -445,6 +445,7 @@ public final class AppModel {
     /// no read position.
     public func canMarkUnread(_ message: ChatMessage) -> Bool {
         guard let account, !message.isDeleted, !message.isJoin, !message.id.isEmpty, visit == nil,
+              !chat.isPreview,
               message.channelId == chat.channelID,
               selectedDirectMessage?.status != .incoming else { return false }
         if let root = message.threadRootId {
@@ -2625,29 +2626,39 @@ public final class AppModel {
         guard account != nil, visit == nil else { return false }
         let attempt = generation
         if let id = selectedDirectMessageID {
-            guard let index = directMessages.firstIndex(where: { $0.id == id }), directMessages[index].unread else { return false }
-            let seq = directMessages[index].lastSeq
-            directMessages[index] = directMessages[index].with(readSeq: seq)
-            unreadRevision += 1
-            Task {
-                try? await api.markDirectMessageRead(id: id, seq: seq)
-                if generation == attempt { scheduleUnreadRefresh() }
+            let hadMarked = markedHere
+            let index = directMessages.firstIndex(where: { $0.id == id })
+            guard hadMarked || (index.map { directMessages[$0].unread } ?? false) else { return false }
+            clearMarkedUnread()
+            if let index {
+                let seq = directMessages[index].lastSeq
+                directMessages[index] = directMessages[index].with(readSeq: seq)
+                unreadRevision += 1
+                Task {
+                    try? await api.markDirectMessageRead(id: id, seq: seq)
+                    if generation == attempt { scheduleUnreadRefresh() }
+                }
             }
             return true
         }
-        guard let spaceID = detail?.space.id, !spaceID.isEmpty, let id = selectedChannelID,
-              let entry = unreadSpaces.first(where: { $0.id == spaceID })?.channels.first(where: { $0.id == id }) else { return false }
-        let seq = entry.lastSeq
-        if (try? Sequence.compare(seq, channelReads[id] ?? "0")) == .orderedDescending { channelReads[id] = seq }
-        unreadRevision += 1
-        unreadSpaces = unreadSpaces.compactMap { space in
-            var next = space
-            if space.id == spaceID { next.channels.removeAll { $0.id == id } }
-            return next.channels.isEmpty ? nil : next
-        }
-        Task {
-            try? await api.markChannelRead(spaceID: spaceID, channelID: id, seq: seq)
-            if generation == attempt { scheduleUnreadRefresh(directMessages: false) }
+        guard let spaceID = detail?.space.id, !spaceID.isEmpty, let id = selectedChannelID else { return false }
+        let entry = unreadSpaces.first(where: { $0.id == spaceID })?.channels.first(where: { $0.id == id })
+        guard markedHere || entry != nil || unreadVisit != nil else { return false }
+        clearMarkedUnread()
+        unreadVisit = nil
+        if let entry {
+            let seq = entry.lastSeq
+            if (try? Sequence.compare(seq, channelReads[id] ?? "0")) == .orderedDescending { channelReads[id] = seq }
+            unreadRevision += 1
+            unreadSpaces = unreadSpaces.compactMap { space in
+                var next = space
+                if space.id == spaceID { next.channels.removeAll { $0.id == id } }
+                return next.channels.isEmpty ? nil : next
+            }
+            Task {
+                try? await api.markChannelRead(spaceID: spaceID, channelID: id, seq: seq)
+                if generation == attempt { scheduleUnreadRefresh(directMessages: false) }
+            }
         }
         return true
     }
@@ -5088,8 +5099,10 @@ public final class ChatModel {
         didSet {
             if oldValue != draft {
                 composerRevision += 1
-                if !syncingDraft, let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil), persist: false) }
-                saveDrafts(immediate: draft.isEmpty)
+                if !syncingDraft {
+                    if let draftChannelID { draftEdited(DraftKey(channelID: draftChannelID, threadRootID: nil), persist: false) }
+                    saveDrafts(immediate: draft.isEmpty)
+                }
             }
             // A sent or cleared draft starts over: the next link gets its card again.
             if draft.isEmpty { removedPreviewLink = nil }
@@ -5145,7 +5158,7 @@ public final class ChatModel {
     @ObservationIgnored private var networkFailedUploads: Set<String> = []
     /// Send was pressed while an earlier message was in flight. Each queued
     /// composer (channel and/or thread) goes in FIFO order once the earlier one settles.
-    @ObservationIgnored private var queuedSends: [(inThread: Bool, channelID: String, generation: Int)] = []
+    @ObservationIgnored private var queuedSends: [(inThread: Bool, channelID: String, threadRootID: String?, generation: Int)] = []
     /// An unconfirmed send retries by itself after each delay while connected,
     /// always as the same command; then it waits for Retry.
     @ObservationIgnored var autoRetryDelays: [Duration] = [.seconds(3), .seconds(10), .seconds(30)]
@@ -5662,6 +5675,9 @@ public final class ChatModel {
         editSnapshots.apply(message)
         guard !editSnapshots.unseenOverflowed else { return false }
         messages = messages.map { editSnapshots.overlay($0) }
+        if message.isDeleted {
+            replyTargets = replyTargets.filter { $0.value.id != message.id }
+        }
         if message.isDeleted, let root = message.threadRootId {
             // A deleted reply leaves its thread's count: it carries the new summary, or none once it was the last.
             let summary = threadSummaries.newest(among: messages + [message])[root]
@@ -5726,6 +5742,7 @@ public final class ChatModel {
             queuedSends.removeAll()
             return
         }
+        if queued.inThread, queued.threadRootID != threadRootID { return }
         Task { await self.send(inThread: queued.inThread) }
     }
 
@@ -6250,10 +6267,10 @@ public final class ChatModel {
     /// composer's draft and staged files stay. Retries resend the pending GIF.
     public func send(inThread: Bool = false, retryPending: Bool = false, gif: ChatGif? = nil) async {
         if sending, !retryPending, gif == nil, uploadSubmission == nil, !delivery.rejected,
-           !queuedSends.contains(where: { $0.inThread == inThread }),
+           !queuedSends.contains(where: { $0.inThread == inThread && $0.threadRootID == (inThread ? threadRootID : nil) }),
            let channelID, !inThread || threadRootID != nil, hasSendableDraft(inThread: inThread) {
             // Never dropped: it goes, in order, once the message in flight is confirmed.
-            queuedSends.append((inThread, channelID, generation))
+            queuedSends.append((inThread, channelID, inThread ? threadRootID : nil, generation))
             return
         }
         guard !sending, uploadSubmission == nil, !delivery.rejected else { return }
@@ -6407,7 +6424,7 @@ public final class ChatModel {
             if let apiError = error as? APIError, [400, 404, 409, 413, 422].contains(apiError.status)
                 || DirectMessageErrors.isRefusal(status: apiError.status, code: apiError.code) {
                 delivery.reject(id: command.id)
-                self.error = apiError.localizedDescription
+                self.error = DirectMessageErrors.message(code: apiError.code) ?? FriendlyError.message(for: apiError)
                 if apiError.code == "dm_blocked" { onDirectMessageBlocked?() }
             } else {
                 self.error = FriendlyError.message(for: error)
@@ -6692,13 +6709,16 @@ public final class ChatModel {
         } catch {
             guard generation == requestGeneration, self.channelID == channelID else { return }
             let apiError = error as? APIError
-            // A DM block refusal keeps the conversation open with the reason inline.
-            if let apiError, [401, 403, 404].contains(apiError.status),
+            // Only actual channel revocation or sign-out drops the channel;
+            // missing PIN_MESSAGES (403) or a just-deleted message (404) stays inline.
+            if let apiError,
+               (apiError.status == 401 || (apiError.status == 404 && apiError.message == "channel not found")),
                !DirectMessageErrors.isRefusal(status: apiError.status, code: apiError.code) {
                 onAccessRevoked?(channelID); await stop(); return
             }
             failedPinActions[messageID] = active
             pinErrors[messageID] = DirectMessageErrors.message(code: apiError?.code)
+                ?? (apiError.map { FriendlyError.message(for: $0) })
                 ?? "Couldn’t \(active ? "pin" : "unpin") message. Try again."
         }
     }
@@ -7753,8 +7773,10 @@ public final class ChatModel {
             } catch {
                 guard generation == requestGeneration, self.channelID == channelID else { return }
                 let apiError = error as? APIError
-                // A DM block refusal keeps the conversation open with the reason inline.
-                if let apiError, [401, 403, 404].contains(apiError.status),
+                // Only actual channel revocation or sign-out drops the channel;
+                // missing ADD_REACTIONS (403) or a just-deleted message (404) stays inline.
+                if let apiError,
+                   (apiError.status == 401 || (apiError.status == 404 && apiError.message == "channel not found")),
                    !DirectMessageErrors.isRefusal(status: apiError.status, code: apiError.code) {
                     onAccessRevoked?(channelID)
                     await stop()
@@ -8227,6 +8249,9 @@ public final class ChatModel {
             // Stop tombstones remain to reject delayed frames but are not shown.
             entry.typing && entry.expires > now && entry.author.id != session?.author.id
                 && !blockedAuthorIDs.contains(entry.author.id) ? entry.author : nil
+        }.sorted { lhs, rhs in
+            if lhs.name != rhs.name { return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending }
+            return lhs.id < rhs.id
         }
         typingExpiryTask?.cancel()
         guard let expiry = typers.values.map(\.expires).min() else { return }

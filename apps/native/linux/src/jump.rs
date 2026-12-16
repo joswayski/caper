@@ -76,6 +76,11 @@ impl App {
     /// is reduced or it is many screens away, then following again. In a
     /// jump's window short of the live end, the latest page loads instead.
     pub(super) fn jump_to_latest(self: &Rc<Self>, thread: bool) {
+        let detached = !thread && self.state.borrow().has_newer;
+        if detached {
+            self.back_to_latest();
+            return;
+        }
         let list = self.jump_list(thread);
         let focused = list.jump.button.has_focus();
         list.jump.show(Jump::default());
@@ -86,11 +91,6 @@ impl App {
             } else {
                 self.focus_composer();
             }
-        }
-        let detached = !thread && self.state.borrow().has_newer;
-        if detached {
-            self.back_to_latest();
-            return;
         }
         let adjustment = list.scroller.vadjustment();
         let page = adjustment.page_size();

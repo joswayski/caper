@@ -16,7 +16,7 @@ pub(super) async fn list(
     let unread_fut = async {
         sqlx::query_as::<_, (String, String, i64, i64, i64, i64)>(
             "WITH visible AS (
-              SELECT s.external_id AS space,c.id,c.external_id AS channel,COALESCE(r.seq,0) AS read_seq,
+              SELECT s.id AS space_id,s.external_id AS space,c.id,c.external_id AS channel,COALESCE(r.seq,0) AS read_seq,
                      EXISTS(SELECT 1 FROM public.channel_joins cj
                             WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL) AS joined
               FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id
@@ -25,20 +25,35 @@ pub(super) async fn list(
               WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
                 AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
                 AND public.can_view_channel(c.id,$1)
+            ), my_roles AS (
+              SELECT smr.space_id, sr.external_id
+              FROM public.space_member_roles smr
+              JOIN public.space_roles sr ON sr.id=smr.role_id
+              WHERE smr.user_id=$1 AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
             ), mentioned AS (
               -- Few messages mention any one person: find them once through
               -- messages_mentions instead of walking each unread history. OFFSET 0
               -- keeps the planner from pushing the per-channel join into this scan.
               SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
-              FROM (SELECT channel_id,channel_seq,session_id,thread_root_id,broadcast FROM public.messages
+              FROM (SELECT channel_id,channel_seq,session_id,thread_root_id,broadcast,payload FROM public.messages
                     WHERE forward_source_id IS NULL AND deleted_at IS NULL
                       AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || messages.id AND ir.revoked_at IS NULL)
-                      AND payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                      AND (
+                        payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                        OR EXISTS(SELECT 1 FROM my_roles mr
+                                  WHERE payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
+                      )
                     OFFSET 0) m
               JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
               JOIN public.chat_sessions cs ON cs.id=m.session_id
               JOIN public.users author ON author.id=cs.user_id AND author.deleted_at IS NULL
               WHERE cs.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
+                AND (
+                  m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                  OR EXISTS(SELECT 1 FROM my_roles mr
+                            WHERE mr.space_id=v.space_id
+                              AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
+                )
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                      WHERE b.blocker_id=$1 AND b.blocked_id=cs.user_id AND b.deleted_at IS NULL)
               GROUP BY v.id
@@ -52,6 +67,9 @@ pub(super) async fn list(
               SELECT max(m.channel_seq) AS seq,count(*) AS unread_count,
                      count(*) FILTER (WHERE m.forward_source_id IS NULL AND (
                        m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                       OR EXISTS(SELECT 1 FROM my_roles mr
+                                 WHERE mr.space_id=v.space_id
+                                   AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
                        OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','everyone'))
                        OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','here'))
                        OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
@@ -217,8 +235,58 @@ pub(super) async fn read_space(
         .await
         .map_err(database_error)?;
     }
+    let thread_targets: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "WITH readable AS (
+           SELECT c.id, c.external_id
+           FROM public.channels c
+           WHERE c.space_id=$1 AND c.deleted_at IS NULL AND public.can_view_channel(c.id, $2)
+         ), roots AS (
+           SELECT DISTINCT COALESCE(m.thread_root_id, m.id) AS id
+           FROM public.chat_sessions s
+           JOIN public.messages m ON m.session_id=s.id
+           JOIN readable rc ON rc.id=m.channel_id
+           WHERE s.user_id=$2
+           UNION
+           SELECT ts.thread_root_id AS id
+           FROM public.thread_subscriptions ts
+           JOIN public.messages root ON root.id=ts.thread_root_id
+           JOIN readable rc ON rc.id=root.channel_id
+           WHERE ts.user_id=$2 AND ts.state='following'
+         )
+         SELECT root.id, rc.external_id, root.external_id, latest.seq
+         FROM roots
+         JOIN public.messages root ON root.id=roots.id AND root.thread_root_id IS NULL
+         JOIN readable rc ON rc.id=root.channel_id
+         LEFT JOIN public.thread_reads tr ON tr.thread_root_id=root.id AND tr.user_id=$2
+         JOIN LATERAL (
+           SELECT max(reply.channel_seq) AS seq
+           FROM public.messages reply
+           WHERE reply.thread_root_id=root.id
+         ) latest ON latest.seq > COALESCE(tr.seq, 0)",
+    )
+    .bind(space_id)
+    .bind(principal.user.id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if !thread_targets.is_empty() {
+        let root_ids: Vec<i64> = thread_targets.iter().map(|(id, _, _, _)| *id).collect();
+        let root_seqs: Vec<i64> = thread_targets.iter().map(|(_, _, _, seq)| *seq).collect();
+        sqlx::query(
+            "INSERT INTO public.thread_reads(thread_root_id, user_id, seq)
+             SELECT u.root_id, $2, u.seq FROM unnest($1::bigint[], $3::bigint[]) AS u(root_id, seq)
+             ON CONFLICT (thread_root_id, user_id)
+             DO UPDATE SET seq = GREATEST(thread_reads.seq, EXCLUDED.seq)",
+        )
+        .bind(&root_ids)
+        .bind(principal.user.id)
+        .bind(&root_seqs)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    }
     tx.commit().await.map_err(database_error)?;
-    if !targets.is_empty() {
+    if !targets.is_empty() || !thread_targets.is_empty() {
         crate::push::badge::request(pool(&state)?, principal.user.id).await;
         for (_, channel, seq) in &targets {
             crate::profiles::read_changed(
@@ -228,6 +296,16 @@ pub(super) async fn read_space(
                 channel.clone(),
                 *seq,
                 None,
+            );
+        }
+        for (_, channel, root, seq) in &thread_targets {
+            crate::profiles::read_changed(
+                &state,
+                principal.user.id,
+                Some(space.clone()),
+                channel.clone(),
+                *seq,
+                Some(root.clone()),
             );
         }
     }

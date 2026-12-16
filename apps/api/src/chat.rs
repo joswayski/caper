@@ -892,18 +892,29 @@ fn prepare_text(text: &str) -> Result<Value, ApiError> {
 
 /// Text may be empty only when the message carries attachments.
 fn prepare_content(text: &str, has_attachments: bool) -> Result<Value, ApiError> {
-    if (text.trim().is_empty() && !has_attachments)
-        || text.chars().count() > MAX_TEXT_CHARACTERS
-        || text
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t')
+    let normalized: std::borrow::Cow<'_, str> = if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    if normalized
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "message contains an unsupported character",
+        ));
+    }
+    if (normalized.trim().is_empty() && !has_attachments)
+        || normalized.chars().count() > MAX_TEXT_CHARACTERS
     {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "text must contain 1–4000 characters",
         ));
     }
-    Ok(json!({"version":1,"type":"text","text":text}))
+    Ok(json!({"version":1,"type":"text","text":normalized.as_ref()}))
 }
 
 async fn send(
@@ -1487,9 +1498,10 @@ pub(crate) async fn send_as(
             target.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
         let target = enrich_author(target, avatar, name.as_deref());
         let text = target["content"]["text"].as_str().unwrap_or_default();
-        let text = if text.is_empty() && target.get("forward").is_some() {
+        let blank = text.trim().is_empty();
+        let text = if blank && target.get("forward").is_some() {
             "Forwarded message"
-        } else if let Some(gif) = target["content"].get("gif").filter(|_| text.is_empty()) {
+        } else if let Some(gif) = target["content"].get("gif").filter(|_| blank) {
             crate::klipy::label(gif)
         } else {
             text
@@ -1540,7 +1552,7 @@ pub(crate) async fn send_as(
         }
     }
     let admin = crate::feedback::team_member(&mut *tx, user_id).await?;
-    let mut found = mentions::parse(text, space_id.is_some());
+    let mut found = mentions::parse(content["text"].as_str().unwrap_or(text), space_id.is_some());
     without_everyone(&mut found, bits);
     // Only accounts can ask the team for help; a guest's @feedback is text.
     // In the Caper DM, every new top-level message is feedback by itself.
@@ -2041,11 +2053,18 @@ async fn persist_pin(
     if let (None, Some(user_id)) = (space_id, user_id) {
         crate::direct::authorize_interaction(&mut tx, channel_id, user_id).await?;
     }
-    let row: Option<(i64, Value, Option<i16>, Option<String>)> = sqlx::query_as(
-        "SELECT m.id,m.payload,u.avatar_id,u.display_name FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m")
+    type PinTargetRow = (i64, Value, Option<i16>, Option<String>, Option<i64>, bool);
+    let row: Option<PinTargetRow> = sqlx::query_as(
+        "SELECT m.id,m.payload,u.avatar_id,u.display_name,m.thread_root_id,m.broadcast FROM public.messages m JOIN public.chat_sessions cs ON cs.id=m.session_id LEFT JOIN public.users u ON u.id=cs.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m")
         .bind(channel_id).bind(message).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    let (message_id, mut payload, message_avatar, message_name) =
+    let (message_id, mut payload, message_avatar, message_name, thread_root_id, broadcast) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
+    if active && thread_root_id.is_some() && !broadcast {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "thread replies can't be pinned unless also sent to the channel",
+        ));
+    }
     let pinned = payload.get("pin").is_some_and(Value::is_object);
     let changed = pinned != active;
     let seq = if changed {

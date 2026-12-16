@@ -243,13 +243,19 @@ async fn create(
             "complete profile required",
         ));
     }
-    let id = create_conversation(
+    let (id, changed_audience, update_badge) = create_conversation_with_events(
         pool(&state)?,
         state.chat.as_ref(),
         principal.user.id,
         &input.username,
     )
     .await?;
+    if update_badge {
+        crate::push::badge::request(pool(&state)?, principal.user.id).await;
+    }
+    if !changed_audience.is_empty() {
+        crate::profiles::direct_changed(&state, changed_audience, id.clone());
+    }
     conversation(pool(&state)?, principal.user.id, &id).await
 }
 
@@ -290,12 +296,26 @@ async fn resolve_recipient(
     Ok((peer, team))
 }
 
+#[cfg(test)]
 async fn create_conversation(
     pool: &PgPool,
     broker: Option<&chat::Chat>,
     user: i64,
     username: &str,
 ) -> Result<String, ApiError> {
+    Ok(
+        create_conversation_with_events(pool, broker, user, username)
+            .await?
+            .0,
+    )
+}
+
+async fn create_conversation_with_events(
+    pool: &PgPool,
+    broker: Option<&chat::Chat>,
+    user: i64,
+    username: &str,
+) -> Result<(String, Vec<i64>, bool), ApiError> {
     let (peer, team) = resolve_recipient(pool, user, username).await?;
     let low = user.min(peer);
     let high = user.max(peer);
@@ -310,16 +330,22 @@ async fn create_conversation(
         .bind(low).bind(high).bind(user).fetch_optional(&mut *tx).await.map_err(|_|chat::unavailable())? {
         // Choosing to message someone who sent you a request accepts it,
         // unless you blocked them: that answers as starting a new one does.
+        let mut accepted_peer = None;
         if pending_for_you {
             let you_blocked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.user_blocks WHERE blocker_id=$1 AND blocked_id=$2 AND deleted_at IS NULL)")
                 .bind(user).bind(peer).fetch_one(&mut *tx).await.map_err(|_| chat::unavailable())?;
             if you_blocked {
                 return Err(blocked_by_you());
             }
-            accept_request(&mut tx, &id, user).await?;
+            accepted_peer = accept_request_peer(&mut tx, &id, user).await?;
         }
         tx.commit().await.map_err(|_| chat::unavailable())?;
-        return Ok(id);
+        let audience = match accepted_peer {
+            Some(other) if other != user => vec![user, other],
+            Some(_) => vec![user],
+            None => Vec::new(),
+        };
+        return Ok((id, audience, accepted_peer.is_some()));
     }
     let accepted = if low == high {
         true
@@ -386,7 +412,12 @@ async fn create_conversation(
     };
     tx.commit().await.map_err(|_| chat::unavailable())?;
     crate::push::announce(broker, notified);
-    Ok(id)
+    let audience = if low == high {
+        vec![user]
+    } else {
+        vec![user, peer]
+    };
+    Ok((id, audience, false))
 }
 
 /// Username lookups an account may make starting DMs in an hour, shared across
@@ -427,13 +458,25 @@ async fn lookup_rate_limit_n(pool: &PgPool, user: i64, count: i32) -> Result<(),
     Ok(())
 }
 
-/// Accepts a request addressed to `user`. Returns false when there is none.
-/// Refuses when either party has blocked the other.
+#[cfg(test)]
 async fn accept_request(
     connection: &mut sqlx::PgConnection,
     conversation: &str,
     user: i64,
 ) -> Result<bool, ApiError> {
+    Ok(accept_request_peer(connection, conversation, user)
+        .await?
+        .is_some())
+}
+
+/// Accepts a request addressed to `user`. Returns the peer's user id when a
+/// pending request was accepted, or `None` when there is none. Refuses when
+/// either party has blocked the other.
+async fn accept_request_peer(
+    connection: &mut sqlx::PgConnection,
+    conversation: &str,
+    user: i64,
+) -> Result<Option<i64>, ApiError> {
     let channel: Option<i64> = sqlx::query_scalar(
         "SELECT c.id FROM public.channels c JOIN public.direct_conversations d ON d.channel_id=c.id
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2 IN (d.low_user_id,d.high_user_id)",
@@ -446,9 +489,19 @@ async fn accept_request(
     if let Some(channel_id) = channel {
         authorize_interaction(&mut *connection, channel_id, user).await?;
     }
-    let result = sqlx::query("UPDATE public.direct_conversations d SET accepted_at=now(),declined_at=NULL FROM public.channels c WHERE c.id=d.channel_id AND c.external_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND d.requested_by<>$2 AND d.accepted_at IS NULL")
-        .bind(conversation).bind(user).execute(connection).await.map_err(|_|chat::unavailable())?;
-    Ok(result.rows_affected() > 0)
+    let peer: Option<i64> = sqlx::query_scalar(
+        "UPDATE public.direct_conversations d SET accepted_at=now(),declined_at=NULL
+         FROM public.channels c
+         WHERE c.id=d.channel_id AND c.external_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)
+           AND d.requested_by<>$2 AND d.accepted_at IS NULL
+         RETURNING CASE WHEN d.low_user_id=$2 THEN d.high_user_id ELSE d.low_user_id END",
+    )
+    .bind(conversation)
+    .bind(user)
+    .fetch_optional(connection)
+    .await
+    .map_err(|_| chat::unavailable())?;
+    Ok(peer)
 }
 
 /// Called with the channel row locked before a message is stored in a DM.
@@ -536,12 +589,21 @@ async fn accept(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    accept_request(
+    let accepted_peer = accept_request_peer(
         &mut *pool.acquire().await.map_err(|_| chat::unavailable())?,
         &id,
         principal.user.id,
     )
     .await?;
+    if let Some(peer) = accepted_peer {
+        crate::push::badge::request(pool, principal.user.id).await;
+        let audience = if peer == principal.user.id {
+            vec![principal.user.id]
+        } else {
+            vec![principal.user.id, peer]
+        };
+        crate::profiles::direct_changed(&state, audience, id.clone());
+    }
     // Accepting an accepted conversation is a no-op that still returns it.
     conversation(pool, principal.user.id, &id).await
 }
@@ -551,7 +613,10 @@ async fn decline(
     Extension(principal): Extension<Principal>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    decline_request(pool(&state)?, principal.user.id, &id).await?;
+    let pool = pool(&state)?;
+    decline_request(pool, principal.user.id, &id).await?;
+    crate::push::badge::request(pool, principal.user.id).await;
+    crate::profiles::direct_changed(&state, vec![principal.user.id], id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -592,7 +657,11 @@ async fn block(
     Extension(principal): Extension<Principal>,
     Path(user): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    set_block(pool(&state)?, principal.user.id, &user, true).await?;
+    if let Some(conversation) =
+        set_block_conversation(pool(&state)?, principal.user.id, &user, true).await?
+    {
+        crate::profiles::direct_changed(&state, vec![principal.user.id], conversation);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -601,12 +670,21 @@ async fn unblock(
     Extension(principal): Extension<Principal>,
     Path(user): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    set_block(pool(&state)?, principal.user.id, &user, false).await?;
+    if let Some(conversation) =
+        set_block_conversation(pool(&state)?, principal.user.id, &user, false).await?
+    {
+        crate::profiles::direct_changed(&state, vec![principal.user.id], conversation);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Idempotent. Blocking also declines any request they sent you.
-async fn set_block(pool: &PgPool, user: i64, target: &str, blocked: bool) -> Result<(), ApiError> {
+async fn set_block_conversation(
+    pool: &PgPool,
+    user: i64,
+    target: &str,
+    blocked: bool,
+) -> Result<Option<String>, ApiError> {
     let mut tx = pool.begin().await.map_err(|_| chat::unavailable())?;
     let target: i64 = sqlx::query_scalar(
         "SELECT id FROM public.users WHERE external_id=$1 AND deleted_at IS NULL",
@@ -669,9 +747,21 @@ async fn set_block(pool: &PgPool, user: i64, target: &str, blocked: bool) -> Res
         sqlx::query("UPDATE public.user_blocks SET deleted_at=now() WHERE blocker_id=$1 AND blocked_id=$2 AND deleted_at IS NULL")
             .bind(user).bind(target).execute(&mut *tx).await.map_err(|_|chat::unavailable())?;
     }
+    let conversation: Option<String> = sqlx::query_scalar(
+        "SELECT c.external_id FROM public.direct_conversations d
+         JOIN public.channels c ON c.id=d.channel_id
+         WHERE d.low_user_id=LEAST($1::bigint,$2::bigint)
+           AND d.high_user_id=GREATEST($1::bigint,$2::bigint)
+           AND c.deleted_at IS NULL",
+    )
+    .bind(user)
+    .bind(target)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| chat::unavailable())?;
     tx.commit().await.map_err(|_| chat::unavailable())?;
     crate::push::badge::request(pool, user).await;
-    Ok(())
+    Ok(conversation)
 }
 
 #[derive(Deserialize)]

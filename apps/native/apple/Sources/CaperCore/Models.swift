@@ -1814,10 +1814,19 @@ struct EditSnapshots: Sendable {
         guard let snapshot = values[message.id], snapshot.channelId == message.channelId,
               (snapshot.revision ?? 1) > (message.revision ?? 1) else { return message }
         var result = message
-        // Edits change text only; attachments stay governed by `attachmentsSeq`.
+        // Keep existing attachments unless the edit carries a newer `attachmentsSeq` (e.g. removed files).
         let attachments = message.content.attachments
         result.content = snapshot.content; result.revision = snapshot.revision
-        if attachments != nil { result.content.attachments = attachments }
+        let snapshotHasNewerAttachments: Bool = {
+            guard let snapshotSeq = snapshot.attachmentsSeq else { return false }
+            guard let messageSeq = message.attachmentsSeq else { return true }
+            return (try? Sequence.compare(snapshotSeq, messageSeq)) == .orderedDescending
+        }()
+        if snapshotHasNewerAttachments {
+            result.attachmentsSeq = snapshot.attachmentsSeq
+        } else if attachments != nil {
+            result.content.attachments = attachments
+        }
         result.editedAt = snapshot.editedAt; result.editSeq = snapshot.editSeq
         if snapshot.deletedAt != nil {
             // A deletion also drops the files, at the tombstone's newer `attachmentsSeq`.

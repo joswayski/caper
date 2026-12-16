@@ -222,7 +222,14 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
                 co.level AS channel_level, COALESCE(co.muted_until > now(), false) AS channel_muted,
                 so.level AS space_level, COALESCE(so.muted_until > now(), false) AS space_muted,
                 COALESCE(m.created_at,n.created_at) AS message_at,
-                COALESCE(ch.space_id IS NULL AND COALESCE(r.seq, 0) >= m.channel_seq,false)
+                COALESCE(
+                  CASE
+                    WHEN m.id IS NULL THEN false
+                    WHEN m.thread_root_id IS NOT NULL AND NOT COALESCE(m.broadcast, false) THEN COALESCE(tr.seq, 0) >= m.channel_seq
+                    WHEN m.thread_root_id IS NOT NULL THEN COALESCE(tr.seq, 0) >= m.channel_seq OR COALESCE(CASE WHEN ch.space_id IS NULL THEN r.seq ELSE cr.seq END, 0) >= m.channel_seq
+                    WHEN ch.space_id IS NULL THEN COALESCE(r.seq, 0) >= m.channel_seq
+                    ELSE COALESCE(cr.seq, 0) >= m.channel_seq
+                  END, false)
                 OR EXISTS(SELECT 1 FROM public.notification_inbox_reads ir
                   WHERE ir.user_id=n.user_id AND ir.item_id=CASE
                     WHEN n.message_id IS NOT NULL THEN 'm:' || n.message_id
@@ -257,6 +264,8 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
          LEFT JOIN public.notification_overrides co ON co.user_id=n.user_id AND co.channel_id=ch.id
          LEFT JOIN public.notification_overrides so ON so.user_id=n.user_id AND so.space_id=ch.space_id
          LEFT JOIN public.direct_reads r ON r.channel_id=n.channel_id AND r.user_id=n.user_id
+         LEFT JOIN public.channel_reads cr ON cr.channel_id=n.channel_id AND cr.user_id=n.user_id
+         LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=n.user_id
          LEFT JOIN audience rc ON rc.channel_id=n.channel_id AND rc.actor_id IS NOT DISTINCT FROM n.actor_id
          ORDER BY c.id",
     )

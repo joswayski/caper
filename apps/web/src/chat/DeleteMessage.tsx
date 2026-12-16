@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { chatErrorMessage } from "./client.ts";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import { focusReturn } from "./focus-return.ts";
 import type { ChatMessage } from "./types.ts";
@@ -28,7 +29,7 @@ export default function DeleteMessage({
       await onDelete();
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Couldn’t delete the message. Try again.");
+      setError(chatErrorMessage(failure, "Couldn’t delete the message. Try again."));
       setDeleting(false);
     }
   };

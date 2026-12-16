@@ -611,12 +611,19 @@ impl State {
     }
 
     fn message(&self, id: &str) -> Option<&Message> {
-        self.timeline.get(id).or_else(|| {
-            self.thread
-                .as_ref()
-                .and_then(|thread| thread.message.as_ref())
-                .filter(|message| message.id == id)
-        })
+        self.timeline
+            .get(id)
+            .or_else(|| {
+                self.thread
+                    .as_ref()
+                    .and_then(|thread| thread.message.as_ref())
+                    .filter(|message| message.id == id)
+            })
+            .or_else(|| {
+                self.timeline
+                    .pinned_messages()
+                    .find(|message| message.id == id)
+            })
     }
 
     /// Where Mark unread on `id` moves the read position back, when it is
@@ -1656,8 +1663,12 @@ impl App {
                 .connect_clicked(move |button| app.attach_menu(thread, button.upcast_ref()));
             let app = self.clone();
             composer.view.buffer().connect_changed(move |buffer| {
-                if buffer.char_count() > 0 && !app.restoring.get() {
-                    app.typed();
+                if !thread && !app.restoring.get() {
+                    if buffer.char_count() > 0 {
+                        app.typed();
+                    } else if let Ok(mut state) = app.state.try_borrow_mut() {
+                        app.set_typing(&mut state, false);
+                    }
                 }
                 app.save_draft(thread, buffer);
                 app.update_link_preview(thread);
@@ -1794,8 +1805,12 @@ impl App {
                     if typing || app.state.borrow().page() != Page::Chat {
                         return glib::Propagation::Proceed;
                     }
-                    app.follow.set(true);
-                    app.pin_tail();
+                    if app.state.borrow().has_newer {
+                        app.jump_to_latest(false);
+                    } else {
+                        app.follow.set(true);
+                        app.pin_tail();
+                    }
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -1939,7 +1954,17 @@ impl App {
         let actions: [(&str, Run); 15] = [
             ("reactions", |app, id| app.open_reactors(id)),
             ("history", |app, id| app.open_history(&id)),
-            ("reply", |app, id| app.row_action(Action::Reply(id), false)),
+            ("reply", |app, id| {
+                let in_thread = {
+                    let state = app.state.borrow();
+                    state.thread.as_ref().is_some_and(|thread| {
+                        state.message(&id).is_some_and(|m| {
+                            m.thread_root_id.as_deref() == Some(thread.root.as_str())
+                        })
+                    })
+                };
+                app.row_action(Action::Reply(id), in_thread);
+            }),
             ("thread", |app, id| {
                 app.row_action(Action::Thread(id), false)
             }),
@@ -3385,7 +3410,7 @@ impl App {
         let weak = Rc::downgrade(self);
         let handler: rows::Handler = Rc::new(move |action| {
             if let Some(app) = weak.upgrade() {
-                app.row_action(action, true);
+                app.row_action(action, false);
             }
         });
         for row in &rows {
@@ -4762,6 +4787,25 @@ impl App {
                 return;
             };
             let editing = !thread && matches!(state.compose, Some(Compose::Edit { .. }));
+            // Enter retries an unconfirmed send in this composer even when the
+            // box is empty, without hijacking sends from the other composer.
+            if !editing {
+                let (generation, token) = (state.generation, state.token.clone());
+                if let Some(pending) = state
+                    .pending
+                    .as_mut()
+                    .filter(|pending| pending.unconfirmed && pending.thread.is_some() == thread)
+                {
+                    pending.unconfirmed = false;
+                    pending.retry_scheduled = false;
+                    self.worker
+                        .send(pending.outgoing.command(generation, token, chat_token));
+                    state.send_error = None;
+                    drop(state);
+                    self.render();
+                    return;
+                }
+            }
             let root = thread
                 .then(|| state.thread.as_ref().map(|thread| thread.root.clone()))
                 .flatten();
@@ -4836,19 +4880,7 @@ impl App {
                 self.render();
                 return;
             }
-            // Enter retries an unconfirmed send now, unchanged; the
-            // composer keeps what was typed since.
             let (generation, token) = (state.generation, state.token.clone());
-            if let Some(pending) = state.pending.as_mut().filter(|pending| pending.unconfirmed) {
-                pending.unconfirmed = false;
-                pending.retry_scheduled = false;
-                self.worker
-                    .send(pending.outgoing.command(generation, token, chat_token));
-                state.send_error = None;
-                drop(state);
-                self.render();
-                return;
-            }
             let thread_root = thread
                 .then(|| state.thread.as_ref().map(|thread| thread.root.clone()))
                 .flatten();
@@ -4920,7 +4952,9 @@ impl App {
             state.send_error = None;
             self.set_typing(&mut state, false);
         }
-        if !thread {
+        if thread {
+            self.thread_follow.set(true);
+        } else {
             self.follow.set(true);
         }
         composer.broadcast.set_active(false);
@@ -5036,12 +5070,21 @@ impl App {
     }
 
     fn cancel_compose(self: &Rc<Self>) {
-        let editing = matches!(
-            self.state.borrow_mut().compose.take(),
-            Some(Compose::Edit { .. })
-        );
-        if editing {
-            self.ui.composer.view.buffer().set_text("");
+        let restore = {
+            let mut state = self.state.borrow_mut();
+            let editing = matches!(state.compose.take(), Some(Compose::Edit { .. }));
+            editing.then(|| {
+                state
+                    .channel
+                    .as_deref()
+                    .map(|channel| state.drafts.get(channel).to_owned())
+                    .unwrap_or_default()
+            })
+        };
+        if let Some(draft) = restore {
+            self.restoring.set(true);
+            self.ui.composer.view.buffer().set_text(&draft);
+            self.restoring.set(false);
         }
         self.render();
     }
@@ -5568,7 +5611,10 @@ impl App {
                     && !caper_client::joins::is_join(message),
                 message.pin.is_some(),
                 forward::forwardable(message),
-                state.session.is_some() && !message.is_deleted(),
+                state.session.is_some()
+                    && state.joined()
+                    && state.can_here(permissions::SEND_MESSAGES)
+                    && !message.is_deleted(),
                 message.thread_root_id.is_some(),
                 !message.is_deleted() && !state.shown_reactions(message).is_empty(),
                 !message.is_deleted() && message.forward.is_none() && message.edited_at.is_some(),
@@ -6733,6 +6779,7 @@ impl App {
                 let pending = state.pending.take();
                 match result {
                     Ok(message) => {
+                        state.send_error = None;
                         if state.timeline.merge_sent(message).is_err() {
                             state.send_error = Some(
                                 "Your message may not have sent. Check the conversation \
@@ -6942,7 +6989,13 @@ impl App {
                             state.returned_draft = None;
                             // Cleared by `render`: the buffer's handlers read
                             // the state.
-                            state.restore_draft = Some(String::new());
+                            state.restore_draft = Some(
+                                state
+                                    .channel
+                                    .as_deref()
+                                    .map(|channel| state.drafts.get(channel).to_owned())
+                                    .unwrap_or_default(),
+                            );
                         }
                         if state.timeline.merge_edit_ack(*snapshot).is_err() {
                             self.reload(state);
@@ -7051,8 +7104,9 @@ impl App {
             } if epoch == state.epoch => self.load_directs(state),
             Event::Profiles {
                 epoch,
-                event: ProfileEvent::ReadUpdated { .. },
+                event: ProfileEvent::ReadUpdated { channel_id, .. },
             } if epoch == state.epoch => {
+                state.read_through.remove(&channel_id);
                 self.load_directs(state);
                 self.refresh_unread(state);
             }
@@ -7728,6 +7782,7 @@ impl App {
                     if let Some(share) = state.pending.take().and_then(|pending| pending.share) {
                         share.send();
                     }
+                    state.send_error = None;
                     // A reply can answer a report.
                     self.sent_in_visit(state);
                     // Flush any queued text/file send or voice message waiting behind this send.
@@ -7838,6 +7893,7 @@ impl App {
                     .as_ref()
                     .map(|session| session.author.id.as_str());
                 if Some(author.id.as_str()) != me
+                    && !state.blocked(&author.id)
                     && state
                         .typers
                         .get(&author.id)

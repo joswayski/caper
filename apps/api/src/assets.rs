@@ -1018,7 +1018,7 @@ struct Row {
 }
 /// Kept past the usual 24 hours: files in a synced draft or a scheduled message.
 const DRAFTED: &str = "(EXISTS(SELECT 1 FROM public.message_drafts d WHERE d.user_id=owner_id AND external_id=ANY(d.attachment_ids))
-    OR EXISTS(SELECT 1 FROM public.scheduled_messages sm WHERE sm.user_id=owner_id AND sm.status IN ('pending','failed') AND external_id=ANY(sm.attachment_ids)))";
+    OR EXISTS(SELECT 1 FROM public.scheduled_messages sm WHERE sm.user_id=owner_id AND (sm.status IN ('pending','failed') OR (sm.status='canceled' AND sm.updated_at>now()-interval '24 hours')) AND external_id=ANY(sm.attachment_ids)))";
 const COLUMNS: &str = "external_id,purpose,space_id,kind,content_type,filename,byte_size,width,height,duration_ms,preview_content_type,preview_byte_size,uploaded_at,multipart_upload_id,part_bytes,voice,waveform,transcript_status,transcript";
 
 /// The attachment shape embedded in message content (without URLs).

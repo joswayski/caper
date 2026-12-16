@@ -2783,9 +2783,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                                 viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
                                                         }) { emoji -> insertEmojiAtSelection(draft, emoji)?.let { draft = it } }
                                                     if (showSend) {
+                                                        val canRetryPending = pending != null && !pending.rejected && pending.error != null
                                                         ComposerSendButton(
-                                                            sendReply, Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Send reply" },
-                                                            enabled = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true && (draft.text.isNotBlank() || files.isNotEmpty()),
+                                                            {
+                                                                if (draft.text.isNotBlank() || files.isNotEmpty()) sendReply()
+                                                                else if (canRetryPending) viewModel.retryPending()
+                                                            },
+                                                            Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Send reply" },
+                                                            enabled = !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true && (draft.text.isNotBlank() || files.isNotEmpty() || canRetryPending),
                                                             visible = true,
                                                         )
                                                     } else if (state.uploadsEnabled) {
@@ -3286,10 +3291,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                         insertEmojiAtSelection(draft, emoji)?.let { updateDraft(it); viewModel.setTyping(true) }
                                                     }
                                                     if (showSend) {
+                                                        val canRetryPending = state.pendingMessage?.let { it.threadRootId == null && !it.rejected && it.error != null } == true
                                                         ComposerSendButton(
-                                                            { sendDraft() },
+                                                            ::submit,
                                                             Modifier.padding(horizontal = 4.dp).size(34.dp).semantics { contentDescription = "Send" },
-                                                            enabled = hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
+                                                            enabled = (hasContent || canRetryPending) && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
                                                             visible = true,
                                                             onLongClick = if (canSchedule) { { Haptics.tap(view); scheduleOpen = true } } else null,
                                                         )
@@ -4054,7 +4060,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
         // Over the list just above the composer, taking no space: centred, or an arrow at the right on a phone. A
         // detached window's button reloads the latest page and lands at its end.
-        Box(Modifier.matchParentSize().padding(bottom = overlap)) { JumpToLatestOverlay(jump, newer, jumpToLatest, viewModel::retryMessages) }
+        val detached = if (inThread) state.thread?.hasNewer == true else newer
+        Box(Modifier.matchParentSize().padding(bottom = overlap)) {
+            JumpToLatestOverlay(jump, detached, jumpToLatest, if (inThread) { { viewModel.loadThread() } } else viewModel::retryMessages)
+        }
     } }
     actionTarget?.let { target ->
         val presented = state.displayedMessages.firstOrNull { it.id == target.id } ?: target

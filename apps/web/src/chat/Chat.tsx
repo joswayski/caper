@@ -25,6 +25,7 @@ import {
 import { Virtuoso, type VirtuosoHandle, type ListProps, type ContextProp } from "react-virtuoso";
 import {
   ChatClient,
+  chatErrorMessage,
   initialChatView,
   prefetchThreadSubscription,
   rememberedAccountSession,
@@ -144,6 +145,7 @@ function ScheduledBarSlot({ channelId }: { channelId?: string }) {
 import { useTimelineKeyboardDismiss } from "./useTimelineKeyboardDismiss.ts";
 import {
   applyServerFiles,
+  readDraft,
   reportStagedFiles,
   saveDraft,
   showDraftFiles,
@@ -535,6 +537,22 @@ function Chat({
   useLayoutEffect(() => {
     if (state.pendingSend) setReplyTarget(state.pendingSend.threadRootId ?? "channel", undefined);
   }, [state.pendingSend?.clientMessageId]);
+  // Clear a reply target automatically if the referenced message is deleted while drafting.
+  useEffect(() => {
+    setReplyTargets((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [key, reference] of Object.entries(current)) {
+        if (!reference) continue;
+        const message = state.messages.find((item) => item.id === reference.id);
+        if (message?.deletedAt) {
+          next[key] = undefined;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [state.messages]);
   const clientRef = useRef<ChatClient | undefined>(undefined);
   const followUpdatedRows = useRef(false);
   const [actionTarget, setActionTarget] = useState<MessageActionTarget>();
@@ -759,7 +777,7 @@ function Chat({
           [messageId]: {
             emoji,
             active,
-            error: error instanceof Error ? error.message : "Reaction could not be saved.",
+            error: chatErrorMessage(error, "Reaction could not be saved."),
           },
         }));
     }
@@ -817,7 +835,7 @@ function Chat({
   };
   // Message actions offer Edit under the same conditions.
   const editLast = (threadRootId?: string) => {
-    if (readOnly || state.phase !== "ready" || state.author?.isGuest) return false;
+    if (!canSend || state.phase !== "ready" || state.author?.isGuest) return false;
     const message = lastEditableMessage(state.messages, state.author?.id, threadRootId);
     if (!message) return false;
     openEdit(message.id);
@@ -839,7 +857,7 @@ function Chat({
       if (clientRef.current === client) setActionStatus(active ? "Message pinned." : "Message unpinned.");
     } catch (error) {
       if (clientRef.current === client) {
-        const message = error instanceof Error ? error.message : "Pin could not be saved.";
+        const message = chatErrorMessage(error, "Pin could not be saved.");
         setPinError({ messageId, active, text: message });
         setActionStatus(message);
       }
@@ -909,7 +927,7 @@ function Chat({
         return true;
       } else if (clientRef.current === client) fail("Message could not be loaded. Try again.");
     } catch (error) {
-      if (clientRef.current === client) fail(error instanceof Error ? error.message : "Message could not be loaded.");
+      if (clientRef.current === client) fail(chatErrorMessage(error, "Message could not be loaded."));
     } finally {
       if (clientRef.current === client) setJumping(undefined);
     }
@@ -1045,7 +1063,7 @@ function Chat({
               id: channelId,
               readSeq: initialDirectUnread.readSeq,
               lastSeq: initialDirectUnread.lastSeq,
-              unreadCount: 1,
+              unreadCount: 0,
               mentionCount: 0,
             }
           : undefined,
@@ -1100,7 +1118,7 @@ function Chat({
     read();
     document.addEventListener("visibilitychange", read);
     window.addEventListener("focus", read);
-    // Clear local "marked unread" state when the user presses Escape to mark read.
+    // Clear unread banner and "New messages" divider when pressing Escape to mark read.
     const onEscape = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
@@ -1110,12 +1128,15 @@ function Chat({
         !event.ctrlKey &&
         !event.metaKey &&
         !event.shiftKey &&
-        markedUnread &&
-        !markedUnread.rootId &&
-        markedUnread.channelId === channelId &&
-        !document.querySelector("dialog[open], details[open], [popover]:popover-open, [role='listbox']")
+        !document.querySelector(
+          ".chat-reaction-picker, .chat-message-actions, .chat-reactors, .chat-mention-card, .chat-forward-dialog, dialog[open], details[open], [popover]:popover-open, [role='listbox']",
+        )
       ) {
-        setMarkedUnread(undefined);
+        if (markedUnread && !markedUnread.rootId && markedUnread.channelId === channelId) {
+          setMarkedUnread(undefined);
+        }
+        setUnreadVisit((prev) => (prev?.entry ? { ...prev, entry: undefined } : prev));
+        setDirectVisitUnread((prev) => (prev?.entry ? { ...prev, entry: undefined } : prev));
       }
     };
     window.addEventListener("keydown", onEscape);
@@ -1225,8 +1246,16 @@ function Chat({
     client.start(initialHistory, initialHistoryError);
     return () => {
       const pending = client.pendingSend;
-      // Preserve an unconfirmed or failed channel draft when switching away so text is never silently lost.
-      if (pending && !pending.threadRootId && pending.text && draftKey) {
+      // Preserve a failed channel draft when switching away, without resurrecting
+      // an in-flight send or overwriting a newer draft already typed in the composer.
+      if (
+        pending &&
+        client.pendingSendFailed &&
+        !pending.threadRootId &&
+        pending.text &&
+        draftKey &&
+        !readDraft(draftKey)
+      ) {
         saveDraft(draftKey, pending.text);
       }
       const history = client.snapshotHistory();
@@ -2128,6 +2157,10 @@ function Chat({
     voiceUploads.current.delete(key);
     setVoiceSend(key, undefined);
     const threadRootId = key === "channel" ? undefined : key;
+    if (!threadRootId && latestState.current.hasNewer) {
+      setJumpMessage(undefined);
+      setScrollTarget("latest");
+    }
     await client
       .send("", {
         attachments: [attachment],
@@ -2451,7 +2484,8 @@ function Chat({
       clientRef.current?.discardRejected();
     },
     dismissPending: () => {
-      clientRef.current?.dismissPending();
+      const text = clientRef.current?.dismissPending();
+      if (text && !hasDraft) composerRef.current?.restore(text);
     },
     retrySend: () => composerRef.current?.submit(),
   });
@@ -2622,8 +2656,9 @@ function Chat({
     };
   }, [signedIn, readOnly, composerCallbacks, sendOnStop, channelVoiceBlockedReason, channelVoiceStatus]);
   const channelAttachmentsActive = (signedIn && access.attach) || channelDrafts.length > 0;
-  const channelAttachmentsDisabledReason =
-    compression === null || state.phase === "error" || readOnly || !signedIn
+  const channelAttachmentsDisabledReason = !access.attach
+    ? "You can’t attach files in this channel."
+    : compression === null || state.phase === "error" || readOnly || !signedIn
       ? "File uploads are unavailable"
       : "Checking file uploads…";
   const channelAttachmentsError = attachErrors.channel;
@@ -2948,7 +2983,11 @@ function Chat({
                 ? messages.findIndex((message) => "id" in message && message.id === newMessagesId)
                 : -1;
               const unreadOlder =
-                unreadIndex === -1 && !!visitEntry && state.hasMore && (visitEntry.unreadCount ?? 0) > 0;
+                unreadIndex === -1 &&
+                !!visitEntry &&
+                state.hasMore &&
+                ((visitEntry.unreadCount ?? 0) > 0 ||
+                  BigInt(visitEntry.lastSeq || "0") > BigInt(visitEntry.readSeq || "0"));
               const unreadKey = newMessagesId ?? (unreadOlder ? `older:${visitEntry.readSeq}` : undefined);
               if (!unreadKey || dismissedUnreadKey === unreadKey) return null;
               const aboveViewport = unreadIndex >= 0 && firstVisibleRow > unreadIndex;
@@ -2962,6 +3001,7 @@ function Chat({
                     <button
                       type="button"
                       className="chat-unread-jump"
+                      disabled={unreadIndex < 0 && state.loadingOlder}
                       onClick={() => {
                         if (unreadIndex >= 0) {
                           setDismissedUnreadKey(unreadKey);
@@ -2975,7 +3015,7 @@ function Chat({
                         }
                       }}
                     >
-                      {unreadIndex >= 0 ? "Jump to unread" : "Load unread"}
+                      {unreadIndex >= 0 ? "Jump to unread" : state.loadingOlder ? "Loading…" : "Load unread"}
                     </button>
                     <button
                       type="button"
@@ -3374,7 +3414,7 @@ function Chat({
               canEdit={
                 !actionMessage.forward &&
                 !isJoin(actionMessage) &&
-                !readOnly &&
+                canSend &&
                 !state.author?.isGuest &&
                 state.author?.id === actionMessage.author.id
               }
@@ -3595,8 +3635,9 @@ function Chat({
               (signedIn && access.attach) || threadDrafts.length
                 ? {
                     enabled: canAttach && !state.thread.loading,
-                    disabledReason:
-                      compression === null || state.phase === "error" || readOnly || !signedIn
+                    disabledReason: !access.attach
+                      ? "You can’t attach files in this channel."
+                      : compression === null || state.phase === "error" || readOnly || !signedIn
                         ? "File uploads are unavailable"
                         : "Checking file uploads…",
                     drafts: threadDrafts,
@@ -3620,7 +3661,7 @@ function Chat({
             onClose={closeThread}
           />
         )}
-        {state.phase === "ready" && !readOnly && editMessage && !editMessage.deletedAt && clientRef.current && (
+        {state.phase === "ready" && canSend && editMessage && !editMessage.deletedAt && clientRef.current && (
           <MessageEditor
             key={editMessage.id}
             message={editMessage}

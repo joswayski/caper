@@ -501,10 +501,21 @@ impl App {
         let Some(&i) = self.ids.rows.get(id) else {
             return Ok(());
         };
-        let m = &mut self.c.messages[i];
-        if m.unread {
+        if self.c.messages[i].unread {
             return Ok(());
         }
+        // Only one row in a conversation can carry the "New messages" divider.
+        for prev in 0..self.c.messages.len() {
+            if self.c.messages[prev].unread {
+                self.c.messages[prev].unread = false;
+                if self.rows.replace(&self.g, &self.c, prev)? {
+                    self.drawn = None;
+                } else {
+                    self.redraw.push(prev);
+                }
+            }
+        }
+        let m = &mut self.c.messages[i];
         m.unread = true;
         if m.grouped {
             m.grouped = false;

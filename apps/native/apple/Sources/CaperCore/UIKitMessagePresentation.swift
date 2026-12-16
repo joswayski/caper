@@ -36,7 +36,7 @@ import Observation
         let action = state.actions, reaction = state.reactors, block = state.block, edit = state.edit
         let forward = chat.forwardTarget, conversation = chat.forwardConversationTarget
         let frontmost = leave == nil && (chat.threadRootID != nil) == inThread
-        if context != chat.editingContext || author != chat.currentAuthor?.id || (chat.isPreview && action != nil) {
+        if context != chat.editingContext || author != chat.currentAuthor?.id {
             context = chat.editingContext; author = chat.currentAuthor?.id
             state.actions = nil; state.reactors = nil; state.edit = nil; state.showingEmojiPicker = false
             finish(); return

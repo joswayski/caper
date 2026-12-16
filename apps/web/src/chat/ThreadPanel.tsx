@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Bell, BellOff, Send, X } from "lucide-react";
-import { Virtuoso } from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "./MessageSkeleton.tsx";
@@ -523,6 +523,13 @@ export default function ThreadPanel({
   // Reactions grow an existing reply (or the root) without changing its ID.
   const root = useMemo(() => state.messages.find((message) => message.id === rootId), [state.messages, rootId]);
   useTimelineMotion(scroll, rootId, !!state.thread && !state.thread.loading && !state.thread.hasNewer);
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const pendingInline = !!pending && !state.thread?.hasNewer;
+  const replyRows = useMemo<(ChatMessage | PendingChatMessage)[]>(
+    () => (pending && pendingInline ? [...replies, pending] : replies),
+    [replies, pending, pendingInline],
+  );
+  const virtualizeReplies = replyRows.length > 50 && !!scroller;
   // Runs before the follow effect so a focused reply is not first scrolled past.
   // The focus stays through paging, so scrolling back to the bottom (or
   // sending) is what resumes following.
@@ -530,11 +537,18 @@ export default function ThreadPanel({
     const id = state.thread?.focusMessageId;
     if (!id || state.thread?.loading) return;
     follow.current = false;
-    const frame = requestAnimationFrame(() =>
-      scroll.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" }),
-    );
+    const frame = requestAnimationFrame(() => {
+      if (virtualizeReplies && virtuosoRef.current) {
+        const index = replyRows.findIndex((message) => "id" in message && message.id === id);
+        if (index >= 0) {
+          virtuosoRef.current.scrollToIndex({ index, align: "center", behavior: "auto" });
+          return;
+        }
+      }
+      scroll.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [state.thread?.focusMessageId, state.thread?.loading]);
+  }, [state.thread?.focusMessageId, state.thread?.loading, virtualizeReplies, replyRows]);
   useLayoutEffect(() => {
     // Own sends reveal their pending row immediately, even while reading an
     // older window. Incoming replies must preserve the reader's position.
@@ -557,10 +571,11 @@ export default function ThreadPanel({
     const latest = replies.find((message) => message.seq === (rootId ? state.unreadThreads?.[rootId] : undefined));
     const list = scroll.current;
     if (!readActive || !rootId || !latest || !list || state.thread?.loading || state.thread?.hasNewer) return;
-    const row = list.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(latest.id)}"]`);
-    if (!row) return;
+    const selector = `[data-message-id="${CSS.escape(latest.id)}"]`;
     const read = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const row = list.querySelector<HTMLElement>(selector);
+      if (!row) return;
       const viewport = list.getBoundingClientRect(),
         bounds = row.getBoundingClientRect();
       const bottom = bounds.bottom - 1;
@@ -586,7 +601,8 @@ export default function ThreadPanel({
     scheduleRead();
     const observer = new ResizeObserver(scheduleRead);
     observer.observe(list);
-    observer.observe(row);
+    const initialRow = list.querySelector<HTMLElement>(selector);
+    if (initialRow) observer.observe(initialRow);
     list.addEventListener("scroll", scheduleRead, { passive: true });
     document.addEventListener("visibilitychange", read);
     window.addEventListener("focus", read);
@@ -621,14 +637,6 @@ export default function ThreadPanel({
   );
   // Typing a reply changes only this panel's draft; keep the rendered messages.
   const renderedRoot = useMemo(() => root && renderMessage(0, root, true), [root, renderMessage]);
-  // At the live end a pending reply joins the keyed replies, so its confirmed
-  // row keeps the same element instead of mounting anew and replaying its entrance.
-  const pendingInline = !!pending && !state.thread?.hasNewer;
-  const replyRows = useMemo<(ChatMessage | PendingChatMessage)[]>(
-    () => (pending && pendingInline ? [...replies, pending] : replies),
-    [replies, pending, pendingInline],
-  );
-  const virtualizeReplies = replyRows.length > 50 && !!scroller;
   const renderedReplies = useMemo(() => {
     if (virtualizeReplies) return null;
     // Replies group with the reply above them; the root never groups.
@@ -995,6 +1003,7 @@ export default function ThreadPanel({
           )}
           {virtualizeReplies ? (
             <Virtuoso
+              ref={virtuosoRef}
               customScrollParent={scroller!}
               data={replyRows}
               computeItemKey={(_, message) => message.clientMessageId}
@@ -1020,14 +1029,20 @@ export default function ThreadPanel({
           {pending && !pendingInline && renderMessage(replies.length + 1, pending, true, replies.at(-1))}
         </div>
       </div>
-      {!state.thread.loading && !state.thread.hasNewer && (
+      {!state.thread.loading && (
         <JumpToLatest
           scroller={scroller}
           messages={replies}
           viewerId={state.author?.id}
           blockedIds={blockedIds}
+          detached={state.thread.hasNewer}
           rowSelector="[data-motion-key], .chat-blocked-hidden"
           onJump={(smooth) => {
+            if (state.thread?.hasNewer) {
+              follow.current = true;
+              void client?.retryThread();
+              return;
+            }
             follow.current = true;
             scroller?.scrollTo({ top: scroller.scrollHeight, behavior: smooth ? "smooth" : "auto" });
           }}
@@ -1079,7 +1094,13 @@ export default function ThreadPanel({
                     <button type="button" onClick={() => void submit()}>
                       Retry send
                     </button>
-                    <button type="button" onClick={() => client?.dismissPending()}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const text = client?.dismissPending();
+                        if (text && !draft.text) update({ text });
+                      }}
+                    >
                       Dismiss
                     </button>
                   </>
@@ -1155,6 +1176,7 @@ export default function ThreadPanel({
                   </span>
                   {suggestions.popup}
                   <MentionTextarea
+                    key={rootId}
                     ref={composer}
                     id="chat-thread-reply"
                     aria-labelledby="chat-thread-reply-label"

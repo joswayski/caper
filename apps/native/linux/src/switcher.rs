@@ -448,6 +448,10 @@ impl App {
                 seq,
             });
         }
+        if state.marked_here() {
+            state.marked = None;
+        }
+        state.unread_boundary = None;
         self.clear_open_unread(&mut state);
         state.layout += 1;
         drop(state);

@@ -159,6 +159,20 @@ export function initialChatView(history?: GeneralChatHistory, error?: string, au
       : initialState;
 }
 
+const knownChatErrors: Record<string, string> = {
+  "missing permission": "You don’t have permission to do that.",
+  unauthorized: "You’re signed out. Sign in again to continue.",
+};
+
+/** Readable text for network, timeout, or API failures in chat flows. */
+export function chatErrorMessage(error: unknown, fallback: string) {
+  const name = typeof error === "object" && error ? (error as { name?: unknown }).name : undefined;
+  if (name === "TimeoutError" || name === "AbortError") return "That took too long. Try again.";
+  if (error instanceof TypeError) return "Couldn’t reach Caper. Check your connection.";
+  if (!(error instanceof Error) || !error.message.trim()) return fallback;
+  return knownChatErrors[error.message] ?? error.message;
+}
+
 export function apiError(response: Response, fallback: string) {
   return response
     .json()
@@ -169,10 +183,10 @@ export function apiError(response: Response, fallback: string) {
           typeof body?.code === "string" && directMessageErrors[body.code]
             ? directMessageErrors[body.code]
             : typeof body?.error === "string"
-              ? body.error
+              ? (knownChatErrors[body.error] ?? body.error)
               : fallback,
         ),
-        { code: typeof body?.code === "string" ? body.code : undefined },
+        { code: typeof body?.code === "string" ? body.code : undefined, status: response.status },
       ),
     );
 }
@@ -605,6 +619,10 @@ export class ChatClient {
 
   get pendingSend() {
     return this.state.pendingSend;
+  }
+
+  get pendingSendFailed() {
+    return Boolean(this.state.pendingSend && this.state.sendError);
   }
 
   stop() {
@@ -1055,7 +1073,7 @@ export class ChatClient {
               loading: false,
               loadingOlder: false,
               loadingNewer: false,
-              error: error instanceof Error ? error.message : "Thread could not be loaded.",
+              error: chatErrorMessage(error, "Thread could not be loaded."),
               failedPage: older ? "older" : newer ? "newer" : undefined,
               // Retry reopens the same context rather than the latest replies.
               ...(around ? { focusMessageId: around } : {}),
@@ -1159,7 +1177,7 @@ export class ChatClient {
       )
         this.update({
           loadingOlder: false,
-          olderError: error instanceof Error ? error.message : "Older messages could not be loaded.",
+          olderError: chatErrorMessage(error, "Older messages could not be loaded."),
         });
     }
   }
@@ -1251,7 +1269,7 @@ export class ChatClient {
       )
         this.update({
           loadingNewer: false,
-          newerError: error instanceof Error ? error.message : "Newer messages could not be loaded.",
+          newerError: chatErrorMessage(error, "Newer messages could not be loaded."),
         });
     }
   }
@@ -1444,9 +1462,7 @@ export class ChatClient {
           sendUploadFailed: this.uploadsNeedRefresh,
           sendError: this.uploadsNeedRefresh
             ? "Failed to upload."
-            : error instanceof Error
-              ? error.message
-              : "Message could not be sent.",
+            : chatErrorMessage(error, "Message could not be sent."),
         });
       return false;
     } finally {
@@ -1624,7 +1640,7 @@ export class ChatClient {
       throw await apiError(response, "Message could not be scheduled.");
     }
     const item = scheduledMessage(await response.json());
-    if (!item) throw new Error("The scheduled message was not understood.");
+    if (!item) throw new Error("Couldn’t schedule the message. Try again.");
     return item;
   }
 
@@ -2005,7 +2021,7 @@ export class ChatClient {
     } catch (error) {
       if (!this.controller.signal.aborted && generation === this.sessionGeneration)
         this.update({
-          sessionError: error instanceof Error ? error.message : "Couldn’t connect to chat.",
+          sessionError: chatErrorMessage(error, "Couldn’t connect to chat."),
         });
     }
   }

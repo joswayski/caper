@@ -264,7 +264,7 @@ async fn persist_edit_with(
     }
     // Edited text is re-resolved like a new message, so added or removed
     // `@mentions` follow the latest revision.
-    let mut found = mentions::parse(text, !direct);
+    let mut found = mentions::parse(content["text"].as_str().unwrap_or(text), !direct);
     without_everyone(&mut found, bits);
     if crate::feedback::reported(&mut tx, message_id).await? {
         // The team was notified when it was sent, so it stays marked that way

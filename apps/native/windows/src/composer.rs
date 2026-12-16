@@ -1099,6 +1099,8 @@ impl Composer {
                 };
                 self.move_to(to, shift);
             }
+            VK_UP if multiline && !ctrl => self.line_move(false, shift),
+            VK_DOWN if multiline && !ctrl => self.line_move(true, shift),
             VK_HOME => self.move_to(0, shift),
             VK_END => self.move_to(self.text.len(), shift),
             VK_BACK => self.remove(true, ctrl),
@@ -1109,8 +1111,10 @@ impl Composer {
                 self.end();
             }
             _ if ctrl && vk == VIRTUAL_KEY('X' as u16) => {
-                crate::set_clipboard(hwnd, &self.copied());
-                self.insert(&[]);
+                if a != b {
+                    crate::set_clipboard(hwnd, &self.copied());
+                    self.insert(&[]);
+                }
             }
             _ if ctrl && vk == VIRTUAL_KEY('V' as u16) => {
                 // A single-line field takes a pasted line break as a space.

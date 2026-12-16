@@ -2265,15 +2265,22 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun markOpenConversationRead(): Boolean {
         val state = mutable.value
         if (state.account == null || state.visit != null || state.thread != null) return false
+        val markedHere = state.markedUnread?.let { it.channelId == state.selectedChannel?.id && it.rootId == null } == true
         state.selectedDirectId?.let { id ->
-            val direct = state.directConversations.firstOrNull { it.id == id }?.takeIf(::directUnread) ?: return false
+            val direct = state.directConversations.firstOrNull { it.id == id }?.takeIf { markedHere || directUnread(it) } ?: return false
+            if (markedHere) mutable.value = mutable.value.copy(markedUnread = null)
             markDirectRead(id, direct.lastSeq)
             return true
         }
         val space = state.selectedSpace?.space?.id?.takeIf { it.isNotEmpty() } ?: return false
         val id = state.selectedChannel?.id ?: return false
-        val entry = state.unreadSpaces.firstOrNull { it.id == space }?.channels?.firstOrNull { it.id == id } ?: return false
-        sendChannelRead(space, id, entry.lastSeq)
+        val entry = state.unreadSpaces.firstOrNull { it.id == space }?.channels?.firstOrNull { it.id == id }
+        if (!markedHere && entry == null && state.channelVisitUnread == null) return false
+        mutable.value = mutable.value.copy(
+            markedUnread = state.markedUnread?.takeUnless { it.channelId == id && it.rootId == null },
+            channelVisitUnread = null,
+        )
+        entry?.let { sendChannelRead(space, id, it.lastSeq) }
         return true
     }
 
@@ -2285,7 +2292,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun markUnreadAction(message: ChatMessage, inThread: Boolean): (() -> Unit)? {
         val current = mutable.value
         val channel = current.selectedChannel ?: return null
-        if (current.account == null || current.visit != null || current.feedbackShown || message.deletedAt != null || isJoin(message)) return null
+        if (current.account == null || current.visit != null || current.feedbackShown || !channel.joined || current.selectedDirect?.incoming == true || message.deletedAt != null || isJoin(message)) return null
         val own = current.chatAuthorId ?: current.account.id
         val root = if (inThread) current.thread?.rootId ?: return null else null
         if (root != null && current.messages.none { (it.id == root || it.threadRootId == root) && it.author.id == own }) return null
@@ -2841,10 +2848,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val loaded = mutable.value.messages.map { it.id }.toSet()
                 val incoming = threadPage?.let { listOf(it.root) + context } ?: context
                 ++threadRequest
+                val cachedSub = root?.let { threadSubscriptions[it] }
                 mutable.value = mutable.value.copy(
                     messages = projectMessages(mergeTimelinePins(mergeMessages(authoritativeMessages(), incoming, unloadedReactions, unseenEmbeds = unloadedEmbeds, emptiedThreads = emptiedThreads))),
                     thread = threadPage?.let { ThreadUi(requireNotNull(root), loading = false, hasMore = it.hasMore, before = context.firstOrNull()?.seq,
-                        hasNewer = it.hasNewer, after = context.lastOrNull()?.seq, windowStart = context.firstOrNull()?.seq, windowEnd = if (it.hasNewer) context.lastOrNull()?.seq else null) },
+                        hasNewer = it.hasNewer, after = context.lastOrNull()?.seq, windowStart = context.firstOrNull()?.seq, windowEnd = if (it.hasNewer) context.lastOrNull()?.seq else null,
+                        subscriptionState = cachedSub?.state, subscriptionParticipating = cachedSub?.participating ?: false) },
                     threadOnlyRows = if (root == null) mutable.value.threadOnlyRows - context.map { it.id }.toSet() else mutable.value.threadOnlyRows + incoming.filter { it.id !in loaded && (it.threadRootId == null || it.broadcast) }.map { it.id },
                     contextStart = page?.messages?.firstOrNull()?.seq ?: mutable.value.contextStart,
                     contextEnd = if (page != null) if (page.hasNewer) context.lastOrNull()?.seq else null else mutable.value.contextEnd,
@@ -2853,7 +2862,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     focusedMessageId = targetId, focusRevision = mutable.value.focusRevision + 1,
                     loadingMessageContext = false, loadingOlder = false, loadingNewer = false,
                 )
-                mutable.value.thread?.let { threadPages[it.rootId] = it }
+                mutable.value.thread?.let {
+                    threadPages[it.rootId] = it
+                    if (cachedSub == null) loadThreadSubscription(it.rootId)
+                }
                 onLoaded()
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -3896,7 +3908,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (error is ApiException && error.status == 401) chatToken = null
                 if (error is ApiException) when (classifySendFailure(error.status)) {
-                    SendFailure.REVOKED -> { pendingSends.definitiveFailure(operation.id); revokeChannel() }
+                    SendFailure.REVOKED -> {
+                        pendingSends.definitiveFailure(operation.id)
+                        if (lostChannel(error)) revokeChannel()
+                        else mutable.value = mutable.value.copy(pendingMessage = mutable.value.pendingMessage?.copy(error = message(error), rejected = true))
+                    }
                     SendFailure.DEFINITIVE -> {
                         pendingSends.definitiveFailure(operation.id)
                         mutable.value = mutable.value.copy(pendingMessage = mutable.value.pendingMessage?.copy(error = message(error), rejected = true))
@@ -3972,13 +3988,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Unsent queued messages go back into their conversation's composer: text, files and nothing else. */
+    /** Unsent queued messages go back into their own composer (channel or thread): text, files and nothing else. */
     private fun restoreQueued(queue: List<QueuedSend>) {
         if (queue.isEmpty()) return
         setQueue(emptyList())
-        queue.groupBy { it.channelId }.forEach { (channelId, sends) ->
-            drafts[channelId] = restoredDraft(drafts[channelId], sends.map { it.ui.text })
-            val target = AttachmentDraftTarget(channelId)
+        queue.groupBy { AttachmentDraftTarget(it.channelId, it.ui.threadRootId) }.forEach { (target, sends) ->
+            val key = ConversationDrafts.key(target)
+            drafts[key] = restoredDraft(drafts[key], sends.map { it.ui.text })
             val files = mutable.value.attachmentDrafts[target].orEmpty() + sends.flatMap { it.drafts }
             files.drop(AttachmentPolicy.MAX_ATTACHMENTS).forEach { abandonDraft(it) }
             setAttachmentDrafts(target, files.take(AttachmentPolicy.MAX_ATTACHMENTS))
@@ -5292,6 +5308,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             channelVisitUnread = previous.channelVisitUnread,
             messages = previous.messages, hasMoreMessages = previous.hasMoreMessages,
             thread = previous.thread, threadOnlyRows = previous.threadOnlyRows,
+            replyTargets = previous.replyTargets,
             contextStart = previous.contextStart, contextEnd = previous.contextEnd,
             hasNewerMessages = previous.hasNewerMessages,
             gateway = GatewayStatus.CONNECTING, busy = true, error = null,
@@ -6123,7 +6140,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun lostChannel(error: Throwable): Boolean {
         if (error !is ApiException || directMessageError(error.code) != null) return false
         if (error.status == 401) chatToken = null
-        return error.status in listOf(401, 403, 404)
+        return error.status == 401 || (error.status == 404 && error.message == "channel not found")
     }
 
     /** Shows Home: its first conversation is ready, failed, or took longer than the cap. */

@@ -3825,12 +3825,27 @@ impl Live {
             Ok(core::Apply::Applied | core::Apply::Duplicate) => {}
         }
         let mut root = None;
+        let mut deleted = false;
         for m in self.timeline.messages() {
             if m.id == id {
                 root = m.thread_root_id.clone();
+                deleted = m.is_deleted();
             }
             if m.seq.parse::<u64>().is_ok_and(|seq| seq > old) && m.id != id && self.in_channel(m) {
                 out.push(Update::Message(Box::new(self.shown(m))));
+            }
+        }
+        // When a message is deleted, republish loaded messages that quote it so
+        // their reply previews stop showing the deleted content immediately.
+        if deleted {
+            for m in self.timeline.messages() {
+                if m.id != id
+                    && m.seq.parse::<u64>().is_ok_and(|seq| seq <= old)
+                    && m.reply_to.as_ref().is_some_and(|r| r.id == id)
+                    && self.in_channel(m)
+                {
+                    out.push(Update::Message(Box::new(self.shown(m))));
+                }
             }
         }
         // A thread reply also changes its root's summary.
@@ -6046,6 +6061,21 @@ impl Live {
         let (Some(channel), Some(token)) = (self.channel.clone(), self.token.clone()) else {
             return false;
         };
+        if self
+            .marked
+            .as_ref()
+            .is_some_and(|(c, root, _)| c == &channel && root.is_none())
+        {
+            let shown = self.marked.take().and_then(|(_, _, id)| {
+                self.timeline
+                    .messages()
+                    .find(|m| m.id == id && self.in_channel(m))
+                    .map(|m| self.shown(m))
+            });
+            if let Some(shown) = shown {
+                self.queued.push(Update::Message(Box::new(shown)));
+            }
+        }
         if self.direct.as_ref() == Some(&channel) {
             let blocked =
                 |d: &core::DirectConversation| d.peer_id().is_some_and(|id| self.is_blocked(id));
@@ -8002,7 +8032,12 @@ impl Live {
                             self.me = Some(s.author.id.clone());
                             self.author = Some(s.author);
                         }
-                        Err(e) => out.push(Update::Failed(e)),
+                        Err(e) => {
+                            self.chat_token = None;
+                            self.me = None;
+                            self.author = None;
+                            out.push(Update::Failed(e));
+                        }
                     }
                     let channel = history.channel.id.clone();
                     self.channel = Some(channel.clone());
@@ -8482,11 +8517,12 @@ impl Live {
                 }
             }
             Event::UnreadLoaded {
+                epoch,
                 revision,
                 visit,
                 result,
                 ..
-            } => {
+            } if epoch == self.account_epoch => {
                 // The visit's snapshot, taken as the channel opened, so the
                 // divider marks what was new then even as reads move on. A
                 // prefetched one waits for its history.
@@ -9571,9 +9607,14 @@ impl Live {
             }
             Event::Profiles {
                 epoch,
-                event: gateway::ProfileEvent::ReadUpdated { .. },
+                event: gateway::ProfileEvent::ReadUpdated { channel_id, .. },
             } if epoch == self.account_epoch => {
+                self.reads.remove(&channel_id);
+                if let Some(d) = self.directs.iter_mut().find(|d| d.id == channel_id) {
+                    d.read_seq.clear();
+                }
                 self.load_unread(None);
+                self.load_directs();
             }
             Event::Roles {
                 epoch,

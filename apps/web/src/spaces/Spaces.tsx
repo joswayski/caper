@@ -4404,8 +4404,13 @@ export default function Spaces({
   const markDirectUnread = async (seq: string) => {
     const conversation = directView?.conversation;
     if (!conversation) return;
+    const key = `dm:${conversation.id}`;
+    // A read still waiting to go out would move the position forward again.
+    clearTimeout(channelReadsPending.current.get(key)?.timer);
+    channelReadsPending.current.delete(key);
     await readDirectConversation(conversation.id, seq, true);
     unreadChanged();
+    channelReads.current.set(key, seq);
     setDirects((current) =>
       current.map((item) =>
         item.id === conversation.id && BigInt(item.readSeq) > BigInt(seq) ? { ...item, readSeq: seq } : item,
@@ -5652,8 +5657,21 @@ export default function Spaces({
     }
     // Escape marks the open conversation read up to its latest message, even
     // scrolled back in history. Menus, dialogs and suggestions take it first.
-    if (event.key === "Escape" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-      if (document.querySelector("details[open], [popover]:popover-open, [role='listbox']")) return;
+    if (
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      if (
+        document.querySelector(
+          ".chat-reaction-picker, .chat-message-actions, .chat-reactors, .chat-mention-card, .chat-forward-dialog, dialog[open], details[open], [popover]:popover-open, [role='listbox']",
+        )
+      )
+        return;
       if (currentDirect) {
         if (BigInt(currentDirect.lastSeq) > BigInt(currentDirect.readSeq)) readDirect(currentDirect.lastSeq);
       } else if (channel && !visitView) {

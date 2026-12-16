@@ -141,7 +141,11 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             switch item {
             case .edge:
                 let cell = collection.dequeueReusableCell(withReuseIdentifier: TimelineEdgeCell.reuse, for: path) as! TimelineEdgeCell
-                cell.retry = { [weak self] in Task { await self?.chat.loadThread() } }
+                cell.retry = { [weak self] in
+                    guard let self else { return }
+                    let older = !self.chat.threadReplies.isEmpty && self.chat.threadHasMore
+                    Task { await self.chat.loadThread(older: older) }
+                }
                 let chat = self.chat
                 cell.configure(chat.threadError != nil ? .failed : self.firstLoad ? .firstLoad : .loading,
                                error: chat.threadError)
@@ -701,7 +705,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         collection.recedeRows()
         guard scrollView.isTracking || scrollView.isDecelerating else { return }
         let bottom = scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
-        followingTail = scrollView.contentOffset.y >= bottom - 48
+        followingTail = !chat.threadHasNewer && scrollView.contentOffset.y >= bottom - 48
         if scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 400, chat.threadHasMore, !chat.threadLoading {
             let chat = chat
             Task { await chat.loadThread(older: true) }

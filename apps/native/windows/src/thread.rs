@@ -2587,7 +2587,7 @@ impl App {
                     }
                     return done;
                 }
-                if vk == VK_ESCAPE {
+                if vk == VK_ESCAPE && self.thread.as_ref().is_some_and(|t| t.selection.is_some()) {
                     self.set_thread_selection(None);
                     return done;
                 }
@@ -2681,6 +2681,10 @@ impl App {
                         t.composer.dismiss_format();
                         self.dirty.format = true;
                         self.need = true;
+                        return done;
+                    }
+                    VK_ESCAPE if t.reply.is_some() => {
+                        self.cancel_thread_reply();
                         return done;
                     }
                     VK_ESCAPE => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { chatErrorMessage } from "./client.ts";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import { appleKeyboard } from "../spaces/shortcuts.ts";
 import { useComposerSuggestions } from "./ComposerSuggestions.tsx";
@@ -31,6 +32,7 @@ export default function MessageEditor({
   const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const [errorConflict, setErrorConflict] = useState(false);
   const existingAttachments = attachmentsOf(baseline);
   const keptAttachments = existingAttachments.filter((file) => !removedIds.has(file.id));
   const hasAttachments = keptAttachments.length > 0;
@@ -62,13 +64,15 @@ export default function MessageEditor({
     if (!canSave) return;
     setSaving(true);
     setError(undefined);
+    setErrorConflict(false);
     try {
       const attachments =
         removedIds.size > 0 ? keptAttachments.map((file) => ({ id: file.id, spoiler: !!file.spoiler })) : undefined;
       await onSave(draft, baseline.revision ?? 1, attachments);
       onClose();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Edit could not be saved. Your draft is kept.");
+      setErrorConflict((failure as { status?: number } | undefined)?.status === 409);
+      setError(chatErrorMessage(failure, "Edit could not be saved. Your draft is kept."));
     } finally {
       setSaving(false);
       requestAnimationFrame(() => textarea.current?.focus());
@@ -77,13 +81,14 @@ export default function MessageEditor({
   const reload = async () => {
     setSaving(true);
     setError(undefined);
+    setErrorConflict(false);
     try {
       const latest = await onReload();
       setBaseline(latest);
       setDraft(latest.content.text);
       setRemovedIds(new Set());
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Couldn’t load the latest version.");
+      setError(chatErrorMessage(failure, "Couldn’t load the latest version."));
     } finally {
       setSaving(false);
       requestAnimationFrame(() => textarea.current?.focus());
@@ -188,9 +193,11 @@ export default function MessageEditor({
         {error && (
           <div role="alert" className="chat-action-error">
             <p>{error}</p>
-            <button type="button" disabled={saving} onClick={() => void reload()}>
-              Discard draft and load latest
-            </button>
+            {errorConflict && (
+              <button type="button" disabled={saving} onClick={() => void reload()}>
+                Discard draft and load latest
+              </button>
+            )}
           </div>
         )}
         <div className="chat-edit-buttons">

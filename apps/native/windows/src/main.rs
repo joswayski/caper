@@ -5156,6 +5156,13 @@ impl App {
                 self.need = true;
                 return true;
             }
+            VK_ESCAPE if self.reply.take().is_some() => {
+                self.dirty.layout = true;
+                self.dirty.reply = true;
+                self.events |= EV_SCREEN;
+                self.need = true;
+                return true;
+            }
             VK_ESCAPE => {
                 self.mark_open_read();
                 self.set_composer_focus(false);

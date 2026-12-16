@@ -205,10 +205,23 @@ pub(crate) async fn forward_as(
             .map_err(|_| unavailable())?,
     )
     .to_vec();
-    let existing: Option<(i64, Vec<u8>, Value)> = sqlx::query_as("SELECT session_id,request_hash,payload FROM public.messages WHERE channel_id=$1 AND client_message_id=$2")
-        .bind(destination_id).bind(input.client_message_id).fetch_optional(&mut **tx).await.map_err(database_error)?;
-    if let Some((sender, original, mut payload)) = existing {
-        if sender != session || original != hash {
+    let existing: Option<(i64, Option<i64>, Vec<u8>, Value)> = sqlx::query_as(
+        "SELECT m.session_id, cs.user_id, m.request_hash, m.payload
+         FROM public.messages m JOIN public.chat_sessions cs ON cs.id = m.session_id
+         WHERE m.channel_id = $1 AND m.client_message_id = $2",
+    )
+    .bind(destination_id)
+    .bind(input.client_message_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    if let Some((sender, sender_user, original, mut payload)) = existing {
+        let same_sender = match (user, sender_user) {
+            (Some(current), Some(previous)) => current == previous,
+            (None, None) => sender == session,
+            _ => false,
+        };
+        if !same_sender || original != hash {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "retry key already used for a different forward",
@@ -249,7 +262,10 @@ pub(crate) async fn forward_as(
     }
     // Mentions in the note are highlighted and open profile cards like any
     // message's. The forward notifies as a message; its note's mentions don't.
-    let mut found = mentions::parse(&input.text, destination_space_id.is_some());
+    let mut found = mentions::parse(
+        content["text"].as_str().unwrap_or(&input.text),
+        destination_space_id.is_some(),
+    );
     without_everyone(&mut found, bits);
     // A note can't report anything, so its @feedback stays plain text.
     found.retain(|mention| *mention != Mention::Feedback);

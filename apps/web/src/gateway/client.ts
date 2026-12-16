@@ -816,13 +816,12 @@ export class AppGateway {
     // Probe a potentially half-open socket right after sleep or mobile backgrounding
     // instead of waiting up to 30 seconds for the normal heartbeat watchdog.
     if (this.active?.hello && this.active.socket.readyState === WebSocket.OPEN) {
-      this.send(this.active, { type: "heartbeat" });
-      if (!this.active.watchdog) {
-        const stream = this.active;
-        stream.watchdog = setTimeout(() => {
-          if (stream === this.active) this.failed(stream);
-        }, 4_000);
-      }
+      const stream = this.active;
+      this.send(stream, { type: "heartbeat" });
+      clearTimeout(stream.watchdog);
+      stream.watchdog = setTimeout(() => {
+        if (stream === this.active) this.failed(stream);
+      }, 4_000);
     }
   };
 
