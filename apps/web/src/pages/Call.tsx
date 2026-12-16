@@ -1527,6 +1527,11 @@ export default function Call({
         .join(",");
   const watchedActiveChannel = !!mediaChannelId && !demo && watchedChannels.split(",").includes(mediaChannelId);
   useEffect(() => {
+    setPublicParticipants((previous) => {
+      const keys = Object.keys(previous);
+      if (keys.length <= 1 && (keys.length === 0 || keys[0] === mediaRoot)) return previous;
+      return mediaRoot in previous ? { [mediaRoot]: previous[mediaRoot] } : {};
+    });
     if (!idle || available !== true || watchedActiveChannel) return;
     return watchPresence(
       (snapshot) =>

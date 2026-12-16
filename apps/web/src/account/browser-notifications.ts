@@ -243,12 +243,27 @@ export function watchBrowserNotifications(
   const retracted = new Set<string>();
   const visibleKey = `caper.notificationVisible.${accountId}`;
   const tab = crypto.randomUUID();
-  // A background tab must also suppress the conversation visible in another tab.
+  // Coordinate open-conversation visibility across tabs via BroadcastChannel
+  // (zero idle timers or localStorage writes); fall back to localStorage only
+  // when BroadcastChannel is unavailable.
+  const peerChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(visibleKey) : undefined;
+  const peerVisible = new Map<string, string>();
+  let lastFocused = false;
+  let lastConversation: string | undefined;
   let visibleTimer: ReturnType<typeof setInterval> | undefined;
   const writeVisibility = () => {
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    const conversation = focused ? showing() : undefined;
+    if (peerChannel) {
+      if (focused === lastFocused && conversation === lastConversation) return;
+      lastFocused = focused;
+      lastConversation = conversation;
+      peerChannel.postMessage({ type: "state", tab, conversation });
+      return;
+    }
     try {
-      if (document.visibilityState === "visible" && document.hasFocus()) {
-        localStorage.setItem(visibleKey, JSON.stringify({ tab, conversation: showing(), at: Date.now() }));
+      if (focused) {
+        localStorage.setItem(visibleKey, JSON.stringify({ tab, conversation, at: Date.now() }));
       } else if (JSON.parse(localStorage.getItem(visibleKey) ?? "null")?.tab === tab) {
         localStorage.removeItem(visibleKey);
       }
@@ -256,11 +271,36 @@ export function watchBrowserNotifications(
       /* Tab coordination is best effort when storage is unavailable. */
     }
   };
+  const syncAfterNav = () => {
+    // Channel switches update `showing()` after React commits the click/key.
+    queueMicrotask(() => {
+      if (active) writeVisibility();
+    });
+  };
+  if (peerChannel) {
+    peerChannel.addEventListener("message", (event: MessageEvent) => {
+      const data = event.data as { type?: unknown; tab?: unknown; conversation?: unknown } | null;
+      if (!data || typeof data.tab !== "string" || data.tab === tab) return;
+      if (data.type === "hello") {
+        if (document.visibilityState === "visible" && document.hasFocus()) {
+          const conversation = showing();
+          lastFocused = true;
+          lastConversation = conversation;
+          peerChannel.postMessage({ type: "state", tab, conversation });
+        }
+      } else if (data.type === "state") {
+        if (typeof data.conversation === "string") peerVisible.set(data.tab, data.conversation);
+        else peerVisible.delete(data.tab);
+      }
+    });
+    peerChannel.postMessage({ type: "hello", tab });
+  }
   const visibility = () => {
     writeVisibility();
+    if (peerChannel) return;
     const focused = document.visibilityState === "visible" && document.hasFocus();
     if (focused && visibleTimer === undefined) {
-      visibleTimer = setInterval(writeVisibility, 5_000);
+      visibleTimer = setInterval(writeVisibility, 30_000);
     } else if (!focused && visibleTimer !== undefined) {
       clearInterval(visibleTimer);
       visibleTimer = undefined;
@@ -269,7 +309,13 @@ export function watchBrowserNotifications(
   visibility();
   window.addEventListener("focus", visibility);
   window.addEventListener("blur", visibility);
+  window.addEventListener("pagehide", visibility);
   document.addEventListener("visibilitychange", visibility);
+  if (peerChannel) {
+    window.addEventListener("click", syncAfterNav, { passive: true });
+    window.addEventListener("keydown", syncAfterNav, { passive: true });
+    window.addEventListener("popstate", syncAfterNav);
+  }
   // A burst of notifications coalesces into one unread refresh about a second later.
   let activityTimer: ReturnType<typeof setTimeout> | undefined;
   let activityKinds = new Set<string>();
@@ -325,9 +371,17 @@ export function watchBrowserNotifications(
     const reading = () => {
       visibility();
       let visible = document.visibilityState === "visible" && document.hasFocus() && showing() === subject;
+      if (peerChannel) {
+        if (subject) {
+          for (const conversation of peerVisible.values()) {
+            if (conversation === subject) return true;
+          }
+        }
+        return visible;
+      }
       try {
         const other = JSON.parse(localStorage.getItem(visibleKey) ?? "null");
-        visible ||= other?.conversation === subject && Date.now() - other.at < 15_000;
+        visible ||= other?.conversation === subject && Date.now() - other.at < 45_000;
       } catch {
         /* Storage may be unavailable. */
       }
@@ -438,6 +492,7 @@ export function watchBrowserNotifications(
   );
   void retractions.ready.catch(() => undefined);
   return () => {
+    if (!active) return;
     active = false;
     setAccountFeedLive(false);
     retractions.unsubscribe();
@@ -450,11 +505,21 @@ export function watchBrowserNotifications(
     clearInterval(visibleTimer);
     window.removeEventListener("focus", visibility);
     window.removeEventListener("blur", visibility);
+    window.removeEventListener("pagehide", visibility);
     document.removeEventListener("visibilitychange", visibility);
-    try {
-      if (JSON.parse(localStorage.getItem(visibleKey) ?? "null")?.tab === tab) localStorage.removeItem(visibleKey);
-    } catch {
-      /* Storage may be unavailable. */
+    if (peerChannel) {
+      window.removeEventListener("click", syncAfterNav);
+      window.removeEventListener("keydown", syncAfterNav);
+      window.removeEventListener("popstate", syncAfterNav);
+      peerChannel.postMessage({ type: "state", tab, conversation: undefined });
+      peerChannel.close();
+      peerVisible.clear();
+    } else {
+      try {
+        if (JSON.parse(localStorage.getItem(visibleKey) ?? "null")?.tab === tab) localStorage.removeItem(visibleKey);
+      } catch {
+        /* Storage may be unavailable. */
+      }
     }
     for (const [notification, image] of displayed) {
       notification.close();

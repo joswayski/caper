@@ -3546,7 +3546,7 @@ export default function Spaces({
       refresh();
     };
     void refreshUnread(true);
-    const stopPoll = shellPoll(refresh);
+    const stopPoll = shellPoll(refresh, { background: true });
     window.addEventListener("focus", wake);
     window.addEventListener(UNREAD_CHANGED, onRead);
     document.addEventListener("visibilitychange", wake);
@@ -3870,10 +3870,10 @@ export default function Spaces({
   const feedbackRevision = useRef(0);
   const [feedbackArchived, setFeedbackArchived] = useState(false);
   const refreshFeedback = useCallback(
-    async (before?: string) => {
+    async (before?: string, quiet = false) => {
       if (!feedbackTeam) return;
       const revision = ++feedbackRevision.current;
-      setFeedbackLoading(true);
+      if (!quiet) setFeedbackLoading(true);
       try {
         const page = await listFeedback(before, feedbackArchived);
         if (revision !== feedbackRevision.current) return;
@@ -3882,9 +3882,28 @@ export default function Spaces({
         setFeedback((current) => {
           // The other list (Show archived) replaces this one whole, at once.
           const same = current?.archived === feedbackArchived ? current : undefined;
-          return before && same
-            ? { reports: [...same.reports, ...page.reports], cursor: page.cursor, archived: feedbackArchived }
-            : { ...refreshedFeedback(same, page), archived: feedbackArchived };
+          if (before && same) {
+            return { reports: [...same.reports, ...page.reports], cursor: page.cursor, archived: feedbackArchived };
+          }
+          const next = refreshedFeedback(same, page);
+          if (
+            same &&
+            same.cursor === next.cursor &&
+            same.reports.length === next.reports.length &&
+            same.reports.every(
+              (report, index) =>
+                report.id === next.reports[index]?.id &&
+                report.createdAt === next.reports[index]?.createdAt &&
+                report.text === next.reports[index]?.text &&
+                report.attachments === next.reports[index]?.attachments &&
+                report.replyCount === next.reports[index]?.replyCount &&
+                report.answered === next.reports[index]?.answered &&
+                report.archived === next.reports[index]?.archived,
+            )
+          ) {
+            return current;
+          }
+          return { ...next, archived: feedbackArchived };
         });
       } catch (reason) {
         if (revision === feedbackRevision.current) setFeedbackError(errorMessage(reason));
@@ -3895,18 +3914,32 @@ export default function Spaces({
     [feedbackTeam, feedbackArchived],
   );
   useEffect(() => {
-    if (!feedbackTeam) return;
-    const refresh = () => {
-      if (!document.hidden) void refreshFeedback();
+    if (!feedbackTeam || !feedbackOpen) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const poll = () => {
+      if (!document.hidden) void refreshFeedback(undefined, true);
     };
-    refresh();
-    const timer = setInterval(refresh, 30_000);
-    window.addEventListener("focus", refresh);
+    const sync = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+        return;
+      }
+      poll();
+      timer ??= setInterval(poll, 30_000);
+    };
+    void refreshFeedback();
+    if (!document.hidden) timer = setInterval(poll, 30_000);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
+      if (timer !== undefined) clearInterval(timer);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
     };
-  }, [refreshFeedback, feedbackTeam]);
+  }, [refreshFeedback, feedbackTeam, feedbackOpen]);
   // Set below, once navigation is defined; read when a notification is clicked.
   const openNotification = useRef<(location: string) => boolean>(() => false);
   // Set by the polls below, so a notification can bring their next read forward.

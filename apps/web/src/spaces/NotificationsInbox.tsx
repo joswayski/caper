@@ -259,13 +259,25 @@ export default function NotificationsInbox({
       pending.current.clear();
       refresh();
     };
-    const timer = setInterval(refresh, freshness);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = () => {
+      if (document.visibilityState === "visible") {
+        refresh();
+        timer ??= setInterval(refresh, freshness);
+      } else if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    if (document.visibilityState === "visible") timer = setInterval(refresh, freshness);
     window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", sync);
     window.addEventListener(UNREAD_CHANGED, invalidate);
     return () => {
       revision.current++;
-      clearInterval(timer);
+      if (timer !== undefined) clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", sync);
       window.removeEventListener(UNREAD_CHANGED, invalidate);
     };
   }, [key, load, updateCount]);

@@ -125,22 +125,45 @@ function runFocusedCardRefreshes() {
   if (document.hasFocus()) runCardRefreshes();
 }
 
+function syncCardRefreshTimer(refreshNow = false) {
+  const focused = document.visibilityState === "visible" && document.hasFocus();
+  if (focused && cardRefreshers.size > 0) {
+    if (refreshNow) runCardRefreshes();
+    cardRefreshTimer ??= setInterval(runFocusedCardRefreshes, REFRESH_MS);
+  } else if (cardRefreshTimer !== undefined) {
+    clearInterval(cardRefreshTimer);
+    cardRefreshTimer = undefined;
+  }
+}
+
+function onCardFocusOrVisibility() {
+  if (document.visibilityState === "visible") runCardRefreshes();
+  syncCardRefreshTimer(false);
+}
+
+function onCardBlur() {
+  syncCardRefreshTimer(false);
+}
+
 function subscribeCardRefresh(load: () => void) {
-  if (cardRefreshers.size === 0) {
+  const first = cardRefreshers.size === 0;
+  cardRefreshers.add(load);
+  if (first) {
     // Refresh only while someone is using the window: one left open in the
     // background catches up when it is focused again.
-    cardRefreshTimer = setInterval(runFocusedCardRefreshes, REFRESH_MS);
-    document.addEventListener("visibilitychange", runCardRefreshes);
-    window.addEventListener("focus", runCardRefreshes);
+    syncCardRefreshTimer(false);
+    document.addEventListener("visibilitychange", onCardFocusOrVisibility);
+    window.addEventListener("focus", onCardFocusOrVisibility);
+    window.addEventListener("blur", onCardBlur);
   }
-  cardRefreshers.add(load);
   return () => {
     cardRefreshers.delete(load);
     if (cardRefreshers.size === 0) {
       if (cardRefreshTimer !== undefined) clearInterval(cardRefreshTimer);
       cardRefreshTimer = undefined;
-      document.removeEventListener("visibilitychange", runCardRefreshes);
-      window.removeEventListener("focus", runCardRefreshes);
+      document.removeEventListener("visibilitychange", onCardFocusOrVisibility);
+      window.removeEventListener("focus", onCardFocusOrVisibility);
+      window.removeEventListener("blur", onCardBlur);
     }
   };
 }

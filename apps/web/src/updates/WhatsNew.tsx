@@ -92,20 +92,31 @@ export default function WhatsNew({
     };
   }, []);
   useEffect(() => {
-    if (!ready || feed) return;
+    if (!ready || feed || !sourceRevisionValid(revision)) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const refresh = () => {
       if (!document.hidden) void load();
     };
-    refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+    const sync = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+        return;
+      }
+      refresh();
+      timer ??= setInterval(refresh, 60_000);
     };
-  }, [ready, load, feed]);
+    sync();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      if (timer !== undefined) clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, [ready, load, feed, revision]);
   useEffect(() => {
     const synchronize = (event: StorageEvent) => {
       if (event.key !== storageKey) return;

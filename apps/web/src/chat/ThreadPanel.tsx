@@ -618,22 +618,37 @@ export default function ThreadPanel({
         });
       }
     };
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const syncTimer = () => {
+      const focused = document.visibilityState === "visible" && document.hasFocus();
+      if (focused) {
+        read();
+        timer ??= setInterval(read, 15_000);
+      } else if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
     scheduleRead();
+    if (document.visibilityState === "visible" && document.hasFocus()) {
+      timer = setInterval(read, 15_000);
+    }
     const observer = new ResizeObserver(scheduleRead);
     observer.observe(list);
     const initialRow = list.querySelector<HTMLElement>(selector);
     if (initialRow) observer.observe(initialRow);
     list.addEventListener("scroll", scheduleRead, { passive: true });
-    document.addEventListener("visibilitychange", read);
-    window.addEventListener("focus", read);
-    const timer = setInterval(read, 15_000);
+    document.addEventListener("visibilitychange", syncTimer);
+    window.addEventListener("focus", syncTimer);
+    window.addEventListener("blur", syncTimer);
     return () => {
       if (readFrame) cancelAnimationFrame(readFrame);
       observer.disconnect();
       list.removeEventListener("scroll", scheduleRead);
-      document.removeEventListener("visibilitychange", read);
-      window.removeEventListener("focus", read);
-      clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncTimer);
+      window.removeEventListener("focus", syncTimer);
+      window.removeEventListener("blur", syncTimer);
+      if (timer !== undefined) clearInterval(timer);
     };
   }, [client, rootId, replies, readActive, state.thread?.loading, state.thread?.hasNewer, state.unreadThreads]);
   const observedThreadIds = useMemo(

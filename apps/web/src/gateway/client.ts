@@ -388,6 +388,9 @@ export class AppGateway {
       window.removeEventListener("touchstart", this.activity);
       window.removeEventListener("input", this.activity);
     }
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", this.visible);
+    }
   }
 
   private activity = () => this.reportActivity();

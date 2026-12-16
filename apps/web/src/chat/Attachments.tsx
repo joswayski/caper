@@ -517,7 +517,7 @@ export const MessageAttachments = memo(function MessageAttachments({
           <video
             controls
             playsInline
-            preload="metadata"
+            preload={attachment.previewUrl ? "none" : "metadata"}
             poster={attachment.previewUrl}
             src={attachment.url}
             aria-label={attachment.name}
@@ -543,7 +543,7 @@ export const MessageAttachments = memo(function MessageAttachments({
       return (
         <figure key={attachment.id} className="chat-audio">
           <figcaption>{attachment.name}</figcaption>
-          <audio controls preload="metadata" src={attachment.url} onError={() => expired(attachment)} />
+          <audio controls preload="none" src={attachment.url} onError={() => expired(attachment)} />
         </figure>
       );
     }

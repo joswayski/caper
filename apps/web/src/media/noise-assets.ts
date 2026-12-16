@@ -10,12 +10,17 @@ async function download(url: string, signal: AbortSignal) {
   return response.arrayBuffer();
 }
 
+/** Compiled WASM and model bytes stay cached while active and evict after idle. */
+const IDLE_EVICT_MS = 45_000;
+
 /** Call-client-owned compiled code and model bytes, never microphone or audio context state. */
 export class NoiseAssets {
   private readonly loading = new Map<Engine, Promise<Assets>>();
+  private evictTimer?: ReturnType<typeof setTimeout>;
 
   async load(engine: Engine, signal?: AbortSignal): Promise<Assets> {
     signal?.throwIfAborted();
+    this.cancelEvict();
     let loading = this.loading.get(engine);
     if (!loading) {
       // Preparation survives a cancelled join so the next attempt can reuse it.
@@ -44,5 +49,27 @@ export class NoiseAssets {
       if (signal.aborted) abort();
       void loading.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
     });
+  }
+
+  /** Releases cached WASM/model buffers after a call or hover preparation sits idle. */
+  scheduleEvict(delayMs = IDLE_EVICT_MS) {
+    if (this.loading.size === 0) return;
+    this.cancelEvict();
+    this.evictTimer = setTimeout(() => {
+      this.evictTimer = undefined;
+      this.loading.clear();
+    }, delayMs);
+  }
+
+  cancelEvict() {
+    if (this.evictTimer !== undefined) {
+      clearTimeout(this.evictTimer);
+      this.evictTimer = undefined;
+    }
+  }
+
+  clear() {
+    this.cancelEvict();
+    this.loading.clear();
   }
 }

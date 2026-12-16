@@ -386,9 +386,13 @@ export class PublicCallClient {
       return;
     }
     this.dpdfnet.stop();
-    if (this.noiseSuppression === "rnnoise") void this.noiseAssets.load("rnnoise").catch(() => undefined);
-    else if (this.noiseSuppression.startsWith("deepfilter"))
+    if (this.noiseSuppression === "rnnoise") {
+      void this.noiseAssets.load("rnnoise").catch(() => undefined);
+      this.noiseAssets.scheduleEvict();
+    } else if (this.noiseSuppression.startsWith("deepfilter")) {
       void this.noiseAssets.load("deepfilter").catch(() => undefined);
+      this.noiseAssets.scheduleEvict();
+    }
   }
 
   private emit(error?: string) {
@@ -2371,6 +2375,7 @@ export class PublicCallClient {
     this.latestRevision = undefined;
     this.sessionStartedAt = undefined;
     this.joinStartedAt = undefined;
+    this.noiseAssets.scheduleEvict();
   }
 
   private resetMonitoring() {

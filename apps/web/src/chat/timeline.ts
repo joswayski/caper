@@ -190,7 +190,14 @@ export class ChatTimeline {
     const drop = ordered.length - max;
     if (drop <= 0) return;
     for (let i = 0; i < drop; i += 1) {
-      this.byId.delete(ordered[i].id);
+      const id = ordered[i].id;
+      this.byId.delete(id);
+      this.threadSummaries.delete(id);
+      this.emptiedThreads.delete(id);
+      if (!this.pinnedById.has(id)) {
+        this.editUpdates.delete(id);
+        this.pinUpdates.delete(id);
+      }
     }
     this.sortedMessages = ordered.slice(drop);
     this.sortedSeqs = this.sortedSeqs?.slice(drop);

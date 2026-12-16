@@ -35,7 +35,13 @@ const RETRY_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
  * A page hidden this long closes its pair: nobody joins from a hidden tab,
  * and an idle connection keeps the network busy. It warms again on return.
  */
-const HIDDEN_CLOSE_MS = 5 * 60_000;
+const HIDDEN_CLOSE_MS = 30_000;
+/**
+ * A visible tab with no user input this long also closes its warm pair so
+ * sitting idle in text chat doesn't keep dual RTCPeerConnections and STUN
+ * pings running. Next user activity or Join hover warms a fresh pair.
+ */
+const IDLE_CLOSE_MS = 2 * 60_000;
 
 let root: string | undefined;
 let current: WarmVoice | undefined;
@@ -47,6 +53,9 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let detach: (() => void) | undefined;
 let visibilityListening = false;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+let idleClosed = false;
+let lastActivityAt = 0;
 
 type WarmRequest = (channelId: string | undefined, body: object, signal?: AbortSignal) => Promise<WarmResponse>;
 const gatewayRequest: WarmRequest = (channelId, body, signal) =>
@@ -94,6 +103,33 @@ function schedule(delay: number) {
   }, delay);
 }
 
+function scheduleIdleClose() {
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
+  if (!root || idleClosed) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    if (!root) return;
+    idleClosed = true;
+    createController?.abort();
+    createController = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    discard();
+  }, IDLE_CLOSE_MS);
+}
+
+function noteWarmActivity() {
+  const now = performance.now();
+  if (!idleClosed && now - lastActivityAt < 10_000) return;
+  lastActivityAt = now;
+  if (!root) return;
+  const wasIdle = idleClosed;
+  idleClosed = false;
+  scheduleIdleClose();
+  if (wasIdle && (typeof document === "undefined" || document.visibilityState !== "hidden")) void refresh();
+}
+
 /**
  * Keeps one warm pair for this signed-in page while voice is idle. Idempotent;
  * the caller must have an account, including on the public demo.
@@ -101,6 +137,8 @@ function schedule(delay: number) {
 export function keepVoiceWarm(apiRoot: string) {
   if (typeof RTCPeerConnection === "undefined" || (apiRoot !== "/api/media" && !channelFromRoot(apiRoot))) return;
   root = apiRoot;
+  idleClosed = false;
+  lastActivityAt = performance.now();
   if (!visibilityListening && typeof document !== "undefined") {
     visibilityListening = true;
     // A backgrounded phone suspends the page and its connections; rebuild on return.
@@ -108,6 +146,8 @@ export function keepVoiceWarm(apiRoot: string) {
       clearTimeout(hiddenTimer);
       hiddenTimer = undefined;
       if (document.visibilityState === "hidden") {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
         hiddenTimer = setTimeout(() => {
           hiddenTimer = undefined;
           if (document.visibilityState !== "hidden") return;
@@ -115,9 +155,20 @@ export function keepVoiceWarm(apiRoot: string) {
           timer = undefined;
           discard();
         }, HIDDEN_CLOSE_MS);
-      } else if (root) void refresh();
+      } else if (root) {
+        idleClosed = false;
+        lastActivityAt = performance.now();
+        scheduleIdleClose();
+        void refresh();
+      }
     });
+    if (typeof window !== "undefined") {
+      for (const event of ["pointerdown", "keydown", "touchstart"] as const) {
+        window.addEventListener(event, noteWarmActivity, { passive: true });
+      }
+    }
   }
+  scheduleIdleClose();
   // Every channel switch lands here. A scheduled replacement or retry already
   // covers this account (a pair works in any channel), so only an unhealthy
   // pair or nothing scheduled needs work now; this keeps failures on backoff.
@@ -127,12 +178,15 @@ export function keepVoiceWarm(apiRoot: string) {
 /** Closes the warm pair and stops replacing it (sign-out, leaving the page, or a call). */
 export function stopVoiceWarm() {
   root = undefined;
+  idleClosed = false;
   createController?.abort();
   createController = undefined;
   clearTimeout(timer);
   timer = undefined;
   clearTimeout(hiddenTimer);
   hiddenTimer = undefined;
+  clearTimeout(idleTimer);
+  idleTimer = undefined;
   discard();
 }
 

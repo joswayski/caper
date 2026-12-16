@@ -167,22 +167,34 @@ export default function Tooltip({
         hide();
       }
     };
+    const onVisibility = () => {
+      if (document.hidden) hide();
+    };
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sync) : undefined;
     observer?.observe(anchor);
     if (anchor.parentElement) observer?.observe(anchor.parentElement);
-    const poll = setInterval(() => {
-      if (document.visibilityState === "visible") sync();
-    }, 200);
+    const mutationObserver =
+      typeof MutationObserver !== "undefined" && document.body ? new MutationObserver(sync) : undefined;
+    mutationObserver?.observe(anchor.parentElement ?? document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "style", "class"],
+    });
     window.addEventListener("resize", onResize);
+    window.addEventListener("blur", hide);
+    document.addEventListener("visibilitychange", onVisibility);
     window.visualViewport?.addEventListener("resize", onResize);
     window.visualViewport?.addEventListener("scroll", onScroll);
     document.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("scroll", onScroll, true);
     document.addEventListener("keydown", onKeyDown);
     followCleanup.current = () => {
-      clearInterval(poll);
       observer?.disconnect();
+      mutationObserver?.disconnect();
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", hide);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.visualViewport?.removeEventListener("resize", onResize);
       window.visualViewport?.removeEventListener("scroll", onScroll);
       document.removeEventListener("pointerdown", onPointerDown, true);

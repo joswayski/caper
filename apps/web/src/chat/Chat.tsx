@@ -1167,9 +1167,22 @@ function Chat({
         readCallback.current?.(readCursor);
     };
     readNowRef.current = read;
-    read();
-    document.addEventListener("visibilitychange", read);
-    window.addEventListener("focus", read);
+    // Retry a failed acknowledgement while visible and focused, without ticking in background tabs.
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const syncTimer = () => {
+      const focused = document.visibilityState === "visible" && document.hasFocus();
+      if (focused) {
+        read();
+        timer ??= setInterval(read, 15_000);
+      } else if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    syncTimer();
+    document.addEventListener("visibilitychange", syncTimer);
+    window.addEventListener("focus", syncTimer);
+    window.addEventListener("blur", syncTimer);
     // Clear unread banner and "New messages" divider when pressing Escape to mark read.
     const onEscape = (event: KeyboardEvent) => {
       if (
@@ -1192,12 +1205,11 @@ function Chat({
       }
     };
     window.addEventListener("keydown", onEscape);
-    // Retry a failed acknowledgement even if no new message arrives.
-    const timer = setInterval(read, 15_000);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", read);
-      window.removeEventListener("focus", read);
+      if (timer !== undefined) clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncTimer);
+      window.removeEventListener("focus", syncTimer);
+      window.removeEventListener("blur", syncTimer);
       window.removeEventListener("keydown", onEscape);
     };
   }, [state.phase, state.hasNewer, readCursor, channelId, readActive, visitReady, markedUnread]);

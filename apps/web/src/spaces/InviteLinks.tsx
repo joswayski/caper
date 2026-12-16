@@ -160,8 +160,24 @@ export function InviteLinkManager({
   const [now, setNow] = useState(Date.now);
   const ids = useId();
   useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(interval);
+    let interval: ReturnType<typeof setInterval> | undefined;
+    const sync = () => {
+      if (document.hidden) {
+        if (interval !== undefined) {
+          clearInterval(interval);
+          interval = undefined;
+        }
+        return;
+      }
+      setNow(Date.now());
+      interval ??= setInterval(() => setNow(Date.now()), 30_000);
+    };
+    if (!document.hidden) interval = setInterval(() => setNow(Date.now()), 30_000);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      if (interval !== undefined) clearInterval(interval);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
   useEffect(() => {
     let current = true;

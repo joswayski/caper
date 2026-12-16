@@ -29,8 +29,8 @@ export default function HoverTips() {
     if (!tooltip) return;
     let anchor: HTMLElement | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let watchTimer: ReturnType<typeof setInterval> | undefined;
     let targetObserver: ResizeObserver | undefined;
+    let mutationObserver: MutationObserver | undefined;
     let hiddenAt = -Infinity;
     const open = () => tooltip.matches(":popover-open");
 
@@ -53,12 +53,10 @@ export default function HoverTips() {
       placeCaret(tooltip, bounds, left, size.width, below);
     };
     const stopWatching = () => {
-      if (watchTimer !== undefined) {
-        clearInterval(watchTimer);
-        watchTimer = undefined;
-      }
       targetObserver?.disconnect();
       targetObserver = undefined;
+      mutationObserver?.disconnect();
+      mutationObserver = undefined;
     };
     const hide = () => {
       clearTimeout(timer);
@@ -87,7 +85,15 @@ export default function HoverTips() {
         targetObserver = new ResizeObserver(checkAlive);
         targetObserver.observe(target);
       }
-      watchTimer = setInterval(checkAlive, 250);
+      if (typeof MutationObserver !== "undefined" && document.body) {
+        mutationObserver = new MutationObserver(checkAlive);
+        mutationObserver.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-tip", "hidden", "style", "class"],
+        });
+      }
     };
     const showSoon = (target: HTMLElement) => {
       clearTimeout(timer);
@@ -115,12 +121,17 @@ export default function HoverTips() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && open()) hide();
     };
+    const onVisibility = () => {
+      if (document.hidden) hide();
+    };
     document.addEventListener("pointerover", onPointerOver);
     document.addEventListener("pointerout", onPointerOut);
     document.addEventListener("pointerdown", hide, true);
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", hide);
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", hide);
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     return () => {
@@ -131,6 +142,8 @@ export default function HoverTips() {
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", hide);
       document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", hide);
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
     };
