@@ -122,7 +122,8 @@ final class PinsViewController: UIViewController, UICollectionViewDelegate {
             bar.heightAnchor.constraint(equalToConstant: 50),
             title.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
             title.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
-            close.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -6),
+            // The safe area, so a camera housing at the sheet's corner can't cover it.
+            close.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -6),
             close.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
             rule.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: bar.trailingAnchor),
