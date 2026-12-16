@@ -145,14 +145,50 @@ pub(crate) async fn probe_video(path: &Path) -> Option<VideoProbe> {
     })
 }
 
+/// Computes up to 3 evenly-spaced timestamps (in seconds) across an animated
+/// GIF / short clip so captions or actions appearing mid-animation are indexed.
+pub(crate) fn compute_gif_timestamps(duration_secs: f64) -> Vec<f64> {
+    if !duration_secs.is_finite() || duration_secs < 0.3 {
+        return vec![0.0];
+    }
+    if duration_secs < 0.8 {
+        return vec![duration_secs * 0.25, duration_secs * 0.75];
+    }
+    vec![
+        duration_secs * 0.15,
+        duration_secs * 0.50,
+        duration_secs * 0.85,
+    ]
+}
+
+/// Extracts up to 3 evenly-spaced JPEG frames from an animated GIF/WebP/MP4.
+pub(crate) async fn extract_animated_gif_frames(path: &Path) -> Vec<Vec<u8>> {
+    let duration = probe_video(path)
+        .await
+        .map(|p| p.duration_secs)
+        .unwrap_or(0.0);
+    let timestamps = compute_gif_timestamps(duration);
+    let mut frames = Vec::with_capacity(timestamps.len());
+    for t in timestamps {
+        if let Some(jpeg) = extract_frame_jpeg_at(path, t).await {
+            frames.push(jpeg);
+        }
+    }
+    frames
+}
+
 /// Extracts a single resized JPEG frame at `second` using fast input seeking.
 pub(crate) async fn extract_frame_jpeg(video_path: &Path, second: u32) -> Option<Vec<u8>> {
-    let sec_arg = second.to_string();
+    extract_frame_jpeg_at(video_path, f64::from(second)).await
+}
+
+async fn extract_frame_jpeg_at(media_path: &Path, seconds: f64) -> Option<Vec<u8>> {
+    let sec_arg = format!("{:.2}", seconds.max(0.0));
     let output = tokio::time::timeout(
         FRAME_TIMEOUT,
         Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-ss", &sec_arg, "-i"])
-            .arg(video_path)
+            .arg(media_path)
             .args([
                 "-frames:v",
                 "1",
@@ -238,5 +274,16 @@ mod tests {
         assert_eq!(hour_long.len(), MAX_VIDEO_FRAMES);
         assert!(*hour_long.first().unwrap() < 60);
         assert!(*hour_long.last().unwrap() > 3500);
+    }
+
+    #[test]
+    fn gif_schedule_samples_three_frames_across_animation() {
+        assert_eq!(compute_gif_timestamps(0.0), vec![0.0]);
+        assert_eq!(compute_gif_timestamps(0.5).len(), 2);
+        let normal = compute_gif_timestamps(2.0);
+        assert_eq!(normal.len(), 3);
+        assert!((normal[0] - 0.30).abs() < 1e-6);
+        assert!((normal[1] - 1.00).abs() < 1e-6);
+        assert!((normal[2] - 1.70).abs() < 1e-6);
     }
 }

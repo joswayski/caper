@@ -347,7 +347,7 @@ impl TurbopufferClient {
                 let legs = self.post_multi_query(namespace, &body).await?;
                 let bm25_rows = legs.first().map(|r| r.rows.as_slice()).unwrap_or(&[]);
                 let ann_rows = legs.get(1).map(|r| r.rows.as_slice()).unwrap_or(&[]);
-                Ok(fuse_hybrid(bm25_rows, ann_rows))
+                Ok(fuse_hybrid(q, bm25_rows, ann_rows))
             }
             (Some(q), None) => {
                 let body = json!({
@@ -557,14 +557,76 @@ fn dedupe_single(rows: Vec<QueryRow>, source: MatchSource) -> Vec<RawHit> {
     out
 }
 
-/// Reciprocal Rank Fusion (RRF) across BM25 keyword results and multimodal ANN
-/// vector results, deduplicated per `message_id`.
+const STOP_WORDS: &[&str] = &[
+    "a", "about", "all", "an", "and", "are", "as", "at", "be", "but", "by", "did", "do", "does",
+    "for", "from", "had", "has", "have", "her", "his", "in", "into", "is", "it", "its", "me", "my",
+    "not", "of", "on", "or", "our", "out", "so", "some", "that", "the", "their", "them", "they",
+    "this", "to", "up", "was", "were", "with", "you", "your",
+];
+
+/// Computes how well a BM25 candidate's text actually covers the query's
+/// meaningful words. Prevents a 1-word coincidence on a common word (like
+/// matching only `"out"` in `"Pass out"` for `"apples sticking their tongue out"`)
+/// from beating a genuine photo or multi-word match.
+fn bm25_coverage_multiplier(query: &str, text: &str) -> f64 {
+    let q_lower = query.trim().trim_matches('"').to_ascii_lowercase();
+    if q_lower.is_empty() {
+        return 1.0;
+    }
+    let text_lower = text.to_ascii_lowercase();
+
+    // Exact phrase match gets a clean top-of-list edge.
+    if q_lower.len() >= 3 && text_lower.contains(&q_lower) {
+        return 1.35;
+    }
+
+    let raw_terms: Vec<&str> = q_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if raw_terms.is_empty() {
+        return 1.0;
+    }
+
+    let content_terms: Vec<&str> = raw_terms
+        .iter()
+        .copied()
+        .filter(|t| !STOP_WORDS.contains(t))
+        .collect();
+    let terms = if content_terms.is_empty() {
+        &raw_terms
+    } else {
+        &content_terms
+    };
+
+    let matched = terms
+        .iter()
+        .filter(|&&term| {
+            // Simple stem-friendly prefix check (e.g. "apples" matches "apple").
+            let stem = term
+                .strip_suffix('s')
+                .filter(|s| s.len() >= 3)
+                .unwrap_or(term);
+            text_lower.contains(term) || text_lower.contains(stem)
+        })
+        .count();
+
+    if matched == 0 {
+        // Matched only a filler/stop word (e.g. "out" in "Pass out").
+        return 0.08;
+    }
+    let coverage = matched as f64 / terms.len() as f64;
+    coverage.powf(1.5).clamp(0.12, 1.0)
+}
+
+/// Quality-aware Reciprocal Rank Fusion (RRF) across BM25 keyword results and
+/// multimodal ANN vector results, deduplicated per `message_id`.
 ///
-/// Exact keyword hits get a slight weight edge (`1.25`) so literal strings like
-/// error codes or names float to the top, while strong multimodal image/doc
-/// hits (cosine distance <= `MAX_SEMANTIC_DISTANCE`) surface seamlessly right
-/// beside them even when no keyword appeared in the message text.
-fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
+/// Exact phrase / full-coverage keyword hits rank first, strong visual/semantic
+/// matches rank right beside them proportionally to cosine similarity margin,
+/// and weak 1-word BM25 coincidences (like `"out"` in `"Pass out"`) are
+/// heavily discounted so they never bury genuine photo/video/text hits.
+fn fuse_hybrid(query: &str, bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
     const K: f64 = 60.0;
     const BM25_WEIGHT: f64 = 1.25;
     const ANN_WEIGHT: f64 = 1.0;
@@ -580,7 +642,9 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
             continue;
         }
         seen_bm25.insert(message_id, rank);
-        let rrf = BM25_WEIGHT / (K + rank as f64 + 1.0);
+        let row_text = row.text.as_deref().unwrap_or("");
+        let cov = bm25_coverage_multiplier(query, row_text);
+        let rrf = (BM25_WEIGHT * cov) / (K + rank as f64 + 1.0);
         by_message.insert(
             message_id,
             RawHit {
@@ -589,7 +653,7 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
                 doc_kind: row.doc_kind.clone().unwrap_or_else(|| "message".into()),
                 asset_id: row.asset_id.clone(),
                 chunk_index: row.chunk_index,
-                text: row.text.clone().unwrap_or_default(),
+                text: row_text.to_owned(),
                 created_at: row.created_at.unwrap_or_default(),
                 score: rrf,
                 matched_by: MatchSource::Keyword,
@@ -614,7 +678,11 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
             continue;
         }
         seen_ann.insert(message_id, rank);
-        let rrf = ANN_WEIGHT / (K + rank as f64 + 1.0);
+        // Scale ANN weight smoothly with cosine margin (0.65..1.50): exact phrase
+        // matches (1.69) stay #1, while strong photo/video hits easily outrank
+        // weak 1-word BM25 coincidences (0.10..0.44).
+        let margin = ((max_dist - dist) / max_dist).clamp(0.0, 0.85);
+        let rrf = (ANN_WEIGHT * (0.65 + margin)) / (K + rank as f64 + 1.0);
         let row_kind = row.doc_kind.clone().unwrap_or_else(|| "message".into());
         by_message
             .entry(message_id)
@@ -818,5 +886,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*calls.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn strong_photo_hit_outranks_weak_stopword_bm25_hit() {
+        let bm25 = vec![
+            QueryRow {
+                dist: Some(3.2),
+                message_id: Some(10),
+                channel_id: Some(1),
+                doc_kind: Some("message".into()),
+                asset_id: None,
+                chunk_index: None,
+                text: Some("Pass out".into()),
+                created_at: Some(100),
+            },
+            QueryRow {
+                dist: Some(2.8),
+                message_id: Some(11),
+                channel_id: Some(1),
+                doc_kind: Some("transcript".into()),
+                asset_id: None,
+                chunk_index: None,
+                text: Some("It takes a few hours from Apple or whatever".into()),
+                created_at: Some(200),
+            },
+        ];
+        let ann = vec![QueryRow {
+            dist: Some(0.42),
+            message_id: Some(20),
+            channel_id: Some(2),
+            doc_kind: Some("image".into()),
+            asset_id: Some("asset_apples".into()),
+            chunk_index: None,
+            text: Some("pasted-image.avif".into()),
+            created_at: Some(300),
+        }];
+        let hits = fuse_hybrid("apples sticking their tounge out", &bm25, &ann);
+        assert_eq!(hits[0].message_id, 20);
+        assert_eq!(hits[0].doc_kind, "image");
+        // And "Pass out" (matched only stopword "out") ranks strictly below "Apple".
+        let pos_apple = hits.iter().position(|h| h.message_id == 11).unwrap();
+        let pos_pass_out = hits.iter().position(|h| h.message_id == 10).unwrap();
+        assert!(pos_apple < pos_pass_out);
     }
 }

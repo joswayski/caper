@@ -6720,7 +6720,7 @@ export default function Spaces({
       {switcherOpen && <QuickSwitcher items={switcherItems} onClose={() => setSwitcherOpen(false)} />}
       {searchOpen && account && (
         <SearchDialog
-          currentSpace={detail ? { id: detail.space.id, name: detail.space.name } : undefined}
+          currentSpace={!directView && detail ? { id: detail.space.id, name: detail.space.name } : undefined}
           currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
           currentDirect={
             currentDirect

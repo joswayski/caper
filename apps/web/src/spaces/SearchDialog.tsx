@@ -1,8 +1,11 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
+  Check,
   ChevronDown,
   Clock,
   FileText,
+  Globe,
   Hash,
   MessageCircle,
   Mic,
@@ -548,6 +551,8 @@ export function SearchDialog({
   const [filters, setFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const [draftFilters, setDraftFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
   const [fromInput, setFromInput] = useState("");
   const [mentionInput, setMentionInput] = useState("");
 
@@ -604,6 +609,17 @@ export function SearchDialog({
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
+
+  useEffect(() => {
+    if (!scopeMenuOpen) return;
+    const onDocMouseDown = (event: MouseEvent) => {
+      if (scopeMenuRef.current && !scopeMenuRef.current.contains(event.target as Node)) {
+        setScopeMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => document.removeEventListener("mousedown", onDocMouseDown);
+  }, [scopeMenuOpen]);
 
   // Load recent searches from cache + Postgres when scope changes.
   useEffect(() => {
@@ -810,36 +826,53 @@ export function SearchDialog({
     }));
   };
 
-  const toggleCurrentChannelQuick = () => {
-    if (!currentChannel) return;
-    setFilters((prev) => {
-      const active = prev.inChannels.includes(currentChannel.name);
-      if (!active && scope === "direct") setScope("all");
-      return {
-        ...prev,
-        inChannels: active
-          ? prev.inChannels.filter((c) => c !== currentChannel.name)
-          : [...prev.inChannels, currentChannel.name],
-      };
-    });
-  };
-
   const currentDirectToken = currentDirect ? directSelectorValue(currentDirect) : null;
   const currentDirectActive = !!currentDirectToken && filters.inChannels.includes(currentDirectToken);
 
-  const toggleCurrentDirectQuick = () => {
-    if (!currentDirectToken) return;
-    setFilters((prev) => {
-      const active = prev.inChannels.includes(currentDirectToken);
-      if (!active && scope === "space") setScope("all");
-      return {
-        ...prev,
-        inChannels: active
-          ? prev.inChannels.filter((c) => c !== currentDirectToken)
-          : [...prev.inChannels, currentDirectToken],
-      };
-    });
+  const selectScopePreset = (preset: "all" | "space" | "channel" | "current_dm" | "direct") => {
+    const quickTokens = [currentChannel?.name, currentDirectToken].filter((v): v is string => !!v);
+    const stripQuick = (inCh: string[]) => inCh.filter((c) => !quickTokens.includes(c));
+    if (preset === "all") {
+      setScope("all");
+      setFilters((prev) => ({ ...prev, inChannels: stripQuick(prev.inChannels) }));
+    } else if (preset === "space" && currentSpace) {
+      setScope("space");
+      setFilters((prev) => ({ ...prev, inChannels: stripQuick(prev.inChannels) }));
+    } else if (preset === "channel" && currentChannel) {
+      setScope(currentSpace ? "space" : "all");
+      setFilters((prev) => ({ ...prev, inChannels: [...stripQuick(prev.inChannels), currentChannel.name] }));
+    } else if (preset === "current_dm" && currentDirectToken) {
+      setScope("direct");
+      setFilters((prev) => ({ ...prev, inChannels: [...stripQuick(prev.inChannels), currentDirectToken] }));
+    } else if (preset === "direct") {
+      setScope("direct");
+      setFilters((prev) => ({ ...prev, inChannels: stripQuick(prev.inChannels) }));
+    }
+    setScopeMenuOpen(false);
+    inputRef.current?.focus();
   };
+
+  const activeScopePreset: "all" | "space" | "channel" | "current_dm" | "direct" =
+    currentChannel && filters.inChannels.includes(currentChannel.name)
+      ? "channel"
+      : currentDirectToken && filters.inChannels.includes(currentDirectToken)
+        ? "current_dm"
+        : scope === "space" && currentSpace
+          ? "space"
+          : scope === "direct"
+            ? "direct"
+            : "all";
+
+  const scopeTriggerLabel =
+    activeScopePreset === "channel" && currentChannel
+      ? `#${currentChannel.name}`
+      : activeScopePreset === "current_dm" && currentDirect
+        ? currentDirect.label
+        : activeScopePreset === "space" && currentSpace
+          ? currentSpace.name
+          : activeScopePreset === "direct"
+            ? "Direct messages"
+            : "Everywhere";
 
   const applyHistoryItem = (item: SearchHistoryItem) => {
     const nextFilters = normalizeFilters(item.filters);
@@ -881,7 +914,8 @@ export function SearchDialog({
   };
 
   const currentIndex = Math.min(activeIndex, Math.max(0, hits.length - 1));
-  const currentChannelActive = !!currentChannel && filters.inChannels.includes(currentChannel.name);
+  const isScopeNarrowed = activeScopePreset !== "all";
+  void currentDirectActive;
 
   return (
     <dialog
@@ -1039,49 +1073,127 @@ export function SearchDialog({
 
       <div className="search-controls">
         <div className="search-controls-left">
-          {currentSpace && (
+          <div className="search-scope-dropdown" ref={scopeMenuRef}>
             <button
               type="button"
-              className="search-channel-quick"
-              aria-pressed={scope === "space"}
-              onClick={() => setScope((prev) => (prev === "space" ? "all" : "space"))}
+              className="search-scope-trigger"
+              aria-haspopup="menu"
+              aria-expanded={scopeMenuOpen}
+              data-narrowed={isScopeNarrowed ? "true" : undefined}
+              onClick={() => setScopeMenuOpen((open) => !open)}
             >
-              Only in {currentSpace.name}
+              {activeScopePreset === "channel" ? (
+                <Hash size={13} aria-hidden="true" />
+              ) : activeScopePreset === "direct" || activeScopePreset === "current_dm" ? (
+                <MessageCircle size={13} aria-hidden="true" />
+              ) : (
+                <Globe size={13} aria-hidden="true" />
+              )}
+              <span>{scopeTriggerLabel}</span>
+              <ChevronDown size={13} aria-hidden="true" />
             </button>
-          )}
 
-          {currentChannel && (
-            <button
-              type="button"
-              className="search-channel-quick"
-              aria-pressed={currentChannelActive}
-              onClick={toggleCurrentChannelQuick}
-            >
-              <Hash size={13} aria-hidden="true" />
-              {currentChannel.name}
-            </button>
-          )}
+            {scopeMenuOpen && (
+              <div className="search-scope-menu" role="menu" aria-label="Search scope">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeScopePreset === "all"}
+                  className="search-scope-option"
+                  onClick={() => selectScopePreset("all")}
+                >
+                  <span className="search-scope-option-main">
+                    <Globe size={14} aria-hidden="true" />
+                    <span>
+                      <strong>Everywhere</strong>
+                      <small>
+                        {currentSpace
+                          ? `${currentSpace.name} ranked first`
+                          : currentDirect
+                            ? `${currentDirect.label} ranked first`
+                            : "All spaces & DMs"}
+                      </small>
+                    </span>
+                  </span>
+                  {activeScopePreset === "all" && <Check size={14} aria-hidden="true" />}
+                </button>
 
-          {!currentChannel && currentDirect && (
-            <button
-              type="button"
-              className="search-channel-quick"
-              aria-pressed={currentDirectActive}
-              onClick={toggleCurrentDirectQuick}
-            >
-              <MessageCircle size={13} aria-hidden="true" />
-              {currentDirect.label}
-            </button>
-          )}
+                {currentSpace && (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeScopePreset === "space"}
+                    className="search-scope-option"
+                    onClick={() => selectScopePreset("space")}
+                  >
+                    <span className="search-scope-option-main">
+                      <Search size={14} aria-hidden="true" />
+                      <span>
+                        <strong>{currentSpace.name}</strong>
+                        <small>Only this space</small>
+                      </span>
+                    </span>
+                    {activeScopePreset === "space" && <Check size={14} aria-hidden="true" />}
+                  </button>
+                )}
 
-          <button
-            type="button"
-            className="search-channel-quick"
-            aria-pressed={scope === "direct"}
-            onClick={() => setScope((prev) => (prev === "direct" ? "all" : "direct"))}
-          >
-            DMs
-          </button>
+                {currentChannel && (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeScopePreset === "channel"}
+                    className="search-scope-option"
+                    onClick={() => selectScopePreset("channel")}
+                  >
+                    <span className="search-scope-option-main">
+                      <Hash size={14} aria-hidden="true" />
+                      <span>
+                        <strong>#{currentChannel.name}</strong>
+                        <small>Only this channel</small>
+                      </span>
+                    </span>
+                    {activeScopePreset === "channel" && <Check size={14} aria-hidden="true" />}
+                  </button>
+                )}
+
+                {currentDirect && (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeScopePreset === "current_dm"}
+                    className="search-scope-option"
+                    onClick={() => selectScopePreset("current_dm")}
+                  >
+                    <span className="search-scope-option-main">
+                      <MessageCircle size={14} aria-hidden="true" />
+                      <span>
+                        <strong>{currentDirect.label}</strong>
+                        <small>Only this DM</small>
+                      </span>
+                    </span>
+                    {activeScopePreset === "current_dm" && <Check size={14} aria-hidden="true" />}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeScopePreset === "direct"}
+                  className="search-scope-option"
+                  onClick={() => selectScopePreset("direct")}
+                >
+                  <span className="search-scope-option-main">
+                    <MessageCircle size={14} aria-hidden="true" />
+                    <span>
+                      <strong>Direct messages</strong>
+                      <small>All 1:1 and group DMs</small>
+                    </span>
+                  </span>
+                  {activeScopePreset === "direct" && <Check size={14} aria-hidden="true" />}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="search-segmented" role="group" aria-label="Sort results">
@@ -1471,8 +1583,8 @@ export function SearchDialog({
         ) : hits.length === 0 ? (
           <div className="search-state" role="status">
             <strong>No matches</strong>
-            {scope !== "all"
-              ? "Try different words, turn off the narrow filter pill above, or clear a filter."
+            {isScopeNarrowed
+              ? "Try different words, switch the scope menu back to Everywhere, or clear a filter."
               : "Try different words or clear a filter."}
           </div>
         ) : (
@@ -1521,10 +1633,8 @@ export function SearchDialog({
                         {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
                       </span>
                       <span className="search-hit-meta-right">
-                        <span className="search-hit-jump" aria-hidden="true">
-                          Jump
-                        </span>
                         <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
+                        <ArrowRight className="search-hit-open" size={14} aria-hidden="true" />
                       </span>
                     </div>
 

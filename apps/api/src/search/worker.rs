@@ -30,7 +30,8 @@ const BACKFILL_MAX_PENDING: i64 = 200;
 /// Cap downloaded media bytes per attachment so a huge file never stalls the worker.
 const MAX_IMAGE_EMBED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
-const MAX_EMBED_THUMB_BYTES: usize = 2 * 1024 * 1024;
+const MAX_EMBED_THUMB_BYTES: usize = 8 * 1024 * 1024;
+const MAX_GIF_FETCH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EMOJI_EMBED_BYTES: usize = 512 * 1024;
 
 #[derive(Clone)]
@@ -607,31 +608,84 @@ async fn run_upsert(
             match kind.as_str() {
                 "image" => {
                     if let Some(embedder) = &ctx.embedder {
-                        let (key, mime) = match preview_content_type.as_deref() {
-                            Some(pt) => (assets::preview_key(external_id), pt),
-                            None => (assets::original_key(external_id), content_type.as_str()),
-                        };
-                        if let Ok(bytes) = assets_store
-                            .download_object(&key, MAX_IMAGE_EMBED_BYTES)
-                            .await
+                        let mut multi_embedded = false;
+                        if content_type == "image/gif"
+                            && let Ok(workdir) = video::TempWorkDir::create(external_id).await
                         {
-                            let (vec, calls) = embedder
-                                .embed_media(
-                                    &bytes,
-                                    mime,
-                                    Some(filename),
-                                    json!({"messageId": id, "asset": external_id}),
+                            let gif_path = workdir.path().join("source.gif");
+                            let orig_key = assets::original_key(external_id);
+                            if assets_store
+                                .download_object_to_file(
+                                    &orig_key,
+                                    &gif_path,
+                                    MAX_GIF_FETCH_BYTES as u64,
                                 )
-                                .await;
-                            assets::record_calls(&ctx.pool, None, "embed_image", &calls).await;
-                            if let Some(vec) = vec {
-                                let mut att_row = base_row.clone();
-                                att_row.id = format!("att:{external_id}");
-                                att_row.doc_kind = "image".into();
-                                att_row.asset_id = Some(external_id.clone());
-                                att_row.text = filename.clone();
-                                att_row.vector = Some(vec);
-                                rows.push(att_row);
+                                .await
+                                .is_ok()
+                            {
+                                let frames = video::extract_animated_gif_frames(&gif_path).await;
+                                for (idx, jpeg) in frames.into_iter().enumerate() {
+                                    let (vec, calls) = embedder
+                                        .embed_media(
+                                            &jpeg,
+                                            "image/jpeg",
+                                            None,
+                                            json!({
+                                                "messageId": id,
+                                                "asset": external_id,
+                                                "kind": "gif_frame",
+                                                "frame": idx
+                                            }),
+                                        )
+                                        .await;
+                                    assets::record_calls(
+                                        &ctx.pool,
+                                        Some(*asset_pk),
+                                        "embed_image",
+                                        &calls,
+                                    )
+                                    .await;
+                                    if let Some(vec) = vec {
+                                        let mut att_row = base_row.clone();
+                                        att_row.id = format!("att:{external_id}:f{idx}");
+                                        att_row.doc_kind = "image".into();
+                                        att_row.asset_id = Some(external_id.clone());
+                                        att_row.text = filename.clone();
+                                        att_row.vector = Some(vec);
+                                        rows.push(att_row);
+                                        multi_embedded = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        if !multi_embedded {
+                            let (key, mime) = match preview_content_type.as_deref() {
+                                Some(pt) => (assets::preview_key(external_id), pt),
+                                None => (assets::original_key(external_id), content_type.as_str()),
+                            };
+                            if let Ok(bytes) = assets_store
+                                .download_object(&key, MAX_IMAGE_EMBED_BYTES)
+                                .await
+                            {
+                                let (vec, calls) = embedder
+                                    .embed_media(
+                                        &bytes,
+                                        mime,
+                                        None,
+                                        json!({"messageId": id, "asset": external_id}),
+                                    )
+                                    .await;
+                                assets::record_calls(&ctx.pool, None, "embed_image", &calls).await;
+                                if let Some(vec) = vec {
+                                    let mut att_row = base_row.clone();
+                                    att_row.id = format!("att:{external_id}");
+                                    att_row.doc_kind = "image".into();
+                                    att_row.asset_id = Some(external_id.clone());
+                                    att_row.text = filename.clone();
+                                    att_row.vector = Some(vec);
+                                    rows.push(att_row);
+                                }
                             }
                         }
                     }
@@ -651,7 +705,7 @@ async fn run_upsert(
                                 .embed_media(
                                     &bytes,
                                     pt,
-                                    Some(filename),
+                                    None,
                                     json!({"messageId": id, "asset": external_id, "kind": "video_preview"}),
                                 )
                                 .await;
@@ -707,7 +761,7 @@ async fn run_upsert(
                                         .embed_media(
                                             &jpeg,
                                             "image/jpeg",
-                                            Some(filename),
+                                            None,
                                             json!({
                                                 "messageId": id,
                                                 "asset": external_id,
@@ -891,28 +945,67 @@ async fn run_upsert(
         }
     }
 
-    // Index Klipy GIF preview image if present.
+    // Index Klipy GIF by transiently sampling up to 3 evenly-spaced frames
+    // (start / middle / end) with ffmpeg so mid-GIF captions and scenes match
+    // without persisting any GIF media on disk or R2. Falls back to the still
+    // frame if the animated asset cannot be sampled.
     if let Some(embedder) = &ctx.embedder {
         if let Some(gif) = payload.pointer("/content/gif").and_then(Value::as_object) {
-            let gif_url = gif
-                .get("still")
-                .or_else(|| gif.get("webp"))
+            let gif_title = gif.get("title").and_then(Value::as_str);
+            let animated_url = gif
+                .get("mp4")
                 .or_else(|| gif.get("gif"))
-                .or_else(|| gif.get("previewUrl"))
+                .or_else(|| gif.get("webp"))
                 .or_else(|| gif.get("url"))
                 .and_then(Value::as_str)
                 .filter(|u| u.starts_with("https://"));
-            let gif_title = gif.get("title").and_then(Value::as_str);
-            if let Some(url) = gif_url
+            let still_url = gif
+                .get("still")
+                .or_else(|| gif.get("previewUrl"))
+                .or_else(|| gif.get("webp"))
+                .or_else(|| gif.get("gif"))
+                .or_else(|| gif.get("url"))
+                .and_then(Value::as_str)
+                .filter(|u| u.starts_with("https://"));
+
+            let mut gif_embedded = false;
+            if let Some(url) = animated_url
+                && let Ok(workdir) = video::TempWorkDir::create(&format!("gif-{id}")).await
+            {
+                let media_path = workdir.path().join("source.media");
+                if fetch_public_media_to_file(&ctx.http, url, &media_path, MAX_GIF_FETCH_BYTES)
+                    .await
+                {
+                    let frames = video::extract_animated_gif_frames(&media_path).await;
+                    for (idx, jpeg) in frames.into_iter().enumerate() {
+                        let (vec, calls) = embedder
+                            .embed_media(
+                                &jpeg,
+                                "image/jpeg",
+                                None,
+                                json!({"messageId": id, "kind": "gif_frame", "frame": idx}),
+                            )
+                            .await;
+                        assets::record_calls(&ctx.pool, None, "embed_gif", &calls).await;
+                        if let Some(vec) = vec {
+                            let mut gif_row = base_row.clone();
+                            gif_row.id = format!("gif:{id}:{idx}");
+                            gif_row.doc_kind = "image".into();
+                            gif_row.text = gif_title.unwrap_or("GIF").to_owned();
+                            gif_row.vector = Some(vec);
+                            rows.push(gif_row);
+                            gif_embedded = true;
+                        }
+                    }
+                }
+            }
+
+            if !gif_embedded
+                && let Some(url) = still_url
                 && let Some((bytes, mime)) = fetch_public_image(&ctx.http, url).await
             {
                 let (vec, calls) = embedder
-                    .embed_media(
-                        &bytes,
-                        &mime,
-                        gif_title,
-                        json!({"messageId": id, "kind": "gif"}),
-                    )
+                    .embed_media(&bytes, &mime, None, json!({"messageId": id, "kind": "gif"}))
                     .await;
                 assets::record_calls(&ctx.pool, None, "embed_gif", &calls).await;
                 if let Some(vec) = vec {
@@ -936,11 +1029,15 @@ async fn run_upsert(
                         break;
                     }
                     if let Some((bytes, mime)) = fetch_public_image(&ctx.http, &img_url).await {
+                        // Embed pure visual pixels (no unrelated joke caption!) so photos
+                        // inside link embeds (e.g. tweets) match visual queries accurately.
+                        let (embed_bytes, embed_mime) =
+                            normalize_embed_image_for_model(&img_url, bytes, mime).await;
                         let (vec, calls) = embedder
                             .embed_media(
-                                &bytes,
-                                &mime,
-                                embed_caption.as_deref(),
+                                &embed_bytes,
+                                &embed_mime,
+                                None,
                                 json!({"messageId": id, "kind": "embed_image", "embedIndex": visual_idx}),
                             )
                             .await;
@@ -1010,6 +1107,83 @@ async fn fetch_public_image(http: &reqwest::Client, url: &str) -> Option<(Vec<u8
         bytes.extend_from_slice(&chunk);
     }
     (!bytes.is_empty()).then_some((bytes, content_type))
+}
+
+/// Converts oversized (> 2 MiB) or AVIF link-embed images into a compact 768px
+/// JPEG transiently via `ffmpeg` so multimodal embedding APIs always accept them.
+async fn normalize_embed_image_for_model(
+    tag: &str,
+    bytes: Vec<u8>,
+    mime: String,
+) -> (Vec<u8>, String) {
+    let needs_transcode = mime == "image/avif"
+        || bytes.len() > 2 * 1024 * 1024
+        || !matches!(
+            mime.as_str(),
+            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+        );
+    if !needs_transcode {
+        return (bytes, mime);
+    }
+    let short_tag: String = tag
+        .chars()
+        .rev()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(10)
+        .collect();
+    if let Ok(workdir) = video::TempWorkDir::create(&format!("emb-{short_tag}")).await {
+        let src = workdir.path().join("source.img");
+        if tokio::fs::write(&src, &bytes).await.is_ok()
+            && let Some(jpeg) = video::extract_frame_jpeg(&src, 0).await
+        {
+            return (jpeg, "image/jpeg".to_owned());
+        }
+    }
+    (bytes, mime)
+}
+
+async fn fetch_public_media_to_file(
+    http: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+    max_bytes: usize,
+) -> bool {
+    let Ok(mut resp) = http.get(url).timeout(Duration::from_secs(15)).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !content_type.starts_with("image/") && !content_type.starts_with("video/") {
+        return false;
+    }
+    let Ok(mut file) = tokio::fs::File::create(dest).await else {
+        return false;
+    };
+    let mut written = 0usize;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        written = written.saturating_add(chunk.len());
+        if written > max_bytes {
+            return false;
+        }
+        if tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    written > 0
 }
 
 fn extract_mentions(payload: &Value) -> (Vec<String>, Vec<String>, Vec<String>) {
