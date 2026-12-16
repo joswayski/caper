@@ -84,6 +84,8 @@ pub enum Id {
     Audio(crate::settings::FootButton),
     /// The header's Show/Hide member list button.
     MembersToggle,
+    /// The header's Search bar / button.
+    SearchButton,
     /// The header's Pins button, and the Pins dialog's parts, which replace
     /// the tree while shown.
     PinsButton,
@@ -504,6 +506,9 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             if a.group_button_rect().is_some() {
                 out.push(Id::GroupButton);
             }
+            if a.search_button_rect().is_some() {
+                out.push(Id::SearchButton);
+            }
             if a.pins_button_rect().is_some() {
                 out.push(Id::PinsButton);
             }
@@ -728,6 +733,7 @@ fn surface_shown(a: &App, id: Id) -> bool {
         | Id::MembersToggle
         | Id::GroupButton
         | Id::CallButton
+        | Id::SearchButton
         | Id::PinsButton => {
             a.chat_shown() && !a.narrow.menu && !(a.is_narrow() && a.members_w() > 0.0)
         }
@@ -787,6 +793,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Audio(b) => a.visible_foot_buttons().contains(&b),
         Id::Inbox(k) => k < a.inbox_rows().len(),
         Id::MembersToggle => a.members_toggle_rect().is_some() && a.dialog.is_none(),
+        Id::SearchButton => a.search_button_rect().is_some() && a.dialog.is_none(),
         Id::PinsButton => a.pins_button_rect().is_some() && a.dialog.is_none(),
         Id::GroupButton => a.group_button_rect().is_some() && a.dialog.is_none(),
         Id::CallButton => a.call_button_rect().is_some() && a.dialog.is_none(),
@@ -956,6 +963,7 @@ fn name(a: &App, id: Id) -> String {
         }
         Id::Audio(b) => a.foot_button_name(b),
         Id::AccountMenu => a.account_menu_name(),
+        Id::SearchButton => "Search".into(),
         Id::PinsButton => "Pins".into(),
         Id::GroupButton => "Group settings".into(),
         Id::CallButton => a.call_button_name(),
@@ -1437,7 +1445,8 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         | Id::Inbox(_)
         | Id::UpdateDock
         | Id::MembersToggle => UIA_ButtonControlTypeId,
-        Id::PinsButton
+        Id::SearchButton
+        | Id::PinsButton
         | Id::GroupButton
         | Id::CallButton
         | Id::Ring(_)
@@ -1548,6 +1557,7 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::UpdateDock => (39, 1),
         Id::MembersToggle => (39, 2),
         Id::PinsButton => (39, 3),
+        Id::SearchButton => (39, 4),
         Id::GroupButton => (38, 0),
         Id::CallButton => (38, 1),
         Id::Ring(crate::ring::Part::Decline) => (38, 2),
@@ -1780,6 +1790,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         Id::Audio(b) => a.foot_button_rect(b),
         Id::Inbox(k) => a.inbox_rect(k),
         Id::MembersToggle => a.members_toggle_rect().unwrap_or_default(),
+        Id::SearchButton => a.search_button_rect().unwrap_or_default(),
         Id::PinsButton => a.pins_button_rect().unwrap_or_default(),
         Id::GroupButton => a.group_button_rect().unwrap_or_default(),
         Id::CallButton => a.call_button_rect().unwrap_or_default(),
@@ -1953,6 +1964,7 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         | Id::MembersToggle
         | Id::GroupButton
         | Id::CallButton
+        | Id::SearchButton
         | Id::PinsButton => (a.list_x(), a.list_x() + a.chat_width()),
         _ => return r,
     };
@@ -2112,6 +2124,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::Audio(_)
             | Id::Inbox(_)
             | Id::MembersToggle
+            | Id::SearchButton
             | Id::PinsButton
             | Id::GroupButton
             | Id::CallButton
@@ -2441,6 +2454,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                         | Id::Me
                         | Id::Audio(_)
                         | Id::MembersToggle
+                        | Id::SearchButton
                         | Id::PinsButton
                         | Id::GroupButton
                         | Id::CallButton
@@ -2819,6 +2833,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::Audio(b) => a.foot_button_activate(b),
                 Id::Inbox(k) => a.pick_inbox(k),
                 Id::MembersToggle => a.toggle_members(),
+                Id::SearchButton => a.open_search(),
                 Id::PinsButton => a.open_pins(),
                 Id::GroupButton => a.open_open_group_settings(),
                 Id::CallButton => a.call_button_activate(),
@@ -3907,6 +3922,7 @@ pub fn tip_at(a: &App, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))>
         | Id::Inbox(_)
         | Id::Gear
         | Id::MembersToggle
+        | Id::SearchButton
         | Id::PinsButton
         | Id::GroupButton
         | Id::CallButton

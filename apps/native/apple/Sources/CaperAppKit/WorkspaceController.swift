@@ -81,6 +81,9 @@ import CaperCore
         self.view.needsLayout = true
         self.view.layoutSubtreeIfNeeded()
     }
+    private lazy var searchButton: NativeButton = NativeButton.icon("Search", symbol: "magnifyingglass") { [weak self] in
+        self?.toggleSearch()
+    }
     private lazy var pinsButton: NativeButton = NativeButton.icon("Pins", symbol: "pin") { [weak self] in
         guard let self else { return }
         self.picker.close(restoringFocus: false)
@@ -281,7 +284,7 @@ import CaperCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, searchButton, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
         stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
@@ -311,6 +314,9 @@ import CaperCore
         emptyAction.isHidden = true
         [emptyCaper, emptyTitle, emptyNote, emptyAction].forEach { emptyState.addSubview($0) }
         browse.setAccessibilityIdentifier("open-navigation")
+        searchButton.setAccessibilityIdentifier("channel-search")
+        searchButton.toolTip = "Search (⌘F)"
+        searchButton.isHidden = inThread
         pinsButton.setAccessibilityIdentifier("channel-pins")
         pinsButton.isHidden = inThread
         callButton.setAccessibilityIdentifier("dm-call")
@@ -827,8 +833,12 @@ import CaperCore
         let callWidth: CGFloat = callButton.isHidden || inThread ? 0
             : callButton.imagePosition == .imageOnly ? 32 : ceil(callButton.fittingSize.width) + 16
         callButton.frame = NSRect(x: pinsButton.frame.minX - 8 - callWidth, y: 8, width: callWidth, height: 32)
+        searchButton.isHidden = inThread || model.account == nil || model.visit != nil
+        let searchAnchorX = callWidth > 0 ? callButton.frame.minX : pinsButton.frame.minX
+        let searchWidth: CGFloat = searchButton.isHidden ? 0 : 32
+        searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 8, width: searchWidth, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
-        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) + (subW > 0 ? subW + 8 : 0) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
+        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) + (subW > 0 ? subW + 8 : 0) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0) + (searchWidth > 0 ? searchWidth + 8 : 0)
         let headerAvailable = max(0, center - headerLeft - headerRight)
         header.frame = NSRect(x: headerLeft, y: 14, width: headerAvailable, height: 26)
         let menuWidth = min(headerAvailable + 16, ceil(headerMenuButton.fittingSize.width))

@@ -1553,6 +1553,8 @@ impl App {
             app.focus_composer();
         });
         let app = self.clone();
+        ui.search_button.connect_clicked(move |_| app.open_search());
+        let app = self.clone();
         ui.pins_button
             .connect_clicked(move |button| app.open_pins(button.upcast_ref()));
         let app = self.clone();

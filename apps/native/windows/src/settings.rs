@@ -1521,8 +1521,8 @@ impl Builder<'_> {
                     } else {
                         installed.label.as_str()
                     };
-                    let h = b.measure(label, Style::Label, b.inner)?;
-                    let w = b.width(label, Style::Label)?;
+                    let h = b.measure(label, Style::Label, b.inner)?.max(22.0);
+                    let w = b.width(label, Style::Label)? + 22.0;
                     b.items.push(Item {
                         part: SPart::CopyVersion,
                         rect: (0.0, b.y + 4.0, w, h),
@@ -2245,9 +2245,21 @@ impl Settings {
                 }
                 text::draw(dc, &l, x, y, &g.brushes.error);
             }
-            // Text that copies itself: underlined on hover, as Delete account.
+            // Version text that copies on click: subtle hover pill + Copy/Check icon
+            // so it is clearly clickable and easy to grab for reports.
             SPart::CopyVersion => {
+                if hover {
+                    fill_round(
+                        dc,
+                        rect(x - 6.0, y - 2.0, x + w + 6.0, y + h + 2.0),
+                        RADIUS,
+                        &g.brushes.hover,
+                    );
+                }
                 let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
+                let lm = gfx::metrics(&l);
+                let tw = lm.widthIncludingTrailingWhitespace.ceil();
+                let ty = y + (h - lm.height) / 2.0;
                 if hover {
                     unsafe {
                         l.SetUnderline(
@@ -2259,7 +2271,25 @@ impl Settings {
                         )?;
                     }
                 }
-                text::draw(dc, &l, x, y, &g.brushes.text);
+                text::draw(dc, &l, x, ty, &g.brushes.text);
+                let icon_x = x + tw + 6.0;
+                let icon_y = y + (h - 14.0) / 2.0;
+                let icon = if self.snap.version_copied {
+                    Icon::Check
+                } else {
+                    Icon::Copy
+                };
+                icons::draw(
+                    dc,
+                    icon,
+                    rect(icon_x, icon_y, icon_x + 14.0, icon_y + 14.0),
+                    if hover || self.snap.version_copied {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
+                    1.0,
+                );
             }
             part @ (SPart::ThemeObsidian | SPart::ThemePaper) => {
                 let is_paper = part == SPart::ThemePaper;

@@ -2995,6 +2995,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     } else Text(title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (callable != null && channelVoice) DirectCallButton(channel.name, activeHere,
                         voiceJoinAction(state, voice, pendingVoiceJoin, channel), othersInCall = voicePeople.isNotEmpty() && !activeHere) { joinVoice(channel) }
+                    if (state.account != null && visit == null) LabelTooltip("Search") {
+                        val interactions = remember { MutableInteractionSource() }
+                        IconButton({ viewModel.keyboardSheet.value = KeyboardSheet.SEARCH }, Modifier.size(48.dp), interactionSource = interactions) {
+                            Icon(painterResource(R.drawable.lucide_search), "Search", Modifier.size(20.dp).iconMotion(IconMotion.Search, interactions), tint = TextMuted)
+                        }
+                    }
                     if (!narrow) LabelTooltip("Pins") {
                         val interactions = remember { MutableInteractionSource() }
                         IconButton({ showingPins = !showingPins }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_pin), "Pins", Modifier.size(20.dp).iconMotion(IconMotion.Pin, interactions), tint = TextMuted) }
@@ -3018,6 +3024,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 // Web's title menu spans the header, inset 8dp, under it.
                 if (narrow) DropdownMenu(channelMenuOpen, { channelMenuOpen = false }, Modifier.width(headerWidth - 16.dp), offset = DpOffset(8.dp, 0.dp),
                     containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
+                    if (state.account != null && visit == null) DropdownMenuItem(
+                        text = { Text("Search", fontSize = 14.sp) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_search) },
+                        onClick = { channelMenuOpen = false; viewModel.keyboardSheet.value = KeyboardSheet.SEARCH },
+                    )
                     DropdownMenuItem(
                         text = { Text("Pins", fontSize = 14.sp) },
                         leadingIcon = { MenuItemIcon(R.drawable.lucide_pin) },

@@ -295,6 +295,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         headerActions.translatesAutoresizingMaskIntoConstraints = false
         headerActions.setContentHuggingPriority(.required, for: .horizontal)
         headerActions.setContentCompressionResistancePriority(.required, for: .horizontal)
+        headerSearch.accessibilityIdentifier = "channel-search"
         headerPins.accessibilityIdentifier = "channel-pins"
         headerOptions.setImage(UIKitStyle.icon("ellipsis")?.resized(to: 20), for: .normal)
         headerOptions.accessibilityLabel = "Conversation options"
@@ -311,7 +312,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             guard let model = self?.model, let channel = model.directCallChannel else { return }
             model.prepareVoiceJoin(channel: channel)
         }, for: .touchDown)
-        [headerCall, headerPins, headerMembers, headerOptions, headerClose].forEach {
+        [headerSearch, headerCall, headerPins, headerMembers, headerOptions, headerClose].forEach {
             $0.tintColor = UIKitStyle.muted
             headerActions.addArrangedSubview($0)
         }
@@ -330,7 +331,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         heading.accessibilityTraits = .header
         heading.accessibilityIdentifier = "selected-channel-name"
         // Phones until the first wide layout (layoutHeader); the wide actions stay out.
-        header.accessibilityElements = [back, heading, titleMenu, connection, headerCall]
+        header.accessibilityElements = [back, heading, titleMenu, connection, headerSearch, headerCall]
         titleWide = titleMenu.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12)
         avatarWide = peerAvatar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18)
         NSLayoutConstraint.activate([
@@ -363,6 +364,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     }
     private let titleMenu = UIButton(type: .custom)
     private let headerActions = UIStackView()
+    private lazy var headerSearch = IconButton(icon: "search", label: "Search") { [weak self] in self?.showSearch() }
     private lazy var headerPins = IconButton(icon: "pin", label: "Pins") { [weak self] in self?.showPins() }
     private lazy var headerMembers = IconButton(icon: "users", label: "Show member list") { [weak self] in self?.toggleMembers() }
     /// A DM's Call: joins its call (or the call already under way).
@@ -383,9 +385,10 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private lazy var heading = UIAccessibilityElement(accessibilityContainer: header)
     private var connectionTimer: Timer?
 
-    /// Pins, then Members with the space's count.
+    /// Search, Pins, then Members with the space's count.
     private func titleMenuItems() -> [UIMenuElement] {
         var items: [UIMenuElement] = [
+            UIAction(title: "Search", image: UIKitStyle.icon("search")) { [weak self] _ in self?.showSearch() },
             UIAction(title: "Pins", image: UIKitStyle.icon("pin")) { [weak self] _ in self?.showPins() },
         ]
         if membersAvailable {
@@ -533,9 +536,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         back.isHidden = !narrow
         chevron.isHidden = !narrow && !peerDropdown
         titleMenu.isUserInteractionEnabled = narrow || peerDropdown
-        header.accessibilityElements = narrow ? [back, heading, titleMenu, connection, headerCall]
-            : (peerDropdown ? [heading, titleMenu, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose]
-               : [heading, connection, headerCall, headerPins, headerMembers, headerOptions, headerClose])
+        header.accessibilityElements = narrow ? [back, heading, titleMenu, connection, headerSearch, headerCall]
+            : (peerDropdown ? [heading, titleMenu, connection, headerSearch, headerCall, headerPins, headerMembers, headerOptions, headerClose]
+               : [heading, connection, headerSearch, headerCall, headerPins, headerMembers, headerOptions, headerClose])
         voiceStrip.view.isHidden = !narrow
         timelineUnderStrip.isActive = false; timelineUnderHeader.isActive = false
         (narrow ? timelineUnderStrip : timelineUnderHeader).isActive = true
@@ -550,7 +553,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let call = isLive ? model.directCallChannel : nil
         let action = call.map { ChannelVoiceAction(model: model, channel: $0) }
         let callHidden = action == nil || action?.here == true
-        headerActions.isHidden = hidden && callHidden
+        let searchHidden = !isLive || model.account == nil || model.visit != nil
+        headerActions.isHidden = hidden && callHidden && searchHidden
+        headerSearch.isHidden = searchHidden
         headerCall.isHidden = callHidden
         if let call, let action {
             let others = VoicePresentation.occupants(model, channelID: call.id).count
@@ -568,6 +573,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
 
     /// Sheets, cards, dialogs, the member list and the thread hand focus back
     /// to the composer when they close (hardware keyboard only), as on web.
+    private func showSearch() {
+        let nav = UINavigationController(rootViewController: SearchViewController(model: model))
+        present(nav, animated: !UIKitStyle.reduceMotion)
+    }
+
     @objc private func returnFocusToComposer() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.model.navigationOpen, self.members.side || !self.members.isOpen,

@@ -29,6 +29,7 @@ pub enum Part {
     Browse,
     CloseBrowse,
     Heading,
+    Search,
     Pins,
     Members,
     CloseMembers,
@@ -160,6 +161,9 @@ impl App {
                 }
             } else if self.thread.is_none() {
                 parts.extend([Browse, Heading]);
+                if self.c.is_live() && self.c.has_conversation() {
+                    parts.push(Search);
+                }
                 if self.strip_shown() {
                     parts.extend([Call, VoiceAction]);
                     if self.strip_calling() {
@@ -197,7 +201,15 @@ impl App {
         Some(match p {
             Browse => (8.0, 5.0, 44.0, 44.0),
             CloseBrowse => (self.w - 52.0, 5.0, 44.0, 44.0),
-            Heading => (60.0, 5.0, (self.w - 68.0).max(0.0), 44.0),
+            Heading => {
+                let right_pad = if self.c.is_live() && self.c.has_conversation() {
+                    116.0
+                } else {
+                    68.0
+                };
+                (60.0, 5.0, (self.w - right_pad).max(0.0), 44.0)
+            }
+            Search => (self.w - 52.0, 5.0, 44.0, 44.0),
             Pins | Members | GroupSettings | LeaveGroup | InviteToSpace | BlockPeer => {
                 let row = self
                     .narrow_parts()
@@ -233,6 +245,7 @@ impl App {
             Browse => "Browse".into(),
             CloseBrowse => "Close navigation".into(),
             Heading => format!("{} options", self.c.title()),
+            Search => "Search".into(),
             Pins => "Pinned messages".into(),
             Members => if self.narrow.members {
                 "Hide member list"
@@ -314,6 +327,10 @@ impl App {
             Heading => {
                 self.narrow.menu = !self.narrow.menu;
                 self.focus_narrow(if self.narrow.menu { Pins } else { Heading });
+            }
+            Search => {
+                self.narrow.menu = false;
+                self.open_search();
             }
             Pins => {
                 self.narrow.menu = false;
@@ -728,6 +745,7 @@ impl App {
 
     pub fn draw_narrow_header(&self, dc: &ID2D1DeviceContext) -> Result<()> {
         self.narrow_button(dc, Part::Browse, Icon::Menu, None)?;
+        self.narrow_button(dc, Part::Search, Icon::Search, None)?;
         if let Some((x, y, w, h)) = self.narrow_rect(Part::Heading) {
             if self.narrow.hover == Some(Part::Heading) {
                 fill_round(dc, rect(x, y, x + w, y + h), RADIUS, &self.g.brushes.hover);

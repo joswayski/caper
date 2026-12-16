@@ -545,6 +545,51 @@ impl App {
         self.pins_button_rect().is_some_and(|r| contains(r, x, y))
     }
 
+    /// The header's Search bar (or compact Search icon button when narrow-ish),
+    /// sitting between the channel/DM title and the trailing action buttons.
+    pub fn search_button_rect(&self) -> Option<Rect> {
+        if self.is_narrow() || !self.c.is_live() || !self.c.has_conversation() {
+            return None;
+        }
+        let lx = self.list_x();
+        let right = self
+            .call_button_rect()
+            .or_else(|| self.group_button_rect())
+            .or_else(|| self.pins_button_rect())
+            .or_else(|| self.members_toggle_rect())
+            .map_or(lx + self.list_w() - 18.0, |(x, ..)| x - 8.0);
+        let title_right = if let Some((dx, _, dw, _)) = self.dm_title_rect() {
+            dx + dw + 12.0
+        } else {
+            let name = self.c.title();
+            let text_w = self
+                .g
+                .layout(&gfx::wide(&name), &self.g.formats.header, 10_000.0)
+                .map_or(140.0, |l| {
+                    gfx::metrics(&l).widthIncludingTrailingWhitespace.ceil()
+                });
+            let hashed_pad = if self.c.direct.is_none() { 40.0 } else { 24.0 };
+            (lx + hashed_pad + text_w + 16.0).min(right - 28.0)
+        };
+        let avail = right - title_right;
+        if avail >= 140.0 {
+            let w = avail.min(440.0);
+            let x = title_right + ((avail - w) * 0.5).max(0.0);
+            Some((x, (HEADER_H - 28.0) / 2.0, w, 28.0))
+        } else if right - 28.0 >= lx + 40.0 {
+            Some((right - 28.0, (HEADER_H - 28.0) / 2.0, 28.0, 28.0))
+        } else {
+            None
+        }
+    }
+
+    pub fn on_search_button(&self, x: f32, y: f32) -> bool {
+        if y >= HEADER_H {
+            return false;
+        }
+        self.search_button_rect().is_some_and(|r| contains(r, x, y))
+    }
+
     pub fn open_pins(&mut self) {
         let Some((c, about)) = self.live.as_ref().and_then(|l| l.pinned_view()) else {
             return;

@@ -556,6 +556,8 @@ pub struct App {
     member_search_hover: bool,
     pins_p: Panel,
     pins_hover: bool,
+    /// The header's Search bar / button is under the pointer.
+    search_hover: bool,
     /// The header's Group settings is under the pointer.
     group_hover: bool,
     /// The header's Call in a DM is under the pointer.
@@ -1124,6 +1126,7 @@ impl App {
                 member_search_hover: false,
                 pins_p,
                 pins_hover: false,
+                search_hover: false,
                 group_hover: false,
                 call_hover: false,
                 dm_title_hover: false,
@@ -2310,7 +2313,8 @@ impl App {
             .or_else(|| self.group_button_rect())
             .or_else(|| self.pins_button_rect())
             .or_else(|| self.members_toggle_rect())
-            .map_or(lx + self.list_w() - 18.0, |(x, ..)| x - 12.0);
+            .map_or(lx + self.list_w() - 18.0, |(x, ..)| x - 12.0)
+            - 36.0;
         let max_w = (right_edge - (lx + 16.0)).max(40.0);
         let name = self.c.title();
         let text_w = self
@@ -3483,6 +3487,14 @@ impl App {
             self.dirty.header = true;
             self.need = true;
         }
+        let search = self
+            .pointer
+            .is_some_and(|(x, y)| self.on_search_button(x, y));
+        if search != self.search_hover {
+            self.search_hover = search;
+            self.dirty.header = true;
+            self.need = true;
+        }
         let group = self
             .pointer
             .is_some_and(|(x, y)| self.on_group_button(x, y));
@@ -4219,6 +4231,8 @@ impl App {
                     self.toggle_members();
                 } else if self.on_pins_button(x, y) {
                     self.open_pins();
+                } else if self.on_search_button(x, y) {
+                    self.open_search();
                 } else if self.on_group_button(x, y) {
                     self.open_open_group_settings();
                 } else if self.on_call_button(x, y) {
@@ -4472,6 +4486,7 @@ impl App {
                             || self.inbox_at(x, y).is_some()
                             || self.on_members_toggle(x, y)
                             || self.on_pins_button(x, y)
+                            || self.on_search_button(x, y)
                             || self.on_group_button(x, y)
                             || self.on_call_button(x, y)
                             || self.on_dm_title(x, y)
@@ -6656,6 +6671,12 @@ impl App {
                     self.call_button_enabled(),
                 )
             });
+            let search = self.search_button_rect().map(|(x, y, w, h)| {
+                (
+                    rect(x - lx, y, x - lx + w, y + h),
+                    self.dialog.as_ref().is_some_and(|d| d.is_search()) || self.search_hover,
+                )
+            });
             let dm_title = self.dm_title_rect().map(|(x, y, w, h)| {
                 (
                     rect(x - lx, y, x - lx + w, y + h),
@@ -6724,7 +6745,9 @@ impl App {
                         &g.brushes.text,
                     );
                 }
-                if let Some((status, error)) = status {
+                if let Some((status, error)) = status
+                    && search.is_none()
+                {
                     let l = g.layout(&gfx::wide(status), &g.formats.time, status_w)?;
                     let brush = if error {
                         &g.brushes.terracotta
@@ -6732,6 +6755,85 @@ impl App {
                         &g.brushes.muted
                     };
                     text::draw(dc, &l, 200.0, 21.0, brush);
+                }
+                if let Some((r, lit)) = search {
+                    let w = r.right - r.left;
+                    if w >= 140.0 {
+                        fill_round(
+                            dc,
+                            r,
+                            RADIUS,
+                            if lit {
+                                &g.brushes.hover
+                            } else {
+                                &g.brushes.composer
+                            },
+                        );
+                        stroke_round(
+                            dc,
+                            rect(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5),
+                            RADIUS,
+                            &g.brushes.border,
+                        );
+                        let icon = rect(
+                            r.left + 9.0,
+                            r.top + 7.0,
+                            r.left + 23.0,
+                            r.top + 21.0,
+                        );
+                        let color = if lit {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        };
+                        icons::draw(dc, icons::Icon::Search, icon, color, 1.0);
+                        let show_kbd = w >= 210.0;
+                        let text_max = (w - 30.0 - if show_kbd { 52.0 } else { 10.0 }).max(20.0);
+                        let placeholder = if w >= 280.0 {
+                            "Search messages, photos, emoji\u{2026}"
+                        } else {
+                            "Search\u{2026}"
+                        };
+                        let l = g.layout(&gfx::wide(placeholder), &g.formats.label, text_max)?;
+                        l.SetWordWrapping(
+                            windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_NO_WRAP,
+                        )?;
+                        let th = gfx::metrics(&l).height;
+                        text::draw(
+                            dc,
+                            &l,
+                            r.left + 29.0,
+                            r.top + (r.bottom - r.top - th) / 2.0,
+                            if lit {
+                                &g.brushes.text
+                            } else {
+                                &g.brushes.muted
+                            },
+                        );
+                        if show_kbd {
+                            let kbd = g.layout(&gfx::wide("Ctrl+F"), &g.formats.time, 60.0)?;
+                            let km = gfx::metrics(&kbd);
+                            let kw = km.widthIncludingTrailingWhitespace.ceil();
+                            text::draw(
+                                dc,
+                                &kbd,
+                                r.right - kw - 10.0,
+                                r.top + (r.bottom - r.top - km.height) / 2.0,
+                                &g.brushes.muted,
+                            );
+                        }
+                    } else {
+                        if lit {
+                            fill_round(dc, r, RADIUS, &g.brushes.hover);
+                        }
+                        let icon = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
+                        let color = if lit {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        };
+                        icons::draw(dc, icons::Icon::Search, icon, color, 1.0);
+                    }
                 }
                 if let Some((r, active, hover)) = toggle {
                     if active || hover {
