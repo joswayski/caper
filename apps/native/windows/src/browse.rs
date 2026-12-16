@@ -116,7 +116,7 @@ impl Row {
         let Some(meta) = &self.search else {
             return ROW_H;
         };
-        let mut h = 30.0; // top pad + meta line + gap
+        let mut h: f32 = 30.0; // top pad + meta line + gap
         if !meta.snippet.is_empty() {
             h += 24.0;
         }
@@ -435,7 +435,7 @@ impl Dialog {
             let scope_label = self
                 .browse
                 .as_ref()
-                .map_or_else(|| "Everywhere \u{25BE}".into(), Browse::scope_label);
+                .map_or_else(|| "Everywhere \u{25BE}".to_owned(), |b| b.scope_label());
             let scope_l = single_line(g, &scope_label, &g.formats.direct_note, inner * 0.5)?;
             let scope_w = (width_of(&scope_l) + 20.0).min(inner * 0.52).max(96.0);
             parts.push((Part::SearchControl(SEARCH_SCOPE), (0.0, y, scope_w, 26.0)));
