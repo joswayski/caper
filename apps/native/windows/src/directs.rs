@@ -770,10 +770,7 @@ const BAR_BUTTON_H: f32 = 36.0;
 impl Bar {
     pub fn text(&self) -> String {
         match self.kind {
-            BarKind::Request => format!(
-                "{} (@{}) wants to message you.",
-                self.name, self.username
-            ),
+            BarKind::Request => format!("{} (@{}) wants to message you.", self.name, self.username),
             BarKind::Blocked => format!("You blocked @{}.", self.username),
             BarKind::Preview => {
                 format!("Preview\nJoin #{} to interact with people here", self.name)
