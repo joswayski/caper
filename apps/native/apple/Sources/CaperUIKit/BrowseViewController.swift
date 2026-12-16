@@ -702,7 +702,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         ]
         box.axis = .vertical
         box.backgroundColor = UIKitStyle.raised
-        box.layer.cornerRadius = CaperTheme.Radius.card
+        box.layer.cornerRadius = CaperTheme.Radius.composer
+        box.layer.cornerCurve = .continuous
         box.layer.borderWidth = 1
         box.layer.borderColor = UIKitStyle.border.cgColor
         box.clipsToBounds = true
@@ -757,6 +758,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         identity.translatesAutoresizingMaskIntoConstraints = false
         let profile = UIButton(type: .custom)
         profile.translatesAutoresizingMaskIntoConstraints = false
+        profile.layer.cornerRadius = CaperTheme.Radius.composer - 5
+        profile.layer.cornerCurve = .continuous
         profile.addSubview(accountSpeakingRing)
         profile.addSubview(identity)
         presenceDot.isUserInteractionEnabled = false
@@ -773,6 +776,8 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         self.profile = profile
         row.addSubview(profile)
         row.addSubview(accountMenu)
+        accountMenu.layer.cornerRadius = CaperTheme.Radius.composer - 5
+        accountMenu.layer.cornerCurve = .continuous
         accountMenu.tintColor = UIKitStyle.muted
         [voiceDrawer, voiceRule, voiceError, row].forEach(box.addArrangedSubview)
         NSLayoutConstraint.activate([

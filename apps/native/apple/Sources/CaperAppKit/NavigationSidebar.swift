@@ -210,10 +210,15 @@ import CaperCore
         moonBadge.layer?.cornerRadius = 6
         moonBadge.setAccessibilityElement(false)
         moonBadge.isHidden = true
-        accountPanel.layer?.cornerRadius = CaperTheme.Radius.card
+        accountPanel.layer?.cornerRadius = CaperTheme.Radius.composer
+        accountPanel.layer?.cornerCurve = .continuous
         accountPanel.layer?.masksToBounds = true
         accountPanel.layer?.borderWidth = 1
         accountPanel.layer?.borderColor = NativeStyle.border.cgColor
+        account.layer?.cornerRadius = CaperTheme.Radius.composer - 5
+        account.layer?.cornerCurve = .continuous
+        settings.layer?.cornerRadius = CaperTheme.Radius.composer - 5
+        settings.layer?.cornerCurve = .continuous
         voiceDrawer.changed = { [weak self] in
             self?.updateAccountPanelBorder()
             self?.needsLayout = true
@@ -337,7 +342,7 @@ import CaperCore
         let footerButtons: [NSView] = [activity, feedback].filter { !$0.isHidden }
         let footerHeight: CGFloat = footerButtons.isEmpty ? 0
             : 1 + 10 + CGFloat(footerButtons.count) * NativeRailUtilityButton.height
-                + CGFloat(max(0, footerButtons.count - 1)) * 6 + 12
+                + CGFloat(max(0, footerButtons.count - 1)) * 6 + 15
         railFooter.isHidden = footerButtons.isEmpty
         railScroll.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: max(0, bounds.height - footerHeight))
         glow.frame = NSRect(x: 0, y: 0, width: Self.railWidth, height: bounds.height)
@@ -401,7 +406,7 @@ import CaperCore
         inputOptions.frame = NSRect(x: deafen.frame.minX - 18, y: row, width: 16, height: 32)
         mute.frame = NSRect(x: inputOptions.frame.minX - 28, y: row, width: 28, height: 32)
         account.frame = NSRect(x: accountPanel.frame.minX + 5, y: row, width: max(0, mute.frame.minX - 4 - accountPanel.frame.minX - 5), height: 32)
-        accountAvatar.frame = NSRect(x: account.frame.minX + 4, y: row + 1, width: 30, height: 30)
+        accountAvatar.frame = NSRect(x: account.frame.minX + 1, y: row + 1, width: 30, height: 30)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         accountSpeakingRing.frame = accountAvatar.frame.insetBy(dx: -2, dy: -2)
         accountSpeakingRing.cornerRadius = model.account?.avatarPicture != nil

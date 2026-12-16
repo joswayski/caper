@@ -2373,11 +2373,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // "Update available" above the account bar, as on desktop.
     val updateAvailable by viewModel.phoneUpdate.available.collectAsStateWithLifecycle()
     if (updateAvailable) UpdateAvailableButton(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp))
-    // Match the one-line Material composer and its bottom inset, retaining touch targets.
+    // Match the one-line Material composer, its 20dp radius, and its bottom inset, retaining touch targets.
     Surface(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (updateAvailable) 8.dp else 12.dp, bottom = 16.dp),
         color = SurfaceRaised,
-        shape = CardShape,
+        shape = ComposerShape,
         border = BorderStroke(1.dp, Border),
     ) {
         Column {
@@ -2396,7 +2396,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             Row(Modifier.height(56.dp).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     BoxWithConstraints(
-                        Modifier.fillMaxSize().clip(MaterialTheme.shapes.small)
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(RadiusComposer - 4.dp))
                             .clickable(role = Role.Button) {
                                 if (state.account == null) viewModel.showLogin()
                                 else {
@@ -2741,7 +2741,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     if (!thread.loading && thread.error == null && rows.none { it.threadRootId == thread.rootId })
                         Text(if (state.canParticipate && canSend) "No replies yet. Start the thread." else "No replies yet.", Modifier.padding(18.dp), color = TextMuted)
                     // Its own scope: a keystroke recomposes the composer, not the thread's timeline.
-                    if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) { OwnRecomposeScope {
+                    // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
+                    if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) { OwnRecomposeScope {
                         var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
@@ -3222,7 +3223,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     // Without Send messages the composer is a muted line (docs/media.md "Space permissions").
                     else if (joined && !state.channelAllows(Permission.SEND_MESSAGES)) Text("You don’t have permission to send messages in this channel.",
                         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
-                    else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) { OwnRecomposeScope {
+                    // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
+                    else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) { OwnRecomposeScope {
                         var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->

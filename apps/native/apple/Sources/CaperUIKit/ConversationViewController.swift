@@ -474,6 +474,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         self.narrow = narrow
         self.membersTiled = membersTiled
         self.membersMaximum = max(220, membersMaximum)
+        composer.wide = !narrow
         guard isViewLoaded else { return }
         if changed { layoutHeader() }
         if switched {
@@ -813,6 +814,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                 UIKitSchedule.presentCustomTime(chat: chat, from: self)
             }
         }
+        composer.wide = !narrow
         NSLayoutConstraint.activate([
             composer.topAnchor.constraint(equalTo: typing.bottomAnchor),
             composer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),

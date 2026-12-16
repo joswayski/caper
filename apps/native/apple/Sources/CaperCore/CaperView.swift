@@ -3711,7 +3711,7 @@ private struct AccountBar: View {
                 .frame(height: CaperTheme.accountBarHeight)
                 .background(CaperTheme.raised)
         }
-        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.control).stroke(CaperTheme.border)).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer).stroke(CaperTheme.border)).clipShape(RoundedRectangle(cornerRadius: CaperTheme.Radius.composer))
         .sheet(isPresented: $model.activityShown) { ActivityInboxView(model: model) }
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, CaperTheme.workspaceBottomInset)
         // Browse stays still beneath the sliding conversation. Its identity

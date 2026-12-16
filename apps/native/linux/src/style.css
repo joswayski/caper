@@ -405,7 +405,7 @@ button.remove:hover {
 }
 
 .rail {
-  padding: 6px 0 12px;
+  padding: 6px 0 18px;
 }
 
 /* The tiles' 12px sides are their own, so a space's row spans the rail and
@@ -1704,11 +1704,12 @@ popover.emoji-picker .mine {
 }
 
 /* The account panel: a single raised card holding the attached voice drawer
-   (when in a call) directly over the account dock. */
+   (when in a call) directly over the account dock. Shares the composer's 20px
+   corner radius and 42px single-line height across the sidebar divider. */
 .account-panel {
   background: @caper_surface_raised;
   border: 1px solid @caper_border;
-  border-radius: 13px;
+  border-radius: 20px;
   margin: 8px 12px 16px;
 }
 
@@ -1717,7 +1718,8 @@ popover.emoji-picker .mine {
 }
 
 .dock {
-  padding: 5px;
+  min-height: 40px;
+  padding: 4px;
 }
 
 .dock .author {
@@ -1745,8 +1747,16 @@ popover.emoji-picker .mine {
 /* Your avatar and name open the Profile & Status popover. */
 .dock button.flat.account-profile {
   min-width: 0;
-  min-height: 0;
-  padding: 2px 4px;
+  min-height: 32px;
+  padding: 1px 6px 1px 1px;
+  border-radius: 15px;
+}
+
+.dock button.flat.account-settings {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 15px;
 }
 
 /* Self speaking ring on the bottom dock's own avatar. */
@@ -1797,7 +1807,7 @@ popover.emoji-picker .mine {
 /* A thread's composer: "Also send to" on its own row, Send reply beside
    the field. */
 .thread-composer {
-  margin: 0 18px 17px;
+  margin: 0 18px 16px;
 }
 
 .thread-composer .composer {
@@ -1892,6 +1902,7 @@ button.send:not(:disabled):hover {
    not. A light theme's shadow comes with it (`settings::theme_css`). */
 .composer.floating,
 .composer.floating:focus-within {
+  min-height: 42px;
   border: none;
   box-shadow: 0 2px 10px alpha(black, 0.32);
 }

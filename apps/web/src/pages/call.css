@@ -6,9 +6,12 @@
 .voice-panel {
   --presence-ring: var(--surface-raised);
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 42px;
   margin: auto 12px var(--workspace-bottom-inset);
   border: 1px solid var(--border);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-composer);
   background: var(--card-bg);
   box-shadow: var(--card-shadow);
 }
@@ -154,12 +157,12 @@
 .call-account {
   position: relative;
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   align-items: center;
   gap: 2px;
-  /* The voice panel adds two border pixels: match the single-line message field. */
-  height: 44px;
-  padding: 6px;
+  /* The voice panel adds two border pixels: match the 42px single-line message field. */
+  min-height: 40px;
+  padding: 4px;
   container: account / inline-size;
 }
 .account-profile {
@@ -169,9 +172,9 @@
   align-items: center;
   gap: 7px;
   height: 32px;
-  padding: 0 4px;
+  padding: 0 6px 0 0;
   border: 1px solid transparent;
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius-composer) - 5px);
   color: var(--text);
   background: transparent;
   text-align: left;
@@ -239,13 +242,13 @@
   flex: 0 0 auto;
 }
 .call-settings-trigger {
-  width: 28px;
+  width: 32px;
   height: 32px;
   display: grid;
   place-items: center;
   padding: 0;
   border: 1px solid transparent;
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius-composer) - 5px);
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;

@@ -4330,7 +4330,7 @@ impl App {
         let bottom = if self.is_narrow() {
             self.h - self.account_h() - 10.0
         } else {
-            self.h - FOOT_MARGIN
+            self.h - FOOT_MARGIN - (FOOT_CARD_H - RAIL_FOOT_ITEM) / 2.0
         };
         (
             (RAIL_W - RAIL_FOOT_ITEM) / 2.0,
@@ -4639,7 +4639,7 @@ impl App {
                 card.right + s,
                 card.bottom + 8.0 + s,
             );
-            fill_round(dc, r, RADIUS_CARD + s, &shade);
+            fill_round(dc, r, RADIUS_COMPOSER + s, &shade);
         }
         unsafe { dc.PopAxisAlignedClip() };
         let fill = mix(
@@ -4647,16 +4647,16 @@ impl App {
             crate::theme::surface_raised(),
             0.86,
         );
-        fill_round(dc, card, RADIUS_CARD, &g.solid(fill)?);
+        fill_round(dc, card, RADIUS_COMPOSER, &g.solid(fill)?);
         let in_call = drawer_h > 0.0 && live.in_voice();
         if !light {
             let shine = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.06), None)? };
             unsafe {
                 dc.FillRectangle(
                     &rect(
-                        card.left + RADIUS_CARD,
+                        card.left + RADIUS_COMPOSER,
                         card.top + 1.0,
-                        card.right - RADIUS_CARD,
+                        card.right - RADIUS_COMPOSER,
                         card.top + 2.0,
                     ),
                     &shine,
@@ -4676,7 +4676,7 @@ impl App {
             fill_round(
                 dc,
                 rect(mx - dx, my, mx - dx + mw, my + mh),
-                RADIUS,
+                RADIUS_COMPOSER - 4.0,
                 &g.brushes.hover,
             );
         }
@@ -4908,7 +4908,12 @@ impl App {
         let gx = gx - dx;
         let lit = self.gear_hover;
         if lit {
-            fill_round(dc, rect(gx, gy, gx + gw, gy + gh), RADIUS, &g.brushes.hover);
+            fill_round(
+                dc,
+                rect(gx, gy, gx + gw, gy + gh),
+                RADIUS_COMPOSER - 8.0,
+                &g.brushes.hover,
+            );
         }
         icon_motion::draw(
             dc,
@@ -4930,9 +4935,9 @@ impl App {
                     None,
                 )?
             };
-            stroke_round(dc, card, RADIUS_CARD, &edge);
+            stroke_round(dc, card, RADIUS_COMPOSER, &edge);
         } else {
-            stroke_round(dc, card, RADIUS_CARD, &g.brushes.border);
+            stroke_round(dc, card, RADIUS_COMPOSER, &g.brushes.border);
         }
         Ok(())
     }

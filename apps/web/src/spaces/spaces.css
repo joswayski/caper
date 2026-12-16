@@ -3228,10 +3228,12 @@ html[data-resizing-sections] * {
     height: 44px;
   }
   .spaces-room .call-account {
+    min-height: 52px;
     height: 52px;
   }
   .spaces-room .account-profile {
     height: 44px;
+    padding: 0 8px 0 6px;
   }
   .spaces-room .call-account .voice-icon-button,
   .spaces-room .call-settings-trigger {
@@ -4231,7 +4233,8 @@ html[data-resizing-sections] * {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 10px 0 14px;
+  /* Center the 38px utility tile on the 42px account dock and composer midline. */
+  padding: 10px 0 calc(var(--workspace-bottom-inset) + 2px);
   position: relative;
   z-index: 2;
 }

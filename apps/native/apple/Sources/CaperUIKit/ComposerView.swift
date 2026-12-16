@@ -79,7 +79,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let counter = UIKitStyle.label(size: 10, color: UIKitStyle.muted)
     private var fieldToBottom: NSLayoutConstraint!
     private var fieldToCounter: [NSLayoutConstraint] = []
+    private var fieldRowTop: NSLayoutConstraint!
+    private var linkPreviewBottom: NSLayoutConstraint!
+    private var recordingHeight: NSLayoutConstraint!
     private var height: NSLayoutConstraint!
+    /// Side-by-side iPad layout matches the 52pt account bar beside the conversation;
+    /// phones keep the compact 42pt single-line composer.
+    var wide = false {
+        didSet {
+            guard wide != oldValue else { return }
+            let pad: CGFloat = wide ? 5 : 0
+            fieldRowTop?.constant = pad
+            linkPreviewBottom?.constant = -pad
+            recordingHeight?.constant = wide ? 52 : 44
+        }
+    }
     /// The shared draft rendering sets Inrond 14 itself, as SwiftUI does.
     private let font = UIKitStyle.font(14, scaled: false)
     /// Text edits; the owner writes them to the model's draft.
@@ -262,6 +276,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         addSubview(formatBar)
 
         height = textView.heightAnchor.constraint(equalToConstant: 42)
+        fieldRowTop = fieldRow.topAnchor.constraint(equalTo: field.topAnchor, constant: wide ? 5 : 0)
+        linkPreviewBottom = linkPreview.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: wide ? -5 : 0)
+        recordingHeight = recordingBar.heightAnchor.constraint(equalToConstant: wide ? 52 : 44)
         NSLayoutConstraint.activate([
             accessories.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             accessories.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
@@ -275,14 +292,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             composerRow.topAnchor.constraint(equalTo: formatBar.bottomAnchor, constant: 3),
             composerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             composerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            recordingBar.heightAnchor.constraint(equalToConstant: 44),
+            recordingHeight,
             fieldRow.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 4),
             fieldRow.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -4),
-            fieldRow.topAnchor.constraint(equalTo: field.topAnchor),
+            fieldRowTop,
             linkPreview.topAnchor.constraint(equalTo: fieldRow.bottomAnchor),
             linkPreview.leadingAnchor.constraint(equalTo: field.leadingAnchor),
             linkPreview.trailingAnchor.constraint(equalTo: field.trailingAnchor),
-            linkPreview.bottomAnchor.constraint(equalTo: field.bottomAnchor),
+            linkPreviewBottom,
             trailingSlot.widthAnchor.constraint(equalToConstant: 38),
             trailingSlot.heightAnchor.constraint(equalToConstant: 42),
             microphone.centerXAnchor.constraint(equalTo: trailingSlot.centerXAnchor),

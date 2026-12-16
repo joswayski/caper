@@ -1832,6 +1832,7 @@ impl Ui {
         settings.set_child(Some(&images.icon_image(Icon::Settings, "#b9bcbe", 18)));
         settings.set_tooltip_text(Some("User Settings"));
         settings.add_css_class("flat");
+        settings.add_css_class("account-settings");
         let mic: gtk::Button = crate::app::named("GtkButton", "Mute");
         mic.set_child(Some(&images.icon_image(Icon::Mic, "#b9bcbe", 18)));
         mic.set_tooltip_text(Some("Mute"));
