@@ -377,6 +377,13 @@ impl Panel {
     /// holds no GPU memory while closed; the next `ensure` makes a new one.
     fn hide(&mut self) -> Result<()> {
         self.offset(-100_000.0, 0.0)?;
+        if std::mem::take(&mut self.filled) {
+            unsafe {
+                self.visual.SetTransform2(&Matrix3x2::identity())?;
+                self.visual
+                    .SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_INHERIT)?;
+            }
+        }
         if self.surface.take().is_some() {
             self.size = (0, 0);
             unsafe { self.visual.SetContent(None)? };
@@ -1007,8 +1014,7 @@ impl App {
             }
             root.AddVisual(&card_p.visual, true, &prev)?;
             root.AddVisual(&profile_p.visual, true, &card_p.visual)?;
-            root.AddVisual(&menu_p.visual, true, &profile_p.visual)?;
-            root.AddVisual(&suggest_p.visual, true, &menu_p.visual)?;
+            root.AddVisual(&suggest_p.visual, true, &profile_p.visual)?;
             root.AddVisual(&gifs_p.visual, true, &suggest_p.visual)?;
             root.AddVisual(&dm_menu_p.visual, true, &gifs_p.visual)?;
             root.AddVisual(&ring_p.visual, true, &dm_menu_p.visual)?;
@@ -1021,7 +1027,10 @@ impl App {
             root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
             root.AddVisual(&share_picker_p.visual, true, &pins_p.visual)?;
             root.AddVisual(&viewer_p.visual, true, &share_picker_p.visual)?;
-            root.AddVisual(&signin_p.visual, true, &viewer_p.visual)?;
+            // Context menus sit above dialogs and the media viewer so right-clicking
+            // media inside the viewer works cleanly too.
+            root.AddVisual(&menu_p.visual, true, &viewer_p.visual)?;
+            root.AddVisual(&signin_p.visual, true, &menu_p.visual)?;
             // Over the sign-in screen: the wordmark opens the Caper Clicker.
             root.AddVisual(&settings_p.visual, true, &signin_p.visual)?;
             root.AddVisual(&tip_p.visual, true, &settings_p.visual)?;
@@ -3863,6 +3872,12 @@ impl App {
         if let Some(r) = self.attachment_editor_input(msg, wp, x, y, ctrl, shift) {
             return r;
         }
+        if self.viewer.is_some()
+            && self.menu.is_some()
+            && let Some(r) = self.overlay_input(msg, wp, x, y, ctrl, shift)
+        {
+            return r;
+        }
         if let Some(r) = self.viewer_input(msg, wp, x, y, shift) {
             return r;
         }
@@ -5479,8 +5494,12 @@ impl App {
             Ok(())
         })?;
         self.backdrop_p.offset(0.0, (vh * s).round())?;
-        // Placed and drawn with the typing row (`draw_dirty_panels`).
-        self.typing_back_p.ensure(&self.g, px(lw), px(th))?;
+        // Placed and drawn with the typing row (`draw_dirty_panels`): starts
+        // `TYPING_ABOVE` above the row and reaches down into the composer's
+        // solid zone so scrolled messages never peek through between them.
+        let typing_back_h = TYPING_ABOVE + th + COMPOSER_SINK + 2.0;
+        self.typing_back_p
+            .ensure(&self.g, px(lw), px(typing_back_h))?;
         self.typing_back_shown = None;
         let body = Rows::body_width(lw);
         if (body - self.rows.width).abs() > 0.01 {
@@ -7167,11 +7186,12 @@ impl App {
             if self.typing_back_shown != Some(shown) {
                 if shown {
                     let (_, ty, _, th) = self.typing_rect();
-                    let y = ty - self.history_y();
+                    let y = ty - self.history_y() - TYPING_ABOVE;
+                    let back_h = TYPING_ABOVE + th + COMPOSER_SINK + 2.0;
                     self.typing_back_p.offset(0.0, (y * s).round())?;
                     let lw = self.list_w();
                     self.typing_back_p.draw(s, |dc| {
-                        draw_typing_back(dc, lw, th);
+                        draw_typing_back(dc, lw, back_h);
                         Ok(())
                     })?;
                 } else {
@@ -7840,7 +7860,14 @@ pub(crate) fn open_link(href: &str) {
 fn draw_typing_back(dc: &ID2D1DeviceContext, w: f32, h: f32) {
     use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
     let c = theme::surface_conversation();
-    let stops = [(0.0, 0.0), (1.0, 1.0)].map(|(position, alpha)| D2D1_GRADIENT_STOP {
+    let stops = [
+        (0.0, 0.0),
+        (0.28, 0.30),
+        (0.53, 0.62),
+        (0.75, 0.86),
+        (1.0, 1.0),
+    ]
+    .map(|(position, alpha)| D2D1_GRADIENT_STOP {
         position,
         color: gfx::color(c, alpha),
     });

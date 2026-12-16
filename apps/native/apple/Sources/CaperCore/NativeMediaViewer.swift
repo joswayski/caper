@@ -125,10 +125,17 @@ import Observation
         if state.item?.kind == .image {
             let copy = NSMenuItem(title: "Copy image", action: #selector(copyImage), keyEquivalent: ""); copy.target = self; copy.caperSymbol = "doc.on.doc"; menu.addItem(copy)
         }
+        let save = NSMenuItem(title: "Download", action: #selector(saveFile), keyEquivalent: ""); save.target = self; save.caperSymbol = "arrow.down.to.line"; menu.addItem(save)
         let link = NSMenuItem(title: "Copy media link", action: #selector(copyLink), keyEquivalent: ""); link.target = self; link.caperSymbol = "link"; menu.addItem(link)
         CaperMenu.show(menu, below: more)
     }
     @objc private func copyImage() { state.copyImage() }
+    @objc private func saveFile() {
+        guard let item = state.item, let url = item.url.flatMap(URL.init(string:)) else { return }
+        AppKitMediaMenu.save(url: url, name: item.name, window: view.window) { [weak self] message in
+            self?.state.status = message
+        }
+    }
     @objc private func copyLink() {
         state.perform { _, url in
             NSPasteboard.general.clearContents()
@@ -137,11 +144,87 @@ import Observation
     }
 }
 
+@MainActor enum AppKitMediaMenu {
+    static func show(
+        url: URL,
+        name: String,
+        isImage: Bool,
+        at point: NSPoint,
+        in view: NSView,
+        onStatus: ((String) -> Void)? = nil
+    ) {
+        var items: [CaperMenuItem] = []
+        if isImage {
+            items.append(.action("Copy image", symbol: "doc.on.doc") {
+                onStatus?("Copying image…")
+                Task { @MainActor in
+                    do {
+                        let image = try await AttachmentImageLoader.shared.clipboardImage(url)
+                        NSPasteboard.general.clearContents()
+                        let ok = NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: .zero)])
+                        onStatus?(ok ? "Image copied" : "Couldn’t copy image. Try downloading it instead.")
+                    } catch {
+                        onStatus?("Couldn’t copy image. Try downloading it instead.")
+                    }
+                }
+            })
+        }
+        items.append(.action("Download", symbol: "arrow.down.to.line") { [weak view] in
+            save(url: url, name: name, window: view?.window, onStatus: onStatus)
+        })
+        items.append(.action(isImage ? "Copy image link" : "Copy media link", symbol: "link") {
+            NSPasteboard.general.clearContents()
+            let ok = NSPasteboard.general.setString(url.absoluteString, forType: .string)
+            onStatus?(ok ? (isImage ? "Image link copied" : "Media link copied") : "Couldn’t copy link.")
+        })
+        items.append(.action("Open in browser", symbol: "arrow.up.right.square") {
+            NSWorkspace.shared.open(url)
+        })
+        _ = CaperMenu.show(items, at: point, in: view)
+    }
+
+    static func save(url: URL, name: String, window: NSWindow?, onStatus: ((String) -> Void)? = nil) {
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        let fallback = url.lastPathComponent.isEmpty ? "media" : url.lastPathComponent
+        panel.nameFieldStringValue = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallback : name
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let destination = panel.url else { return }
+            onStatus?("Saving…")
+            Task { @MainActor in
+                do {
+                    let temp = try await AttachmentImageLoader.shared.download(url, name: panel.nameFieldStringValue)
+                    let fm = FileManager.default
+                    if fm.fileExists(atPath: destination.path) {
+                        try fm.removeItem(at: destination)
+                    }
+                    try fm.copyItem(at: temp, to: destination)
+                    onStatus?("Saved \(destination.lastPathComponent)")
+                } catch {
+                    onStatus?("Couldn’t save this file. Please try again.")
+                }
+            }
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+}
+
+@MainActor private final class AppKitMediaVideo: AVPlayerView {
+    var onRightClick: ((NSEvent) -> Void)?
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick { onRightClick(event) } else { super.rightMouseDown(with: event) }
+    }
+}
+
 @MainActor private final class AppKitMediaCanvas: NSView {
     let state: NativeMediaViewing
     var step: ((Int) -> Void)?
     private let picture = AppKitMediaImage()
-    private let video = AVPlayerView()
+    private let video = AppKitMediaVideo()
     private var drag: CGPoint?
     private var offset = CGSize.zero
     override var isFlipped: Bool { true }
@@ -150,6 +233,7 @@ import Observation
         self.state = state; super.init(frame: .zero)
         wantsLayer = true; layer?.backgroundColor = NSColor.black.withAlphaComponent(0.96).cgColor; layer?.masksToBounds = true
         picture.imageScaling = .scaleProportionallyUpOrDown; picture.setAccessibilityElement(false)
+        video.onRightClick = { [weak self] event in self?.rightMouseDown(with: event) }
         addSubview(picture); addSubview(video)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -209,6 +293,18 @@ import Observation
             if hypot(point.x - drag.x, point.y - drag.y) < 4 { state.toggleAnimation() }
         }
         drag = nil
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        guard state.available, let item = state.item, let url = item.url.flatMap(URL.init(string:)) else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let targetRect = state.player == nil ? picture.frame : container
+        guard targetRect.contains(point) else { return }
+        AppKitMediaMenu.show(url: url, name: item.name, isImage: item.kind == .image, at: point, in: self) { [weak self] message in
+            self?.state.status = message
+        }
     }
     override func magnify(with event: NSEvent) {
         guard state.player == nil else { return }

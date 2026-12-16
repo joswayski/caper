@@ -170,6 +170,14 @@ fn fit(natural: (f32, f32), bounds: (f32, f32)) -> (f32, f32) {
     (w * k, h * k)
 }
 
+/// `natural` scaled to fill `bounds` while keeping its aspect ratio (for
+/// video players, matching web's `fitSize(natural, box, true)`).
+fn fit_fill(natural: (f32, f32), bounds: (f32, f32)) -> (f32, f32) {
+    let (w, h) = (natural.0.max(1.0), natural.1.max(1.0));
+    let k = (bounds.0 / w).min(bounds.1 / h).max(0.0);
+    (w * k, h * k)
+}
+
 /// Keep a zoomed picture covering the stage: it moves only as far as it overhangs.
 fn clamp_pan(pan: (f32, f32), shown: (f32, f32), stage: (f32, f32)) -> (f32, f32) {
     let room = (
@@ -238,6 +246,15 @@ pub(crate) enum VideoState {
     Failed(String),
 }
 
+/// Playback state carried from an inline video player when expanding it into
+/// the full-resolution viewer decoder.
+pub(crate) struct VideoHandoff {
+    pub position_ms: u64,
+    pub volume: f32,
+    pub muted: bool,
+    pub play: bool,
+}
+
 pub(crate) struct Video {
     pub id: String,
     url: String,
@@ -248,6 +265,8 @@ pub(crate) struct Video {
     pub frame: Option<ID2D1Bitmap1>,
     /// The time label last drawn, so the controls redraw once a second.
     shown_ms: u64,
+    /// State to restore once the viewer-sized decoder finishes probing.
+    pub handoff: Option<VideoHandoff>,
 }
 
 impl Video {
@@ -282,7 +301,19 @@ impl Video {
                 if animated {
                     player.set_looping(true);
                 }
-                player.play();
+                if let Some(handoff) = self.handoff.take() {
+                    player.set_volume(handoff.volume);
+                    if handoff.muted != player.muted() {
+                        player.toggle_mute();
+                    }
+                    if handoff.position_ms > 0 {
+                        player.seek(handoff.position_ms, handoff.play);
+                    } else if handoff.play {
+                        player.play();
+                    }
+                } else {
+                    player.play();
+                }
                 VideoState::Ready(Box::new(player))
             }
             _ => {
@@ -669,28 +700,46 @@ impl Viewer {
         self.media = true;
     }
 
-    /// The size the current media fits from: its decoded size once known.
+    /// The size the current media fits from: never shrinks below the
+    /// attachment's stated size when the decoder downscaled frames (e.g.
+    /// memory-budgeted GIF/WebP animations or FULL_EDGE caps), while still
+    /// adopting the decoded aspect ratio when EXIF orientation differs.
     fn natural(&self, decoded: Option<(f32, f32)>) -> (f32, f32) {
-        if let Some(d) = decoded {
-            return d;
-        }
         let a = self.current();
-        match (a.width, a.height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-            _ if a.kind == AttachmentKind::Video => (16.0, 9.0),
+        let stated = match (a.width, a.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
+            _ => None,
+        };
+        match (stated, decoded) {
+            (Some((sw, sh)), Some((dw, dh))) => {
+                let stated_ratio = sw / sh;
+                let decoded_ratio = dw / dh;
+                if (stated_ratio - decoded_ratio).abs() / stated_ratio.max(0.01) <= 0.05 {
+                    (sw.max(dw), sh.max(dh))
+                } else {
+                    let scale = (sw.max(sh) / dw.max(dh).max(1.0)).max(1.0);
+                    (dw * scale, dh * scale)
+                }
+            }
+            (None, Some(d)) => d,
+            (Some(s), None) => s,
+            (None, None) if a.kind == AttachmentKind::Video => (16.0, 9.0),
             // No stated size (profile pictures): a modest square until it loads.
-            _ => (320.0, 320.0),
+            (None, None) => (320.0, 320.0),
         }
     }
 
     fn base(&self, decoded: Option<(f32, f32)>) -> (f32, f32) {
-        fit(
-            self.natural(decoded),
-            (
-                self.stage.right - self.stage.left,
-                self.stage.bottom - self.stage.top,
-            ),
-        )
+        let a = self.current();
+        let bounds = (
+            self.stage.right - self.stage.left,
+            self.stage.bottom - self.stage.top,
+        );
+        if a.kind == AttachmentKind::Video && !a.animated {
+            fit_fill(self.natural(decoded), bounds)
+        } else {
+            fit(self.natural(decoded), bounds)
+        }
     }
 
     /// Draws the backdrop, top bar, arrows and video controls.
@@ -1048,14 +1097,26 @@ impl App {
         self.set_composer_focus(false);
         self.set_thread_focus(false);
         self.close_menu();
+        self.close_picker();
+        self.close_pins();
         self.close_dialog();
-        let mut viewer = Viewer::open(items, index);
+        let viewer = Viewer::open(items, index);
+        let mut handoff: Option<(VideoHandoff, Option<ID2D1Bitmap1>)> = None;
         if let Some(inline) = self.playback.video.take() {
             if inline.attachment.id == viewer.current().id {
-                viewer.video = Some(inline.video);
-            } else {
-                self.stop_viewer_video(Some(inline.video));
+                let state = match &inline.video.state {
+                    VideoState::Ready(player) => Some(VideoHandoff {
+                        position_ms: player.position_ms(),
+                        volume: player.volume(),
+                        muted: player.muted(),
+                        play: matches!(player.state(), State::Playing | State::Loading),
+                    }),
+                    _ => None,
+                };
+                handoff = state.map(|h| (h, inline.video.frame.clone()));
             }
+            // Never keep an inline-tile-sized decoder in the full-stage viewer.
+            self.stop_viewer_video(Some(inline.video));
         }
         self.playback.video_focus = None;
         self.playback.stop();
@@ -1064,6 +1125,14 @@ impl App {
         }
         self.viewer = Some(viewer);
         self.viewer_changed();
+        if let Some((h, poster)) = handoff
+            && let Some(v) = &mut self.viewer
+            && let Some(video) = &mut v.video
+        {
+            video.handoff = Some(h);
+            video.frame = poster;
+            v.media = true;
+        }
         self.viewer_tick();
         self.events |= EV_SCREEN | EV_FOCUS;
     }
@@ -1086,6 +1155,10 @@ impl App {
         let _ = opacity(&self.dialog_p.visual, None);
         let _ = opacity(&self.viewer_p.visual, None);
         let _ = self.viewer_p.hide();
+        if self.dialog.is_none() && self.attachment_editor.is_none() {
+            let _ = self.dialog_p.hide();
+        }
+        self.close_menu();
         self.dirty.overlay = true;
         self.need = true;
         self.events |= EV_SCREEN | EV_FOCUS;
@@ -1166,6 +1239,7 @@ impl App {
             retried: true,
             frame: None,
             shown_ms: 0,
+            handoff: None,
         };
         match caper_client::ffmpeg::binary() {
             None => failed("Video playback needs the FFmpeg that ships with Caper."),
@@ -1189,6 +1263,7 @@ impl App {
                         retried,
                         frame: None,
                         shown_ms: 0,
+                        handoff: None,
                     }
                 }
                 _ => failed("This video could not be streamed."),
@@ -1227,6 +1302,36 @@ impl App {
             wake(window);
         });
         Ok(rx)
+    }
+
+    /// Prompts for a save location and downloads `a` on a worker thread.
+    /// The viewer's Save button and right-click Download share it.
+    pub(crate) fn start_media_save(&self, a: &Attachment) -> Option<Receiver<Option<String>>> {
+        let live = self.live.as_ref()?;
+        let a = live.media.resolve(a);
+        let (api, url) = (live.media.api().cloned()?, a.url.clone()?);
+        let (tx, rx) = channel();
+        let window = self.hwnd.0 as isize;
+        let (name, content_type) = (a.name.clone(), a.content_type.clone());
+        // The system dialog blocks its own thread, never the UI.
+        std::thread::spawn(move || {
+            let result = save_path(window, &name, &content_type).map(|path| {
+                api.download_media(&url, &path).map_or_else(
+                    // A refused, broken or stalled download ends
+                    // here, never leaving Save stuck.
+                    |_| "Couldn\u{2019}t save the file. Please try again.".to_owned(),
+                    |()| {
+                        let file = path
+                            .file_name()
+                            .map_or(name.clone(), |file| file.to_string_lossy().into_owned());
+                        format!("Saved {file}")
+                    },
+                )
+            });
+            let _ = tx.send(result);
+            wake(window);
+        });
+        Some(rx)
     }
 
     /// Results from the viewer's workers: a probed video, a copied image.
@@ -1409,35 +1514,12 @@ impl App {
                 v.notice = Some((text.into(), Instant::now()));
             }
             Part::Save => {
-                let Some(live) = &self.live else {
-                    return;
-                };
-                let a = live.media.resolve(v.current());
-                let (Some(api), Some(url)) = (live.media.api().cloned(), a.url.clone()) else {
-                    return;
-                };
-                let (tx, rx) = channel();
-                v.saving = Some(rx);
-                let window = self.hwnd.0 as isize;
-                let (name, content_type) = (a.name.clone(), a.content_type.clone());
-                // The system dialog blocks its own thread, never the UI.
-                std::thread::spawn(move || {
-                    let result = save_path(window, &name, &content_type).map(|path| {
-                        api.download_media(&url, &path).map_or_else(
-                            // A refused, broken or stalled download ends
-                            // here, never leaving Save stuck.
-                            |_| "Couldn\u{2019}t save the file. Please try again.".to_owned(),
-                            |()| {
-                                let file = path.file_name().map_or(name.clone(), |file| {
-                                    file.to_string_lossy().into_owned()
-                                });
-                                format!("Saved {file}")
-                            },
-                        )
-                    });
-                    let _ = tx.send(result);
-                    wake(window);
-                });
+                let current = v.current().clone();
+                if let Some(rx) = self.start_media_save(&current)
+                    && let Some(v) = &mut self.viewer
+                {
+                    v.saving = Some(rx);
+                }
             }
             Part::Play | Part::Stage => {
                 if let Some(Video {
@@ -1763,7 +1845,13 @@ impl App {
                     _ => {}
                 }
             }
-            WM_CHAR | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEHWHEEL | WM_MBUTTONDOWN => {}
+            WM_RBUTTONUP => {
+                if v.hit(x, y) == Some(Part::Stage) {
+                    let current = v.current().clone();
+                    self.open_image_menu(current, x, y);
+                }
+            }
+            WM_CHAR | WM_RBUTTONDOWN | WM_MOUSEHWHEEL | WM_MBUTTONDOWN => {}
             _ => return None,
         }
         done
@@ -1774,14 +1862,13 @@ impl App {
         let s = self.scale;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         let (w, h) = (self.w, self.h);
-        let decoded = self.viewer_decoded();
         let Some(v) = &mut self.viewer else {
             return Ok(());
         };
         let g = &self.g;
         if std::mem::take(&mut v.chrome) {
             self.dialog_p.ensure(g, px(w), px(h))?;
-            self.dialog_p.offset(0.0, 0.0)?;
+            self.dialog_p.offset_settled(0.0, 0.0)?;
             self.dialog_p.draw(s, |dc| v.draw_chrome(g, dc))?;
         }
         let stage = v.stage;
@@ -1804,29 +1891,6 @@ impl App {
                     live.media.release(&full_key(&a.id));
                 }
             }
-            let base = v.base(decoded);
-            v.picture = v.zoom.place(stage, base);
-            if current.kind == AttachmentKind::Video {
-                let shown = match v.video.as_ref().and_then(|video| video.frame.as_ref()) {
-                    Some(b) => {
-                        let s = unsafe { b.GetPixelSize() };
-                        fit((s.width as f32, s.height as f32), (sw, sh))
-                    }
-                    None => base,
-                };
-                v.picture = rect(
-                    stage.left + (sw - shown.0) / 2.0,
-                    stage.top + (sh - shown.1) / 2.0,
-                    stage.left + (sw + shown.0) / 2.0,
-                    stage.top + (sh + shown.1) / 2.0,
-                );
-            }
-            let local = rect(
-                v.picture.left - stage.left,
-                v.picture.top - stage.top,
-                v.picture.right - stage.left,
-                v.picture.bottom - stage.top,
-            );
             let (full, due) = if current.kind == AttachmentKind::Image {
                 live.media
                     .full(&mut tex, &current, crate::files::motion(), now)
@@ -1848,6 +1912,45 @@ impl App {
                 ImageState::Ready(_) => live.media.texture(&full_key(&current.id)).cloned(),
                 _ => None,
             };
+            let decoded = picture
+                .as_ref()
+                .or_else(|| {
+                    (current.width.is_none() || current.height.is_none())
+                        .then_some(preview.as_ref())
+                        .flatten()
+                })
+                .and_then(|b| {
+                    let sz = unsafe { b.GetPixelSize() };
+                    (sz.width > 1 || sz.height > 1).then_some((sz.width as f32, sz.height as f32))
+                });
+            let base = v.base(decoded);
+            v.picture = v.zoom.place(stage, base);
+            if current.kind == AttachmentKind::Video {
+                let shown = match v.video.as_ref().and_then(|video| video.frame.as_ref()) {
+                    Some(b) => {
+                        let sz = unsafe { b.GetPixelSize() };
+                        let dims = (sz.width as f32, sz.height as f32);
+                        if current.animated {
+                            fit(v.natural(Some(dims)).unwrap_or(dims), (sw, sh))
+                        } else {
+                            fit_fill(dims, (sw, sh))
+                        }
+                    }
+                    None => base,
+                };
+                v.picture = rect(
+                    stage.left + (sw - shown.0) / 2.0,
+                    stage.top + (sh - shown.1) / 2.0,
+                    stage.left + (sw + shown.0) / 2.0,
+                    stage.top + (sh + shown.1) / 2.0,
+                );
+            }
+            let local = rect(
+                v.picture.left - stage.left,
+                v.picture.top - stage.top,
+                v.picture.right - stage.left,
+                v.picture.bottom - stage.top,
+            );
             // Queued loads and refreshes start at the live drain's next poll.
             if live.media.busy() {
                 unsafe {
@@ -2323,5 +2426,33 @@ mod tests {
             ("notes_v2.webm".into(), Some("webm".into()))
         );
         assert_eq!(save_name("scan", "image/jpeg"), ("scan".into(), None));
+    }
+
+    #[test]
+    fn downscaled_decoded_frames_do_not_shrink_media_and_videos_fill_stage() {
+        let mut gif = attachment("anim", AttachmentKind::Image);
+        gif.width = Some(800);
+        gif.height = Some(600);
+        let mut v = Viewer::open(vec![gif], 0);
+        v.layout(1200.0, 800.0);
+        // Animation frames downscaled for budget must keep the stated size instead of shrinking.
+        assert_eq!(v.natural(Some((400.0, 300.0))), Some((800.0, 600.0)));
+        assert_eq!(v.base(Some((400.0, 300.0))), v.base(None));
+        // EXIF-rotated decoded bitmap swaps axes while staying at the stated scale.
+        assert_eq!(v.natural(Some((300.0, 400.0))), Some((600.0, 800.0)));
+
+        // Non-animated videos fill the stage (like web), rather than staying tiny at inline size.
+        let mut video = attachment("clip", AttachmentKind::Video);
+        video.width = Some(360);
+        video.height = Some(202);
+        let mut vv = Viewer::open(vec![video], 0);
+        vv.layout(1200.0, 800.0);
+        let (bw, bh) = vv.base(Some((360.0, 202.0)));
+        let stage_w = vv.stage.right - vv.stage.left;
+        let stage_h = vv.stage.bottom - vv.stage.top;
+        assert!(
+            (bw - stage_w).abs() < 1.0 || (bh - stage_h).abs() < 1.0,
+            "video should fill the stage: base=({bw}, {bh}), stage=({stage_w}, {stage_h})"
+        );
     }
 }

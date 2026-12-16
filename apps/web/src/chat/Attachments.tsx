@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -35,6 +36,7 @@ import { formatBytes, type UploadState } from "./uploads.ts";
 import { attachmentLabel, isVoiceAttachment } from "./voice.ts";
 import { VoiceMessage, VoicePlayer } from "./VoiceMessage.tsx";
 import { useDraftTrayMotion } from "./useDraftTrayMotion.ts";
+import { useMediaContextMenu, type MediaMenuTarget } from "./MediaContextMenu.tsx";
 
 const AttachmentEditor = lazy(() => import("./AttachmentEditor.tsx"));
 const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
@@ -275,11 +277,13 @@ function AnimatedVideo({
   size,
   onError,
   onView,
+  onContextMenu,
 }: {
   attachment: ChatAttachment;
   size?: { width: number; height: number };
   onError: () => void;
   onView?: (anchor: HTMLElement) => void;
+  onContextMenu?: (event: ReactMouseEvent, target: MediaMenuTarget) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const preview = useContext(MediaPreviewContext);
@@ -324,6 +328,9 @@ function AnimatedVideo({
     <div
       className="chat-media chat-animated"
       style={size && { width: size.width, aspectRatio: size.width / size.height }}
+      onContextMenu={(event) => {
+        if (attachment.url) onContextMenu?.(event, { kind: "video", url: attachment.url, name: attachment.name });
+      }}
     >
       <video
         ref={ref}
@@ -391,6 +398,7 @@ export const MessageAttachments = memo(function MessageAttachments({
   // can convert them. Do not keep a broken local copy over a usable result.
   const compact = useCompactViewport();
   const [failedLocalPreviews, setFailedLocalPreviews] = useState(() => new Set<string>());
+  const mediaMenu = useMediaContextMenu();
   if (!attachments.length) return null;
   const expired = (attachment: ChatAttachment) => {
     if (reported.current.has(attachment.id)) return;
@@ -442,6 +450,10 @@ export const MessageAttachments = memo(function MessageAttachments({
           role={processing ? "status" : undefined}
           aria-label={processing ? `${attachment.name}: ${processingLabel(progress[attachment.id])}` : undefined}
           aria-haspopup={!processing && onView ? "dialog" : undefined}
+          onContextMenu={(event) => {
+            if (!processing && attachment.url)
+              mediaMenu.open(event, { kind: "image", url: attachment.url, name: attachment.name });
+          }}
           onClick={(event) => {
             // Modified clicks keep the link's new tab or window.
             if (
@@ -489,6 +501,7 @@ export const MessageAttachments = memo(function MessageAttachments({
           size={size}
           onError={() => expired(attachment)}
           onView={onView && ((anchor) => viewAttachment(attachment, anchor))}
+          onContextMenu={mediaMenu.open}
         />
       );
     if (view === "video") {
@@ -497,6 +510,9 @@ export const MessageAttachments = memo(function MessageAttachments({
           key={attachment.id}
           className={size ? "chat-media chat-video" : "chat-media chat-video intrinsic"}
           style={size && { width: size.width, aspectRatio: size.width / size.height }}
+          onContextMenu={(event) => {
+            if (attachment.url) mediaMenu.open(event, { kind: "video", url: attachment.url, name: attachment.name });
+          }}
         >
           <video
             controls
@@ -601,6 +617,7 @@ export const MessageAttachments = memo(function MessageAttachments({
     <div ref={root} className="chat-attachments">
       {visuals.length > 1 ? <AttachmentGallery items={visuals.map(renderAttachment)} /> : visuals.map(renderAttachment)}
       {files.length > 0 && <div className="chat-attachment-files">{files.map(renderAttachment)}</div>}
+      {mediaMenu.node}
     </div>
   );
 });

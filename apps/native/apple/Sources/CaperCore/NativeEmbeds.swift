@@ -54,6 +54,7 @@ private enum NativeEmbedSource {
         wantsLayer = true; layer?.backgroundColor = AppKitKit.raised.cgColor; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
         layer?.addSublayer(picture)
         button.handler = { [weak self] in self?.activate() }; button.setAccessibilityLabel(title)
+        button.contextMenu = { [weak self] event in self?.showMediaMenu(for: event) ?? false }
         if case .video(let video) = source, video.gif {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         }
@@ -92,6 +93,23 @@ private enum NativeEmbedSource {
     override func viewDidHide() { super.viewDidHide(); visibilityChanged() }
     override func viewDidUnhide() { super.viewDidUnhide(); visibilityChanged() }
     override func layout() { super.layout(); layoutMedia() }
+    override func rightMouseDown(with event: NSEvent) {
+        if !showMediaMenu(for: event) { super.rightMouseDown(with: event) }
+    }
+    private func showMediaMenu(for event: NSEvent) -> Bool {
+        let target: (url: URL, isImage: Bool)?
+        switch source {
+        case .image(let image, _):
+            target = LinkEmbeds.openableURL(image.url).map { ($0, true) }
+        case .video(let video):
+            target = LinkEmbeds.openableURL(video.url).map { ($0, false) }
+        case .player:
+            target = nil
+        }
+        guard let target else { return false }
+        AppKitMediaMenu.show(url: target.url, name: title, isImage: target.isImage, at: convert(event.locationInWindow, from: nil), in: self)
+        return true
+    }
     private func visibilityChanged() {
         guard active, playing, let loop else { return }
         if shows { loop.player.play() } else { loop.player.pause() }
@@ -259,10 +277,14 @@ private enum NativeEmbedSource {
 /// untitled NSButton otherwise vanishes from AppKit's accessibility tree.
 @MainActor final class AppKitMediaHitTarget: NSButton {
     var handler: (() -> Void)?
+    var contextMenu: ((NSEvent) -> Bool)?
     var symbol: String? { didSet { needsDisplay = true } }
     init() { super.init(frame: .zero); isBordered = false; title = ""; target = self; action = #selector(press) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func press() { handler?() }
+    override func rightMouseDown(with event: NSEvent) {
+        if contextMenu?(event) != true { super.rightMouseDown(with: event) }
+    }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }

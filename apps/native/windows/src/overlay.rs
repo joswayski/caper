@@ -49,12 +49,16 @@ pub enum Item {
     /// A right-click on a link: its own menu.
     OpenLink,
     CopyLink,
-    /// A right-click on an image: its own menu, as in egui. Copy image
-    /// keeps the menu open and shows "Copying…" until it lands.
+    /// A right-click on an image or video: its own menu. Copy image keeps the
+    /// menu open and shows "Copying…" until it lands; SaveMedia opens the
+    /// native Save dialog to download directly.
     CopyImage,
     CopyingImage,
+    SaveMedia,
     CopyImageLink,
+    CopyMediaLink,
     OpenImage,
+    OpenMedia,
     Reply,
     Thread,
     Forward,
@@ -85,8 +89,11 @@ impl Item {
             Self::CopyLink => "Copy link",
             Self::CopyImage => "Copy image",
             Self::CopyingImage => "Copying\u{2026}",
+            Self::SaveMedia => "Download",
             Self::CopyImageLink => "Copy image link",
+            Self::CopyMediaLink => "Copy media link",
             Self::OpenImage => "Open image in browser",
+            Self::OpenMedia => "Open in browser",
             Self::Reply => "Reply",
             Self::Thread => "Reply in thread",
             Self::Forward => "Forward",
@@ -115,8 +122,9 @@ impl Item {
             Self::CopySelection | Self::CopyLink | Self::CopyImage | Self::CopyingImage => {
                 Icon::Copy
             }
-            Self::CopyImageLink => Icon::Link,
-            Self::OpenLink | Self::OpenImage => Icon::ExternalLink,
+            Self::SaveMedia => Icon::Download,
+            Self::CopyImageLink | Self::CopyMediaLink => Icon::Link,
+            Self::OpenLink | Self::OpenImage | Self::OpenMedia => Icon::ExternalLink,
             Self::Reply => Icon::Reply,
             Self::Thread => Icon::Thread,
             Self::Forward => Icon::Forward,
@@ -2595,16 +2603,17 @@ impl App {
     /// open at the pointer, with Copy selected text first while text is
     /// selected.
     pub fn open_context_menu(&mut self, i: usize, x: f32, y: f32) {
-        let image = self.file_at(x, y).and_then(|(i, k, _)| {
-            let m = self.c.messages.get(i)?;
-            let a = m.attachments.get(k)?;
-            (a.kind == core::AttachmentKind::Image
-                && crate::files::clickable(a)
-                && !crate::files::hidden(a, &m.revealed))
-            .then(|| a.clone())
-        });
-        if let Some(image) = image {
-            return self.open_image_menu(image, x, y);
+        let media = self
+            .file_at(x, y)
+            .and_then(|(i, k, _)| {
+                let m = self.c.messages.get(i)?;
+                let a = m.attachments.get(k)?;
+                (crate::viewer::viewable(a) && !crate::files::hidden(a, &m.revealed))
+                    .then(|| a.clone())
+            })
+            .or_else(|| self.embed_media_at(x, y));
+        if let Some(media) = media {
+            return self.open_image_menu(media, x, y);
         } else if let Some(link) = self.link_at(x, y) {
             let Some(id) = self.c.messages.get(i).map(|m| m.id.clone()) else {
                 return;
@@ -2628,14 +2637,24 @@ impl App {
         self.menu_opened();
     }
 
-    /// History attachments and profile pictures share these actions and the
-    /// copy worker. A picture need not belong to any loaded message.
+    /// History media (images, videos, GIFs, embeds), viewer media, and profile
+    /// pictures share these actions and the copy/download workers.
     pub fn open_image_menu(&mut self, image: core::Attachment, x: f32, y: f32) {
         self.close_picker();
         self.suggest_dismiss();
-        let items = vec![Item::CopyImage, Item::CopyImageLink, Item::OpenImage];
+        let is_video = image.kind == core::AttachmentKind::Video;
+        let items = if is_video {
+            vec![Item::SaveMedia, Item::CopyMediaLink, Item::OpenMedia]
+        } else {
+            vec![
+                Item::CopyImage,
+                Item::SaveMedia,
+                Item::CopyImageLink,
+                Item::OpenImage,
+            ]
+        };
         let mut menu = Menu::new(0, String::new(), items, x, y, y, self.h);
-        menu.title = "Image";
+        menu.title = if is_video { "Video" } else { "Image" };
         menu.image = Some(image);
         menu.place_at(x, y, self.w, self.h);
         self.menu = Some(menu);
@@ -2740,12 +2759,21 @@ impl App {
             self.open_schedule();
             return;
         }
+        if item == Item::SaveMedia {
+            if let Some(media) = &menu.image {
+                let _ = self.start_media_save(media);
+            }
+            return;
+        }
         let Some(live) = &mut self.live else {
             return;
         };
-        if matches!(item, Item::CopyImageLink | Item::OpenImage) {
+        if matches!(
+            item,
+            Item::CopyImageLink | Item::CopyMediaLink | Item::OpenImage | Item::OpenMedia
+        ) {
             if let Some(image) = &menu.image {
-                if item == Item::CopyImageLink {
+                if matches!(item, Item::CopyImageLink | Item::CopyMediaLink) {
                     if let Some(url) = live.media.resolve(image).url {
                         crate::set_clipboard(self.hwnd, &gfx::wide(&url));
                     }
@@ -3990,13 +4018,25 @@ impl App {
 
     /// Redraws the menu and dialog surfaces when they changed.
     pub fn draw_overlays(&mut self, modal_open_before: bool) -> windows::core::Result<()> {
-        if self.viewer.is_some() {
-            self.dialog_card_p.hide()?;
-            self.dirty.overlay = false;
-            return self.draw_viewer();
-        }
         let s = self.scale;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
+        if self.viewer.is_some() {
+            self.dialog_card_p.hide()?;
+            if std::mem::take(&mut self.dirty.overlay) {
+                let g = &self.g;
+                match &self.menu {
+                    Some(menu) => {
+                        let (w, h) = menu.size();
+                        self.menu_p.ensure(g, px(w), px(h))?;
+                        self.menu_p
+                            .offset((menu.x * s).round(), (menu.y * s).round())?;
+                        self.menu_p.draw(s, |dc| menu.draw(g, dc))?;
+                    }
+                    None => self.menu_p.offset(-10_000.0, 0.0)?,
+                }
+            }
+            return self.draw_viewer();
+        }
         if !std::mem::take(&mut self.dirty.overlay) {
             return Ok(());
         }

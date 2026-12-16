@@ -188,66 +188,103 @@ impl Viewer {
             return;
         }
         let file = self.images.media.resolve(&self.files[self.index.get()]);
-        let Some(url) = file.url.clone() else {
-            return;
-        };
-        #[allow(deprecated)]
-        let dialog = gtk::FileChooserNative::new(
-            Some("Save"),
-            Some(parent),
-            gtk::FileChooserAction::Save,
-            Some("Save"),
-            Some("Cancel"),
-        );
-        #[allow(deprecated)]
-        dialog.set_current_name(&file.name);
-        let viewer = self.clone();
-        #[allow(deprecated)]
-        dialog.connect_response(move |dialog, response| {
-            #[allow(deprecated)]
-            let path = (response == gtk::ResponseType::Accept)
-                .then(|| dialog.file().and_then(|file| file.path()))
-                .flatten();
-            dialog.destroy();
-            viewer.chooser.replace(None);
-            let Some(path) = path else {
-                return;
-            };
-            viewer.save.set_sensitive(false);
-            viewer.status.set_label("Saving…");
-            let api = viewer.images.media.api().clone();
-            let (url, name) = (url.clone(), file.name.clone());
-            let (sender, receiver) = async_channel::bounded(1);
-            std::thread::spawn(move || {
-                let result = api
-                    .download_media(&url, &path)
-                    .map(|()| {
-                        format!(
-                            "Saved {}",
-                            path.file_name()
-                                .map_or(name, |file| file.to_string_lossy().into_owned())
-                        )
-                    })
-                    // A refused or stalled download ends here; Save comes back.
-                    .unwrap_or_else(|_| "Couldn’t save the file. Please try again.".to_owned());
-                let _ = sender.send_blocking(result);
-            });
-            let viewer = viewer.clone();
-            glib::spawn_future_local(async move {
-                if let Ok(message) = receiver.recv().await {
-                    viewer.status.set_label(&message);
-                }
-                viewer.save.set_sensitive(true);
-            });
-        });
-        #[allow(deprecated)]
-        dialog.show();
-        self.chooser.replace(Some(dialog));
+        let chooser_slot = self.chooser.clone();
+        let save_btn = self.save.clone();
+        let status = self.status.clone();
+        if let Some(dialog) = save_attachment(
+            parent,
+            &self.images,
+            file,
+            Some(status),
+            Some(save_btn),
+            move || {
+                chooser_slot.replace(None);
+            },
+        ) {
+            self.chooser.replace(Some(dialog));
+        }
     }
 
     fn url(&self) -> Option<String> {
         self.images.media.resolve(&self.files[self.index.get()]).url
     }
+}
+
+/// Opens a native Save dialog and downloads `attachment` to the chosen path.
+/// Returns the active `FileChooserNative` so the caller can keep it alive until
+/// its response fires (or pass an `on_close` hook).
+#[allow(deprecated)]
+pub fn save_attachment(
+    parent: &gtk::Window,
+    images: &Rc<Images>,
+    attachment: Attachment,
+    status: Option<gtk::Label>,
+    button: Option<gtk::Button>,
+    on_close: impl FnOnce() + 'static,
+) -> Option<gtk::FileChooserNative> {
+    let file = images.media.resolve(&attachment);
+    let url = file.url.clone()?;
+    let dialog = gtk::FileChooserNative::new(
+        Some("Save"),
+        Some(parent),
+        gtk::FileChooserAction::Save,
+        Some("Save"),
+        Some("Cancel"),
+    );
+    dialog.set_current_name(&file.name);
+    let on_close = RefCell::new(Some(on_close));
+    let api = images.media.api().clone();
+    let name = file.name.clone();
+    dialog.connect_response(move |dialog, response| {
+        let path = (response == gtk::ResponseType::Accept)
+            .then(|| dialog.file().and_then(|file| file.path()))
+            .flatten();
+        dialog.destroy();
+        if let Some(done) = on_close.borrow_mut().take() {
+            done();
+        }
+        let Some(path) = path else {
+            return;
+        };
+        if let Some(button) = &button {
+            button.set_sensitive(false);
+        }
+        if let Some(status) = &status {
+            status.set_label("Saving…");
+            status.set_visible(true);
+        }
+        let api = api.clone();
+        let (url, name) = (url.clone(), name.clone());
+        let (sender, receiver) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = api
+                .download_media(&url, &path)
+                .map(|()| {
+                    format!(
+                        "Saved {}",
+                        path.file_name()
+                            .map_or(name, |file| file.to_string_lossy().into_owned())
+                    )
+                })
+                // A refused or stalled download ends here; Save comes back.
+                .unwrap_or_else(|_| "Couldn’t save the file. Please try again.".to_owned());
+            let _ = sender.send_blocking(result);
+        });
+        let (status, button) = (status.clone(), button.clone());
+        glib::spawn_future_local(async move {
+            if let Ok(message) = receiver.recv().await
+                && let Some(status) = &status
+            {
+                status.set_label(&message);
+                status.set_visible(true);
+            }
+            if let Some(button) = &button {
+                button.set_sensitive(true);
+            }
+        });
+    });
+    dialog.show();
+    Some(dialog)
 }
 
 fn icon_button(images: &Images, icon: Icon, name: &str) -> gtk::Button {
@@ -279,6 +316,7 @@ pub fn open(
     window.add_css_class("caper");
     window.add_css_class("viewer");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("popover-host");
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header.add_css_class("header");
     let name = crate::ui::label("", &["author"]);
@@ -433,6 +471,80 @@ pub fn open(
         }
     });
     scroller.add_controller(drag);
+    // Right-clicking the viewer stage offers direct Copy / Download / Copy link / Open actions.
+    let context_click = gtk::GestureClick::new();
+    context_click.set_button(gdk::BUTTON_SECONDARY);
+    let (shown, parent) = (viewer.clone(), window.downgrade());
+    context_click.connect_pressed(move |gesture, _, x, y| {
+        let Some(anchor) = gesture.widget() else {
+            return;
+        };
+        let file = shown.images.media.resolve(&shown.files[shown.index.get()]);
+        let is_video = file.kind == AttachmentKind::Video;
+        let popover = gtk::Popover::new();
+        popover.add_css_class("menu");
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let items: &[(&str, Icon, u8)] = if is_video {
+            &[
+                ("Download", Icon::Download, 1),
+                ("Copy media link", Icon::Link, 2),
+                ("Open in browser", Icon::ExternalLink, 3),
+            ]
+        } else {
+            &[
+                ("Copy image", Icon::Copy, 0),
+                ("Download", Icon::Download, 1),
+                ("Copy image link", Icon::Link, 2),
+                ("Open in browser", Icon::ExternalLink, 3),
+            ]
+        };
+        for &(text, icon, item) in items {
+            let button: gtk::Button = crate::app::named("GtkButton", text);
+            button.set_child(Some(&crate::ui::menu_line(&shown.images, icon, text)));
+            button.add_css_class("flat");
+            button.add_css_class("menu-item");
+            let (shown, menu, parent) = (shown.clone(), popover.clone(), parent.clone());
+            button.connect_clicked(move |button| {
+                menu.popdown();
+                match item {
+                    0 => match shown
+                        .picture
+                        .paintable()
+                        .and_then(|paintable| paintable.downcast::<gdk::Texture>().ok())
+                    {
+                        Some(texture) => {
+                            button.clipboard().set_texture(&texture);
+                            shown.status.set_label("Image copied");
+                        }
+                        None => shown.status.set_label("Couldn’t copy image yet"),
+                    },
+                    1 => {
+                        if let Some(parent) = parent.upgrade() {
+                            shown.save(&parent);
+                        }
+                    }
+                    2 => {
+                        if let Some(url) = shown.url() {
+                            button.clipboard().set_text(&url);
+                            shown.status.set_label(if is_video {
+                                "Media link copied"
+                            } else {
+                                "Image link copied"
+                            });
+                        }
+                    }
+                    _ => {
+                        let file = shown.files[shown.index.get()].clone();
+                        shown.images.media.open(&file);
+                    }
+                }
+            });
+            list.append(&button);
+        }
+        popover.set_child(Some(&list));
+        crate::app::popup_at(&popover, &anchor, Some((x, y)));
+    });
+    body.add_controller(context_click);
     let shown = viewer.clone();
     browser.connect_clicked(move |_| {
         let file = shown.files[shown.index.get()].clone();

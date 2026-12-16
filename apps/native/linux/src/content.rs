@@ -544,45 +544,52 @@ fn tile(
         }
     };
     if video && ready {
-        return inline_video(images, attachment, &tile, size, view);
+        let holder = inline_video(images, attachment, &tile, size, view);
+        attach_media_menu(&holder, attachment.clone(), handler);
+        return holder;
     }
     if ready {
-        // Desktop's image menu: a right click, or the keyboard's menu key.
-        let menu = {
-            let (handler, attachment) = (handler.clone(), attachment.clone());
-            move |anchor: &gtk::Widget| {
-                handler(Action::ImageMenu {
-                    attachment: attachment.clone(),
-                    anchor: anchor.clone(),
-                })
-            }
-        };
-        let click = gtk::GestureClick::new();
-        click.set_button(gtk::gdk::BUTTON_SECONDARY);
-        let open = menu.clone();
-        click.connect_pressed(move |gesture, _, _, _| {
-            if let Some(tile) = gesture.widget() {
-                open(&tile);
-            }
-        });
-        tile.add_controller(click);
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(move |keys, key, _, modifiers| {
-            let menu_key = key == gtk::gdk::Key::Menu
-                || (key == gtk::gdk::Key::F10
-                    && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
-            match keys.widget() {
-                Some(tile) if menu_key => {
-                    menu(&tile);
-                    gtk::glib::Propagation::Stop
-                }
-                _ => gtk::glib::Propagation::Proceed,
-            }
-        });
-        tile.add_controller(keys);
+        attach_media_menu(&tile, attachment.clone(), handler);
     }
     tile.connect_clicked(move |_| view());
     tile.upcast()
+}
+
+/// Attaches the desktop media context menu (secondary click and Menu/Shift+F10)
+/// to an image, video, GIF, or embed media widget.
+fn attach_media_menu(widget: &impl IsA<gtk::Widget>, attachment: Attachment, handler: &Handler) {
+    let menu = {
+        let handler = handler.clone();
+        move |anchor: &gtk::Widget| {
+            handler(Action::ImageMenu {
+                attachment: attachment.clone(),
+                anchor: anchor.clone(),
+            })
+        }
+    };
+    let click = gtk::GestureClick::new();
+    click.set_button(gtk::gdk::BUTTON_SECONDARY);
+    let open = menu.clone();
+    click.connect_pressed(move |gesture, _, _, _| {
+        if let Some(widget) = gesture.widget() {
+            open(&widget);
+        }
+    });
+    widget.add_controller(click);
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(move |keys, key, _, modifiers| {
+        let menu_key = key == gtk::gdk::Key::Menu
+            || (key == gtk::gdk::Key::F10
+                && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+        match keys.widget() {
+            Some(widget) if menu_key => {
+                menu(&widget);
+                gtk::glib::Propagation::Stop
+            }
+            _ => gtk::glib::Propagation::Proceed,
+        }
+    });
+    widget.add_controller(keys);
 }
 
 /// A video tile that plays in place when clicked, with "Open in viewer"
@@ -1045,14 +1052,20 @@ fn card(images: &Images, embed: &Embed, handler: &Handler) -> gtk::Box {
                 width,
                 height,
                 ..
-            } => media.push(poster_view(
-                images,
-                poster.as_deref(),
-                fit(*width, *height, CARD_MEDIA),
-                &format!("Play {heading}"),
-                Action::OpenUrl(url.clone()),
-                handler,
-            )),
+            } => {
+                let widget = poster_view(
+                    images,
+                    poster.as_deref(),
+                    fit(*width, *height, CARD_MEDIA),
+                    &format!("Play {heading}"),
+                    Action::OpenUrl(url.clone()),
+                    handler,
+                );
+                if let Some(video_attachment) = caper_client::embeds::video_file(block, &heading) {
+                    attach_media_menu(&widget, video_attachment, handler);
+                }
+                media.push(widget);
+            }
             EmbedBlock::Player {
                 provider,
                 play,
@@ -1102,6 +1115,9 @@ fn card(images: &Images, embed: &Embed, handler: &Handler) -> gtk::Box {
                 .media
                 .bind(&shown, &caper_client::embeds::key(&image.url), &image.url);
             tile.set_child(Some(&shown));
+            if let Some(file) = files.first() {
+                attach_media_menu(&tile, file.clone(), handler);
+            }
             let handler = handler.clone();
             tile.connect_clicked(move |_| handler(Action::View(files.clone(), 0, None)));
             line.append(&tile);
@@ -1137,6 +1153,9 @@ fn images_view(
             size,
         );
         tile.set_child(Some(&shown));
+        if let Some(file) = files.get(index) {
+            attach_media_menu(&tile, file.clone(), handler);
+        }
         let (handler, files) = (handler.clone(), files.clone());
         tile.connect_clicked(move |_| handler(Action::View(files.clone(), index, None)));
         tile
@@ -1232,6 +1251,7 @@ fn gif_view(images: &Images, gif: &caper_client::klipy::Gif, handler: &Handler) 
     }
     tile.set_child(Some(&shown));
     let (handler, file) = (handler.clone(), caper_client::klipy::viewer_file(gif));
+    attach_media_menu(&tile, file.clone(), &handler);
     tile.connect_clicked(move |_| handler(Action::View(vec![file.clone()], 0, None)));
     tile
 }

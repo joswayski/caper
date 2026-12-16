@@ -1012,7 +1012,9 @@ final class TypingBackdropView: UIView {
         isUserInteractionEnabled = false
         isAccessibilityElement = false
         accessibilityElementsHidden = true
-        (band.layer as! CAGradientLayer).colors = [UIKitStyle.conversation.withAlphaComponent(0).cgColor, UIKitStyle.conversation.cgColor]
+        let gradient = band.layer as! CAGradientLayer
+        gradient.colors = ComposerBackdrop.stops.map { UIKitStyle.conversation.withAlphaComponent($0.opacity).cgColor }
+        gradient.locations = ComposerBackdrop.stops.map { NSNumber(value: Double($0.offset / ComposerBackdrop.fade)) }
         solid.backgroundColor = UIKitStyle.conversation
         [band, solid].forEach(addSubview)
         isHidden = true

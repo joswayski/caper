@@ -1380,11 +1380,23 @@ popover.emoji-picker .mine {
 }
 
 /* While someone types (`ui::float_composer`), the typing row sits on solid
-   conversation colour, easing in over its top 4px so messages scrolled up
-   under it pass behind the label instead of through it without touching the
-   newest message above the row, matching web's `.chat-typing::before`. */
+   conversation colour with an eased top edge and continues solidly through
+   `.composer-backdrop.typing-shown` so scrolled messages never peek through
+   between the typing indicator and the composer. */
 .composer-fade.typing-shown {
-  background-image: linear-gradient(to bottom, alpha(@caper_surface_conversation, 0), @caper_surface_conversation 4px);
+  background-image: linear-gradient(
+    to bottom,
+    alpha(@caper_surface_conversation, 0),
+    alpha(@caper_surface_conversation, 0.3) 3px,
+    alpha(@caper_surface_conversation, 0.62) 5px,
+    alpha(@caper_surface_conversation, 0.86) 7px,
+    @caper_surface_conversation 9px
+  );
+}
+
+.composer-backdrop.typing-shown {
+  background-image: none;
+  background-color: @caper_surface_conversation;
 }
 
 .join-bar {

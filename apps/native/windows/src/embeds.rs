@@ -633,6 +633,39 @@ impl crate::App {
         ))
     }
 
+    /// Returns a media attachment for an embed image or direct video under `(x, y)`,
+    /// so right-clicking it offers Copy / Download / Copy link / Open in browser.
+    pub fn embed_media_at(&self, x: f32, y: f32) -> Option<caper_client::model::Attachment> {
+        let (i, k) = self.embed_at(x, y)?;
+        let (_, target, label) = self.embed_parts(i).into_iter().nth(k)?;
+        let picture = self.rows.row(i).and_then(|row| {
+            let (c, p) = picture_of(&row.embeds, k)?;
+            Some((c, p, row.embeds.cards[c].pictures[p].block?))
+        });
+        if let Some((c, _, b)) = picture
+            && let Some(m) = self.c.messages.get(i)
+            && let Some(e) = m.embeds.get(c)
+            && let Some(block @ EmbedBlock::Video { .. }) = e.blocks.get(b)
+        {
+            return video_file(block, heading(e));
+        }
+        if !label.starts_with("View ") {
+            return None;
+        }
+        self.c.messages.get(i)?.embeds.iter().find_map(|e| {
+            e.blocks.iter().find_map(|b| match b {
+                EmbedBlock::Images {
+                    items,
+                    thumbnail: false,
+                } => {
+                    let index = items.iter().position(|image| image.url == target)?;
+                    image_files(items, heading(e)).into_iter().nth(index)
+                }
+                _ => None,
+            })
+        })
+    }
+
     pub fn embed_label(&self, i: usize, k: usize) -> String {
         self.embed_parts(i)
             .into_iter()

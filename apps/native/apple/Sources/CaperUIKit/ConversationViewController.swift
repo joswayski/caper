@@ -618,7 +618,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private func buildTimeline() {
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(64))
         let section = NSCollectionLayoutSection(group: .vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)]))
-        section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+        section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: ComposerBackdrop.typingAbove, trailing: 0)
         let layout = UICollectionViewCompositionalLayout(section: section)
         collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collection.translatesAutoresizingMaskIntoConstraints = false
@@ -1262,10 +1262,13 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let solid = (notices.view.frame.height > 0 ? top : composer.frame.minY) + ComposerBackdrop.sink
         backdrop.frame = CGRect(x: collection.frame.minX, y: solid - ComposerBackdrop.fade, width: collection.frame.width,
                                 height: max(0, view.bounds.maxY - solid + ComposerBackdrop.fade))
-        // The typing row's own band, the timeline's width, easing in over its
-        // top `typingFade` points so it never overlaps the newest message above.
-        typingBackdrop.frame = CGRect(x: collection.frame.minX, y: typing.frame.minY,
-                                      width: collection.frame.width, height: typing.frame.height)
+        // The typing row's own band, the timeline's width: eases in smoothly
+        // above the typing row and runs continuously down into the composer's
+        // solid backdrop so scrolled messages never peek through the gap.
+        let typingTop = typing.frame.minY - ComposerBackdrop.typingAbove
+        let typingBottom = max(typing.frame.maxY, solid)
+        typingBackdrop.frame = CGRect(x: collection.frame.minX, y: typingTop,
+                                      width: collection.frame.width, height: max(0, typingBottom - typingTop))
         // The newest message rests directly on `top`, which `MessageRecede` measures from.
         let covered = max(0, collection.frame.maxY - top)
         let insetChanged = abs(collection.contentInset.bottom - covered) > 0.5

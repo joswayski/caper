@@ -1000,9 +1000,12 @@ import CaperCore
         backdrop.frame = NSRect(x: 0, y: solidTop - ComposerBackdrop.fade, width: center, height: max(0, height - solidTop + ComposerBackdrop.fade))
         statusFrame = NSRect(x: 20, y: statusY, width: max(0, center - (retry.isHidden ? 40 : 116) - (previewJoin ? joinWidth + 12 : 0)), height: statusHeight)
         placeStatus()
-        // The status row's own band, the timeline's width, easing in over its
-        // top `typingFade` points so it never overlaps the newest message above.
-        typingBackdrop.frame = NSRect(x: 0, y: statusY, width: center, height: statusHeight)
+        // The status row's own band, the timeline's width: eases in smoothly
+        // above the row and runs continuously down into the composer's solid
+        // zone so scrolled messages never peek through between them.
+        let typingTop = max(top, statusY - ComposerBackdrop.typingAbove)
+        let typingBottom = max(statusY + statusHeight, solidTop)
+        typingBackdrop.frame = NSRect(x: 0, y: typingTop, width: center, height: max(0, typingBottom - typingTop))
         directBar.frame = NSRect(x: 20, y: status.frame.maxY, width: center - 40, height: max(0, height - status.frame.maxY - 8))
         counter.frame = NSRect(x: 20, y: fieldBottom, width: center - 40, height: 16)
         // A checkbox toggles only on its box and title, so its frame (and the
@@ -2113,7 +2116,8 @@ private final class AppKitTypingBackdrop: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let conversation = NativeStyle.conversation
-        band.gradient.colors = [conversation.withAlphaComponent(0).cgColor, conversation.cgColor]
+        band.gradient.colors = ComposerBackdrop.stops.map { conversation.withAlphaComponent($0.opacity).cgColor }
+        band.gradient.locations = ComposerBackdrop.stops.map { NSNumber(value: Double($0.offset / ComposerBackdrop.fade)) }
         solid.layer?.backgroundColor = conversation.cgColor
         CATransaction.commit()
     }

@@ -1,8 +1,9 @@
 import { Play } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useReducedMotion } from "../components/Picture.tsx";
 import { dateFormatter } from "./dates.ts";
 import LinkedText from "./LinkedText.tsx";
+import { useMediaContextMenu, type MediaMenuTarget } from "./MediaContextMenu.tsx";
 import type { ChatEmbed, EmbedBlock } from "./embeds.ts";
 
 const MAX_WIDTH = 400;
@@ -70,7 +71,15 @@ function Player({ block, title }: { block: Extract<EmbedBlock, { type: "player" 
   );
 }
 
-function LoopingEmbedVideo({ block, title }: { block: Extract<EmbedBlock, { type: "video" }>; title: string }) {
+function LoopingEmbedVideo({
+  block,
+  title,
+  onContextMenu,
+}: {
+  block: Extract<EmbedBlock, { type: "video" }>;
+  title: string;
+  onContextMenu?: (event: ReactMouseEvent, target: MediaMenuTarget) => void;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   const still = useReducedMotion();
   const size = fit(block.width, block.height);
@@ -102,7 +111,11 @@ function LoopingEmbedVideo({ block, title }: { block: Extract<EmbedBlock, { type
     };
   }, [block.url, still]);
   return (
-    <div className="chat-embed-media" style={size}>
+    <div
+      className="chat-embed-media"
+      style={size}
+      onContextMenu={(event) => onContextMenu?.(event, { kind: "video", url: block.url, name: title })}
+    >
       <video
         ref={ref}
         src={block.url}
@@ -119,11 +132,23 @@ function LoopingEmbedVideo({ block, title }: { block: Extract<EmbedBlock, { type
   );
 }
 
-function Video({ block, title }: { block: Extract<EmbedBlock, { type: "video" }>; title: string }) {
-  if (block.gif) return <LoopingEmbedVideo block={block} title={title} />;
+function Video({
+  block,
+  title,
+  onContextMenu,
+}: {
+  block: Extract<EmbedBlock, { type: "video" }>;
+  title: string;
+  onContextMenu?: (event: ReactMouseEvent, target: MediaMenuTarget) => void;
+}) {
+  if (block.gif) return <LoopingEmbedVideo block={block} title={title} onContextMenu={onContextMenu} />;
   const size = fit(block.width, block.height);
   return (
-    <div className="chat-embed-media" style={size}>
+    <div
+      className="chat-embed-media"
+      style={size}
+      onContextMenu={(event) => onContextMenu?.(event, { kind: "video", url: block.url, name: title })}
+    >
       <video src={block.url} poster={block.poster} controls playsInline preload="none" aria-label={title} />
     </div>
   );
@@ -140,7 +165,15 @@ function footerTime(timestamp?: string) {
   );
 }
 
-function EmbedCard({ embed, arrive }: { embed: ChatEmbed; arrive: boolean }) {
+function EmbedCard({
+  embed,
+  arrive,
+  onContextMenu,
+}: {
+  embed: ChatEmbed;
+  arrive: boolean;
+  onContextMenu?: (event: ReactMouseEvent, target: MediaMenuTarget) => void;
+}) {
   const heading =
     embed.blocks.find((block) => block.type === "title")?.text ??
     embed.blocks.find((block) => block.type === "author")?.name ??
@@ -196,6 +229,9 @@ function EmbedCard({ embed, arrive }: { embed: ChatEmbed; arrive: boolean }) {
                 {...LINK}
                 className="chat-embed-media"
                 style={block.items.length === 1 ? fit(image.width, image.height) : undefined}
+                onContextMenu={(event) =>
+                  onContextMenu?.(event, { kind: "image", url: image.url, name: image.alt || heading })
+                }
               >
                 <img src={image.url} alt={image.alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />
               </a>
@@ -203,7 +239,7 @@ function EmbedCard({ embed, arrive }: { embed: ChatEmbed; arrive: boolean }) {
           </div>
         );
       case "video":
-        return <Video key={index} block={block} title={heading} />;
+        return <Video key={index} block={block} title={heading} onContextMenu={onContextMenu} />;
       case "player":
         return <Player key={index} block={block} title={heading} />;
       case "footer":
@@ -228,7 +264,18 @@ function EmbedCard({ embed, arrive }: { embed: ChatEmbed; arrive: boolean }) {
         {body}
       </div>
       {thumbnail && (
-        <a className="chat-embed-thumbnail" href={embed.url} {...LINK}>
+        <a
+          className="chat-embed-thumbnail"
+          href={embed.url}
+          {...LINK}
+          onContextMenu={(event) =>
+            onContextMenu?.(event, {
+              kind: "image",
+              url: thumbnail.items[0].url,
+              name: thumbnail.items[0].alt || heading,
+            })
+          }
+        >
           <img
             src={thumbnail.items[0].url}
             alt={thumbnail.items[0].alt ?? ""}
@@ -282,13 +329,15 @@ export function DraftEmbed({ embed, onRemove }: { embed: ChatEmbed; onRemove: ()
  * while it is on screen fade in. */
 export const MessageEmbeds = memo(function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
   const [initial] = useState(() => new Set(embeds.map((embed) => embed.url)));
+  const mediaMenu = useMediaContextMenu();
   if (!embeds.length) return null;
   return (
     // The row opens message actions on click; playing or following a card only does that.
     <div className="chat-embeds" onClick={(event) => event.stopPropagation()}>
       {embeds.map((embed) => (
-        <EmbedCard key={embed.url} embed={embed} arrive={!initial.has(embed.url)} />
+        <EmbedCard key={embed.url} embed={embed} arrive={!initial.has(embed.url)} onContextMenu={mediaMenu.open} />
       ))}
+      {mediaMenu.node}
     </div>
   );
 });

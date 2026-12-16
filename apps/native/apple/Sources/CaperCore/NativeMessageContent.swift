@@ -48,6 +48,13 @@ import AppKit
     override func accessibilityLabel() -> String? { failed ? "GIF unavailable" : "Open \(gif.accessibilityLabel)" }
     override func accessibilityPerformPress() -> Bool { open(); return true }
     override func mouseDown(with event: NSEvent) { open() }
+    override func rightMouseDown(with event: NSEvent) {
+        guard !failed, let file = gif.mediaViewerAttachment, let url = file.url.flatMap(URL.init(string:)) else {
+            super.rightMouseDown(with: event)
+            return
+        }
+        AppKitMediaMenu.show(url: url, name: file.name, isImage: file.kind == .image, at: convert(event.locationInWindow, from: nil), in: self)
+    }
     private func open() { if let file = gif.mediaViewerAttachment { show(MediaViewerRequest(items: [file], start: 0, chat: nil, hideSpoiler: { _ in })) } }
 }
 

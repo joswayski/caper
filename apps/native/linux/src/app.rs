@@ -5652,24 +5652,35 @@ impl App {
         popup_at(&popover, anchor, at);
     }
 
-    /// Desktop's menu on an image: Copy image (the original, once loaded),
-    /// Copy image link and Open image in browser, with what copying did.
+    /// Desktop's menu on media (images, videos, GIFs, embeds): Copy image (for
+    /// images), Download, Copy link and Open in browser.
     fn image_menu(
         self: &Rc<Self>,
         attachment: caper_client::model::Attachment,
         anchor: &gtk::Widget,
     ) {
         let attachment = self.images.media.resolve(&attachment);
+        let is_video = attachment.kind == caper_client::model::AttachmentKind::Video;
         let popover = gtk::Popover::new();
         popover.add_css_class("menu");
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let status = label("", &["muted", "small", "image-menu-status"]);
         status.set_visible(false);
-        for (text, icon, item) in [
-            ("Copy image", Icon::Copy, 0),
-            ("Copy image link", Icon::Link, 1),
-            ("Open image in browser", Icon::ExternalLink, 2),
-        ] {
+        let items: &[(&str, Icon, u8)] = if is_video {
+            &[
+                ("Download", Icon::Download, 3),
+                ("Copy media link", Icon::Link, 1),
+                ("Open in browser", Icon::ExternalLink, 2),
+            ]
+        } else {
+            &[
+                ("Copy image", Icon::Copy, 0),
+                ("Download", Icon::Download, 3),
+                ("Copy image link", Icon::Link, 1),
+                ("Open image in browser", Icon::ExternalLink, 2),
+            ]
+        };
+        for &(text, icon, item) in items {
             let button: gtk::Button = named("GtkButton", text);
             button.set_child(Some(&crate::ui::menu_line(&self.images, icon, text)));
             button.add_css_class("flat");
@@ -5735,6 +5746,25 @@ impl App {
                         button.clipboard().set_text(url);
                     }
                     menu.popdown();
+                }
+                3 => {
+                    menu.popdown();
+                    #[allow(deprecated)]
+                    let holder: Rc<RefCell<Option<gtk::FileChooserNative>>> = Rc::default();
+                    let clear = holder.clone();
+                    let parent: &gtk::Window = app.ui.window.upcast_ref();
+                    if let Some(dialog) = crate::viewer::save_attachment(
+                        parent,
+                        &app.images,
+                        attachment.clone(),
+                        None,
+                        None,
+                        move || {
+                            clear.replace(None);
+                        },
+                    ) {
+                        holder.replace(Some(dialog));
+                    }
                 }
                 _ => {
                     menu.popdown();
@@ -9597,7 +9627,12 @@ pub fn popup_at(popover: &impl IsA<gtk::Popover>, anchor: &gtk::Widget, at: Opti
                 gtk::PositionType::Bottom
             });
         }
-        None => popover.set_parent(anchor),
+        None => {
+            popover.set_parent(anchor);
+            if let Some((x, y)) = at {
+                popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            }
+        }
     }
     // Escape gives focus back to what had it (the row or button that opened
     // the popover). Left to GTK it lands on the chat page's first control,

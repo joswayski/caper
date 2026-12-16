@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -33,6 +34,13 @@ import {
 import { movesOf, Velocity } from "../components/swipe.ts";
 import { dateFormatter } from "./dates.ts";
 import GifImage from "./GifImage.tsx";
+import {
+  copyImageToClipboard,
+  copyMediaLink,
+  downloadMedia,
+  useMediaContextMenu,
+  type MediaMenuTarget,
+} from "./MediaContextMenu.tsx";
 import type { EditTool } from "./edit.ts";
 import type { ChatAttachment } from "./types.ts";
 import { formatBytes } from "./uploads.ts";
@@ -90,6 +98,7 @@ function ViewerItem({
   onError,
   onStep,
   onClose,
+  onContextMenu,
 }: {
   attachment: ChatAttachment;
   /** Paging here, it arrives from the side it was swiped or stepped in from. */
@@ -98,6 +107,7 @@ function ViewerItem({
   onError: () => void;
   onStep: (step: 1 | -1) => void;
   onClose: () => void;
+  onContextMenu?: (event: ReactMouseEvent, target: MediaMenuTarget) => void;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
@@ -203,6 +213,7 @@ function ViewerItem({
     };
   };
   const pointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
     // Buttons and the player's seek bar handle their own presses; the rest of
     // a player still swipes to page or close, like an image.
     const target = event.target as Element;
@@ -350,6 +361,10 @@ function ViewerItem({
                   if (pointerType.current === "touch" || !size || !box) return;
                   setView(toggleZoom(shown, local(event.clientX, event.clientY), size, box));
                 }}
+                onContextMenu={(event) => {
+                  if (attachment.url)
+                    onContextMenu?.(event, { kind: "image", url: attachment.url, name: attachment.name });
+                }}
               >
                 {!loaded && attachment.previewUrl && <img src={attachment.previewUrl} alt="" decoding="async" />}
                 <Image
@@ -381,6 +396,10 @@ function ViewerItem({
                 onLoadedMetadata={(event) => {
                   const { videoWidth: width, videoHeight: height } = event.currentTarget;
                   if (width && height) setMeasured({ width, height });
+                }}
+                onContextMenu={(event) => {
+                  if (attachment.url)
+                    onContextMenu?.(event, { kind: "video", url: attachment.url, name: attachment.name });
                 }}
                 onError={onError}
               />
@@ -479,6 +498,8 @@ export default function MediaViewer({
   // What download costs; message files always carry their stored size.
   const size = current?.size ? formatBytes(current.size) : undefined;
 
+  const mediaMenu = useMediaContextMenu(setCopyStatus);
+
   useEffect(() => {
     if (!copyStatus || copying) return;
     const timer = setTimeout(() => setCopyStatus(""), 4000);
@@ -490,36 +511,8 @@ export default function MediaViewer({
     setCopying(true);
     setCopyStatus(image ? "Copying image…" : "Copying media link…");
     try {
-      if (image) {
-        // Supply a promise immediately so Safari keeps the click's clipboard permission
-        // while the original downloads. PNG is the interoperable clipboard image format.
-        const png = (async () => {
-          const response = await fetch(current.url!);
-          if (!response.ok) throw new Error("Image download failed");
-          const bitmap = await createImageBitmap(await response.blob());
-          try {
-            const canvas = document.createElement("canvas");
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            const context = canvas.getContext("2d");
-            if (!context) throw new Error("Image conversion unavailable");
-            context.drawImage(bitmap, 0, 0);
-            return await new Promise<Blob>((resolve, reject) => {
-              canvas.toBlob(
-                (blob) => (blob ? resolve(blob) : reject(new Error("Image conversion failed"))),
-                "image/png",
-              );
-            });
-          } finally {
-            bitmap.close();
-          }
-        })();
-        // A permission failure can reject write before the image finishes loading.
-        void png.catch(() => {});
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-      } else {
-        await navigator.clipboard.writeText(current.url);
-      }
+      if (image) await copyImageToClipboard(current.url);
+      else await copyMediaLink(current.url);
       setCopyStatus(image ? "Image copied" : "Media link copied");
     } catch {
       setCopyStatus(
@@ -530,6 +523,14 @@ export default function MediaViewer({
     } finally {
       setCopying(false);
     }
+  };
+
+  const downloadCurrent = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (!current?.url || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    void downloadMedia(current.url, current.name).then((result) => {
+      if (result === "saved") setCopyStatus("Download started");
+    });
   };
 
   useEffect(() => {
@@ -648,6 +649,7 @@ export default function MediaViewer({
                     rel="noopener noreferrer"
                     aria-label="Download"
                     title="Download"
+                    onClick={downloadCurrent}
                   >
                     <Download size={20} aria-hidden="true" />
                   </a>
@@ -717,6 +719,7 @@ export default function MediaViewer({
                         download={current.name}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={downloadCurrent}
                       >
                         <Download size={20} aria-hidden="true" />
                         Download
@@ -771,6 +774,7 @@ export default function MediaViewer({
                 onError={() => expired(current)}
                 onStep={step}
                 onClose={onClose}
+                onContextMenu={mediaMenu.open}
               />
             ) : (
               <div
@@ -868,6 +872,7 @@ export default function MediaViewer({
             )}
           </div>
         </FloatingFocusManager>
+        {mediaMenu.node}
       </FloatingOverlay>
     </FloatingPortal>
   );

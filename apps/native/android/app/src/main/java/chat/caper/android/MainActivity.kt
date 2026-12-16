@@ -3885,8 +3885,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
     }
     CompositionLocalProvider(LocalMediaViewerHost provides viewerHost) { Box(modifier.fillMaxWidth()) { LazyColumn(Modifier.fillMaxSize().displacementViewport(displacement), state = listState, reverseLayout = false,
-        // The composer (including its reserved typing row) floats over the list's end: reserve its height directly so top and bottom margins match.
-        contentPadding = PaddingValues(top = 8.dp, bottom = if (overlap > 0.dp) overlap + 2.dp else 8.dp),
+        // The composer (including its reserved typing row) floats over the list's end: keep 6dp clear of the typing fade.
+        contentPadding = PaddingValues(top = 8.dp, bottom = if (overlap > 0.dp) overlap + 6.dp else 8.dp),
         // As web: a short conversation rests on the composer rather than the header.
         verticalArrangement = Arrangement.Bottom) {
         if (!inThread) item(contentType = "history") {
@@ -5886,11 +5886,22 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
         val strength = ground.value
         if (strength == 0f) return@drawBehind
         val side = bleed.toPx()
-        val fade = 4.dp.toPx()
+        val above = 6.dp.toPx()
+        val fade = 10.dp.toPx()
+        val below = 24.dp.toPx()
         val width = size.width + 2 * side
-        drawRect(Brush.verticalGradient(listOf(SurfaceConversation.copy(alpha = 0f), SurfaceConversation), startY = 0f, endY = fade),
-            topLeft = Offset(-side, 0f), size = Size(width, fade), alpha = strength)
-        drawRect(SurfaceConversation, topLeft = Offset(-side, fade), size = Size(width, (size.height - fade).coerceAtLeast(0f)), alpha = strength)
+        val top = -above
+        val solidTop = top + fade
+        drawRect(Brush.verticalGradient(
+            0f to SurfaceConversation.copy(alpha = 0f),
+            0.28f to SurfaceConversation.copy(alpha = 0.30f),
+            0.53f to SurfaceConversation.copy(alpha = 0.62f),
+            0.75f to SurfaceConversation.copy(alpha = 0.86f),
+            1f to SurfaceConversation,
+            startY = top,
+            endY = solidTop,
+        ), topLeft = Offset(-side, top), size = Size(width, fade), alpha = strength)
+        drawRect(SurfaceConversation, topLeft = Offset(-side, solidTop), size = Size(width, (size.height + below - solidTop).coerceAtLeast(0f)), alpha = strength)
     }.graphicsLayer { this.alpha = alpha }.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (shown.label.isNotEmpty()) TypingIndicatorContent(shown)

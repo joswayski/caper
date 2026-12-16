@@ -532,11 +532,11 @@
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  padding-bottom: var(--composer-overlap);
+  padding-bottom: calc(6px + var(--composer-overlap));
   background: var(--surface-conversation);
 }
 .chat-list-tail {
-  height: var(--composer-overlap);
+  height: calc(6px + var(--composer-overlap));
 }
 /* A short history sits at the bottom with its header directly above the first
    message, the same as the native clients, rather than leaving the header
@@ -3196,22 +3196,39 @@ button.chat-mention-card-avatar {
   line-height: 16px;
 }
 /* While someone types, the row sits on solid conversation colour, easing in
-   over its top 4px so messages scrolled up under it pass behind the label
-   instead of through it without touching the newest message above the row. */
+   smoothly from 6px above it and continuing solid down through the composer's
+   backdrop so scrolled messages never bleed back through between them. */
 .chat-typing::before {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0;
+  inset: -6px 0 0;
   background: var(--surface-conversation);
-  -webkit-mask-image: linear-gradient(transparent, #000 4px);
-  mask-image: linear-gradient(transparent, #000 4px);
+  -webkit-mask-image: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 30%) 3px,
+    rgb(0 0 0 / 62%) 5.5px,
+    rgb(0 0 0 / 86%) 8px,
+    #000 10px
+  );
+  mask-image: linear-gradient(
+    transparent,
+    rgb(0 0 0 / 30%) 3px,
+    rgb(0 0 0 / 62%) 5.5px,
+    rgb(0 0 0 / 86%) 8px,
+    #000 10px
+  );
   pointer-events: none;
   opacity: 0;
 }
 .chat-typing:is([data-visible="true"], :has(> [data-visible="true"]))::before {
   opacity: 1;
   transition: opacity var(--motion-hover) var(--ease-hover);
+}
+.chat-panel:has(> .chat-typing:is([data-visible="true"], :has(> [data-visible="true"]))) > .chat-composer::before {
+  inset: 0;
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .chat-typing-content {
   display: inline-flex;
@@ -5471,6 +5488,62 @@ a.chat-draft-preview {
   border: 1px solid var(--border);
   border-radius: var(--radius-popover);
   background: var(--surface);
+  font-size: 0.875rem;
+}
+.chat-media-context-menu {
+  z-index: 1300;
+  display: grid;
+  gap: 2px;
+  min-width: 196px;
+  max-width: min(260px, calc(100vw - 16px));
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-popover);
+  background: var(--surface-glass-bg);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--popover-shadow);
+  color: var(--text);
+}
+.chat-media-context-menu :is(button, a) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .chat-media-context-menu :is(button, a):hover {
+    background: var(--hover);
+  }
+}
+.chat-media-context-menu :is(button, a):focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: -2px;
+}
+.chat-media-context-status {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1300;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-popover);
+  background: var(--surface);
+  box-shadow: var(--popover-shadow);
+  color: var(--text);
   font-size: 0.875rem;
 }
 .chat-viewer-stage {

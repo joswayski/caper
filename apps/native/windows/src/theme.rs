@@ -304,10 +304,12 @@ pub const FADE_H: f32 = 32.0;
 /// field's midline, so the history (and a hovered row) shows on beside the
 /// field's upper half and the field floats over it rather than on a slab.
 pub const COMPOSER_SINK: f32 = 22.0;
-/// How tall the top eased edge inside the typing row's backdrop is while
-/// someone types (web's `.chat-typing::before`), so scrolled messages fade
-/// behind the label without overlapping the newest message above the row.
-pub const TYPING_FADE: f32 = 4.0;
+/// How tall the top eased edge of the typing row's backdrop is while someone
+/// types (web's `.chat-typing::before`), starting `TYPING_ABOVE` above the row
+/// and extending solidly down into the composer's solid zone so scrolled
+/// messages never bleed back through between them.
+pub const TYPING_FADE: f32 = 10.0;
+pub const TYPING_ABOVE: f32 = 6.0;
 pub const SECTION_TOP: f32 = 66.0;
 pub const CHANNEL_TOP: f32 = 96.0;
 /// A channel row's pitch: 6 DIPs around its 20 DIP line inside the

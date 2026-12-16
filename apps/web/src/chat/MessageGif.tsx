@@ -4,6 +4,7 @@ import { useReducedMotion } from "../components/Picture.tsx";
 import GifImage from "./GifImage.tsx";
 import { gifLabel, gifOf, type ChatGif } from "./klipy.ts";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
+import { useMediaContextMenu } from "./MediaContextMenu.tsx";
 import type { ChatAttachment } from "./types.ts";
 
 const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
@@ -30,6 +31,7 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
   const [videoFailed, setVideoFailed] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement>();
   const close = useCallback(() => setAnchor(undefined), []);
+  const mediaMenu = useMediaContextMenu();
   const reduced = useReducedMotion();
   const still = reduced || preview;
   useEffect(() => {
@@ -95,6 +97,14 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
         aria-haspopup="dialog"
         disabled={preview}
         onClick={(event) => setAnchor(event.currentTarget)}
+        onContextMenu={(event) => {
+          if (preview || !attachment.url) return;
+          mediaMenu.open(event, {
+            kind: attachment.kind === "video" ? "video" : "image",
+            url: attachment.url,
+            name: attachment.name,
+          });
+        }}
       >
         {still && gif.still ? (
           <img
@@ -134,6 +144,7 @@ function MessageGifBody({ gif }: { gif: ChatGif }) {
           <MediaViewer attachments={[attachment]} attachmentId={attachment.id} anchor={anchor} onClose={close} />
         </LazyBoundary>
       )}
+      {mediaMenu.node}
     </>
   );
 }

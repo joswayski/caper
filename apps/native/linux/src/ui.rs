@@ -431,15 +431,16 @@ fn float_composer(
     if let Some((row, typing)) = typing {
         row.set_valign(gtk::Align::End);
         fade.append(row);
-        // While it names someone, the row sits on solid colour
-        // (`.composer-fade.typing-shown`); gone at once when it empties.
-        let band = fade.downgrade();
+        // While it names someone, the row and composer backdrop sit on solid
+        // colour (`.typing-shown`); gone at once when it empties.
+        let (band, back) = (fade.downgrade(), backdrop.downgrade());
         typing.connect_label_notify(move |typing| {
-            if let Some(band) = band.upgrade() {
-                if typing.label().is_empty() {
-                    band.remove_css_class("typing-shown");
+            let empty = typing.label().is_empty();
+            for widget in [band.upgrade(), back.upgrade()].into_iter().flatten() {
+                if empty {
+                    widget.remove_css_class("typing-shown");
                 } else {
-                    band.add_css_class("typing-shown");
+                    widget.add_css_class("typing-shown");
                 }
             }
         });

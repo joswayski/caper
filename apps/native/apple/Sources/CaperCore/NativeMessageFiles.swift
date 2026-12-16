@@ -337,6 +337,7 @@ import AppKit
         self.chat = chat; self.hide = AppKitKitButton("Hide spoiler", kind: .plain, action: hide)
         super.init(frame: .zero); wantsLayer = true; layer?.cornerRadius = CaperTheme.Radius.item; layer?.masksToBounds = true
         open.handler = activate
+        open.contextMenu = { [weak self] event in self?.showMediaMenu(for: event) ?? false }
         layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         layer?.addSublayer(media.image); layer?.addSublayer(media.video); text.alignment = .center
         // Fixed black and white: they sit over a picture, not over themed chrome.
@@ -371,6 +372,18 @@ import AppKit
         return max(64, text.fittingSize.height + 24)
     }
     func toggleAudio() { media.toggleAudio() }
+    private func showMediaMenu(for event: NSEvent) -> Bool {
+        guard let file,
+              file.kind == .image || file.kind == .video,
+              !file.unavailable,
+              file.status == .ready,
+              !file.spoiler || revealed,
+              let url = file.url.flatMap(URL.init(string:))
+        else { return false }
+        let point = open.convert(event.locationInWindow, from: nil)
+        AppKitMediaMenu.show(url: url, name: file.name, isImage: file.kind == .image, at: point, in: open)
+        return true
+    }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         visibility.track(window); visibilityChanged()

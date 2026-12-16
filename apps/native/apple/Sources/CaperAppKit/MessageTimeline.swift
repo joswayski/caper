@@ -72,7 +72,7 @@ enum PendingAction { case retry, edit, dismiss }
             realize(anchor: geometry.anchor(at: contentView.bounds.minY))
         }
     }
-    private var footerHeight: CGFloat { footer == nil ? 0 : 8 + 28 + 68 }
+    private var footerHeight: CGFloat { footer == nil ? ComposerBackdrop.typingAbove : 8 + 28 + 68 }
     /// What the status row and composer floating over the history's end cover.
     /// The end reserves it, so the newest message keeps its distance from the
     /// input. A reader at (or within 80 points of) the newest message keeps it
