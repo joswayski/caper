@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - apps/api/**
+      - shared/api/**
       - shared/messages/**
       - shared/permissions/**
       - Cargo.toml
