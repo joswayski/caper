@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronRight, Moon } from "lucide-react";
 import { useDateFormat, useTimeFormat } from "../chat/dates.ts";
+import type { PresenceStatus } from "../gateway/client";
 import type { ChosenPresence, MutedUntil } from "../spaces/client.ts";
 import {
   isMuted,
@@ -134,6 +135,22 @@ export function useOwnStatus(): OwnStatus | undefined {
   return on ? "dnd" : settings.presence;
 }
 
+/** Your own presence as everyone will see it once the server echoes your choice, so your own avatar and
+ * member row follow the status you picked at once. Online keeps what the server says, except a Do Not
+ * Disturb you just turned off, or Invisible's offline while you are `connected`. Undefined status
+ * (settings not loaded) keeps the server's. */
+export function ownPresence(
+  status: OwnStatus | undefined,
+  server: PresenceStatus | undefined,
+  connected = false,
+): PresenceStatus | undefined {
+  if (status === "dnd") return "dnd";
+  if (status === "invisible") return "offline";
+  if (status === "idle") return "idle";
+  if (status === "online" && (server === "dnd" || (connected && server === "offline"))) return "online";
+  return server;
+}
+
 export const statusNames: Record<OwnStatus, string> = {
   online: "Online",
   idle: "Idle",
@@ -188,6 +205,8 @@ export function StatusMenu({ onDone }: { onDone: () => void }) {
       <strong>Status</strong>
       {row("online")}
       {row("idle")}
+      {row("invisible", "Appear offline")}
+      <div className="status-menu-divider" />
       {row("dnd", current === "dnd" ? until : "Pause notifications", () => setExpanded((open) => !open))}
       {expanded && (
         <div className="status-menu-choices" role="group" aria-label="Do Not Disturb for">
@@ -203,7 +222,6 @@ export function StatusMenu({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       )}
-      {row("invisible", "Appear offline")}
       {error && (
         <p className="status-menu-error" role="alert">
           {error}

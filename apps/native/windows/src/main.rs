@@ -2582,6 +2582,8 @@ impl App {
         self.events |= EV_ROWS;
         self.need = true;
         self.relist_channels();
+        // Your own member row wears the status your avatar does.
+        self.own_status_changed();
         let wait = self.live.as_ref().and_then(|l| l.next_mute_expiry());
         unsafe {
             match wait {

@@ -190,8 +190,19 @@ internal const val STATUS_SAVE_ERROR = "Couldn’t change your status. Try again
 internal enum class OwnStatus(val label: String) {
     Online("Online"),
     Idle("Idle"),
-    DoNotDisturb("Do Not Disturb"),
     Invisible("Invisible"),
+    DoNotDisturb("Do Not Disturb"),
+}
+
+/**
+ * What others will see of the status you picked, shown on your own avatar and member row at once,
+ * before the presence snapshot catches up; null for Online, which shows your live presence.
+ */
+internal fun OwnStatus.shownPresence(): String? = when (this) {
+    OwnStatus.Online -> null
+    OwnStatus.Idle -> "idle"
+    OwnStatus.Invisible -> "offline"
+    OwnStatus.DoNotDisturb -> "dnd"
 }
 
 /** Invisible wins over a pause set in Settings, since everyone else sees you offline; then Do Not Disturb ([dndOn]), then idle. */

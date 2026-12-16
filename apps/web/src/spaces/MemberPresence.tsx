@@ -4,6 +4,7 @@ import { LazyBoundary } from "../components/LazyBoundary";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
 import { watchPresence, type PresenceStatus } from "../gateway/client";
+import { ownPresence, useOwnStatus, type OwnStatus } from "../account/DoNotDisturb";
 import { listSpaceMembers, type Member, type Role, type Space } from "./client";
 import { assignableRoles, memberColorLookup, type RoleAuthority } from "./permissions";
 import type { ChatAuthor } from "../chat/types";
@@ -26,6 +27,17 @@ function sameStatuses(a: Record<string, Status> | undefined, b: Record<string, S
   if (aKeys.length !== Object.keys(b).length) return false;
   for (const key of aKeys) if (a[key] !== b[key]) return false;
   return true;
+}
+
+function withOwnPresence<T extends Record<string, Status> | undefined>(
+  statuses: T,
+  accountId: string | undefined,
+  own: OwnStatus | undefined,
+  connected: boolean,
+): T {
+  if (!statuses || !accountId) return statuses;
+  const shown = ownPresence(own, statuses[accountId], connected);
+  return shown === statuses[accountId] ? statuses : ({ ...statuses, [accountId]: shown } as T);
 }
 
 const MemberPresenceRow = memo(function MemberPresenceRow({
@@ -229,12 +241,18 @@ const MemberPresence = memo(function MemberPresence({
     statuses: snapshots.get(spaceId),
   });
   const [live, setLive] = useState(false);
-  const statuses =
+  const ownStatus = useOwnStatus();
+  const serverStatuses =
     presence.accountId !== accountId
       ? undefined
       : presence.spaceId === spaceId
         ? presence.statuses
         : snapshots.get(spaceId);
+  // Your own row follows the status you picked at once, like the account bar, before the server echoes it.
+  const statuses = useMemo(
+    () => withOwnPresence(serverStatuses, accountId, ownStatus, live),
+    [serverStatuses, accountId, ownStatus, live],
+  );
   const [profile, setProfile] = useState<MentionCardTarget>();
   const filter = query.trim().toLocaleLowerCase();
   // A large space lists one page at a time, like Discord's lazy member list:
@@ -302,7 +320,11 @@ const MemberPresence = memo(function MemberPresence({
     [searched, extra?.members, firstPage],
   );
   const watchedKey = watched.join(",");
-  const [extraStatuses, setExtraStatuses] = useState<Record<string, Status>>({});
+  const [serverExtraStatuses, setExtraStatuses] = useState<Record<string, Status>>({});
+  const extraStatuses = useMemo(
+    () => withOwnPresence(serverExtraStatuses, accountId, ownStatus, live),
+    [serverExtraStatuses, accountId, ownStatus, live],
+  );
   useEffect(() => {
     if (!watchedKey) return;
     const ids = watchedKey.split(",");

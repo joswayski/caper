@@ -443,8 +443,8 @@ internal val OfflineDot: Color get() = CaperThemeStore.active.textMuted
 
 /**
  * The account menu opened from your avatar in [AccountBar], like Discord's: a "Status" heading,
- * Online, Idle, Do Not Disturb (its durations fold out under it) and Invisible with a check on the
- * current one, then a divider and "Edit profile…". A choice shows at once, saves presence and
+ * Online, Idle and Invisible, a divider, then Do Not Disturb (its durations fold out under it),
+ * with a check on the current one, then a divider and "Edit profile…". A choice shows at once, saves presence and
  * Do Not Disturb together, and closes the menu once saved; a failed save puts the status back
  * and says so here.
  */
@@ -484,6 +484,8 @@ internal val OfflineDot: Color get() = CaperThemeStore.active.textMuted
         OwnStatus.entries.forEach { status ->
             val chosen = current == status
             val dnd = status == OwnStatus.DoNotDisturb
+            // Pausing notifications follows the statuses, set apart.
+            if (dnd) HorizontalDivider(color = Border)
             DropdownMenuItem(
                 text = {
                     MenuLabel(status.label, when (status) {

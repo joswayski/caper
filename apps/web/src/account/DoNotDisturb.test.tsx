@@ -91,19 +91,21 @@ test("StatusMenu offers one status at a time, folds Do Not Disturb's durations, 
     expect(options().map((b) => b.textContent)).toEqual([
       "Online",
       "Idle",
-      "Do Not DisturbPause notifications",
       "InvisibleAppear offline",
+      "Do Not DisturbPause notifications",
     ]);
+    // Pausing notifications sits apart, below the statuses.
+    expect(options()[2]?.nextElementSibling?.className).toBe("status-menu-divider");
     expect(current()).toEqual(["Online"]);
     await act(async () => {
-      options()[3]?.click();
+      options()[2]?.click();
     });
     expect(save).toHaveBeenLastCalledWith("invisible", null);
     expect(done).toHaveBeenCalled();
 
     // Do Not Disturb asks how long first, and shows as Online underneath.
     await act(async () => {
-      options()[2]?.click();
+      options()[3]?.click();
     });
     const durations = [...host.querySelectorAll<HTMLButtonElement>(".status-menu-choices button")];
     expect(durations.map((b) => b.textContent)).toEqual([

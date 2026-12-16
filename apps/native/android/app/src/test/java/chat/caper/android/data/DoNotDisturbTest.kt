@@ -106,7 +106,11 @@ class DoNotDisturbTest {
         assertEquals(OwnStatus.DoNotDisturb, ownStatus(PRESENCE_ONLINE, dndOn = true))
         assertEquals(OwnStatus.Idle, ownStatus(PRESENCE_IDLE, dndOn = false))
         assertEquals(OwnStatus.Online, ownStatus(PRESENCE_ONLINE, dndOn = false))
-        assertEquals(listOf("Online", "Idle", "Do Not Disturb", "Invisible"), OwnStatus.entries.map { it.label })
+        assertEquals(listOf("Online", "Idle", "Invisible", "Do Not Disturb"), OwnStatus.entries.map { it.label })
+    }
+
+    @Test fun `your own row shows the status you picked, and Online your live presence`() {
+        assertEquals(listOf(null, "idle", "offline", "dnd"), OwnStatus.entries.map { it.shownPresence() })
     }
 
     @Test fun `a failed status save puts back both presence and Do Not Disturb`() {

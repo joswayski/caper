@@ -956,10 +956,12 @@ impl App {
                     AccountOperation::SaveNotifications { scope, change },
                 );
             }
-            // The account bar shows Do Not Disturb, rows their mutes.
+            // The account bar shows Do Not Disturb, rows their mutes, and
+            // your member row your status.
             state.layout += 1;
         }
         self.render_layout();
+        self.render_members();
         self.render_settings();
     }
 
@@ -974,8 +976,8 @@ impl App {
     }
 
     /// The account bar's Profile & Status popover: a "Status" heading over
-    /// Online, Idle, Do Not Disturb (its durations folded under it) and
-    /// Invisible, the current one checked; separator; "Edit profile…".
+    /// Online, Idle and Invisible; separator; Do Not Disturb (its durations
+    /// folded under it), the current one checked; separator; "Edit profile…".
     pub(super) fn dnd_menu(self: &Rc<Self>, anchor: &gtk::Button) {
         let (current, paused, ready, error) = {
             let mut state = self.state.borrow_mut();
@@ -1086,6 +1088,10 @@ impl App {
                 ));
             }
             super::apply_accessibility(row.upcast_ref(), &accessibility);
+            // What others see comes first; pausing notifications after.
+            if status == Status::DoNotDisturb {
+                items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
             items.append(&row);
             if status != Status::DoNotDisturb {
                 choose(&row, status, None);

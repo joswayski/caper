@@ -1115,9 +1115,10 @@ import CaperCore
         } else { popup(items, at: self.space) }
     }
 
-    /// Status menu: Online, Idle, Do Not Disturb (its durations folded under
-    /// it, like a space's Mute space) and Invisible, each with the mark others
-    /// see on your avatar and the current one checked; separator, Edit profile….
+    /// Status menu: Online, Idle and Invisible, each with the mark others see
+    /// on your avatar and the current one checked; separator, Do Not Disturb
+    /// (its durations folded under it, like a space's Mute space); separator,
+    /// Edit profile….
     private func openProfileMenu() {
         guard model.account != nil else { show?(.profile); return }
         let model = self.model
@@ -1157,8 +1158,8 @@ import CaperCore
         doNotDisturb.setAccessibilityIdentifier("status-\(AccountStatus.dnd.key)")
         let heading = NSMenuItem(title: StatusLabels.title, action: nil, keyEquivalent: "")
         heading.caperRole = .note
-        var items: [NSMenuItem] = [heading, choice(.online, .online), choice(.idle, .idle), doNotDisturb,
-                                   choice(.invisible, .invisible, detail: StatusLabels.appearOffline)]
+        var items: [NSMenuItem] = [heading, choice(.online, .online), choice(.idle, .idle),
+                                   choice(.invisible, .invisible, detail: StatusLabels.appearOffline), .separator(), doNotDisturb]
         let editProfile = NavigationMenuItem("Edit profile…", symbol: "person.crop.circle") { [weak self] in
             self?.show?(.profile)
         }

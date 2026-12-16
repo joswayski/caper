@@ -367,6 +367,19 @@ impl App {
         }
     }
 
+    /// Your status changed here (`Live::presence` shows it on your own row),
+    /// once the gateway has reported presence.
+    pub fn own_status_changed(&mut self) {
+        if let Some(statuses) = self
+            .live
+            .as_ref()
+            .filter(|_| self.c.presence)
+            .map(live::Live::presence)
+        {
+            self.apply_presence(&statuses);
+        }
+    }
+
     /// A large space's page or search answered (`live::Update::Members`):
     /// the rebuilt conversation lists them. When it shows the same
     /// messages, only the members change: the shown messages keep their

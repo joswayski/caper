@@ -210,7 +210,7 @@ import CaperCore
         for section in [PresenceStatus.online, .offline, .unknown] {
             let rows = members.filter {
                 guard !presence.isUnwatched($0) else { return false }
-                let status = presence.status(for: $0)
+                let status = model.memberStatus(for: $0)
                 return section == .online ? status.connected : status == section
             }
             guard !rows.isEmpty else { continue }
@@ -218,7 +218,7 @@ import CaperCore
             append("\(label)  \(rows.count)", raised: raised)
             for snapshot in rows {
                 let member = model.profiled(snapshot)
-                append(member.displayName, height: MemberRow.height, member: member, status: presence.status(for: member),
+                append(member.displayName, height: MemberRow.height, member: member, status: model.memberStatus(for: member),
                     quiet: quiet, raised: raised)
             }
         }

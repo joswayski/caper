@@ -827,4 +827,32 @@ extension NotificationModelTests {
             "level": "all", "mobile": "whenInactive", "voiceStarted": true, "pausedUntil": NSNull(), "presence": "online"] as [String: Any]])
         XCTAssertEqual(model.accountStatus, .online, "changed on another device")
     }
+
+    func testOwnMemberRowFollowsTheChosenStatusAtOnce() async throws {
+        let model = AppModel(api: client())
+        model.account = Account(id: "owner0000001", username: "owner", displayName: "Owner")
+        let me = Member(id: "owner0000001", username: "owner", displayName: "Owner", owner: true)
+        let other = Member(id: "member000001", username: "other", displayName: "Other", owner: false)
+        NotificationsMockURLProtocol.handler = { request in
+            if request.httpMethod == "GET" { return (200, Data(sampleSettings.utf8)) }
+            let body = try requestJSON(request)
+            let presence = body?["presence"] as? String ?? "online"
+            let paused = (body?["pausedUntil"] as? String).map { "\"\($0)\"" } ?? "null"
+            return (200, Data(#"{"level":"all","mobile":"whenInactive","presence":"\#(presence)","pausedUntil":\#(paused),"overrides":[]}"#.utf8))
+        }
+        // The server's last snapshot, from while Do Not Disturb was on.
+        let members: [[String: Any]] = [["userId": me.id, "status": "online", "doNotDisturb": true],
+                                        ["userId": other.id, "status": "idle"]]
+        model.presence.receive(["type": "snapshot", "members": members], generation: 0)
+        XCTAssertEqual(model.memberStatus(for: me), .dnd, "the server's status until your settings load")
+        await model.loadNotificationSettings()
+        XCTAssertEqual(model.memberStatus(for: me), .online, "Online drops a stale snapshot's moon")
+        await model.setStatus(.idle)
+        XCTAssertEqual(model.memberStatus(for: me), .idle)
+        await model.setStatus(.online, pausedUntil: .forever)
+        XCTAssertEqual(model.memberStatus(for: me), .dnd)
+        await model.setStatus(.invisible)
+        XCTAssertEqual(model.memberStatus(for: me), .offline, "Invisible lists you under Offline before the next snapshot")
+        XCTAssertEqual(model.memberStatus(for: other), .idle, "everyone else keeps their live status")
+    }
 }

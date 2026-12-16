@@ -223,6 +223,7 @@ import chat.caper.android.data.spaceKey
 import chat.caper.android.data.spaceMuted
 import chat.caper.android.data.OwnStatus
 import chat.caper.android.data.ownStatus
+import chat.caper.android.data.shownPresence
 import chat.caper.android.data.validEditText
 import chat.caper.android.data.directUnread
 import chat.caper.android.data.collapsesFor
@@ -2168,8 +2169,14 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
     val watched = remember(pages, firstPage) { pages?.watched(firstPage)?.toHashSet().orEmpty() }
     // The first page's status comes from the space's presence, later pages' from their id subscriptions;
     // loaded members past those have none and list under "More members".
-    fun statusOf(member: Member): String? = if (member.id in firstPage) state.presence[member.id] else if (member.id in watched) pages?.statuses?.get(member.id) else null
     fun unwatched(member: Member) = member.id !in firstPage && member.id !in watched
+    // Your own row shows the status you picked at once, as your account avatar does, before the presence snapshot.
+    val dndLabel = rememberDndLabel(state.notificationSettings?.pausedUntil)
+    val ownId = state.account?.id
+    val ownPresence = ownId?.let { state.notificationSettings?.let { ownStatus(it.presence, dndLabel != null).shownPresence() } }
+    fun statusOf(member: Member): String? =
+        if (ownPresence != null && member.id == ownId && !unwatched(member)) ownPresence
+        else if (member.id in firstPage) state.presence[member.id] else if (member.id in watched) pages?.statuses?.get(member.id) else null
     LaunchedEffect(query, paged) {
         if (!paged) return@LaunchedEffect
         if (query.isNotBlank()) delay(250)
@@ -2234,7 +2241,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
                         item(key = "${quiet}-$title", contentType = "label") { GroupLabel(title, rows.size, primary = false) }
                         items(rows, key = { it.id }, contentType = { "member" }) { member ->
                             val status = statusOf(member)
-                            MemberRow(member, status, state.presenceLive, quiet = quiet || status == "offline", ring = ring, open = openProfile, dot = !unwatched(member),
+                            MemberRow(member, status, state.presenceLive || (ownPresence != null && member.id == ownId), quiet = quiet || status == "offline", ring = ring, open = openProfile, dot = !unwatched(member),
                                 nameColor = roleColor(detail.nameColor(member)))
                         }
                     }
@@ -2314,12 +2321,7 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         )
         // Do Not Disturb replaces the presence dot with the moon at the bottom-right corner, matching every other client;
         // Invisible and Idle show what others see, and Online your live presence.
-        val chosen = when (status) {
-            OwnStatus.DoNotDisturb -> "dnd"
-            OwnStatus.Invisible -> "offline"
-            OwnStatus.Idle -> "idle"
-            OwnStatus.Online, null -> null
-        }
+        val chosen = status?.shownPresence()
         val shown = chosen ?: (if (accountPresence) state.presence[state.account?.id] else local)?.let { if (it == "dnd") "online" else it }
         PresenceDot(shown, live = chosen != null || !accountPresence || state.presenceLive, SurfaceRaised, Modifier.align(Alignment.BottomEnd))
     }

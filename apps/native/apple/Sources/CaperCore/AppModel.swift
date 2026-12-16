@@ -4412,6 +4412,23 @@ extension AppModel {
         }
     }
 
+    /// A member's status as member lists draw it. Your own row follows the
+    /// status you chose the moment you choose it, as the account bar does,
+    /// before the server's next snapshot: Invisible is offline, Do Not
+    /// Disturb its moon, Idle idle, and Online your live status. Everyone
+    /// else's, and yours until your settings load, is their live presence.
+    public func memberStatus(for member: Member) -> PresenceStatus {
+        let live = presence.status(for: member)
+        guard member.id == account?.id, let chosen = accountStatus else { return live }
+        switch chosen {
+        case .invisible: return .offline
+        case .dnd: return .dnd
+        case .idle: return .idle
+        // A snapshot from before Do Not Disturb ended still carries its moon.
+        case .online: return live == .dnd ? .online : live
+        }
+    }
+
     /// The status menu's choice: the presence and Do Not Disturb in one save
     /// (Online, Idle and Invisible end Do Not Disturb). Optimistic; a failure
     /// reverts and shows why. It shares Do Not Disturb's save, so the two

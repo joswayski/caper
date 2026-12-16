@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import MemberPresence, { memberGroups } from "./MemberPresence";
 import { watchPresence } from "../gateway/client";
 import type { Member } from "./client";
+import * as notifications from "./notifications";
 
 vi.mock("../gateway/client", () => ({ watchPresence: vi.fn(() => () => {}) }));
 
@@ -82,6 +83,77 @@ describe("memberGroups", () => {
       );
       expect(rows("Status unavailable")).toEqual(["ANA", "BO", "CY", "DEE"]);
     } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("shows your own row with the status you picked before the server echoes it", async () => {
+    const settings = (pausedUntil: string | null, presence: "online" | "idle" | "invisible") =>
+      vi.spyOn(notifications, "useNotificationSettings").mockReturnValue({
+        loaded: true,
+        level: "all",
+        mobile: "whenInactive",
+        voiceStarted: true,
+        pausedUntil,
+        presence,
+        overrides: new Map(),
+      });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const snapshots = new Map();
+    const render = () =>
+      act(async () =>
+        root.render(
+          createElement(MemberPresence, {
+            spaceId: "own-status",
+            snapshots,
+            members,
+            accountId: "bo",
+            onMessagePerson: async () => {},
+            onBlockAuthor: () => {},
+            profileSpaces: () => [],
+            onClose: () => {},
+          }),
+        ),
+      );
+    const rows = (label: string) =>
+      [...host.querySelectorAll(`section[aria-label="${label}"] strong`)].map((el) => el.textContent);
+    const own = () =>
+      host.querySelector('[aria-label="Open profile for BO"] .presence-dot')?.getAttribute("aria-label");
+    try {
+      settings(null, "invisible");
+      await render();
+      await act(async () =>
+        vi
+          .mocked(watchPresence)
+          .mock.calls.at(-1)![2]([
+            { userId: "ana", status: "online" },
+            { userId: "bo", status: "online" },
+          ]),
+      );
+      expect(rows("Offline")).toEqual(["BO"]);
+      settings("forever", "online");
+      await render();
+      expect(rows("Online")).toEqual(["ANA", "BO"]);
+      expect(own()).toBe("Do Not Disturb");
+      settings(null, "idle");
+      await render();
+      expect(own()).toBe("Idle");
+      settings(null, "online");
+      await render();
+      expect(own()).toBe("Online");
+      // Back from Invisible: connected, you show online before the server stops saying offline.
+      await act(async () =>
+        vi
+          .mocked(watchPresence)
+          .mock.calls.at(-1)![2]([
+            { userId: "ana", status: "online" },
+            { userId: "bo", status: "offline" },
+          ]),
+      );
+      expect(rows("Online")).toEqual(["ANA", "BO"]);
+    } finally {
+      vi.restoreAllMocks();
       await act(async () => root.unmount());
     }
   });

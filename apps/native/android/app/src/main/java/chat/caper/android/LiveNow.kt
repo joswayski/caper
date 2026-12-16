@@ -303,6 +303,10 @@ private fun callPicture(person: Participant, voice: VoiceState, account: Account
     if (person.id == voice.selfId && account != null) ownPicture(account, person.avatarAsset, person.avatarUrl)
     else person.avatarAsset to person.avatarUrl
 
+/** Your own mascot follows your saved profile at once too; others' come with the roster. */
+private fun callAvatarId(person: Participant, voice: VoiceState, account: Account?): Int? =
+    if (person.id == voice.selfId && account != null) account.avatarId else person.avatarId
+
 internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
     val seconds = ((now - startedAt).coerceAtLeast(0L) / 1_000L)
     val hours = seconds / 3_600
@@ -629,7 +633,7 @@ private val SubRowTimerMinRowWidth = 96.dp
                                     .semantics { contentDescription = if (voice.isSharing(person)) "$faceName, sharing their screen" else faceName }
                                 else Modifier.clearAndSetSemantics {},
                             ),
-                            avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
+                            avatarId = callAvatarId(person, voice, account), speaking = speaking, avatarAsset = asset, avatarUrl = url,
                             outline = BorderStroke(1.5.dp, ring), voiceRing = true,
                         )
                         if (voice.isSharing(person)) ScreenShareBadge(
@@ -873,7 +877,7 @@ private val DrawerFaceSize = 20.dp
                         name, DrawerFaceSize,
                         Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                             .semantics { contentDescription = if (sharing) "$name, sharing their screen" else name },
-                        avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
+                        avatarId = callAvatarId(person, voice, account), speaking = speaking, avatarAsset = asset, avatarUrl = url,
                         outline = BorderStroke(1.5.dp, SurfaceRaised), voiceRing = true,
                     )
                     if (sharing) ScreenShareBadge(
@@ -1006,7 +1010,7 @@ private val DrawerFaceSize = 20.dp
     val controls = voice.phase == VoiceState.Phase.CONNECTED
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name, 34.dp, avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url, voiceRing = true)
+            Avatar(name, 34.dp, avatarId = callAvatarId(person, voice, account), speaking = speaking, avatarAsset = asset, avatarUrl = url, voiceRing = true)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(if (self) "$name (you)" else name, color = if (speaking) Text else TextMuted, fontSize = 13.sp, fontWeight = if (speaking) FontWeight.Black else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1187,7 +1191,7 @@ private val StripFaceSize = 20.dp
                     // The strip's one summary replaces these; on their own (in tests) they name each face.
                     Avatar(name, StripFaceSize, Modifier.offset(x = step * index).zIndex(if (speaking) 1f else 0f)
                         .semantics { contentDescription = if (person.id == voice.selfId) "$name (you)" else name },
-                        avatarId = person.avatarId, speaking = speaking, avatarAsset = asset, avatarUrl = url,
+                        avatarId = callAvatarId(person, voice, account), speaking = speaking, avatarAsset = asset, avatarUrl = url,
                         outline = BorderStroke(1.5.dp, SurfaceRaised), voiceRing = true)
                 }
             }

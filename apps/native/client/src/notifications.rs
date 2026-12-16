@@ -103,12 +103,13 @@ pub enum Status {
 }
 
 impl Status {
-    /// The status menu's rows, in order.
+    /// The status menu's rows, in order: what others see, then Do Not
+    /// Disturb, which pauses notifications, after a separator.
     pub const ALL: [Self; 4] = [
         Self::Online,
         Self::Idle,
-        Self::DoNotDisturb,
         Self::Invisible,
+        Self::DoNotDisturb,
     ];
 
     pub fn label(self) -> &'static str {

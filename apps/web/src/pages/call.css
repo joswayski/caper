@@ -3341,6 +3341,12 @@ button.voice-strip-open {
   min-height: 36px;
   padding: 6px 10px;
 }
+/* Pausing notifications sits apart from the statuses others see. */
+.status-menu-divider {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border);
+}
 .call-settings-panel .status-menu-option[aria-current] {
   background: var(--surface-hover);
 }

@@ -3425,7 +3425,7 @@ private struct MemberPresenceView: View {
         // Preserve the roster's order within each section.
         ForEach([PresenceStatus.online, .offline, .unknown], id: \.rawValue) { section in
             let rows = visible.filter { member in
-                let status = presence.status(for: member)
+                let status = model.memberStatus(for: member)
                 return section == .online ? status.connected : status == section
             }
             if !rows.isEmpty {
@@ -3437,7 +3437,7 @@ private struct MemberPresenceView: View {
     @ViewBuilder private func memberRow(_ listed: Member, quiet: Bool, ring: Color) -> some View {
         // Rows show live profile updates and your latest saved name and picture.
         let member = model.profiled(listed)
-        let offline = presence.status(for: member) == .offline
+        let offline = model.memberStatus(for: member) == .offline
         Button {
             // Swiping the phone panel closed lifts on the row it started on.
             guard !SwipeTapGuard.swiping else { return }
@@ -3446,7 +3446,7 @@ private struct MemberPresenceView: View {
             HStack(spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     Avatar(name: member.displayName, size: 30, avatarID: member.avatarId, picture: member.avatarPicture)
-                    let status = presence.status(for: member)
+                    let status = model.memberStatus(for: member)
                     Circle().fill(statusColor(status)).frame(width: status == .dnd ? 13 : 10, height: status == .dnd ? 13 : 10)
                         .overlay(Circle().stroke(ring, lineWidth: 2))
                         .overlay { if status == .dnd { DoNotDisturbMoon() } }

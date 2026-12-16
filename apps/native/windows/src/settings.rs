@@ -3523,6 +3523,11 @@ impl App {
                 }
                 // A read changes the sidebar's count.
                 self.dirty.sidebar = true;
+                // Do Not Disturb's moon on your avatar and member row, and
+                // the rail bell, follow at once.
+                if matches!(part, SPart::DndToggle | SPart::Pause(_)) {
+                    self.mutes_changed();
+                }
                 // An opened notification closes the inbox in this same frame,
                 // over its row, rather than once its navigation drains.
                 if matches!(part, SPart::Open(_)) {
@@ -4123,8 +4128,8 @@ impl App {
         }
     }
 
-    /// The open menu's lines: Profile & Status (the statuses, Do Not
-    /// Disturb's presets folded under it, then Edit profile…) or a
+    /// The open menu's lines: Profile & Status (the statuses, then Do Not
+    /// Disturb with its presets folded under it, then Edit profile…) or a
     /// chevron's System default and devices.
     fn account_lines(&self) -> Vec<Line> {
         let Some(m) = &self.account_menu else {
@@ -4135,6 +4140,10 @@ impl App {
                 let mut lines = vec![Line::Heading("Status".into())];
                 for (i, status) in Status::ALL.into_iter().enumerate() {
                     let k = MENU_STATUS + i;
+                    // Pausing notifications follows what others see.
+                    if status == Status::DoNotDisturb {
+                        lines.push(Line::Separator);
+                    }
                     lines.push(match status {
                         Status::DoNotDisturb | Status::Invisible => Line::Detailed(k),
                         _ => Line::Item(k),

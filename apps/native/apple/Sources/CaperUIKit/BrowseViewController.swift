@@ -133,9 +133,9 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         present(UIKitHosting.settings(model: model), animated: !UIKitStyle.reduceMotion)
     }
 
-    /// Status menu: Online, Idle, Do Not Disturb (its durations folded under
-    /// it, like a space's Mute space) and Invisible, the current one checked,
-    /// then separator, Edit profile….
+    /// Status menu: Online, Idle and Invisible, the current one checked; then
+    /// separator, Do Not Disturb (its durations folded under it, like a
+    /// space's Mute space); then separator, Edit profile….
     private func profileMenuItems() -> [UIMenuElement] {
         guard live, model.account != nil else { return [] }
         let model = self.model
@@ -167,9 +167,10 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
         editProfile.accessibilityIdentifier = "account-edit-profile"
         return [
             UIMenu(title: StatusLabels.title, options: .displayInline, children: [
-                choice(.online, .online), choice(.idle, .idle), doNotDisturb,
+                choice(.online, .online), choice(.idle, .idle),
                 choice(.invisible, .invisible, subtitle: StatusLabels.appearOffline),
             ]),
+            UIMenu(options: .displayInline, children: [doNotDisturb]),
             UIMenu(options: .displayInline, children: [editProfile]),
         ]
     }

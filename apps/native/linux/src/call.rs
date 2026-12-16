@@ -684,11 +684,13 @@ impl App {
                 .participants
                 .iter()
                 .map(|participant| {
-                    // Your own face shows the picture you just saved.
+                    // Your own face shows the name and picture you just saved.
                     let own = account.filter(|_| participant.id == voice.self_id);
                     VoiceOccupant {
                         id: participant.id.clone(),
-                        avatar_id: participant.avatar_id,
+                        avatar_id: own.map_or(participant.avatar_id, |account| {
+                            account.avatar_id.or(participant.avatar_id)
+                        }),
                         avatar_asset: own.map_or_else(
                             || participant.avatar_asset.clone(),
                             |account| account.avatar_asset.clone(),
@@ -697,7 +699,10 @@ impl App {
                             || participant.avatar_url.clone(),
                             |account| account.avatar_url.clone(),
                         ),
-                        name: participant.name.clone(),
+                        name: own
+                            .and_then(|account| account.display_name.clone())
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or_else(|| participant.name.clone()),
                         muted: participant.muted,
                         deafened: participant.deafened,
                         sharing: participant.sharing(),
@@ -1310,8 +1315,14 @@ impl App {
             people
                 .iter()
                 .map(|person| format!(
-                    "{}:{}:{}:{:?}:{}",
-                    person.id, person.muted, person.deafened, person.avatar_asset, person.sharing
+                    "{}:{}:{}:{:?}:{:?}:{}:{}",
+                    person.id,
+                    person.muted,
+                    person.deafened,
+                    person.avatar_id,
+                    person.avatar_asset,
+                    person.name,
+                    person.sharing
                 ))
                 .collect::<Vec<_>>()
                 .join(",")

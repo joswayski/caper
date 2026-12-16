@@ -695,6 +695,45 @@ impl App {
                     member.username.clone_from(username);
                 }
             }
+            // So do your messages, pending sends, DMs, reactions and the
+            // people this window knows, without a reload.
+            let update = caper_client::model::PersonUpdate::from(&account);
+            let state = &mut *state;
+            state.timeline.apply_person(&update);
+            let roots = state
+                .thread
+                .iter_mut()
+                .filter_map(|thread| thread.message.as_mut());
+            for message in roots.chain(state.thread_cache.values_mut().map(|(root, _)| root)) {
+                message.apply_person(&update);
+            }
+            if let Some(session) = &mut state.session {
+                session.author.apply_person(&update);
+            }
+            if let Some(author) = state.card.as_mut().and_then(|card| card.author.as_mut()) {
+                author.apply_person(&update);
+            }
+            for member in state
+                .member_pages
+                .iter_mut()
+                .flat_map(|pages| &mut pages.extra)
+            {
+                member.apply_person(&update);
+            }
+            for direct in &mut state.directs {
+                direct.apply_person(&update);
+            }
+            for person in state.people.iter_mut().flatten() {
+                person.apply_person(&update);
+            }
+            for reactor in state
+                .reactors
+                .values_mut()
+                .flat_map(|cache| &mut cache.groups)
+                .flat_map(|group| &mut group.authors)
+            {
+                reactor.apply_person(&update);
+            }
             state.account = Some(account);
             state.spaces = spaces.spaces;
             state.layout += 1;
@@ -702,7 +741,7 @@ impl App {
                 && state.space.is_none()
                 && let Some(space) = state.spaces.first().map(|space| space.id.clone())
             {
-                self.navigate(&mut state, Some(space), None);
+                self.navigate(state, Some(space), None);
             }
         }
         self.close_profile_editor();

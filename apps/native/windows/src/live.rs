@@ -4300,7 +4300,9 @@ impl Live {
     }
 
     /// Presence for every watched member in the open space: the first page's
-    /// snapshot plus members watched by id.
+    /// snapshot plus members watched by id. Your own row shows the status you
+    /// chose, as your account bar does, without waiting for the gateway to
+    /// echo it.
     pub fn presence(&self) -> HashMap<String, model::Presence> {
         let same_space = self
             .detail
@@ -4316,6 +4318,27 @@ impl Live {
                 let status = pages.statuses.get(id)?;
                 Some((id.clone(), model::Presence::from_status(status)))
             }));
+        }
+        let chosen = self
+            .notifications
+            .account_level()
+            .is_some()
+            .then(|| self.status());
+        if let (Some(chosen), Some(shown)) = (
+            chosen,
+            self.account_id.as_ref().and_then(|me| map.get_mut(me)),
+        ) {
+            use model::Presence;
+            *shown = match (chosen, *shown) {
+                (Status::Invisible, _) => Presence::Offline,
+                (Status::Idle, _) => Presence::Idle,
+                (Status::DoNotDisturb, _) => Presence::Dnd,
+                // Connected, you aren't the offline or moon you just left.
+                (Status::Online, Presence::Offline | Presence::Dnd) if self.own_online() => {
+                    Presence::Online
+                }
+                (Status::Online, shown) => shown,
+            };
         }
         map
     }

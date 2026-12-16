@@ -41,7 +41,14 @@ import {
 } from "lucide-react";
 import type { ProfileFormHandle } from "../account/ProfileForm";
 import { hostProfileEditor } from "../account/profile-editor";
-import { DoNotDisturbBadge, StatusMenu, statusNames, useDoNotDisturb, useOwnStatus } from "../account/DoNotDisturb";
+import {
+  DoNotDisturbBadge,
+  ownPresence,
+  StatusMenu,
+  statusNames,
+  useDoNotDisturb,
+  useOwnStatus,
+} from "../account/DoNotDisturb";
 import WhatsNew from "../updates/WhatsNew";
 import { LazyBoundary } from "../components/LazyBoundary";
 
@@ -3005,15 +3012,11 @@ export default function Call({
                             <DoNotDisturbBadge />
                           ) : (
                             <PresenceDot
-                              status={
-                                account && ownStatus === "invisible"
-                                  ? "offline"
-                                  : account && ownStatus === "idle"
-                                    ? "idle"
-                                    : accountPresence
-                                      ? selfPresence
-                                      : localPresence
-                              }
+                              status={ownPresence(
+                                account ? ownStatus : undefined,
+                                accountPresence ? selfPresence : localPresence,
+                                accountPresence && presenceLive,
+                              )}
                               live={accountPresence ? presenceLive : true}
                             />
                           )}

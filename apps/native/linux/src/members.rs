@@ -13,6 +13,7 @@ use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
 use caper_client::member_pages::{self, MemberPages};
 use caper_client::model::{Member, MemberPage};
+use caper_client::notifications::Status;
 use caper_client::worker::AccountOperation;
 use gtk::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -303,11 +304,27 @@ fn increasing(values: &[usize]) -> Vec<bool> {
 }
 
 /// A status's section: online (or idle, or Do Not Disturb), offline, or unknown.
-fn section(status: Option<&String>) -> usize {
-    match status.map(String::as_str) {
+fn section(status: Option<&str>) -> usize {
+    match status {
         Some("online" | "idle" | "dnd") => 0,
         Some("offline") => 1,
         _ => 2,
+    }
+}
+
+/// Your own row's status: what you `chosen` in the status menu, as the
+/// account bar shows it, rather than the `server`'s, which follows only once
+/// its snapshot echoes the choice. Online keeps the server's, but a
+/// connected you is never offline or under the moon you just left.
+fn own_status(chosen: Status, server: Option<&str>) -> Option<&str> {
+    match chosen {
+        Status::Invisible => Some("offline"),
+        Status::DoNotDisturb => Some("dnd"),
+        Status::Idle => Some("idle"),
+        Status::Online => match server {
+            Some("offline" | "dnd") => Some("online"),
+            server => server,
+        },
     }
 }
 
@@ -376,15 +393,29 @@ impl App {
         let first: HashSet<&str> = detail.members.iter().map(|m| m.id.as_str()).collect();
         let watched = pages.map_or_else(Vec::new, |pages| pages.watched(&detail.members, &query));
         let watched: HashSet<&str> = watched.iter().map(String::as_str).collect();
+        // Your own row follows your status choice at once, once your
+        // settings loaded.
+        let me = state.account.as_ref().map(|account| account.id.as_str());
+        let notifications = &state.settings.notifications;
+        let chosen = notifications
+            .ready()
+            .then(|| notifications.status(chrono::Utc::now()));
         // The first page's status comes with the space; later pages' from
         // their own subscriptions, while there is room for them.
-        let status = |member: &Member| -> Option<Option<&String>> {
-            match pages {
+        let status = |member: &Member| -> Option<Option<&str>> {
+            let seen = match pages {
                 Some(pages) if !first.contains(member.id.as_str()) => watched
                     .contains(member.id.as_str())
                     .then(|| pages.statuses.get(&member.id)),
                 _ => Some(state.presence.get(&member.id)),
-            }
+            };
+            seen.map(|status| {
+                let status = status.map(String::as_str);
+                match chosen.filter(|_| Some(member.id.as_str()) == me) {
+                    Some(chosen) => own_status(chosen, status),
+                    None => status,
+                }
+            })
         };
         let sectioned = |members: Vec<&Member>| -> Vec<MemberEntry> {
             members
@@ -401,8 +432,7 @@ impl App {
                             &member.avatar_url,
                         )),
                         quiet: false,
-                        status: seen
-                            .map(|status| status.map_or("unknown", String::as_str).to_owned()),
+                        status: seen.map(|status| status.unwrap_or("unknown").to_owned()),
                         section: seen.map_or(UNWATCHED, section),
                     }
                 })
@@ -753,7 +783,7 @@ mod tests {
             quiet: false,
             section: status
                 .as_ref()
-                .map_or(UNWATCHED, |status| section(Some(status))),
+                .map_or(UNWATCHED, |status| section(Some(status.as_str()))),
             status,
         }
     }
@@ -885,6 +915,25 @@ mod tests {
         let plan = plan(&old, &new);
         assert_eq!(shape(&new), ["Online, 1", "a", "More members, 1", "b"]);
         assert_eq!(plan, [Some((0, true)), None, None, None]);
+    }
+
+    #[test]
+    fn your_row_shows_your_chosen_status_before_the_server_echoes_it() {
+        assert_eq!(
+            own_status(Status::Invisible, Some("online")),
+            Some("offline")
+        );
+        assert_eq!(section(own_status(Status::Invisible, Some("online"))), 1);
+        assert_eq!(
+            own_status(Status::DoNotDisturb, Some("online")),
+            Some("dnd")
+        );
+        assert_eq!(own_status(Status::Idle, Some("online")), Some("idle"));
+        // Online keeps the server's, unless it still shows the last choice.
+        assert_eq!(own_status(Status::Online, Some("idle")), Some("idle"));
+        assert_eq!(own_status(Status::Online, Some("offline")), Some("online"));
+        assert_eq!(own_status(Status::Online, Some("dnd")), Some("online"));
+        assert_eq!(own_status(Status::Online, None), None);
     }
 
     #[test]

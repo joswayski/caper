@@ -26,6 +26,9 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     private var collection: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, Item>!
     private var members: [String: Member] = [:]
+    /// Each listed member's status, so a change within a section (online to
+    /// idle or Do Not Disturb) redraws its row.
+    private var statuses: [String: PresenceStatus] = [:]
     private var quiet: Set<String> = []
     /// A large space's loaded members past the watched ones ("More members"): no status dot.
     private var unwatched: Set<String> = []
@@ -195,7 +198,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         }
         let memberCell = UICollectionView.CellRegistration<MemberCell, Item> { [weak self] cell, _, item in
             guard let self, case let .member(id, group) = item, let member = self.members[id] else { return }
-            cell.configure(member, status: self.model.presence.status(for: member), quiet: self.quiet.contains(id),
+            cell.configure(member, status: self.statuses[id] ?? .unknown, quiet: self.quiet.contains(id),
                            raised: group == "channel", opens: self.openProfile != nil, unwatched: self.unwatched.contains(id),
                            color: self.model.detail?.roleColor(of: member))
         }
@@ -444,6 +447,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         count.text = detail.map { "\($0.memberCount ?? $0.members.count)" }
         var items: [Item] = []
         var shown: [String: Member] = [:]
+        var shownStatuses: [String: PresenceStatus] = [:]
         var quietIDs: Set<String> = []
         var unwatchedIDs: Set<String> = []
         if detail?.members.isEmpty != false {
@@ -459,7 +463,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                 for section in [PresenceStatus.online, .offline, .unknown] {
                     let rows = members.filter { member in
                         guard !presence.isUnwatched(member) else { return false }
-                        let status = presence.status(for: member)
+                        let status = model.memberStatus(for: member)
                         return section == .online ? status.connected : status == section
                     }
                     guard !rows.isEmpty else { continue }
@@ -467,6 +471,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                     items.append(.label(title, rows.count, primary: false, group: group))
                     for member in rows {
                         shown[member.id] = member
+                        shownStatuses[member.id] = model.memberStatus(for: member)
                         if quiet || section == .offline { quietIDs.insert(member.id) }
                         items.append(.member(member.id, group: group))
                     }
@@ -501,8 +506,9 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             // Reaching it loads the next page too; the button serves keyboards and VoiceOver.
             if presence.canLoadMore { items.append(.loadMore(loading: presence.loadingMore)) }
         }
-        let changed = shown != members || quietIDs != quiet || unwatchedIDs != unwatched
+        let changed = shown != members || shownStatuses != statuses || quietIDs != quiet || unwatchedIDs != unwatched
         members = shown
+        statuses = shownStatuses
         quiet = quietIDs
         unwatched = unwatchedIDs
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
