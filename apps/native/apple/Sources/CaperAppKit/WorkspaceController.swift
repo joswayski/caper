@@ -496,6 +496,9 @@ import CaperCore
         }
         timeline.messageMenu = { [weak self] message, anchor in self?.messageMenu(message, anchor: anchor) }
         timeline.messageAction = { [weak self] message, action, anchor in self?.messageAction(message, action: action, anchor: anchor) }
+        timeline.prefetchThread = { [weak self] message in
+            self?.model.chat.prefetchThread(message.threadRootId ?? message.id)
+        }
         timeline.hoverReaction = { [weak self] message, emoji, entered, anchor in
             guard let self else { return }
             self.reactionTooltip.hover(message, emoji: emoji, entered: entered, from: anchor, in: self.stage)
@@ -1324,7 +1327,7 @@ import CaperCore
         status.setAccessibilityIdentifier(inThread ? (error == nil ? "thread-status" : "thread-error") : (error == nil ? "conversation-status" : "conversation-error"))
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
-            ?? (inThread ? (chat.threadLoading ? "Loading replies…" : !chat.canSendMessages ? SpacePermissions.cannotSend
+            ?? (inThread ? (chat.threadLoading ? "" : !chat.canSendMessages ? SpacePermissions.cannotSend
                     : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
                 : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages."
                 // Without Send messages the composer is replaced by this line.
@@ -1428,6 +1431,9 @@ import CaperCore
         row.makeReply = { [weak self] message in self?.media.replyContext(message) }
         row.messageMenu = { [weak self] message, anchor in self?.messageMenu(message, anchor: anchor) }
         row.messageAction = { [weak self] message, action, anchor in self?.messageAction(message, action: action, anchor: anchor) }
+        row.prefetchThread = { [weak self] message in
+            self?.model.chat.prefetchThread(message.threadRootId ?? message.id)
+        }
         row.hoverReaction = { [weak self] message, emoji, entered, anchor in
             guard let self, let container = anchor.window?.contentView else { return }
             self.reactionTooltip.hover(message, emoji: emoji, entered: entered, from: anchor, in: container)
@@ -1499,12 +1505,14 @@ import CaperCore
         if current.isDeleted {
             var items: [NSMenuItem] = []
             if !inThread, current.threadRootId != nil || (current.thread?.replyCount ?? 0) > 0 {
+                chat.prefetchThread(current.threadRootId ?? current.id)
                 items.append(NavigationMenuItem("View thread", symbol: "bubble.left.and.bubble.right", action: perform { [weak self, weak anchor] in
                     guard let self, let anchor else { return }; self.messageAction($0, action: .openThread, anchor: anchor)
                 }))
             }
             return NavigationMenus.menu(items + [copyID])
         }
+        if !inThread { chat.prefetchThread(current.threadRootId ?? current.id) }
         // Add reaction and Pin need their bits in a space channel.
         var items: [NSMenuItem] = chat.canAddReactions ? [NavigationMenuItem("Add reaction…", symbol: "face.smiling", enabled: chat.canInteract, action: perform { [weak self, weak anchor] in
             guard let self, let anchor else { return }; self.messageAction($0, action: .addReaction, anchor: anchor)

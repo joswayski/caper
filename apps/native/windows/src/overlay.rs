@@ -2477,6 +2477,11 @@ impl App {
         let Some((id, items)) = self.message_items(&row.id, row.pinned_by.is_some(), false) else {
             return;
         };
+        if items.contains(&Item::Thread)
+            && let Some(live) = &mut self.live
+        {
+            live.prefetch_thread(&id);
+        }
         let (tx, ty, tw, th) = self.bar_rect_for(i);
         self.close_picker();
         self.menu = Some(Menu::new(i, id, items, tx + tw, ty, ty + th, self.h));

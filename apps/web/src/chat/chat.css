@@ -1460,16 +1460,16 @@ button.chat-reply-source {
    the timeline): forwarded cards bring their own header and paragraphs.
    :where() keeps specificity at main's `.chat-message header` level. */
 .chat-message:has(> div > .chat-message-tools > .chat-quick-reaction) {
-  --quick-reaction-width: 72px;
+  --quick-reaction-width: 87px;
 }
 .chat-message > header,
 .chat-message > :where(:not(.chat-forward-card)) > header {
-  padding-right: calc(108px + var(--quick-reaction-width, 0px));
+  padding-right: calc(124px + var(--quick-reaction-width, 0px));
 }
 /* Thread rows omit Reply in thread. */
 .chat-message:where(.chat-thread-panel *) > header,
 .chat-message:where(.chat-thread-panel *) > :where(:not(.chat-forward-card)) > header {
-  padding-right: calc(82px + var(--quick-reaction-width, 0px));
+  padding-right: calc(95px + var(--quick-reaction-width, 0px));
 }
 /* A narrow thread has no room for quick reactions beside a name and its time
    (the time wrapped under the name). They stay under Add reaction and the
@@ -1486,7 +1486,7 @@ button.chat-reply-source {
   top: 2px;
   display: flex;
   gap: 1px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid transparent;
   border-radius: var(--radius-popover);
 }
@@ -1497,8 +1497,8 @@ button.chat-reply-source {
 .chat-pinned-message > .chat-message-actions-trigger {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--radius);
@@ -1538,12 +1538,24 @@ button.chat-reply-source {
    shows the bare buttons on every row, so they must not overlap neighbours. */
 @media (hover: hover) and (pointer: fine) {
   .chat-message-tools {
+    top: -6px;
     border-color: var(--border);
     background: var(--surface-glass-bg);
+  }
+  .chat-message-grouped > div > .chat-message-tools {
+    top: -4px;
+  }
+  .chat-message:has(> .chat-reply-context) > div > .chat-message-tools {
+    top: calc(var(--reply-actions-top) - 6px);
   }
   .chat-message-tools,
   .chat-pinned-message > .chat-message-actions-trigger {
     opacity: 0;
+  }
+  .chat-message:hover,
+  .chat-message:has(:focus-visible),
+  .chat-message:has(> div > .chat-message-tools > [aria-expanded="true"]) {
+    z-index: 2;
   }
   .chat-message:hover .chat-message-tools,
   .chat-message:has(:focus-visible) .chat-message-tools,
@@ -1566,17 +1578,17 @@ button.chat-reply-source {
   .chat-message-grouped > .chat-grouped-time + div::before {
     content: "";
     float: right;
-    width: calc(108px + var(--quick-reaction-width, 0px));
-    height: 28px;
+    width: calc(124px + var(--quick-reaction-width, 0px));
+    height: 32px;
   }
   /* Thread rows omit Reply in thread. */
   .chat-thread-panel .chat-message-grouped > .chat-grouped-time + div::before {
-    width: calc(82px + var(--quick-reaction-width, 0px));
+    width: calc(95px + var(--quick-reaction-width, 0px));
   }
-  /* Clear the 24px action target (top: 4px) and its focus ring with a gap,
+  /* Clear the 28px action target (top: 4px) and its focus ring with a gap,
      rather than squeezing media beside the first-line text float. */
   .chat-message-grouped > .chat-grouped-time + div:has(> .chat-attachments)::before {
-    height: 30px;
+    height: 34px;
   }
   .chat-message-grouped > div > .chat-attachments {
     clear: both;
@@ -2368,7 +2380,7 @@ button.chat-reply-source {
   align-items: center;
   gap: 4px;
   /* Clear the hover actions, matching the message header. */
-  padding-right: calc(108px + var(--quick-reaction-width, 0px));
+  padding-right: calc(124px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 700;
@@ -6967,12 +6979,12 @@ a.chat-draft-preview {
   align-items: center;
   gap: 10px;
   min-height: 22px;
-  padding-right: calc(108px + var(--quick-reaction-width, 0px));
+  padding-right: calc(124px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.86rem;
 }
 .chat-message:where(.chat-thread-panel *) .chat-join-line {
-  padding-right: calc(82px + var(--quick-reaction-width, 0px));
+  padding-right: calc(95px + var(--quick-reaction-width, 0px));
 }
 .chat-join-face {
   flex: 0 0 auto;

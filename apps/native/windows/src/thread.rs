@@ -319,7 +319,9 @@ impl Pane {
             at
         });
         let first = (0..n).find(|i| Some(*i) != root.map(|(r, _)| r));
-        let head = (self.error || self.has_more || (self.loading && first.is_none())).then(|| {
+        // Reserve the header row only for errors or older-page controls, not an
+        // initial "Loading…" line that would push replies down and jump away.
+        let head = (self.error || self.has_more).then(|| {
             let at = y;
             y += HEAD_H;
             at

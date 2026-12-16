@@ -323,6 +323,7 @@ struct RowHost {
     var actions: (_ messageID: String, _ picker: Bool) -> Void = { _, _ in }
     var reactors: (_ messageID: String, _ emoji: String) -> Void = { _, _ in }
     var openThread: (_ rootID: String) -> Void = { _ in }
+    var prefetchThread: (_ rootID: String) -> Void = { _ in }
     /// A person pill or the author's avatar or name: their profile card.
     var openMention: (_ messageID: String, _ userID: String) -> Void = { _, _ in }
     var openAuthor: (_ messageID: String) -> Void = { _ in }
@@ -539,8 +540,14 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
         self.addSubview(above)
         threadLink.addAction(UIAction { [weak self] _ in
             guard let self, let link = self.state?.thread else { return }
+            self.host?.prefetchThread(link.rootID)
+        }, for: .touchDown)
+        threadLink.addAction(UIAction { [weak self] _ in
+            guard let self, let link = self.state?.thread else { return }
             self.host?.openThread(link.rootID)
         }, for: .touchUpInside)
+        let threadHover = UIHoverGestureRecognizer(target: self, action: #selector(hoverThreadLink(_:)))
+        threadLink.addGestureRecognizer(threadHover)
 
         tintTop = tint.topAnchor.constraint(equalTo: self.topAnchor, constant: 12)
         top = column.topAnchor.constraint(equalTo: tint.topAnchor, constant: 4)
@@ -892,6 +899,11 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
         if state.pending { retry?(); return }
         if state.reactionError != nil { Task { await chat.retryReaction(messageID: state.messageID) } }
         else if state.pinError != nil { Task { await chat.retryPin(messageID: state.messageID) } }
+    }
+
+    @objc private func hoverThreadLink(_ recognizer: UIHoverGestureRecognizer) {
+        guard recognizer.state == .began, let link = state?.thread else { return }
+        host?.prefetchThread(link.rootID)
     }
 
     private func dismissError() {

@@ -5,11 +5,13 @@ import AttachmentPicker from "./AttachmentPicker.tsx";
 import SquishyCaper from "../components/SquishyCaper";
 import MessageSkeleton from "./MessageSkeleton.tsx";
 import {
+  cachedThreadSubscription,
   getThreadSubscription,
   setThreadSubscription,
   type ChatClient,
   type ChatViewState,
   type PendingChatMessage,
+  type ThreadSubscriptionInfo,
   type ThreadSubscriptionState,
 } from "./client.ts";
 import { DraftAttachments } from "./Attachments.tsx";
@@ -680,32 +682,49 @@ export default function ThreadPanel({
     returnFocus: composer,
     onSendText: (text) => void submit(text),
   });
-  const [threadSub, setThreadSub] = useState<{ state: ThreadSubscriptionState; participating: boolean }>();
-  const [threadSubSaving, setThreadSubSaving] = useState(false);
   const subChannelId = state.channelId;
   const subRootId = state.thread?.rootId;
+  const subKey = accountId && subChannelId && subRootId ? `${subChannelId}:${subRootId}` : undefined;
+  const [threadSubEntry, setThreadSubEntry] = useState<{ key: string; value: ThreadSubscriptionInfo }>();
+  const [threadSubSaving, setThreadSubSaving] = useState(false);
+  const threadSub = subKey
+    ? threadSubEntry?.key === subKey
+      ? threadSubEntry.value
+      : cachedThreadSubscription(subChannelId, subRootId)
+    : undefined;
   useEffect(() => {
-    setThreadSub(undefined);
-    if (!accountId || !subChannelId || !subRootId) return;
+    if (!subKey || !subChannelId || !subRootId) return;
     const controller = new AbortController();
     void getThreadSubscription(subChannelId, subRootId, controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) setThreadSub(value);
+        if (!controller.signal.aborted) setThreadSubEntry({ key: subKey, value });
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [accountId, subChannelId, subRootId]);
+  }, [subKey, subChannelId, subRootId]);
   const threadFollowing =
     threadSub?.state === "following" || (threadSub?.state === "default" && threadSub.participating);
   const toggleThreadSubscription = () => {
-    if (!subChannelId || !subRootId || threadSubSaving) return;
+    if (!subKey || !subChannelId || !subRootId || threadSubSaving) return;
     const next: ThreadSubscriptionState = threadFollowing ? "muted" : "following";
     setThreadSubSaving(true);
     void setThreadSubscription(subChannelId, subRootId, next)
-      .then((value) => setThreadSub(value))
+      .then((value) => setThreadSubEntry({ key: subKey, value }))
       .catch(() => undefined)
       .finally(() => setThreadSubSaving(false));
   };
+  // Hold the loading skeleton briefly so prefetched or fast thread loads render
+  // straight into replies without flashing placeholder rows, and skip skeletons
+  // altogether when the loaded parent has no known replies.
+  const expectedReplies = root ? (root.thread?.replyCount ?? 0) : 2;
+  const loadingInitial = !!state.thread?.loading && !replies.length;
+  const [skeletonRootId, setSkeletonRootId] = useState<string>();
+  useEffect(() => {
+    if (!loadingInitial || !subRootId || expectedReplies === 0) return;
+    const timer = setTimeout(() => setSkeletonRootId(subRootId), 150);
+    return () => clearTimeout(timer);
+  }, [loadingInitial, subRootId, expectedReplies]);
+  const showSkeleton = loadingInitial && expectedReplies > 0 && skeletonRootId === subRootId;
   queued.submit.current = () => void submit();
   if (!state.thread) return null;
   return (
@@ -930,12 +949,12 @@ export default function ThreadPanel({
               {root.thread.replyCount} {root.thread.replyCount === 1 ? "reply" : "replies"}
             </div>
           )}
-          {state.thread.loading && !replies.length && (
-            <MessageSkeleton
-              label="Loading thread replies"
-              rows={Math.min(3, Math.max(1, root?.thread?.replyCount ?? 2))}
-            />
-          )}
+          {loadingInitial &&
+            (showSkeleton ? (
+              <MessageSkeleton label="Loading thread replies" rows={Math.min(3, Math.max(1, expectedReplies))} />
+            ) : (
+              <span className="sr-only" role="status" aria-label="Loading thread replies" />
+            ))}
           {state.thread.error && (
             <p className="chat-thread-status chat-inline-error" role="alert">
               {state.thread.error}{" "}

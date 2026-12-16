@@ -126,6 +126,7 @@ test.each([{ loading: true }, { error: "Thread could not be loaded." }])(
   (thread) => {
     const markup = render([root], thread);
     expect(markup).toContain(thread.loading ? 'role="status" aria-label="Loading thread replies"' : thread.error!);
+    expect(markup).not.toContain("chat-thread-skeleton-row");
     expect(markup).not.toContain("Loading thread…");
     expect(markup).not.toContain("chat-thread-divider");
     expect(markup).not.toContain("No replies yet.");

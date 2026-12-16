@@ -32,7 +32,7 @@ impl Kind {
             Self::Fade => (0.0, 0.0, FAST),
             Self::Menu => (0.0, 4.0, FAST),
             Self::Dialog => (0.0, 8.0, BASE),
-            Self::Thread => (12.0, 0.0, BASE),
+            Self::Thread => (8.0, 0.0, FAST),
             Self::TipAbove => (0.0, 4.0, FAST),
             Self::TipBelow => (0.0, -4.0, FAST),
         }

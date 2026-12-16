@@ -172,7 +172,10 @@ import Observation
                 guard let self, self.model.chat.canInteract else { return }
                 self.afterClosing { chat.reply(to: self.current, inThread: self.inThread) }
             }
-            if !inThread { button("Reply in thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } } }
+            if !inThread {
+                chat.prefetchThread(message.threadRootId ?? message.id)
+                button("Reply in thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } }
+            }
             if chat.canForward { button("Forward message", icon: "forward") { [weak self] in self?.afterClosing { chat.forwardTarget = message } } }
             if chat.canEdit(message) {
                 button("Edit message", icon: "pencil") { [weak self] in
@@ -199,6 +202,7 @@ import Observation
                 }
             }
         } else if !inThread, message.threadRootId != nil || (message.thread?.replyCount ?? 0) > 0 {
+            chat.prefetchThread(message.threadRootId ?? message.id)
             button("View thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } }
         }
         endGroup()

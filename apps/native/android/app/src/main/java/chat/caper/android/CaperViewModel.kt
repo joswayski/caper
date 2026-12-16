@@ -462,6 +462,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         object : LinkedHashMap<String, ThreadUi>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ThreadUi>?): Boolean = size > 16
         }
+    private val threadPrefetches: MutableMap<String, Job> = mutableMapOf()
+    private val threadSubscriptions: MutableMap<String, CaperApi.ThreadSubscription> =
+        object : LinkedHashMap<String, CaperApi.ThreadSubscription>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CaperApi.ThreadSubscription>?): Boolean = size > 64
+        }
+    private val threadSubscriptionPrefetches: MutableSet<String> = mutableSetOf()
     /** Web/Apple: the channel last opened in each space, in memory; returning to the space reopens it. */
     private val lastChannelBySpace = boundedMap<String, String>(128)
     /** Web's membershipRevision: a background reconcile never applies a snapshot taken while a change here ran. */
@@ -3537,30 +3543,105 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (mutable.value.composerFocusRequest?.id == id) mutable.value = mutable.value.copy(composerFocusRequest = null)
     }
 
+    fun prefetchThread(root: String) {
+        if (root.isEmpty()) return
+        val channel = mutable.value.selectedChannel?.id ?: return
+        val channelRequest = generation
+        if (threadPages[root] == null && threadPrefetches[root]?.isActive != true) {
+            threadPrefetches[root] = viewModelScope.launch {
+                try {
+                    val page = api.thread(accountToken, channel, root, before = null, after = null)
+                    if (channelRequest != generation || mutable.value.selectedChannel?.id != channel) return@launch
+                    val rows = listOf(page.root) + page.messages
+                    val loaded = mutable.value.messages.map { it.id }.toSet()
+                    val cachedSub = threadSubscriptions[root]
+                    val pageState = ThreadUi(
+                        rootId = root,
+                        loading = false,
+                        hasMore = page.hasMore,
+                        before = page.messages.firstOrNull()?.seq,
+                        hasNewer = page.hasNewer,
+                        after = page.messages.lastOrNull()?.seq,
+                        windowStart = page.messages.firstOrNull()?.seq,
+                        windowEnd = if (page.hasNewer) page.messages.lastOrNull()?.seq else null,
+                        subscriptionState = cachedSub?.state,
+                        subscriptionParticipating = cachedSub?.participating ?: false,
+                    )
+                    threadPages[root] = pageState
+                    val active = mutable.value.thread?.takeIf { it.rootId == root }
+                    mutable.value = mutable.value.copy(
+                        messages = projectMessages(mergeTimelinePins(mergeMessages(authoritativeMessages(), rows, unloadedReactions, unloadedAttachments, unseenEmbeds = unloadedEmbeds, emptiedThreads = emptiedThreads))),
+                        threadOnlyRows = mutable.value.threadOnlyRows + rows.filter { it.id !in loaded && (it.threadRootId == null || it.broadcast) }.map { it.id },
+                        thread = active?.let {
+                            pageState.copy(
+                                subscriptionState = active.subscriptionState ?: pageState.subscriptionState,
+                                subscriptionParticipating = if (active.subscriptionState != null) active.subscriptionParticipating else pageState.subscriptionParticipating,
+                                subscriptionSaving = active.subscriptionSaving,
+                            )
+                        } ?: mutable.value.thread,
+                    )
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    // Prefetch errors stay silent; opening the thread retries explicitly.
+                } finally {
+                    threadPrefetches.remove(root)
+                }
+            }
+        }
+        loadThreadSubscription(root)
+    }
+
     fun openThread(root: String) {
         if (mutable.value.thread?.rootId == root) return
         uploadSend?.cancel()
-        ++threadRequest
+        val request = ++threadRequest
+        val channelRequest = generation
         val cached = threadPages[root]
-        mutable.value = mutable.value.copy(thread = cached ?: ThreadUi(root), composerFocusRequest = null)
+        val cachedSub = threadSubscriptions[root]
+        val pendingPrefetch = if (cached == null) threadPrefetches[root]?.takeIf { it.isActive } else null
+        val initial = (cached ?: ThreadUi(root, loading = true)).let {
+            if (cachedSub != null && it.subscriptionState == null) it.copy(
+                subscriptionState = cachedSub.state,
+                subscriptionParticipating = cachedSub.participating,
+                subscriptionSaving = false,
+            ) else it
+        }
+        mutable.value = mutable.value.copy(thread = initial, composerFocusRequest = null)
         mutable.value.selectedChannel?.id?.let { renewDraftUploads(it) }
-        loadThreadSubscription(root)
-        if (cached == null) loadThread()
+        if (cachedSub == null) loadThreadSubscription(root)
+        if (pendingPrefetch != null) {
+            viewModelScope.launch {
+                pendingPrefetch.join()
+                if (request != threadRequest || channelRequest != generation || mutable.value.thread?.rootId != root) return@launch
+                if (threadPages[root] == null) loadThread()
+            }
+        } else if (cached == null) {
+            loadThread()
+        }
     }
 
     private fun loadThreadSubscription(root: String) {
         val token = accountToken ?: return
         val channel = mutable.value.selectedChannel?.id ?: return
+        if (threadSubscriptions[root] != null || !threadSubscriptionPrefetches.add(root)) return
         val channelRequest = generation
         viewModelScope.launch {
-            runCatching { api.threadSubscription(token, channel, root) }.onSuccess { sub ->
-                if (channelRequest != generation || mutable.value.thread?.rootId != root) return@onSuccess
-                val cur = mutable.value.thread ?: return@onSuccess
-                mutable.value = mutable.value.copy(thread = cur.copy(
-                    subscriptionState = sub.state,
-                    subscriptionParticipating = sub.participating,
-                    subscriptionSaving = false,
-                ))
+            try {
+                runCatching { api.threadSubscription(token, channel, root) }.onSuccess { sub ->
+                    if (channelRequest != generation || mutable.value.selectedChannel?.id != channel) return@onSuccess
+                    threadSubscriptions[root] = sub
+                    threadPages[root]?.let { page ->
+                        threadPages[root] = page.copy(subscriptionState = sub.state, subscriptionParticipating = sub.participating)
+                    }
+                    val cur = mutable.value.thread?.takeIf { it.rootId == root } ?: return@onSuccess
+                    mutable.value = mutable.value.copy(thread = cur.copy(
+                        subscriptionState = sub.state,
+                        subscriptionParticipating = sub.participating,
+                        subscriptionSaving = false,
+                    ))
+                }
+            } finally {
+                threadSubscriptionPrefetches.remove(root)
             }
         }
     }
@@ -3575,7 +3656,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(thread = thread.copy(subscriptionSaving = true))
         viewModelScope.launch {
             runCatching { api.setThreadSubscription(token, channel, thread.rootId, next) }.onSuccess { sub ->
-                if (channelRequest != generation || mutable.value.thread?.rootId != thread.rootId) return@onSuccess
+                if (channelRequest != generation) return@onSuccess
+                threadSubscriptions[thread.rootId] = sub
+                threadPages[thread.rootId]?.let { page ->
+                    threadPages[thread.rootId] = page.copy(subscriptionState = sub.state, subscriptionParticipating = sub.participating)
+                }
+                if (mutable.value.thread?.rootId != thread.rootId) return@onSuccess
                 val cur = mutable.value.thread ?: return@onSuccess
                 mutable.value = mutable.value.copy(thread = cur.copy(
                     subscriptionState = sub.state,
@@ -6078,7 +6164,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         gatewayPaused = null
         uploadSend?.cancel()
         ++threadRequest
+        threadPrefetches.values.forEach { it.cancel() }
+        threadPrefetches.clear()
         threadPages.clear()
+        threadSubscriptions.clear()
+        threadSubscriptionPrefetches.clear()
         ++threadUnreadRevision
         threadUnreadJob?.cancel(); threadUnreadJob = null
         mutable.value = mutable.value.copy(unreadThreads = emptyMap(), markedUnread = null)

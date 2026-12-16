@@ -444,6 +444,17 @@ struct State {
     thread_unread_busy: bool,
     thread_unread_dirty: bool,
     thread_unread_revision: u64,
+    /// Preloaded or recently opened thread pages in the open channel: root
+    /// message and whether older replies exist (the replies themselves live in
+    /// `timeline`).
+    thread_cache: HashMap<String, (Message, bool)>,
+    /// In-flight initial thread loads by root ID, shared between hover
+    /// prefetch and explicit open.
+    thread_prefetch: HashMap<String, u64>,
+    /// Cached thread notification states by root ID in the open channel.
+    thread_subscriptions: HashMap<String, (String, bool)>,
+    /// In-flight thread subscription fetches by root ID.
+    thread_subscription_prefetch: HashSet<String>,
     /// Spaces with someone in voice, for the rail.
     voice_activity: std::collections::BTreeSet<String>,
     voice_activity_loading: bool,
@@ -2387,6 +2398,10 @@ impl App {
         self.flush_drafts(state);
         state.compose = None;
         state.thread = None;
+        state.thread_cache.clear();
+        state.thread_prefetch.clear();
+        state.thread_subscriptions.clear();
+        state.thread_subscription_prefetch.clear();
         state.focused = None;
         state.typers.clear();
         state.reactions.clear();
@@ -5245,6 +5260,41 @@ impl App {
         self.open_thread_at(root, None);
     }
 
+    fn prefetch_thread(self: &Rc<Self>, id: String) {
+        let mut state = self.state.borrow_mut();
+        let Some(channel) = state.channel.clone() else {
+            return;
+        };
+        let root = state
+            .message(&id)
+            .and_then(|message| message.thread_root_id.clone())
+            .unwrap_or(id);
+        if !state.thread_cache.contains_key(&root) && !state.thread_prefetch.contains_key(&root) {
+            state.request += 1;
+            let request = state.request;
+            state.thread_prefetch.insert(root.clone(), request);
+            self.worker.send(Command::LoadThread {
+                generation: state.generation,
+                request,
+                token: state.token.clone(),
+                channel: channel.clone(),
+                root: root.clone(),
+                before: None,
+            });
+        }
+        if let Some(token) = state.token.clone()
+            && !state.thread_subscriptions.contains_key(&root)
+            && state.thread_subscription_prefetch.insert(root.clone())
+        {
+            self.worker.send(Command::LoadThreadSubscription {
+                generation: state.generation,
+                token,
+                channel,
+                root,
+            });
+        }
+    }
+
     /// Opens `root`'s thread with `focus`, one of its replies, brought into
     /// view and highlighted.
     fn open_thread_at(self: &Rc<Self>, root: String, focus: Option<String>) {
@@ -5260,38 +5310,72 @@ impl App {
             let Some(channel) = state.channel.clone() else {
                 return;
             };
-            state.request += 1;
-            let message = state.message(&root).cloned();
             // A thread left for another saves its reply now.
             self.flush_drafts(&mut state);
             reply = state.drafts.get(&thread_key(&root)).to_owned();
-            state.thread = Some(Thread {
-                root: root.clone(),
-                message,
-                request: state.request,
-                loading: true,
-                has_more: false,
-                focus,
-                reply: None,
-                subscription: None,
-                subscription_saving: false,
-            });
-            if let Some(token) = state.token.clone() {
+            let cached = state.thread_cache.get(&root).cloned();
+            let subscription = state.thread_subscriptions.get(&root).cloned();
+            if let Some((cached_root, has_more)) = cached {
+                state.thread = Some(Thread {
+                    root: root.clone(),
+                    message: Some(cached_root),
+                    request: 0,
+                    loading: false,
+                    has_more,
+                    focus,
+                    reply: None,
+                    subscription: subscription.clone(),
+                    subscription_saving: false,
+                });
+            } else if let Some(&pending_request) = state.thread_prefetch.get(&root) {
+                let message = state.message(&root).cloned();
+                state.thread = Some(Thread {
+                    root: root.clone(),
+                    message,
+                    request: pending_request,
+                    loading: true,
+                    has_more: false,
+                    focus,
+                    reply: None,
+                    subscription: subscription.clone(),
+                    subscription_saving: false,
+                });
+            } else {
+                state.request += 1;
+                let request = state.request;
+                let message = state.message(&root).cloned();
+                state.thread_prefetch.insert(root.clone(), request);
+                state.thread = Some(Thread {
+                    root: root.clone(),
+                    message,
+                    request,
+                    loading: true,
+                    has_more: false,
+                    focus,
+                    reply: None,
+                    subscription: subscription.clone(),
+                    subscription_saving: false,
+                });
+                self.worker.send(Command::LoadThread {
+                    generation: state.generation,
+                    request,
+                    token: state.token.clone(),
+                    channel: channel.clone(),
+                    root: root.clone(),
+                    before: None,
+                });
+            }
+            if subscription.is_none()
+                && let Some(token) = state.token.clone()
+                && state.thread_subscription_prefetch.insert(root.clone())
+            {
                 self.worker.send(Command::LoadThreadSubscription {
                     generation: state.generation,
                     token,
-                    channel: channel.clone(),
-                    root: root.clone(),
+                    channel,
+                    root,
                 });
             }
-            self.worker.send(Command::LoadThread {
-                generation: state.generation,
-                request: state.request,
-                token: state.token.clone(),
-                channel,
-                root,
-                before: None,
-            });
         }
         // The thread's own unsent reply, not another thread's.
         let buffer = self.ui.thread_composer.view.buffer();
@@ -5380,6 +5464,7 @@ impl App {
                     .unwrap_or(id);
                 self.open_thread(root);
             }
+            Action::PrefetchThread(id) => self.prefetch_thread(id),
             Action::Menu {
                 id,
                 anchor,
@@ -5517,6 +5602,7 @@ impl App {
             actions.append_item(&item("Reply", "row.reply", Icon::Reply));
         }
         if joined && !in_thread {
+            self.prefetch_thread(id.to_owned());
             actions.append_item(&item("Reply in thread", "row.thread", Icon::Thread));
         }
         if forwardable {
@@ -6433,6 +6519,15 @@ impl App {
             } if generation == state.generation
                 && state.channel.as_deref() == Some(channel.as_str()) =>
             {
+                state.thread_subscription_prefetch.remove(&root);
+                if let Ok(sub) = &result {
+                    if state.thread_subscriptions.len() >= 64
+                        && !state.thread_subscriptions.contains_key(&root)
+                    {
+                        state.thread_subscriptions.clear();
+                    }
+                    state.thread_subscriptions.insert(root.clone(), sub.clone());
+                }
                 if let Some(thread) = state.thread.as_mut().filter(|t| t.root == root) {
                     thread.subscription_saving = false;
                     if let Ok(sub) = result {
@@ -6537,36 +6632,54 @@ impl App {
                 channel,
                 root,
                 result,
-            } if generation == state.generation
-                && state.channel.as_deref() == Some(&channel)
-                && state
+            } if generation == state.generation && state.channel.as_deref() == Some(&channel) => {
+                let was_prefetch = state
+                    .thread_prefetch
+                    .get(&root)
+                    .is_some_and(|&pending| pending == request);
+                if was_prefetch {
+                    state.thread_prefetch.remove(&root);
+                }
+                let is_open = state
                     .thread
                     .as_ref()
-                    .is_some_and(|thread| thread.root == root && thread.request == request) =>
-            {
-                match result {
-                    Ok(history)
-                        if history.root.channel_id == channel
-                            && history
-                                .messages
-                                .iter()
-                                .all(|message| message.channel_id == channel) =>
-                    {
-                        if let Some(thread) = &mut state.thread {
-                            thread.loading = false;
-                            thread.message = Some(history.root);
-                            thread.has_more = history.has_more;
+                    .is_some_and(|thread| thread.root == root && thread.request == request);
+                if is_open || was_prefetch {
+                    match result {
+                        Ok(history)
+                            if history.root.channel_id == channel
+                                && history
+                                    .messages
+                                    .iter()
+                                    .all(|message| message.channel_id == channel) =>
+                        {
+                            if state.thread_cache.len() >= 24
+                                && !state.thread_cache.contains_key(&root)
+                            {
+                                state.thread_cache.clear();
+                            }
+                            state
+                                .thread_cache
+                                .insert(root.clone(), (history.root.clone(), history.has_more));
+                            if is_open && let Some(thread) = &mut state.thread {
+                                thread.loading = false;
+                                thread.message = Some(history.root);
+                                thread.has_more = history.has_more;
+                            }
+                            if state.timeline.prepend(history.messages).is_err() && is_open {
+                                state.error =
+                                    Some("Couldn\u{2019}t load messages. Try again.".into());
+                            }
                         }
-                        if state.timeline.prepend(history.messages).is_err() {
-                            state.error = Some("Couldn\u{2019}t load messages. Try again.".into());
+                        Ok(_) if is_open => {
+                            state.error =
+                                Some("Couldn\u{2019}t load this thread. Try again.".into())
                         }
-                    }
-                    Ok(_) => {
-                        state.error = Some("Couldn\u{2019}t load this thread. Try again.".into())
-                    }
-                    Err(error) => {
-                        state.thread = None;
-                        state.error = Some(error.message);
+                        Err(error) if is_open => {
+                            state.thread = None;
+                            state.error = Some(error.message);
+                        }
+                        Ok(_) | Err(_) => {}
                     }
                 }
             }
@@ -7030,6 +7143,10 @@ impl App {
                             state.channel_name = history.channel.name.clone();
                         }
                         state.markup.clear();
+                        state.thread_cache.clear();
+                        state.thread_prefetch.clear();
+                        state.thread_subscriptions.clear();
+                        state.thread_subscription_prefetch.clear();
                         if state
                             .timeline
                             .reset(history.messages, &history.cursor)

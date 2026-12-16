@@ -28,26 +28,26 @@ internal enum class IconMotion(
     val pose: (t: Float, dp: Float) -> Pose = { _, _ -> Pose() },
     val swing: Swing? = null,
 ) {
-    Gear({ t, _ -> Pose(rotation = 60f * t) }),
-    Bell(swing = Swing(12f, 2, 400, pivotTop = true)),
-    Phone(swing = Swing(12f, 2, 400, pivotTop = true)),
-    Mic({ t, dp -> Pose(y = -1.5f * dp * t) }),
-    Headphones(swing = Swing(8f, 1, 300)),
-    Chevron({ t, dp -> Pose(y = 1.5f * dp * t) }),
-    Emoji({ t, _ -> Pose(rotation = -8f * t, scale = 1f + 0.12f * t) }),
+    Gear({ t, _ -> Pose(rotation = 40f * t) }),
+    Bell(swing = Swing(8f, 2, 320, pivotTop = true)),
+    Phone(swing = Swing(8f, 2, 320, pivotTop = true)),
+    Mic({ t, dp -> Pose(y = -1f * dp * t) }),
+    Headphones(swing = Swing(5f, 1, 260)),
+    Chevron({ t, dp -> Pose(y = 1f * dp * t) }),
+    Emoji({ t, _ -> Pose(rotation = -5f * t, scale = 1f + 0.06f * t) }),
     Plus({ t, _ -> Pose(rotation = 90f * t) }),
-    Gif({ t, _ -> Pose(scale = 1f + 0.08f * t) }),
-    Reply({ t, dp -> Pose(x = -2f * dp * t) }),
-    Forward({ t, dp -> Pose(x = 2f * dp * t) }),
-    Lift({ t, dp -> Pose(y = -1.5f * dp * t) }), // Thread, copy, link, external link.
-    Pin({ t, _ -> Pose(rotation = -15f * t) }),
-    Members({ t, _ -> Pose(scale = 1f + 0.06f * t) }),
-    Search({ t, _ -> Pose(rotation = -10f * t, scale = 1f + 0.06f * t) }),
-    Moon({ t, _ -> Pose(rotation = -20f * t) }),
-    Send({ t, dp -> Pose(x = 2f * dp * t, y = -2f * dp * t) }),
+    Gif({ t, _ -> Pose(scale = 1f + 0.05f * t) }),
+    Reply({ t, dp -> Pose(x = -1.25f * dp * t) }),
+    Forward({ t, dp -> Pose(x = 1.25f * dp * t) }),
+    Lift({ t, dp -> Pose(y = -1f * dp * t) }), // Thread, copy, link, external link.
+    Pin({ t, _ -> Pose(rotation = -10f * t) }),
+    Members({ t, _ -> Pose(scale = 1f + 0.04f * t) }),
+    Search({ t, _ -> Pose(rotation = -6f * t, scale = 1f + 0.04f * t) }),
+    Moon({ t, _ -> Pose(rotation = -12f * t) }),
+    Send({ t, dp -> Pose(x = 1.25f * dp * t, y = -1.25f * dp * t) }),
     Close({ t, _ -> Pose(rotation = 90f * t) }),
-    Trash(swing = Swing(6f, 1, 300)),
-    More({ t, _ -> Pose(scale = 1f + 0.1f * t) }),
+    Trash(swing = Swing(4f, 1, 240)),
+    More({ t, _ -> Pose(scale = 1f + 0.05f * t) }),
 }
 
 /** The move for a lucide drawable, for controls that take their icon as a parameter; null for icons that stay still. */
@@ -80,14 +80,14 @@ internal class Swing(val degrees: Float, val swings: Int, val durationMillis: In
     fun angle(progress: Float): Float = degrees * sin(progress * swings * 2 * PI.toFloat()) * (1f - progress)
 }
 
-private const val POSE_IN = 250
-private const val POSE_OUT = 150
+private const val POSE_IN = 180
+private const val POSE_OUT = 140
 // A tap is shorter than the pose's entrance: touch holds it this long after release so it reads, then lets it go.
-private const val PRESS_HOLD = 220L
+private const val PRESS_HOLD = 160L
 
 /**
  * Moves this icon glyph (not its button) as [kind] when [interactions] (its button's) report a hover or press.
- * A change of [toggled] (mute, deafen) squashes it 0.88 → 1. Still with Remove animations, or without a [kind].
+ * A change of [toggled] (mute, deafen) squashes it 0.92 → 1. Still with Remove animations, or without a [kind].
  */
 @Composable internal fun Modifier.iconMotion(kind: IconMotion?, interactions: InteractionSource, toggled: Any? = null): Modifier {
     if (kind == null || reducedMotion()) return this
@@ -111,7 +111,7 @@ private const val PRESS_HOLD = 220L
     LaunchedEffect(toggled) {
         if (toggled == seen) return@LaunchedEffect
         seen = toggled
-        launch { squash.snapTo(0.88f); squash.animateTo(1f, tween(POSE_IN, easing = EaseOut)) }
+        launch { squash.snapTo(0.92f); squash.animateTo(1f, tween(POSE_IN, easing = EaseOut)) }
     }
     return graphicsLayer {
         val shape = kind.swing

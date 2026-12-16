@@ -93,6 +93,7 @@ export default function MessageActions({
   onCopied,
   onViewReactions,
   onReply,
+  onPrefetchThread,
   onReplyMessage,
   onEdit,
   onDelete,
@@ -118,6 +119,7 @@ export default function MessageActions({
   onCopied: (status: string) => void;
   onViewReactions: (emoji: string) => void;
   onReply?: () => void;
+  onPrefetchThread?: () => void;
   onReplyMessage?: () => void;
   onEdit: () => void;
   /** The caller confirms before deleting. */
@@ -267,7 +269,13 @@ export default function MessageActions({
                 </button>
               )}
               {onReply && (
-                <button type="button" onClick={() => reply(onReply)}>
+                <button
+                  type="button"
+                  onMouseEnter={onPrefetchThread}
+                  onFocus={onPrefetchThread}
+                  onPointerDown={onPrefetchThread}
+                  onClick={() => reply(onReply)}
+                >
                   <Thread size={16} aria-hidden="true" />
                   Reply in thread
                 </button>

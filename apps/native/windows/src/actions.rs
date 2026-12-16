@@ -72,8 +72,8 @@ pub fn quick(k: usize) -> String {
                 .to_owned()
         })
 }
-const SLOT: f32 = 24.0;
-pub const BAR_H: f32 = 30.0;
+const SLOT: f32 = 28.0;
+pub const BAR_H: f32 = 34.0;
 /// The widest toolbar: three quick reactions and four buttons.
 pub const BAR_MAX_W: f32 = 7.0 * SLOT + 6.0;
 
@@ -163,7 +163,7 @@ pub fn draw_bar(
                 }
                 if let Some(entry) = emoji::find(&quick(q)) {
                     let alpha = if t.enabled { 1.0 } else { 0.5 };
-                    let e = rect(r.left + 3.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0);
+                    let e = rect(r.left + 4.0, r.top + 4.0, r.right - 4.0, r.bottom - 4.0);
                     emoji::draw_with(dc, entry, e, alpha);
                 }
             }
@@ -181,7 +181,7 @@ pub fn draw_bar(
                 } else {
                     (crate::theme::text_muted(), 1.0)
                 };
-                let i = rect(r.left + 5.0, r.top + 5.0, r.right - 5.0, r.bottom - 5.0);
+                let i = rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
                 let kind = match tool {
                     Tool::Thread => crate::icon_motion::Kind::Thread,
                     Tool::Reply => crate::icon_motion::Kind::Reply,
@@ -1752,12 +1752,20 @@ impl App {
 
     /// Tracks the hovered toolbar control; true when it changed.
     pub fn track_tool_hover(&mut self) {
-        let hover = self
-            .pointer
-            .and_then(|(x, y)| self.tool_at(x, y))
-            .map(|(_, k)| k);
+        let hit = self.pointer.and_then(|(x, y)| self.tool_at(x, y));
+        let hover = hit.map(|(_, k)| k);
         if hover != self.tool_hover {
             self.tool_hover = hover;
+            if let Some((i, k)) = hit
+                && self
+                    .tools(i)
+                    .get(k)
+                    .is_some_and(|t| t.enabled && t.tool == Tool::Thread)
+                && let Some(id) = self.c.messages.get(i).map(|m| m.id.clone())
+                && let Some(live) = &mut self.live
+            {
+                live.prefetch_thread(&id);
+            }
             self.need = true;
         }
     }

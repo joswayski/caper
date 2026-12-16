@@ -965,7 +965,7 @@ const MessageTools = memo(function MessageTools({
               aria-pressed={mine}
               onClick={() => void actions.react(message.id, emoji, !mine)}
             >
-              {tools && <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt="" />}
+              {tools && <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" />}
             </button>
           );
         })}
@@ -975,17 +975,12 @@ const MessageTools = memo(function MessageTools({
           className="chat-reply-thread"
           aria-label={`Reply in thread to ${message.author.name}`}
           title="Reply in thread"
-          onMouseEnter={() => {
-            if (message.threadRootId || message.thread?.replyCount)
-              actions.prefetchThread(message.threadRootId ?? message.id);
-          }}
-          onFocus={() => {
-            if (message.threadRootId || message.thread?.replyCount)
-              actions.prefetchThread(message.threadRootId ?? message.id);
-          }}
+          onMouseEnter={() => actions.prefetchThread(message.threadRootId ?? message.id)}
+          onFocus={() => actions.prefetchThread(message.threadRootId ?? message.id)}
+          onPointerDown={() => actions.prefetchThread(message.threadRootId ?? message.id)}
           onClick={() => actions.openThread(message.threadRootId ?? message.id, true)}
         >
-          {tools && <Thread size={14} aria-hidden="true" />}
+          {tools && <Thread size={16} aria-hidden="true" />}
         </button>
       )}
       {!readOnly && canAct && !deleted && (
@@ -1008,7 +1003,7 @@ const MessageTools = memo(function MessageTools({
               aria-haspopup="dialog"
               aria-expanded={emojiOpen}
             >
-              {tools && <SmilePlus size={14} aria-hidden="true" />}
+              {tools && <SmilePlus size={16} aria-hidden="true" />}
             </button>
           )}
           <button
@@ -1020,7 +1015,7 @@ const MessageTools = memo(function MessageTools({
             aria-expanded={actionMode === "actions"}
             onClick={(event) => actions.toggleActions(message.id, event.currentTarget, inThread)}
           >
-            <MoreHorizontal size={14} aria-hidden="true" />
+            <MoreHorizontal size={16} aria-hidden="true" />
           </button>
         </>
       )}
@@ -1048,7 +1043,7 @@ function ReplyButton({
       disabled={useContext(SendPendingContext)}
       onClick={() => actions.reply(message, inThread)}
     >
-      {icon && <Reply size={14} aria-hidden="true" />}
+      {icon && <Reply size={16} aria-hidden="true" />}
     </button>
   );
 }

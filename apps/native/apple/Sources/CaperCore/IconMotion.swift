@@ -61,20 +61,20 @@ public enum IconMotion: Sendable {
     /// The hover pose this kind holds, if it holds one.
     public var pose: Pose? {
         switch self {
-        case .gear: return Pose(rotation: 60)
-        case .mic, .lift: return Pose(y: -1.5)
-        case .chevron: return Pose(y: 1.5)
-        case .smile: return Pose(rotation: -8, scale: 1.12)
+        case .gear: return Pose(rotation: 40)
+        case .mic, .lift: return Pose(y: -1)
+        case .chevron: return Pose(y: 1)
+        case .smile: return Pose(rotation: -5, scale: 1.06)
         case .plus, .close: return Pose(rotation: 90)
-        case .gif: return Pose(scale: 1.08)
-        case .reply: return Pose(x: -2)
-        case .forward: return Pose(x: 2)
-        case .pin: return Pose(rotation: -15)
-        case .users: return Pose(scale: 1.06)
-        case .search: return Pose(rotation: -10, scale: 1.06)
-        case .moon: return Pose(rotation: -20)
-        case .send: return Pose(x: 2, y: -2)
-        case .more: return Pose(scale: 1.1)
+        case .gif: return Pose(scale: 1.05)
+        case .reply: return Pose(x: -1.25)
+        case .forward: return Pose(x: 1.25)
+        case .pin: return Pose(rotation: -10)
+        case .users: return Pose(scale: 1.04)
+        case .search: return Pose(rotation: -6, scale: 1.04)
+        case .moon: return Pose(rotation: -12)
+        case .send: return Pose(x: 1.25, y: -1.25)
+        case .more: return Pose(scale: 1.05)
         case .bell, .phone, .headphones, .trash: return nil
         }
     }
@@ -83,9 +83,9 @@ public enum IconMotion: Sendable {
     /// time, and its length (web's icon-wiggle, icon-rock and icon-shake).
     public var swing: (degrees: [CGFloat], times: [Double], duration: Double)? {
         switch self {
-        case .bell, .phone: return (degrees: [0, 12, -12, 8, -4, 0], times: [0, 0.2, 0.45, 0.7, 0.85, 1], duration: 0.4)
-        case .headphones: return (degrees: [0, 8, -8, 0], times: [0, 0.35, 0.7, 1], duration: 0.32)
-        case .trash: return (degrees: [0, 6, -6, 0], times: [0, 0.25, 0.6, 1], duration: 0.3)
+        case .bell, .phone: return (degrees: [0, 8, -8, 5, -2.5, 0], times: [0, 0.2, 0.45, 0.7, 0.85, 1], duration: 0.32)
+        case .headphones: return (degrees: [0, 5, -5, 0], times: [0, 0.35, 0.7, 1], duration: 0.26)
+        case .trash: return (degrees: [0, 4, -4, 0], times: [0, 0.25, 0.6, 1], duration: 0.24)
         default: return nil
         }
     }
@@ -94,12 +94,12 @@ public enum IconMotion: Sendable {
     public var pivotsFromTop: Bool { self == .bell }
 
     /// The shared motion tokens (shared/design.css): leaving returns in
-    /// --motion-fast, arriving takes --motion-slow, a press 60 ms.
+    /// --motion-fast, arriving takes --motion-hover, a press 60 ms.
     public static let fast: Double = 0.14
     public static let base: Double = 0.2
     public static let slow: Double = 0.26
     public static let press: Double = 0.06
-    public static let pressedScale: CGFloat = 0.88
+    public static let pressedScale: CGFloat = 0.92
 
     /// --motion-hover and --ease-hover: hover fills, colours and icon poses
     /// fade evenly. --ease-out front-loads so hard that a hover change lands
@@ -153,7 +153,7 @@ public enum IconMotion: Sendable {
     public func hover(_ on: Bool) {
         guard hovered != on else { return }
         hovered = on
-        settle(on ? IconMotion.slow : IconMotion.fast)
+        settle(on ? IconMotion.hover : IconMotion.fast)
         if on, !pressed { swing() }
     }
 
@@ -183,7 +183,7 @@ public enum IconMotion: Sendable {
             animation.values = [current, pose.transform(flipped: flipped), target].map { NSValue(caTransform3D: $0) }
             animation.keyTimes = [0, 0.45, 1]
             animation.timingFunctions = [IconMotion.hoverCurve, IconMotion.hoverCurve]
-            hold(animation, duration: 0.36, to: target, on: layer)
+            hold(animation, duration: 0.28, to: target, on: layer)
         } else {
             settle(IconMotion.fast)
             swing()

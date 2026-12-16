@@ -1423,6 +1423,8 @@ pub enum Action {
     LoadReactors(String),
     Reply(String),
     Thread(String),
+    /// A thread button or summary is hovered/focused: preload its replies.
+    PrefetchThread(String),
     /// Edit, delete and pin, anchored to `anchor`, or at a right click's
     /// point in it with the body's selected text.
     Menu {
@@ -2190,6 +2192,7 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
         }),
     ];
     connect_actions(widgets, handler, &actions);
+    connect_thread_prefetch(widgets, &thread, handler);
     widgets.tools.append(&tools);
     let reacting = quick.iter().chain([&pick]).cloned().collect();
     let toolbar = Toolbar {
@@ -2207,6 +2210,28 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
 }
 
 type Make = fn(String, gtk::Widget) -> Action;
+
+fn connect_thread_prefetch(widgets: &Rc<Widgets>, button: &gtk::Button, handler: &Handler) {
+    let fire = {
+        let (weak, handler) = (Rc::downgrade(widgets), handler.clone());
+        Rc::new(move || {
+            let id = weak
+                .upgrade()
+                .and_then(|widgets| widgets.row.borrow().as_ref().map(|row| row.id.clone()));
+            if let Some(id) = id {
+                handler(Action::PrefetchThread(id));
+            }
+        })
+    };
+    let motion = gtk::EventControllerMotion::new();
+    let on_enter = fire.clone();
+    motion.connect_enter(move |_, _, _| on_enter());
+    button.add_controller(motion);
+
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_enter(move |_| fire());
+    button.add_controller(focus);
+}
 
 /// Whether a right click on `widget` belongs to it: a link under the
 /// pointer (GTK shows the hand there) or its own secondary click.
@@ -2388,6 +2413,8 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
         (&widgets.replies, |id, _| Action::Thread(id)),
     ];
     connect_actions(widgets, handler, &actions);
+    connect_thread_prefetch(widgets, &widgets.replies, handler);
+    connect_thread_prefetch(widgets, &widgets.thread_context, handler);
     for target in [
         widgets.author.clone().upcast::<gtk::Widget>(),
         widgets.avatar.root.clone().upcast(),

@@ -58,6 +58,11 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     private lazy var jump = JumpToLatestToast(identifier: "thread-jump-to-latest") { [weak self] in self?.jumpToLatest() }
     private var jumpCount = 0
     private var shownReplyIDs: Set<String> = []
+    /// Delays the initial loading row slightly so prefetched or fast thread loads
+    /// never flash a placeholder row before replies arrive.
+    private var loadingEdgeRoot: String?
+    private var loadingEdgePendingRoot: String?
+    private var loadingEdgeTask: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
@@ -406,6 +411,28 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             }
         }
         firstLoad = chat.threadLoading && replies.isEmpty
+        let expectsReplies = shownRootMessage.map { ($0.thread?.replyCount ?? 0) > 0 } ?? true
+        if firstLoad && expectsReplies {
+            if loadingEdgeRoot != rootID && loadingEdgePendingRoot != rootID {
+                loadingEdgeTask?.cancel()
+                loadingEdgeRoot = nil
+                loadingEdgePendingRoot = rootID
+                let pendingRoot = rootID
+                loadingEdgeTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                    guard let self, self.chat.threadRootID == pendingRoot, self.chat.threadLoading else { return }
+                    self.loadingEdgeRoot = pendingRoot
+                    self.loadingEdgePendingRoot = nil
+                    self.loadingEdgeTask = nil
+                    self.render()
+                }
+            }
+        } else {
+            loadingEdgeTask?.cancel()
+            loadingEdgeTask = nil
+            loadingEdgePendingRoot = nil
+            loadingEdgeRoot = nil
+        }
         // Go to message on a reply, as SwiftUI's thread: reveal it if its author
         // is blocked, stop following the newest replies, and centre it.
         let focusChanged = chat.focusRevision != lastFocusRevision
@@ -413,7 +440,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         // A reply still loading keeps the jump pending until it arrives.
         if target != nil || !chat.threadLoading { lastFocusRevision = chat.focusRevision }
         if let target { revealed.insert(target.id) }
-        if firstLoad || chat.threadError != nil || chat.threadHasMore { items.append(.edge) }
+        let showInitialEdge = firstLoad && expectsReplies && loadingEdgeRoot == rootID
+        if showInitialEdge || chat.threadError != nil || chat.threadHasMore { items.append(.edge) }
         let built = TimelineRows.build(replies, pending: pending, author: chat.currentAuthor, viewerID: viewer,
                                        focusedID: chat.focusedMessageID, chat: chat, error: chat.error,
                                        rejected: chat.sendRejected, inThread: true,

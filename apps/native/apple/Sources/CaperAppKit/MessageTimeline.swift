@@ -112,6 +112,7 @@ enum PendingAction { case retry, edit, dismiss }
     var pendingAction: ((PendingMessage, PendingAction) -> Void)?
     var messageMenu: ((ChatMessage, NSView) -> NSMenu?)?
     var messageAction: ((ChatMessage, MessageAction, NSView) -> Void)?
+    var prefetchThread: ((ChatMessage) -> Void)?
     var hoverReaction: ((ChatMessage, String, Bool, NSView) -> Void)?
     var dismissHover: (() -> Void)?
 
@@ -641,6 +642,7 @@ enum PendingAction { case retry, edit, dismiss }
                 row.pendingAction = { [weak self] pending, action in self?.pendingAction?(pending, action) }
                 row.messageMenu = { [weak self] message, view in self?.messageMenu?(message, view) }
                 row.messageAction = { [weak self] message, action, view in self?.messageAction?(message, action, view) }
+                row.prefetchThread = { [weak self] message in self?.prefetchThread?(message) }
                 row.hoverReaction = { [weak self] message, emoji, entered, view in self?.hoverReaction?(message, emoji, entered, view) }
                 row.menuClosed = { [weak self] in self?.refreshHover() }
             }
@@ -765,6 +767,7 @@ enum PendingAction { case retry, edit, dismiss }
     var hoverAuthor: ((ChatAuthor?, Bool, NSView) -> Void)?
     var messageMenu: ((ChatMessage, NSView) -> NSMenu?)?
     var messageAction: ((ChatMessage, MessageAction, NSView) -> Void)?
+    var prefetchThread: ((ChatMessage) -> Void)?
     var pendingAction: ((PendingMessage, PendingAction) -> Void)?
     var hoverReaction: ((ChatMessage, String, Bool, NSView) -> Void)?
     var menuClosed: (() -> Void)?
@@ -952,6 +955,10 @@ enum PendingAction { case retry, edit, dismiss }
             guard let self, let message = self.message else { return }
             self.messageAction?(message, action, anchor)
         }
+        controls.hoverThread = { [weak self] in
+            guard let self, let message = self.message else { return }
+            self.prefetchThread?(message)
+        }
         controls.messageMenu = { [weak self] anchor in
             guard let self, let message = self.message else { return nil }
             return self.messageMenu?(message, anchor)
@@ -1013,6 +1020,10 @@ enum PendingAction { case retry, edit, dismiss }
         let button = NativeButton("") { [weak self] in
             guard let self, let message = self.message else { return }
             self.messageAction?(message, .openThread, self)
+        }
+        button.hoverChanged = { [weak self] entered in
+            guard entered, let self, let message = self.message else { return }
+            self.prefetchThread?(message)
         }
         button.isHidden = true; button.alignment = .left; button.contentInset(6)
         button.font = NativeStyle.font(11, bold: true); button.contentTintColor = NativeStyle.accent
@@ -1440,7 +1451,7 @@ enum PendingAction { case retry, edit, dismiss }
         setAccessibilityLabel(callLine.map { CallRecord.accessibilityLabel($0, time: NativePresentation.time(message.createdAt, includingDate: inPins)) }
             ?? (isJoin ? JoinRuns.sentence(message.author.name) : nil))
         if callLine != nil { hovered = false; menuOpen = false; actionActive = false; activeMenu = nil }
-        controls.configure(message, canInteract: canInteract, viewerID: viewerID, canReact: canReact, canReply: canReply)
+        controls.configure(message, canInteract: canInteract, viewerID: viewerID, canReact: canReact, canReply: canReply, inThread: inThread)
         updateControlsVisibility()
         let showsThread = !(inThread || callLine != nil || (message.threadRootId == nil && (message.thread?.replyCount ?? 0) == 0))
         if showsThread {
@@ -2256,6 +2267,7 @@ enum PendingAction { case retry, edit, dismiss }
 /// Only their visual shell fades; no hover event rebuilds the row or its text.
 @MainActor private final class MessageActionBar: NativeView {
     var action: ((MessageAction, NSView) -> Void)?
+    var hoverThread: (() -> Void)?
     var messageMenu: ((NSView) -> NSMenu?)?
     var menuOpened: ((CaperMenu) -> Void)?
     var focusChanged: (() -> Void)?
@@ -2264,6 +2276,15 @@ enum PendingAction { case retry, edit, dismiss }
     private var quick: [NativeButton] = []
     /// The account's quick reactions the buttons show (`NativePresentation.quickReactions`).
     private var quickEmoji: [String] = []
+    private lazy var thread: NativeButton = {
+        let button = NativeButton.icon("Reply in thread", symbol: "bubble.left.and.bubble.right") { [weak self] in
+            guard let self else { return }
+            let action: MessageAction = self.configured?.message.isDeleted == true ? .openThread : .replyInThread
+            self.action?(action, self.thread)
+        }
+        button.hoverChanged = { [weak self] entered in if entered { self?.hoverThread?() } }
+        return button
+    }()
     private lazy var add: NativeButton = NativeButton.icon("Add reaction", symbol: "face.smiling") { [weak self] in
         guard let self else { return }; self.action?(.addReaction, self.add)
     }
@@ -2276,14 +2297,14 @@ enum PendingAction { case retry, edit, dismiss }
         return button
     }()
     var hasFocus: Bool { subviews.contains { $0 === window?.firstResponder } }
-    // AppKit exposes a one-point focus/AX outset around these 24-point buttons.
+    // AppKit exposes a one-point focus/AX outset around these 28-point buttons.
     // Leave room between their hit regions, not only between their artwork.
-    private let buttonPitch: CGFloat = 26
-    var preferredWidth: CGFloat { CGFloat(subviews.filter { !$0.isHidden }.count - 1) * buttonPitch + 30 }
-    private func columns(for width: CGFloat) -> Int { max(1, Int((width - 30) / buttonPitch) + 1) }
+    private let buttonPitch: CGFloat = 30
+    var preferredWidth: CGFloat { CGFloat(subviews.filter { !$0.isHidden }.count - 1) * buttonPitch + 34 }
+    private func columns(for width: CGFloat) -> Int { max(1, Int((width - 34) / buttonPitch) + 1) }
     func height(for width: CGFloat) -> CGFloat {
         let columns = columns(for: width), count = subviews.filter { !$0.isHidden }.count
-        return CGFloat(max(0, (count - 1) / columns)) * buttonPitch + 30
+        return CGFloat(max(0, (count - 1) / columns)) * buttonPitch + 34
     }
 
     init() {
@@ -2296,7 +2317,7 @@ enum PendingAction { case retry, edit, dismiss }
             }
         }
         showQuick(NativePresentation.quickReactions)
-        for button in quick + [add, reply, more] {
+        for button in quick + [thread, add, reply, more] {
             button.layer?.backgroundColor = NSColor.clear.cgColor
             button.focusChanged = { [weak self] _ in
                 // AppKit changes firstResponder after resignFirstResponder returns.
@@ -2340,13 +2361,13 @@ enum PendingAction { case retry, edit, dismiss }
         for (emoji, button) in zip(emoji, quick) {
             let artwork = NativePresentation.emojiImage(emoji)
             button.title = artwork == nil ? emoji : ""
-            button.image = artwork.map { NSImage(cgImage: $0, size: NSSize(width: 18, height: 18)) }
+            button.image = artwork.map { NSImage(cgImage: $0, size: NSSize(width: 20, height: 20)) }
             button.imagePosition = artwork == nil ? .noImage : .imageOnly
             button.setAccessibilityLabel("React with \(emoji)"); button.toolTip = "React with \(emoji)"
         }
     }
 
-    private var configured: (message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool, canReply: Bool)?
+    private var configured: (message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool, canReply: Bool, inThread: Bool)?
 
     /// As the bar appears: a newer quick-reaction list (never while it shows,
     /// so a button can't change under the pointer).
@@ -2354,12 +2375,12 @@ enum PendingAction { case retry, edit, dismiss }
         guard quickEmoji != NativePresentation.quickReactions, let configured else { return }
         showQuick(NativePresentation.quickReactions)
         configure(configured.message, canInteract: configured.canInteract, viewerID: configured.viewerID,
-                  canReact: configured.canReact, canReply: configured.canReply)
+                  canReact: configured.canReact, canReply: configured.canReply, inThread: configured.inThread)
     }
 
     /// `canReact`/`canReply`: the channel's Add reactions and Send messages bits.
-    func configure(_ message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool = true, canReply: Bool = true) {
-        configured = (message, canInteract, viewerID, canReact, canReply)
+    func configure(_ message: ChatMessage, canInteract: Bool, viewerID: String?, canReact: Bool = true, canReply: Bool = true, inThread: Bool = false) {
+        configured = (message, canInteract, viewerID, canReact, canReply, inThread)
         if alphaValue == 0, quickEmoji != NativePresentation.quickReactions { showQuick(NativePresentation.quickReactions) }
         for (emoji, button) in zip(quickEmoji, quick) {
             button.isHidden = !canInteract || !canReact || message.isDeleted
@@ -2369,6 +2390,10 @@ enum PendingAction { case retry, edit, dismiss }
             button.state = selected ? .on : .off
             button.layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
         }
+        let hasThread = message.threadRootId != nil || (message.thread?.replyCount ?? 0) > 0
+        thread.isHidden = inThread || (message.isDeleted && !hasThread)
+        thread.isEnabled = message.isDeleted ? hasThread : (canInteract && canReply) || hasThread
+        thread.setAccessibilityIdentifier("reply-in-thread-\(message.id)")
         add.isHidden = message.isDeleted || !canReact; add.isEnabled = canInteract && canReact
         add.setAccessibilityIdentifier("add-reaction-\(message.id)")
         reply.isHidden = message.isDeleted || !canReply; reply.isEnabled = canInteract && canReply
@@ -2384,7 +2409,7 @@ enum PendingAction { case retry, edit, dismiss }
         super.layout()
         let columns = columns(for: bounds.width)
         for (index, button) in subviews.filter({ !$0.isHidden }).enumerated() {
-            button.frame = NSRect(x: 3 + CGFloat(index % columns) * buttonPitch, y: 3 + CGFloat(index / columns) * buttonPitch, width: 24, height: 24)
+            button.frame = NSRect(x: 3 + CGFloat(index % columns) * buttonPitch, y: 3 + CGFloat(index / columns) * buttonPitch, width: 28, height: 28)
         }
     }
     override func hitTest(_ point: NSPoint) -> NSView? { alphaValue == 0 ? nil : super.hitTest(point) }

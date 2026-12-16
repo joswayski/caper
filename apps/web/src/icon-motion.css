@@ -10,37 +10,37 @@
 
 @keyframes icon-wiggle {
   20% {
-    rotate: 12deg;
-  }
-  45% {
-    rotate: -12deg;
-  }
-  70% {
     rotate: 8deg;
   }
+  45% {
+    rotate: -8deg;
+  }
+  70% {
+    rotate: 5deg;
+  }
   85% {
-    rotate: -4deg;
+    rotate: -2.5deg;
   }
 }
 @keyframes icon-rock {
   35% {
-    rotate: 8deg;
+    rotate: 5deg;
   }
   70% {
-    rotate: -8deg;
+    rotate: -5deg;
   }
 }
 @keyframes icon-shake {
   25% {
-    rotate: 6deg;
+    rotate: 4deg;
   }
   60% {
-    rotate: -6deg;
+    rotate: -4deg;
   }
 }
 @keyframes icon-squash {
   from {
-    scale: 0.88;
+    scale: 0.92;
   }
 }
 
@@ -101,39 +101,39 @@
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg[class*="lucide-"] {
-    transition-duration: var(--motion-slow);
+    transition-duration: var(--motion-hover);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-settings {
-    rotate: 60deg;
+    rotate: 40deg;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-bell, .lucide-bell-ring, .lucide-bell-off, .lucide-bell-minus) {
     transform-origin: 50% 2px;
-    animation: icon-wiggle 400ms var(--ease-in-out);
+    animation: icon-wiggle 320ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-phone {
-    animation: icon-wiggle 400ms var(--ease-in-out);
+    animation: icon-wiggle 320ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-mic, .lucide-mic-off, .lucide-thread, .lucide-copy, .lucide-link, .lucide-external-link) {
-    translate: 0 -1.5px;
+    translate: 0 -1px;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-headphones, .lucide-headphone-off, .lucide-volume-x) {
-    animation: icon-rock 320ms var(--ease-in-out);
+    animation: icon-rock 260ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-smile, .lucide-smile-plus) {
-    rotate: -8deg;
-    scale: 1.12;
+    rotate: -5deg;
+    scale: 1.06;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
@@ -146,63 +146,63 @@
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-gif {
-    scale: 1.08;
+    scale: 1.05;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-corner-up-left {
-    translate: -2px 0;
+    translate: -1.25px 0;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-forward {
-    translate: 2px 0;
+    translate: 1.25px 0;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-pin, .lucide-pin-off) {
-    rotate: -15deg;
+    rotate: -10deg;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg:is(.lucide-users, .lucide-user-plus) {
-    scale: 1.06;
+    scale: 1.04;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-search {
-    rotate: -10deg;
-    scale: 1.06;
+    rotate: -6deg;
+    scale: 1.04;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-moon {
-    rotate: -20deg;
+    rotate: -12deg;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-send {
-    translate: 2px -2px;
+    translate: 1.25px -1.25px;
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-trash2 {
-    animation: icon-shake 300ms var(--ease-in-out);
+    animation: icon-shake 240ms var(--ease-in-out);
   }
   :root
     :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible)
     svg.lucide-ellipsis {
-    scale: 1.1;
+    scale: 1.05;
   }
   /* The options chevron beside a device nudges down toward its menu. */
   :root .device-menu .call-settings-trigger:is(:hover, :focus-visible) svg.lucide-chevron-down {
-    translate: 0 1.5px;
+    translate: 0 1px;
   }
   /* The send buttons' plane already sits 1px down-left to look centred. */
   :root
     :is(.chat-composer-send, .chat-thread-send-row button[type="submit"]):not(:disabled):is(:hover, :focus-visible)
     svg.lucide-send {
-    translate: 1px -1px;
+    translate: 0.75px -0.75px;
   }
 }
 
@@ -210,7 +210,7 @@
 @media (prefers-reduced-motion: no-preference) {
   /* A press squashes the glyph, and it springs back on release. */
   :root :is(button, summary, a, [role="button"]):not(:disabled, [aria-disabled="true"]):active svg[class*="lucide-"] {
-    scale: 0.88;
+    scale: 0.92;
     transition-duration: 60ms;
   }
 }

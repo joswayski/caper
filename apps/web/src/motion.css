@@ -43,7 +43,7 @@
 @keyframes caper-panel-in {
   from {
     opacity: 0;
-    translate: 12px 0;
+    translate: 8px 0;
   }
 }
 @keyframes caper-message-in {
@@ -165,7 +165,7 @@ form[data-nudge] {
 
 /* The thread opens beside the conversation (or over it on phones). */
 .chat-thread-panel {
-  animation: caper-panel-in var(--motion-base) var(--ease-out);
+  animation: caper-panel-in var(--motion-fast) var(--ease-out);
 }
 
 /* A message recedes a little, smaller and dimmer, as it slides under the

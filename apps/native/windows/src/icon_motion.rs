@@ -61,35 +61,35 @@ impl Surface {
 /// What an icon does when the pointer arrives, by what it means.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
-    /// Settings: turns 60°.
+    /// Settings: turns 40°.
     Gear,
-    /// Lifts 1.5.
+    /// Lifts 1.
     Mic,
-    /// Rocks ±8° once.
+    /// Rocks ±5° once.
     Headphones,
-    /// A split control's device options: down 1.5.
+    /// A split control's device options: down 1.
     Chevron,
-    /// Grows 12% and leans 8° back.
+    /// Grows 6% and leans 5° back.
     Emoji,
     /// Turns 90°.
     Plus,
-    /// Grows 8%.
+    /// Grows 5%.
     Gif,
-    /// Back 2.
+    /// Back 1.25.
     Reply,
-    /// Lifts 1.5.
+    /// Lifts 1.
     Thread,
-    /// Leans 15° back.
+    /// Leans 10° back.
     Pin,
-    /// Grows 6%.
+    /// Grows 4%.
     Users,
-    /// Ahead 2 and up 2.
+    /// Ahead 1.25 and up 1.25.
     Send,
     /// Turns 90°.
     Close,
-    /// Calls: two ±12° swings from the top, as Discord's bell.
+    /// Calls: two ±8° swings from the top, as Discord's bell.
     Phone,
-    /// Grows 10%.
+    /// Grows 5%.
     More,
 }
 
@@ -124,28 +124,28 @@ impl Kind {
     /// settles back to rest.
     fn target(self) -> Result<Pose, (f32, f32)> {
         Ok(match self {
-            Self::Gear => Pose::new(60.0, 0.0, 0.0, 0.0),
-            Self::Mic | Self::Thread => Pose::new(0.0, 0.0, -1.5, 0.0),
-            Self::Chevron => Pose::new(0.0, 0.0, 1.5, 0.0),
-            Self::Emoji => Pose::new(-8.0, 0.0, 0.0, 0.12),
+            Self::Gear => Pose::new(40.0, 0.0, 0.0, 0.0),
+            Self::Mic | Self::Thread => Pose::new(0.0, 0.0, -1.0, 0.0),
+            Self::Chevron => Pose::new(0.0, 0.0, 1.0, 0.0),
+            Self::Emoji => Pose::new(-5.0, 0.0, 0.0, 0.06),
             Self::Plus | Self::Close => Pose::new(90.0, 0.0, 0.0, 0.0),
-            Self::Gif => Pose::new(0.0, 0.0, 0.0, 0.08),
-            Self::Reply => Pose::new(0.0, -2.0, 0.0, 0.0),
-            Self::Pin => Pose::new(-15.0, 0.0, 0.0, 0.0),
-            Self::Users => Pose::new(0.0, 0.0, 0.0, 0.06),
-            Self::Send => Pose::new(0.0, 2.0, -2.0, 0.0),
-            Self::More => Pose::new(0.0, 0.0, 0.0, 0.1),
-            Self::Phone => return Err((12.0, 2.0)),
-            Self::Headphones => return Err((8.0, 1.0)),
+            Self::Gif => Pose::new(0.0, 0.0, 0.0, 0.05),
+            Self::Reply => Pose::new(0.0, -1.25, 0.0, 0.0),
+            Self::Pin => Pose::new(-10.0, 0.0, 0.0, 0.0),
+            Self::Users => Pose::new(0.0, 0.0, 0.0, 0.04),
+            Self::Send => Pose::new(0.0, 1.25, -1.25, 0.0),
+            Self::More => Pose::new(0.0, 0.0, 0.0, 0.05),
+            Self::Phone => return Err((8.0, 2.0)),
+            Self::Headphones => return Err((5.0, 1.0)),
         })
     }
 
     fn seconds(self) -> f64 {
         match self {
-            Self::Phone => 0.4,
-            Self::Headphones => 0.35,
-            Self::Gear => 0.3,
-            _ => 0.25,
+            Self::Phone => 0.32,
+            Self::Headphones => 0.26,
+            Self::Gear => 0.22,
+            _ => HOVER,
         }
     }
 
@@ -270,7 +270,7 @@ pub fn pose(key: Key, hovered: bool, on: bool) -> Pose {
         let mut p = a.now(kind, now);
         if let Some(at) = a.squash {
             let t = now.saturating_duration_since(at).as_secs_f64() / SQUASH;
-            p.grow = (1.0 + p.grow) * (0.88 + 0.12 * ease(t) as f32) - 1.0;
+            p.grow = (1.0 + p.grow) * (0.92 + 0.08 * ease(t) as f32) - 1.0;
         }
         if a.moving(kind, now) {
             busy(surface);
@@ -386,7 +386,7 @@ mod tests {
     fn held_poses_arrive_and_swings_settle() {
         let now = Instant::now();
         let gear = anim(true, 1.0);
-        assert!((gear.now(Kind::Gear, now).turn - 60.0).abs() < 1e-3);
+        assert!((gear.now(Kind::Gear, now).turn - 40.0).abs() < 1e-3);
         assert!(!gear.moving(Kind::Gear, now));
         let phone = anim(true, 1.0);
         assert!(phone.now(Kind::Phone, now).turn.abs() < 1e-3);
@@ -394,7 +394,7 @@ mod tests {
         assert!(early.now(Kind::Phone, now).turn > 0.0);
         assert!(early.moving(Kind::Phone, now));
         let left = Anim {
-            from: Pose::new(60.0, 0.0, 0.0, 0.0),
+            from: Pose::new(40.0, 0.0, 0.0, 0.0),
             ..anim(false, 0.2)
         };
         assert_eq!(left.now(Kind::Gear, now), Pose::default());

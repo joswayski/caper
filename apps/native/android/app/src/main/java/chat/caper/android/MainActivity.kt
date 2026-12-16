@@ -55,6 +55,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.PressInteraction
@@ -2467,7 +2468,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             ChannelConversation(state, voice, viewModel, show, narrow, membersVisible, toggleMembers, voicePermissionError, dismissVoiceError,
                 joinVoice, pendingVoiceJoin, pickFiles, browseChannels, Modifier.weight(1f), openNavigation)
             // The thread opens beside the conversation (web's `.chat-thread-panel`).
-            if (!narrow && state.thread != null) Box(Modifier.entrance(MOTION_BASE, dx = 12.dp).width(width.dp).fillMaxHeight()) {
+            if (!narrow && state.thread != null) Box(Modifier.entrance(MOTION_FAST, dx = 8.dp).width(width.dp).fillMaxHeight()) {
                 threadDrafts.SaveableStateProvider("${state.selectedChannel?.id}:${state.thread.rootId}") {
                     ThreadConversation(state, viewModel, pickFiles, Modifier.fillMaxSize())
                 }
@@ -2516,7 +2517,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
         threadDrafts.SaveableStateProvider("${state.selectedChannel?.id}:${state.thread.rootId}") {
             // Fill before insets; the bars and keyboard area move with the thread surface.
-            ThreadConversation(state, viewModel, pickFiles, Modifier.swipeCancelsPresses().entrance(MOTION_BASE, dx = 12.dp).fillMaxSize()
+            ThreadConversation(state, viewModel, pickFiles, Modifier.swipeCancelsPresses().entrance(MOTION_FAST, dx = 8.dp).fillMaxSize()
                 .background(SurfaceConversation).systemBarsPadding().imePadding(), swipeToClose = true)
         }
     }
@@ -3771,7 +3772,21 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceRaised, contentColor = Text)) { Text("Try again", fontSize = 12.sp) }
         }
     } }
-    val skeleton = inThread && state.thread?.loading == true && messages.none { it.threadRootId == state.thread.rootId }
+    val threadRoot = if (inThread) messages.firstOrNull { it.id == state.thread?.rootId } else null
+    val expectedThreadReplies = threadRoot?.let { it.thread?.replyCount ?: 0 } ?: 2
+    val skeletonPending = inThread && state.thread?.loading == true && expectedThreadReplies > 0 && messages.none { it.threadRootId == state.thread.rootId }
+    var skeletonRoot by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(skeletonPending, state.thread?.rootId) {
+        val rootId = state.thread?.rootId
+        if (!skeletonPending || rootId == null) {
+            skeletonRoot = null
+            return@LaunchedEffect
+        }
+        skeletonRoot = null
+        delay(150L)
+        skeletonRoot = rootId
+    }
+    val skeleton = skeletonPending && skeletonRoot == state.thread?.rootId
     val empty = messages.isEmpty() && outgoing.isEmpty() && state.pendingMessage == null && !(inThread && state.thread?.loading == true)
     val firstRow = if (inThread) 0 else 1
     val newer = !inThread && state.hasNewerMessages
@@ -3942,10 +3957,19 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     if (!inThread && (message.threadRootId != null || (message.thread?.replyCount ?: 0) > 0)) Row(Modifier.padding(start = 62.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                         val summary = message.thread?.takeIf { message.threadRootId == null }
                         val threadUnread = unreadThreads.containsKey(message.id)
+                        val threadRootId = message.threadRootId ?: message.id
+                        val threadInteractions = remember { MutableInteractionSource() }
+                        LaunchedEffect(threadInteractions, threadRootId) {
+                            threadInteractions.interactions.collect { interaction ->
+                                if (interaction is HoverInteraction.Enter || interaction is PressInteraction.Press || interaction is FocusInteraction.Focus) {
+                                    viewModel.prefetchThread(threadRootId)
+                                }
+                            }
+                        }
                         // Web's name for the summary; the faces, dot and styled count are not read one by one.
-                        TextButton({ viewModel.openThread(message.threadRootId ?: message.id) }, modifier = Modifier.fillMaxWidth().semantics {
+                        TextButton({ viewModel.openThread(threadRootId) }, modifier = Modifier.fillMaxWidth().semantics {
                             if (summary != null) contentDescription = "View thread with ${summary.replyCount} ${if (summary.replyCount == 1) "reply" else "replies"}${if (threadUnread) ", unread" else ""}"
-                        }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp), shape = MaterialTheme.shapes.small) {
+                        }, interactionSource = threadInteractions, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp), shape = MaterialTheme.shapes.small) {
                             summary?.participants?.forEach {
                                 Avatar(it.name, 24.dp, Modifier.clearAndSetSemantics {}, avatarId = it.avatarId, avatarAsset = it.avatarAsset, avatarUrl = it.avatarUrl)
                                 Spacer(Modifier.width(6.dp))
@@ -4030,6 +4054,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             openPicker = { actionTarget = null; pickerTarget = presented },
             setPin = { id, active -> viewModel.setPin(id, active); actionTarget = null },
             onReply = if (inThread) null else ({ actionTarget = null; viewModel.replyInThread(presented) }),
+            onPrefetchThread = if (inThread) null else ({ viewModel.prefetchThread(presented.threadRootId ?: presented.id) }),
             onReplyMessage = if (state.canParticipate && state.channelAllows(Permission.SEND_MESSAGES) && state.pendingMessage == null) ({ actionTarget = null; viewModel.replyTo(presented, inThread) }) else null,
             forward = { actionTarget = null; forwardTarget = presented },
             onEdit = if (viewModel.canEdit(presented)) ({ actionTarget = null; editTarget = presented }) else null,
@@ -4588,6 +4613,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     openPicker: () -> Unit,
     setPin: (String, Boolean) -> Unit = { _, _ -> },
     onReply: (() -> Unit)? = null,
+    onPrefetchThread: (() -> Unit)? = null,
     onReplyMessage: (() -> Unit)? = null,
     forward: () -> Unit = {},
     onEdit: (() -> Unit)? = null,
@@ -4603,6 +4629,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
 ) {
     // Call records offer no actions.
     if (message.call != null) { LaunchedEffect(message.id) { onDismiss() }; return }
+    val threadAvailable = onReply != null && (message.deletedAt == null || (message.thread?.replyCount ?: 0) > 0 || message.threadRootId != null)
+    LaunchedEffect(message.id, threadAvailable) { if (threadAvailable) onPrefetchThread?.invoke() }
     val context = LocalContext.current
     val view = LocalView.current
     val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -4791,6 +4819,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             openPicker = { actionTarget = null; pickerTarget = current },
             setPin = { id, active -> actionTarget = null; viewModel.setPin(id, active) },
             onReply = { actionTarget = null; close(); viewModel.replyInThread(current) },
+            onPrefetchThread = { viewModel.prefetchThread(current.threadRootId ?: current.id) },
             onReplyMessage = { actionTarget = null; close(); viewModel.replyTo(current) },
             forward = { actionTarget = null; forwardTarget = current },
             onEdit = if (viewModel.canEdit(current)) ({ actionTarget = null; editTarget = current }) else null,

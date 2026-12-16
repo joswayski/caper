@@ -242,28 +242,90 @@ export async function loadChatHistory(
 }
 
 export type ThreadSubscriptionState = "following" | "muted" | "default";
+export type ThreadSubscriptionInfo = { state: ThreadSubscriptionState; participating: boolean };
+
+const MAX_CACHED_THREAD_SUBSCRIPTIONS = 64;
+const threadSubscriptionCache = new Map<string, ThreadSubscriptionInfo>();
+const threadSubscriptionRequests = new Map<string, Promise<ThreadSubscriptionInfo>>();
+
+function threadSubscriptionKey(channelId: string, rootId: string) {
+  return `${channelId}:${rootId}`;
+}
+
+function cacheThreadSubscription(channelId: string, rootId: string, value: ThreadSubscriptionInfo) {
+  const key = threadSubscriptionKey(channelId, rootId);
+  threadSubscriptionCache.delete(key);
+  threadSubscriptionCache.set(key, value);
+  if (threadSubscriptionCache.size > MAX_CACHED_THREAD_SUBSCRIPTIONS) {
+    const oldest = threadSubscriptionCache.keys().next().value;
+    if (oldest !== undefined) threadSubscriptionCache.delete(oldest);
+  }
+}
+
+export function cachedThreadSubscription(channelId?: string, rootId?: string): ThreadSubscriptionInfo | undefined {
+  if (!channelId || !rootId) return undefined;
+  return threadSubscriptionCache.get(threadSubscriptionKey(channelId, rootId));
+}
+
+export function prefetchThreadSubscription(channelId: string, rootId: string): Promise<ThreadSubscriptionInfo | void> {
+  const key = threadSubscriptionKey(channelId, rootId);
+  const cached = threadSubscriptionCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const pending = threadSubscriptionRequests.get(key);
+  if (pending) return pending.catch(() => undefined);
+  return getThreadSubscription(channelId, rootId).catch(() => undefined);
+}
 
 export async function getThreadSubscription(
   channelId: string,
   rootId: string,
   signal?: AbortSignal,
-): Promise<{ state: ThreadSubscriptionState; participating: boolean }> {
-  const response = await fetch(
-    `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(rootId)}/thread/subscription`,
-    {
-      cache: "no-store",
-      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)]),
-    },
-  );
-  if (!response.ok) throw await apiError(response, "Couldn’t load thread notification state.");
-  return (await response.json()) as { state: ThreadSubscriptionState; participating: boolean };
+): Promise<ThreadSubscriptionInfo> {
+  const key = threadSubscriptionKey(channelId, rootId);
+  let pending = threadSubscriptionRequests.get(key);
+  if (!pending) {
+    pending = (async () => {
+      const response = await fetch(
+        `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(rootId)}/thread/subscription`,
+        {
+          cache: "no-store",
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      if (!response.ok) throw await apiError(response, "Couldn’t load thread notification state.");
+      const value = (await response.json()) as ThreadSubscriptionInfo;
+      cacheThreadSubscription(channelId, rootId, value);
+      return value;
+    })();
+    const tracked = pending;
+    threadSubscriptionRequests.set(key, tracked);
+    void tracked.finally(() => {
+      if (threadSubscriptionRequests.get(key) === tracked) threadSubscriptionRequests.delete(key);
+    });
+  }
+  if (!signal) return pending;
+  if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  return new Promise<ThreadSubscriptionInfo>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 export async function setThreadSubscription(
   channelId: string,
   rootId: string,
   state: ThreadSubscriptionState,
-): Promise<{ state: ThreadSubscriptionState; participating: boolean }> {
+): Promise<ThreadSubscriptionInfo> {
   const response = await fetch(
     `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(rootId)}/thread/subscription`,
     {
@@ -274,7 +336,9 @@ export async function setThreadSubscription(
     },
   );
   if (!response.ok) throw await apiError(response, "Couldn’t update thread notifications.");
-  return (await response.json()) as { state: ThreadSubscriptionState; participating: boolean };
+  const value = (await response.json()) as ThreadSubscriptionInfo;
+  cacheThreadSubscription(channelId, rootId, value);
+  return value;
 }
 
 export async function loadMessageVersions(

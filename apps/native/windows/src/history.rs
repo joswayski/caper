@@ -453,6 +453,12 @@ impl App {
             self.redraw.extend(self.rows.thread_hover);
             self.redraw.extend(hover);
             self.rows.thread_hover = hover;
+            if let Some(i) = hover
+                && let Some(id) = self.c.messages.get(i).map(|m| m.id.clone())
+                && let Some(live) = &mut self.live
+            {
+                live.prefetch_thread(&id);
+            }
             self.need = true;
         }
     }

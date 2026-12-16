@@ -253,7 +253,7 @@ import XCTest
         XCTAssertTrue(window.makeFirstResponder(quick))
         timeline.layoutSubtreeIfNeeded()
         let actionButtons = try ["quick-reaction-message-1-👍", "quick-reaction-message-1-❤️", "quick-reaction-message-1-😂",
-            "add-reaction-message-1", "reply-message-message-1", "message-options-message-1"].map(button)
+            "reply-in-thread-message-1", "add-reaction-message-1", "reply-message-message-1", "message-options-message-1"].map(button)
         for (left, right) in zip(actionButtons, actionButtons.dropFirst()) {
             XCTAssertLessThanOrEqual(left.accessibilityFrame().maxX, right.accessibilityFrame().minX,
                 "Adjacent actions must not share an accessibility hit region")

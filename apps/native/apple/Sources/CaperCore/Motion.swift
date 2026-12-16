@@ -320,7 +320,7 @@ extension Entrance {
     /// A dialog's scrim fades in.
     static var scrim: Entrance { Entrance(animation: .easeOut(duration: CaperMotion.fast)) }
     /// The thread opens beside the conversation (or over it on narrow windows).
-    static var panel: Entrance { Entrance(offset: CGSize(width: 12, height: 0), animation: CaperMotion.easeOut(CaperMotion.base)) }
+    static var panel: Entrance { Entrance(offset: CGSize(width: 8, height: 0), animation: CaperMotion.easeOut(CaperMotion.fast)) }
     /// Attached files pop into the composer.
     static var chip: Entrance { Entrance(scale: 0.94, animation: CaperMotion.easeOut(CaperMotion.base)) }
     /// A link preview card that arrives under a row already on screen fades in

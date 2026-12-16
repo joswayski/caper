@@ -5295,6 +5295,9 @@ public final class ChatModel {
     private var threadBefore: String?
     private var threadRequest = 0
     private var threadPages: [String: (hasMore: Bool, before: String?, hasNewer: Bool, after: String?, windowStart: String?, windowEnd: String?)] = [:]
+    private var threadPrefetches: [String: Task<Void, Never>] = [:]
+    private var threadSubscriptions: [String: APIClient.ThreadSubscription] = [:]
+    private var threadSubscriptionPrefetches: Set<String> = []
     private var threadOnlyRows: Set<String> = [] { didSet { threadOnlyRevision &+= 1 } }
     @ObservationIgnored private var threadOnlyRevision = 0
     private var threadDrafts: [String: String] = [:]
@@ -5810,7 +5813,8 @@ public final class ChatModel {
         generation += 1
         unreadThreads = [:]; unreadThreadChannel = nil; visibleThreadReply = nil
         queuedSends.removeAll(); autoRetryTask?.cancel(); autoRetryTask = nil; autoRetry = nil; networkFailedUploads = []
-        threadPages = [:]
+        threadPrefetches.values.forEach { $0.cancel() }; threadPrefetches = [:]
+        threadPages = [:]; threadSubscriptions = [:]; threadSubscriptionPrefetches = []
         mutations = MessageMutations(); pendingPins = []
         let requestGeneration = generation
         let oldSubscription = subscriptionID
@@ -6099,29 +6103,84 @@ public final class ChatModel {
         }
     }
 
+    public func prefetchThread(_ rootID: String) {
+        guard !rootID.isEmpty, let channelID else { return }
+        let gen = generation
+        if threadPages[rootID] == nil, threadPrefetches[rootID] == nil {
+            threadPrefetches[rootID] = Task { [weak self] in
+                defer { self?.threadPrefetches.removeValue(forKey: rootID) }
+                guard let self else { return }
+                do {
+                    let page = try await self.api.thread(channelID: channelID, rootID: rootID, before: nil, after: nil, around: nil)
+                    guard self.generation == gen, self.channelID == channelID else { return }
+                    let loaded = Set(self.messages.map(\.id))
+                    let rows = [page.root] + page.messages
+                    self.threadOnlyRows.formUnion(rows.filter { $0.isChannelMessage && !loaded.contains($0.id) }.map(\.id))
+                    self.merge(rows)
+                    let before = page.messages.first?.seq
+                    let after = page.messages.last?.seq
+                    let hasNewer = page.hasNewer ?? false
+                    if self.threadPages.count >= 24, self.threadPages[rootID] == nil { self.threadPages.removeAll() }
+                    self.threadPages[rootID] = (page.hasMore, before, hasNewer, after, before, hasNewer ? after : nil)
+                } catch {
+                    // Hover prefetch failures stay silent; opening the thread retries explicitly.
+                }
+            }
+        }
+        if threadSubscriptions[rootID] == nil, threadSubscriptionPrefetches.insert(rootID).inserted {
+            Task { [weak self] in
+                defer { self?.threadSubscriptionPrefetches.remove(rootID) }
+                guard let self else { return }
+                if let sub = try? await self.api.threadSubscription(channelID: channelID, rootID: rootID),
+                   self.generation == gen, self.channelID == channelID {
+                    if self.threadSubscriptions.count >= 64, self.threadSubscriptions[rootID] == nil { self.threadSubscriptions.removeAll() }
+                    self.threadSubscriptions[rootID] = sub
+                    if self.threadRootID == rootID { self.threadSubscription = sub }
+                }
+            }
+        }
+    }
+
     public func openThread(_ rootID: String, around: String? = nil) async {
         guard around != nil || threadRootID != rootID else { return }
         flushDraftSaves()
         if composerFocusRoot != rootID { composerFocusRequest = nil }
         threadRequest += 1
+        let openRequest = threadRequest; let gen = generation
         threadRootID = rootID; threadError = nil
         for file in threadAttachmentDrafts where file.needsUpload { retryAttachmentDraft(id: file.id) }
-        let cached = around == nil ? threadPages[rootID] : nil
+        var cached = around == nil ? threadPages[rootID] : nil
         threadBefore = cached?.before; threadHasMore = cached?.hasMore ?? false
         threadAfter = cached?.after; threadHasNewer = cached?.hasNewer ?? false
         threadWindowStart = cached?.windowStart; threadWindowEnd = cached?.windowEnd
         threadLoading = false
-        threadSubscription = nil
+        threadSubscription = threadSubscriptions[rootID]
         threadSubscriptionSaving = false
-        if let channelID {
-            let gen = generation
+        if threadSubscription == nil, let channelID, threadSubscriptionPrefetches.insert(rootID).inserted {
             Task { [weak self] in
+                defer { self?.threadSubscriptionPrefetches.remove(rootID) }
                 guard let self else { return }
                 if let sub = try? await self.api.threadSubscription(channelID: channelID, rootID: rootID),
-                   self.generation == gen, self.threadRootID == rootID {
-                    self.threadSubscription = sub
+                   self.generation == gen, self.channelID == channelID {
+                    if self.threadSubscriptions.count >= 64, self.threadSubscriptions[rootID] == nil { self.threadSubscriptions.removeAll() }
+                    self.threadSubscriptions[rootID] = sub
+                    if self.threadRootID == rootID { self.threadSubscription = sub }
                 }
             }
+        }
+        if cached == nil, around == nil, let pending = threadPrefetches[rootID] {
+            threadLoading = true
+            await pending.value
+            guard generation == gen, threadRootID == rootID, threadRequest == openRequest else { return }
+            cached = threadPages[rootID]
+            if let cached {
+                threadBefore = cached.before; threadHasMore = cached.hasMore
+                threadAfter = cached.after; threadHasNewer = cached.hasNewer
+                threadWindowStart = cached.windowStart; threadWindowEnd = cached.windowEnd
+                threadLoading = false
+                return
+            }
+            threadLoading = false
         }
         if cached == nil { await loadThread(around: around) }
     }
@@ -6136,6 +6195,7 @@ public final class ChatModel {
             defer { if self.generation == gen, self.threadRootID == rootID { self.threadSubscriptionSaving = false } }
             if let updated = try? await self.api.setThreadSubscription(channelID: channelID, rootID: rootID, state: next),
                self.generation == gen, self.threadRootID == rootID {
+                self.threadSubscriptions[rootID] = updated
                 self.threadSubscription = updated
             }
         }
@@ -7465,7 +7525,9 @@ public final class ChatModel {
         canForward = false; forwardTarget = nil; forwardConversationTarget = nil
         editSnapshots.reset(); threadSummaries.reset()
         failedPinActions = [:]
-        closeThread(); threadPages = [:]; threadOnlyRows = []
+        closeThread()
+        threadPrefetches.values.forEach { $0.cancel() }; threadPrefetches = [:]
+        threadPages = [:]; threadSubscriptions = [:]; threadSubscriptionPrefetches = []; threadOnlyRows = []
         replyTargets = [:]
         composerFocusRequest = nil; composerFocusRoot = nil
         isPreview = false

@@ -1391,6 +1391,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             guard let chat = self?.model.chat else { return }
             Task { await chat.openThread(root) }
         }
+        host.prefetchThread = { [weak self] root in
+            self?.model.chat.prefetchThread(root)
+        }
         let chat = model.chat
         host.openProfiles(model: model, controller: self, messages: { chat.displayedChannelMessages }) { [weak self] target in
             self?.presentations.block = target

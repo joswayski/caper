@@ -689,6 +689,16 @@ pub struct Live {
     /// ones drop).
     pub thread: Option<Thread>,
     thread_request: u64,
+    /// Preloaded or recently opened thread pages in the open channel:
+    /// `(has_more, before)` (the messages live in `timeline`).
+    thread_cache: HashMap<String, (bool, Option<String>)>,
+    /// In-flight initial thread loads by root ID, shared between hover
+    /// prefetch and explicit open.
+    thread_prefetch: HashMap<String, u64>,
+    /// Cached thread notification states by root ID in the open channel.
+    thread_subscriptions: HashMap<String, (String, bool)>,
+    /// In-flight thread subscription fetches by root ID.
+    thread_subscription_prefetch: HashSet<String>,
     /// Channel messages the timeline holds only because a thread loaded
     /// them (its root, its broadcast replies): kept out of the channel's
     /// rows, as in the egui client, until an older page brings them.
@@ -1153,6 +1163,10 @@ impl Live {
             older_error: None,
             thread: None,
             thread_request: 0,
+            thread_cache: HashMap::new(),
+            thread_prefetch: HashMap::new(),
+            thread_subscriptions: HashMap::new(),
+            thread_subscription_prefetch: HashSet::new(),
             thread_only: HashSet::new(),
             window: None,
             context_loading: false,
@@ -4698,24 +4712,96 @@ impl Live {
         ))
     }
 
+    /// Preloads `id`'s thread (replies and notification state) on hover so
+    /// opening it renders straight into messages without a loading flash.
+    pub fn prefetch_thread(&mut self, id: &str) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let root = self
+            .message(id)
+            .and_then(|m| m.thread_root_id.clone())
+            .unwrap_or_else(|| id.to_owned());
+        if !self.thread_cache.contains_key(&root) && !self.thread_prefetch.contains_key(&root) {
+            self.thread_request += 1;
+            let request = self.thread_request;
+            self.thread_prefetch.insert(root.clone(), request);
+            self.worker.send(Command::LoadThread {
+                generation: self.generation,
+                request,
+                token: self.token.clone(),
+                channel: channel.clone(),
+                root: root.clone(),
+                before: None,
+            });
+        }
+        if let Some(token) = self.token.clone()
+            && !self.thread_subscriptions.contains_key(&root)
+            && self.thread_subscription_prefetch.insert(root.clone())
+        {
+            self.worker.send(Command::LoadThreadSubscription {
+                generation: self.generation,
+                token,
+                channel,
+                root,
+            });
+        }
+    }
+
     /// Opens message `root`'s thread beside the channel.
     pub fn open_thread(&mut self, root: &str) {
         if self.thread.as_ref().is_some_and(|t| t.root == root) {
             return;
         }
-        self.thread = Some(Thread {
-            root: root.to_owned(),
-            request: 0,
-            loading: true,
-            has_more: false,
-            before: None,
-            error: None,
-            retry_older: false,
-            focus: None,
-            subscription: None,
-            subscription_saving: false,
-        });
-        if let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone()) {
+        let cached = self.thread_cache.get(root).cloned();
+        let subscription = self.thread_subscriptions.get(root).cloned();
+        if let Some((has_more, before)) = cached {
+            self.thread = Some(Thread {
+                root: root.to_owned(),
+                request: 0,
+                loading: false,
+                has_more,
+                before,
+                error: None,
+                retry_older: false,
+                focus: None,
+                subscription: subscription.clone(),
+                subscription_saving: false,
+            });
+            self.queued.push(Update::Thread);
+        } else if let Some(&pending_request) = self.thread_prefetch.get(root) {
+            self.thread = Some(Thread {
+                root: root.to_owned(),
+                request: pending_request,
+                loading: true,
+                has_more: false,
+                before: None,
+                error: None,
+                retry_older: false,
+                focus: None,
+                subscription: subscription.clone(),
+                subscription_saving: false,
+            });
+            self.queued.push(Update::Thread);
+        } else {
+            self.thread = Some(Thread {
+                root: root.to_owned(),
+                request: 0,
+                loading: true,
+                has_more: false,
+                before: None,
+                error: None,
+                retry_older: false,
+                focus: None,
+                subscription: subscription.clone(),
+                subscription_saving: false,
+            });
+            self.load_thread(false);
+        }
+        if subscription.is_none()
+            && let (Some(token), Some(channel)) = (self.token.clone(), self.channel.clone())
+            && self.thread_subscription_prefetch.insert(root.to_owned())
+        {
             self.worker.send(Command::LoadThreadSubscription {
                 generation: self.generation,
                 token,
@@ -4723,7 +4809,6 @@ impl Live {
                 root: root.to_owned(),
             });
         }
-        self.load_thread(false);
     }
 
     pub fn thread_following(&self) -> Option<bool> {
@@ -4814,13 +4899,19 @@ impl Live {
         t.loading = true;
         t.error = None;
         t.retry_older = older;
+        let root = t.root.clone();
+        let request = t.request;
+        let before = if older { t.before.clone() } else { None };
+        if !older {
+            self.thread_prefetch.insert(root.clone(), request);
+        }
         self.worker.send(Command::LoadThread {
             generation: self.generation,
-            request: t.request,
+            request,
             token: self.token.clone(),
             channel,
-            root: t.root.clone(),
-            before: if older { t.before.clone() } else { None },
+            root,
+            before,
         });
         self.queued.push(Update::Thread);
     }
@@ -6706,6 +6797,10 @@ impl Live {
                 self.chat_token = None;
                 *self.timeline_mut() = core::Timeline::default();
                 self.thread = None;
+                self.thread_cache.clear();
+                self.thread_prefetch.clear();
+                self.thread_subscriptions.clear();
+                self.thread_subscription_prefetch.clear();
                 self.thread_only.clear();
                 self.window = None;
                 self.context_loading = false;
@@ -7705,6 +7800,10 @@ impl Live {
                         self.older_error = None;
                         self.thread = None;
                         self.thread_request += 1;
+                        self.thread_cache.clear();
+                        self.thread_prefetch.clear();
+                        self.thread_subscriptions.clear();
+                        self.thread_subscription_prefetch.clear();
                         self.thread_only.clear();
                         self.window = None;
                         self.context_loading = false;
@@ -7791,6 +7890,10 @@ impl Live {
                     self.older_error = None;
                     self.thread = None;
                     self.thread_request += 1;
+                    self.thread_cache.clear();
+                    self.thread_prefetch.clear();
+                    self.thread_subscriptions.clear();
+                    self.thread_subscription_prefetch.clear();
                     self.thread_only.clear();
                     self.window = None;
                     self.context_loading = false;
@@ -8048,77 +8151,102 @@ impl Live {
                 channel,
                 root,
                 result,
-            } if generation == current
-                && self.channel.as_deref() == Some(channel.as_str())
-                && self
+            } if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                let was_prefetch = self
+                    .thread_prefetch
+                    .get(&root)
+                    .is_some_and(|&pending| pending == request);
+                if was_prefetch {
+                    self.thread_prefetch.remove(&root);
+                }
+                let is_open = self
                     .thread
                     .as_ref()
-                    .is_some_and(|t| t.request == request && t.root == root) =>
-            {
-                match result {
-                    Ok(page)
-                        if page.root.id == root
-                            && page.root.channel_id == channel
-                            && page.root.thread_root_id.is_none()
-                            && page.messages.iter().all(|m| {
-                                m.channel_id == channel
-                                    && m.thread_root_id.as_deref() == Some(root.as_str())
-                            }) =>
-                    {
-                        let before = page.messages.first().map(|m| m.seq.clone());
-                        let rows: Vec<core::Message> =
-                            std::iter::once(page.root).chain(page.messages).collect();
-                        let loaded: HashSet<String> =
-                            self.timeline.messages().map(|m| m.id.clone()).collect();
-                        self.thread_only.extend(
-                            rows.iter()
-                                .filter(|m| m.is_channel_message() && !loaded.contains(&m.id))
-                                .map(|m| m.id.clone()),
-                        );
-                        let merged = self.timeline_mut().prepend(rows);
-                        if let Some(t) = &mut self.thread {
-                            t.loading = false;
-                            t.has_more = page.has_more;
-                            if t.focus.is_some()
-                                && t.retry_older
-                                && t.has_more
-                                && before.as_ref().is_none_or(|next| {
-                                    t.before.as_ref().is_none_or(|old| {
-                                        core::sequence(next).unwrap_or(0)
-                                            >= core::sequence(old).unwrap_or(0)
+                    .is_some_and(|t| t.request == request && t.root == root);
+                if is_open || was_prefetch {
+                    match result {
+                        Ok(page)
+                            if page.root.id == root
+                                && page.root.channel_id == channel
+                                && page.root.thread_root_id.is_none()
+                                && page.messages.iter().all(|m| {
+                                    m.channel_id == channel
+                                        && m.thread_root_id.as_deref() == Some(root.as_str())
+                                }) =>
+                        {
+                            let before = page.messages.first().map(|m| m.seq.clone());
+                            let rows: Vec<core::Message> =
+                                std::iter::once(page.root).chain(page.messages).collect();
+                            let loaded: HashSet<String> =
+                                self.timeline.messages().map(|m| m.id.clone()).collect();
+                            self.thread_only.extend(
+                                rows.iter()
+                                    .filter(|m| m.is_channel_message() && !loaded.contains(&m.id))
+                                    .map(|m| m.id.clone()),
+                            );
+                            let merged = self.timeline_mut().prepend(rows);
+                            if merged.is_ok() {
+                                let cached_before = before.clone().or_else(|| {
+                                    self.thread_cache
+                                        .get(&root)
+                                        .and_then(|(_, old)| old.clone())
+                                });
+                                if self.thread_cache.len() >= 24
+                                    && !self.thread_cache.contains_key(&root)
+                                {
+                                    self.thread_cache.clear();
+                                }
+                                self.thread_cache
+                                    .insert(root.clone(), (page.has_more, cached_before));
+                            }
+                            if is_open && let Some(t) = &mut self.thread {
+                                t.loading = false;
+                                t.has_more = page.has_more;
+                                if t.focus.is_some()
+                                    && t.retry_older
+                                    && t.has_more
+                                    && before.as_ref().is_none_or(|next| {
+                                        t.before.as_ref().is_none_or(|old| {
+                                            core::sequence(next).unwrap_or(0)
+                                                >= core::sequence(old).unwrap_or(0)
+                                        })
                                     })
-                                })
-                            {
-                                t.error = Some(
-                                    "This thread could not load earlier replies. Try again.".into(),
-                                );
+                                {
+                                    t.error = Some(
+                                        "This thread could not load earlier replies. Try again."
+                                            .into(),
+                                    );
+                                }
+                                t.before = before.or(t.before.take());
+                                if let Err(e) = merged {
+                                    t.error = Some(e);
+                                }
                             }
-                            t.before = before.or(t.before.take());
-                            if let Err(e) = merged {
-                                t.error = Some(e);
+                        }
+                        Ok(_) if is_open => {
+                            if let Some(t) = &mut self.thread {
+                                t.loading = false;
+                                t.error = Some("This thread could not be loaded.".into());
                             }
                         }
-                    }
-                    Ok(_) => {
-                        if let Some(t) = &mut self.thread {
-                            t.loading = false;
-                            t.error = Some("This thread could not be loaded.".into());
+                        Err(e) if is_open && e.access_denied => {
+                            self.thread = None;
+                            out.push(Update::Failed(e.message));
                         }
-                    }
-                    Err(e) if e.access_denied => {
-                        self.thread = None;
-                        out.push(Update::Failed(e.message));
-                    }
-                    Err(e) => {
-                        if let Some(t) = &mut self.thread {
-                            t.loading = false;
-                            t.error = Some(e.message);
+                        Err(e) if is_open => {
+                            if let Some(t) = &mut self.thread {
+                                t.loading = false;
+                                t.error = Some(e.message);
+                            }
                         }
+                        Ok(_) | Err(_) => {}
+                    }
+                    if is_open {
+                        self.advance_thread_focus();
+                        out.append(&mut self.queued);
+                        out.push(Update::Thread);
                     }
                 }
-                self.advance_thread_focus();
-                out.append(&mut self.queued);
-                out.push(Update::Thread);
             }
             Event::Sent {
                 generation,
@@ -8478,6 +8606,15 @@ impl Live {
                 root,
                 result,
             } if generation == current && self.channel.as_deref() == Some(channel.as_str()) => {
+                self.thread_subscription_prefetch.remove(&root);
+                if let Ok(sub) = &result {
+                    if self.thread_subscriptions.len() >= 64
+                        && !self.thread_subscriptions.contains_key(&root)
+                    {
+                        self.thread_subscriptions.clear();
+                    }
+                    self.thread_subscriptions.insert(root.clone(), sub.clone());
+                }
                 if let Some(t) = self.thread.as_mut().filter(|t| t.root == root) {
                     t.subscription_saving = false;
                     if let Ok(sub) = result {

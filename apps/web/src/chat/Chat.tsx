@@ -23,7 +23,13 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { Virtuoso, type VirtuosoHandle, type ListProps, type ContextProp } from "react-virtuoso";
-import { ChatClient, initialChatView, rememberedAccountSession, type PendingChatMessage } from "./client.ts";
+import {
+  ChatClient,
+  initialChatView,
+  prefetchThreadSubscription,
+  rememberedAccountSession,
+  type PendingChatMessage,
+} from "./client.ts";
 import { subscribeProfiles } from "../account/profiles.ts";
 import { setConversationTitle } from "../account/app-badge.ts";
 import { shellPoll, wakeGapMs } from "../account/shell-poll.ts";
@@ -722,7 +728,10 @@ function Chat({
       document.getElementById("chat-thread-reply")?.focus();
     } else open();
   };
-  const prefetchThread = (rootId: string) => void clientRef.current?.prefetchThread(rootId);
+  const prefetchThread = (rootId: string) => {
+    void clientRef.current?.prefetchThread(rootId);
+    if (accountId && state.channelId) void prefetchThreadSubscription(state.channelId, rootId);
+  };
   const closeThread = useCallback(() => clientRef.current?.closeThread(), []);
   const showReactors = (messageId: string, emoji: string, anchor: HTMLElement) => {
     const drawer = isTouchLayout();
@@ -3367,6 +3376,9 @@ function Chat({
                 actionTarget.inThread
                   ? undefined
                   : () => openThread(actionMessage.threadRootId ?? actionMessage.id, true)
+              }
+              onPrefetchThread={
+                actionTarget.inThread ? undefined : () => prefetchThread(actionMessage.threadRootId ?? actionMessage.id)
               }
               onReplyMessage={
                 canSend && state.author && !state.pendingSend
