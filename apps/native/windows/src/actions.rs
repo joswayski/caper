@@ -150,16 +150,10 @@ pub fn draw_bar(
         let open = key.open == Some(t.tool);
         match t.tool {
             Tool::Quick(q) => {
-                if t.on || (t.enabled && hovered) {
-                    let fill = if t.on {
-                        &g.brushes.pressed
-                    } else {
-                        &g.brushes.raised
-                    };
-                    fill_round(dc, r, RADIUS, fill);
-                    if t.on {
-                        stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
-                    }
+                // `on` is only for UI Automation: the reaction chip shows that
+                // it's yours, and an outline here reads as leftover focus.
+                if t.enabled && hovered {
+                    fill_round(dc, r, RADIUS, &g.brushes.raised);
                 }
                 if let Some(entry) = emoji::find(&quick(q)) {
                     let alpha = if t.enabled { 1.0 } else { 0.5 };

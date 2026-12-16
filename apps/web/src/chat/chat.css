@@ -1595,7 +1595,7 @@ button.chat-reply-source {
   }
 }
 @media (hover: hover) {
-  .chat-quick-reaction:hover:not([aria-pressed="true"]),
+  .chat-quick-reaction:hover,
   .chat-add-reaction:hover:not(:disabled),
   .chat-message-actions-trigger:hover,
   .chat-reply-thread:hover,
@@ -1604,8 +1604,9 @@ button.chat-reply-source {
     background: var(--surface-hover);
   }
 }
-/* An open picker or menu is a selection, so its trigger keeps the accent. */
-.chat-quick-reaction[aria-pressed="true"],
+/* An open picker or menu is a selection, so its trigger keeps the accent. A
+   quick reaction you've made doesn't: its chip shows that, and an outline here
+   reads as focus left behind by the click. */
 .chat-add-reaction[aria-expanded="true"],
 .chat-message-actions-trigger[aria-expanded="true"] {
   color: var(--text);

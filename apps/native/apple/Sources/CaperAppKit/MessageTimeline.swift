@@ -2387,8 +2387,9 @@ enum PendingAction { case retry, edit, dismiss }
             button.isEnabled = canInteract && canReact
             button.setAccessibilityIdentifier("quick-reaction-\(message.id)-\(emoji)")
             let selected = viewerID.map { id in message.reactions?.first(where: { $0.emoji == emoji })?.authorIds.contains(id) == true } ?? false
+            // Only for VoiceOver: the reaction chip shows that it's yours, and an
+            // outline here would read as focus left behind by the click.
             button.state = selected ? .on : .off
-            button.layer?.backgroundColor = (selected ? NativeStyle.accent.withAlphaComponent(0.16) : .clear).cgColor
         }
         let hasThread = message.threadRootId != nil || (message.thread?.replyCount ?? 0) > 0
         thread.isHidden = inThread || (message.isDeleted && !hasThread)
