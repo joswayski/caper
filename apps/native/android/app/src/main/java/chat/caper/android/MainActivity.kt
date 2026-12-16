@@ -2739,7 +2739,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             if (edit != null) { editDraft = value; viewModel.updateComposerEditText(value.text) }
                             else draft = value
                         }
-                        if (edit != null) EditDraftBanner(edit, viewModel::cancelEditing, viewModel::reloadComposerEdit)
+                        if (edit != null) EditDraftBanner(edit, state.blockedIds, state.account?.id ?: state.chatAuthorId, viewModel::cancelEditing, viewModel::reloadComposerEdit, viewModel::removeComposerEditGif)
                         else state.replyTargets[thread.rootId]?.let { ReplyDraft(it, state) { viewModel.cancelReply(thread.rootId) } }
                         state.attachmentErrors[target]?.let { Text(it, Modifier.padding(bottom = 6.dp), color = ErrorText, fontSize = 12.sp) }
                         if (edit?.waitingUploads == true) UploadWaitNotice(editing = true)
@@ -2747,7 +2747,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         // Signed in, the reply's first link shows its card inside the field, like the channel composer's.
                         val preview = rememberLinkPreview(if (edit == null && state.account != null) draft.text else "", thread.rootId, viewModel::linkPreview)
                         val editValid = edit != null && !edit.saving &&
-                            validEditText(editDraft.text, files.size + if (edit.message.content.gif != null) 1 else 0) &&
+                            validEditText(editDraft.text, files.size + if (edit.gif != null) 1 else 0) &&
                             files.none { it.error != null }
                         val sendReply = {
                             if (edit != null) {
@@ -2795,7 +2795,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             editLast = { edit == null && files.isEmpty() && viewModel.editLast(thread.rootId) },
                             onCancel = if (edit != null) ({ if (!edit.saving) viewModel.cancelEditing() }) else null) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                if (edit == null && recorder.showsBar) {
+                                if (recorder.showsBar) {
                                     VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
                                 } else {
                                     val showSend = edit != null || draft.text.isNotBlank() || files.isNotEmpty() || pending?.error != null
@@ -2809,15 +2809,19 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                 AttachButton(attachDisabledReason(state, target), { viewModel.addAttachments(it, target) }, pick = { pickFiles(target, it) },
                                                     drawer = AttachDrawerHost(files, viewModel::removeDraft,
                                                         canSend = if (edit != null) editValid else !thread.loading && state.chatAuthorId != null && state.pendingMessage?.rejected != true, send = sendReply,
-                                                        startVoiceNote = if (edit == null && state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
+                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null), dock = dock)
                                             } } else null,
                                             trailingIcon = {
                                                 Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    // Sent at once as its own reply; the draft stays, and "Also send to" applies like a reply's.
-                                                    EmojiInsertButton(!thread.loading && edit?.saving != true, load = viewModel::klipyPage, mediaAvailable = edit == null && state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
+                                                    // Sent at once as its own reply; when editing, attaches/replaces the edit's GIF.
+                                                    EmojiInsertButton(!thread.loading && edit?.saving != true, load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
-                                                            edit == null && !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
-                                                                viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
+                                                            if (edit != null) {
+                                                                !edit.saving && viewModel.setComposerEditGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                            } else {
+                                                                !thread.loading && state.chatAuthorId != null && state.pendingMessage == null &&
+                                                                    viewModel.sendGif(gif, kind, query, thread.rootId, broadcast).also { if (it) { broadcast = false; Haptics.tap(view) } }
+                                                            }
                                                         }) { emoji -> insertEmojiAtSelection(activeDraft, emoji)?.let(updateActiveDraft) }
                                                     if (edit != null) {
                                                         ComposerSendButton(
@@ -3235,7 +3239,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 TextButton(viewModel::dismissScheduledError, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Dismiss", fontSize = 12.sp) }
                             }
                         }
-                        if (edit != null) EditDraftBanner(edit, viewModel::cancelEditing, viewModel::reloadComposerEdit)
+                        if (edit != null) EditDraftBanner(edit, state.blockedIds, state.account?.id ?: state.chatAuthorId, viewModel::cancelEditing, viewModel::reloadComposerEdit, viewModel::removeComposerEditGif)
                         else state.replyTargets["channel"]?.let { ReplyDraft(it, state) { viewModel.cancelReply() } }
                         state.pendingMessage?.takeIf { it.error != null && it.threadRootId != state.thread?.rootId }?.let { pending ->
                             pending.threadRootId?.let { root ->
@@ -3272,7 +3276,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         VoiceRecordingNotice(recorder)
                         val hasContent = draft.text.isNotBlank() || state.drafts.isNotEmpty()
                         val editValid = edit != null && !edit.saving &&
-                            validEditText(editDraft.text, state.drafts.size + if (edit.message.content.gif != null) 1 else 0) &&
+                            validEditText(editDraft.text, state.drafts.size + if (edit.gif != null) 1 else 0) &&
                             state.drafts.none { it.error != null }
                         fun sendDraft() {
                             // A message sent while another is on its way follows it; behind a rejected one it waits.
@@ -3324,7 +3328,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                             editLast = { edit == null && state.drafts.isEmpty() && viewModel.editLast(null) },
                             onCancel = if (edit != null) ({ if (!edit.saving) viewModel.cancelEditing() }) else null) { field, change ->
                             Box(Modifier.voiceRecordingKeys(recorder)) {
-                                if (edit == null && recorder.showsBar) {
+                                if (recorder.showsBar) {
                                     VoiceRecordingBar(recorder, Modifier.fillMaxWidth().padding(4.dp))
                                 } else {
                                     val showSend = edit != null || hasContent || state.pendingMessage?.takeIf { it.threadRootId == null }?.error != null
@@ -3341,18 +3345,22 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                                     drawer = AttachDrawerHost(state.drafts, viewModel::removeDraft,
                                                         canSend = if (edit != null) editValid else hasContent && state.pendingMessage?.rejected != true && state.chatAuthorId != null,
                                                         send = if (edit != null) ::submit else ::sendDraft,
-                                                        startVoiceNote = if (edit == null && state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null,
+                                                        startVoiceNote = if (state.uploadsEnabled && canAttach) { { recorder.startVoiceNote() } } else null,
                                                         schedule = if (showSchedule) { { scheduleOpen = true } } else null,
                                                         canSchedule = canSchedule), dock = dock)
                                             } } else null,
                                             // The `:name:` shortcut still works; this is the visible way in.
                                             trailingIcon = {
                                                 Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    // Sent at once as its own message; the draft stays.
+                                                    // Sent at once as its own message; when editing, attaches/replaces the edit's GIF.
                                                     EmojiInsertButton(!state.messagesLoading && state.messagesError == null && edit?.saving != true,
-                                                        load = viewModel::klipyPage, mediaAvailable = edit == null && state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
+                                                        load = viewModel::klipyPage, mediaAvailable = state.klipy != null && state.channelAllows(Permission.ATTACH_FILES),
                                                         sendMedia = { gif, kind, query ->
-                                                            edit == null && !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                            if (edit != null) {
+                                                                !edit.saving && viewModel.setComposerEditGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                            } else {
+                                                                !state.messagesLoading && state.messagesError == null && state.pendingMessage == null && state.chatAuthorId != null && viewModel.sendGif(gif, kind, query).also { if (it) Haptics.tap(view) }
+                                                            }
                                                         }) { emoji ->
                                                         insertEmojiAtSelection(activeDraft, emoji)?.let(updateActiveDraft)
                                                     }
@@ -4556,6 +4564,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     // A deleted message keeps its header and place, without its content, quote, forward, pin or reactions.
     val deleted = message.deletedAt != null
     val join = !deleted && isJoin(message)
+    val editingRow = !deleted && !inPins && state.composerEdit?.message?.id == message.id
     // Pin ownership takes precedence over the mention wash; inline mention pills remain visible.
     val mentioned = message.pin == null && mentionsMe(message.content.mentions, message.author.id, state.account?.id ?: state.chatAuthorId)
     val replyWash = !deleted && message.replyTo != null && message.pin == null && state.threadRootId != message.id
@@ -4563,6 +4572,15 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     val replyWashColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.03f)
     val groupGap = if (grouped || inPins || join) 0.dp else 12.dp
     Column(Modifier.padding(top = groupGap).drawBehind {
+        if (editingRow) {
+            drawRect(TerracottaBright.copy(alpha = 0.13f))
+            val edge = 3.dp.toPx()
+            drawRect(TerracottaBright, topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - edge else 0f, 0f), size = Size(edge, size.height))
+            val rail = 1.dp.toPx()
+            drawRect(TerracottaBright.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(size.width, rail))
+            drawRect(TerracottaBright.copy(alpha = 0.35f), topLeft = Offset(0f, size.height - rail), size = Size(size.width, rail))
+            return@drawBehind
+        }
         // The reply tint gives way to a jump's highlight (web's jump target wins); a mention's stays.
         val reply = 1f - (jumpGlow?.strength ?: 0f)
         val tint = if (replyToMe) (if (mentioned) 0.08f + 0.04f * reply else 0.12f * reply) else if (mentioned) 0.08f else 0f
@@ -5669,7 +5687,6 @@ internal const val DELETED_REPLY = "Original message was deleted."
  * or the conversation load, unavailable once either fails, and the attachment limit.
  */
 internal fun attachDisabledReason(state: AppUiState, target: AttachmentDraftTarget? = state.selectedChannel?.id?.let { AttachmentDraftTarget(it) }): String? = when {
-    state.composerEdit?.takeIf { it.message.channelId == target?.channelId && it.rootId == target?.threadRootId && it.message.content.gif != null } != null -> "GIF messages can’t include files."
     (state.uploadsChecked && !state.uploadsEnabled) || state.messagesError != null || state.sessionError != null -> "File uploads are unavailable"
     target?.threadRootId != null && state.thread?.error != null -> "File uploads are unavailable"
     !state.uploadsEnabled || state.chatAuthorId == null || state.messagesLoading || (target?.threadRootId != null && state.thread?.loading == true) -> "Checking file uploads…"

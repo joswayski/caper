@@ -616,6 +616,7 @@ import QuartzCore
                 sendUploadFailed: sendUploadFailed, canEditPending: canEditPending,
                 canInteract: chat.canInteract, reactionErrors: chat.reactionErrors, pinErrors: chat.pinErrors, pendingPins: chat.pendingPins,
                 canReact: chat.canAddReactions, canReply: chat.canSendMessages)
+            self.timeline.setEditingMessageID(chat.composerEdit?.message.id)
             self.updateEmptyState(visible: visible, pending: pending)
             if let id = chat.focusedMessageID, self.focusedRevision != chat.focusRevision || self.focusedConversation != identity,
                visible.contains(where: { $0.id == id }) {
@@ -1227,7 +1228,7 @@ import QuartzCore
             view.needsLayout = true
         }
         let editing = chat.isEditing(inThread: inThread)
-        voiceComposer.button.isHidden = hidden || barShown || editing
+        voiceComposer.button.isHidden = hidden || barShown
         if voiceComposer.bar.isHidden == barShown {
             voiceComposer.bar.isHidden = !barShown
         }
@@ -1287,7 +1288,7 @@ import QuartzCore
         attach.setAccessibilityValue(editBlocksAttach ? "GIF messages can’t include files." : chat.canAttach ? "" : chat.attachUnavailableReason)
         emoji.isHidden = composerScroll.isHidden
         emoji.isEnabled = composer.isEditable
-        let hideGif = composerScroll.isHidden || editing || chat.klipy == nil || !chat.canAttachFiles
+        let hideGif = composerScroll.isHidden || chat.klipy == nil || !chat.canAttachFiles
         if gif.isHidden != hideGif { gif.isHidden = hideGif; view.needsLayout = true }
         gif.isEnabled = composer.isEditable && chat.canSendGif(inThread: inThread)
         picker.closeIfUnavailable(composer: composer)

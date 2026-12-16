@@ -58,7 +58,14 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
 }
 
 /** Recessed concentric "Editing message" banner docked above the composer, matching `ReplyDraft`. */
-@Composable internal fun EditDraftBanner(edit: ComposerEditState, onCancel: () -> Unit, onReload: () -> Unit) {
+@Composable internal fun EditDraftBanner(
+    edit: ComposerEditState,
+    blockedIds: Set<String> = emptySet(),
+    viewerId: String? = null,
+    onCancel: () -> Unit,
+    onReload: () -> Unit,
+    onRemoveGif: () -> Unit = {},
+) {
     val innerShape = RoundedCornerShape(12.dp)
     Box(
         Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }
@@ -81,6 +88,54 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                 val interactions = remember { MutableInteractionSource() }
                 IconButton(onCancel, Modifier.size(36.dp), enabled = !edit.saving, interactionSource = interactions) {
                     Icon(painterResource(R.drawable.lucide_x), "Cancel editing", Modifier.size(16.dp).iconMotion(IconMotion.Close, interactions), tint = TextMuted)
+                }
+            }
+            edit.message.replyTo?.let { reply ->
+                val hidden = reply.author.id in blockedIds && reply.author.id != viewerId
+                HorizontalDivider(Modifier.padding(end = 6.dp), color = Border)
+                Row(
+                    Modifier.fillMaxWidth().padding(end = 6.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(painterResource(R.drawable.caper_reply), null, Modifier.size(13.dp), tint = TextMuted)
+                    val raw = (reply.fullText ?: reply.text).trim()
+                    val excerpt = when {
+                        hidden -> ""
+                        raw.isNotEmpty() -> raw
+                        reply.gif != null -> if (reply.gif.kind == "sticker") "Sticker" else "GIF"
+                        reply.hasAttachments -> "Attachment"
+                        else -> "Message"
+                    }
+                    Text(
+                        buildAnnotatedString {
+                            append("Replying to ")
+                            withStyle(SpanStyle(color = Text, fontWeight = FontWeight.Bold)) {
+                                append(if (hidden) "blocked message" else reply.author.name)
+                            }
+                            if (excerpt.isNotEmpty()) append(" · $excerpt")
+                        },
+                        Modifier.weight(1f), color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            edit.gif?.let { gif ->
+                val kind = if (gif.kind == "sticker") "Sticker" else "GIF"
+                val title = gif.title.trim()
+                val label = if (title.isEmpty()) kind else "$kind: $title"
+                Row(
+                    Modifier.padding(end = 6.dp, top = 2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SurfaceRaised)
+                        .border(1.dp, Border, RoundedCornerShape(8.dp))
+                        .padding(start = 8.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(label, color = Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+                    IconButton(onRemoveGif, Modifier.size(28.dp), enabled = !edit.saving) {
+                        Icon(painterResource(R.drawable.lucide_x), "Remove $kind", Modifier.size(14.dp), tint = TextMuted)
+                    }
                 }
             }
             edit.error?.let { message ->

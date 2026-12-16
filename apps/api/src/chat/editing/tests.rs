@@ -1643,9 +1643,36 @@ async fn replaced_files_stay_the_authors_alone_everywhere_they_were_shown() {
     f.close().await;
 }
 
+#[test]
+fn edit_input_distinguishes_omitted_null_and_present_gif() {
+    let omitted: EditInput =
+        serde_json::from_value(json!({"text":"hi","expectedRevision":1})).unwrap();
+    assert!(omitted.gif.is_none());
+
+    let cleared: EditInput =
+        serde_json::from_value(json!({"text":"hi","expectedRevision":1,"gif":null})).unwrap();
+    assert!(matches!(cleared.gif, Some(None)));
+
+    let attached: EditInput = serde_json::from_value(json!({
+        "text": "hi",
+        "expectedRevision": 1,
+        "gif": {
+            "provider": "klipy",
+            "kind": "gif",
+            "slug": "hello-hi",
+            "title": "Hello",
+            "width": 498,
+            "height": 498,
+            "gif": "https://static.klipy.com/ii/a.gif"
+        }
+    }))
+    .unwrap();
+    assert!(matches!(attached.gif, Some(Some(_))));
+}
+
 #[tokio::test]
 #[ignore = "requires disposable loopback CHAT_TEST_DATABASE_URL"]
-async fn gifs_send_alone_retry_by_content_quote_as_gif_and_survive_caption_edits() {
+async fn gifs_send_retry_by_content_quote_as_gif_and_support_editing() {
     let options =
         PgConnectOptions::from_str(&std::env::var("CHAT_TEST_DATABASE_URL").unwrap()).unwrap();
     assert!(matches!(options.get_host(), "127.0.0.1" | "localhost"));
@@ -1741,13 +1768,6 @@ async fn gifs_send_alone_retry_by_content_quote_as_gif_and_survive_caption_edits
         send(client, None, vec![], None).await.unwrap_err().status,
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
-        send(Uuid::new_v4(), Some(gif("x")), vec!["file".into()], None)
-            .await
-            .unwrap_err()
-            .status,
-        StatusCode::BAD_REQUEST
-    );
     let message = sent["id"].as_str().unwrap().to_owned();
     let reply = send(
         Uuid::new_v4(),
@@ -1768,6 +1788,67 @@ async fn gifs_send_alone_retry_by_content_quote_as_gif_and_survive_caption_edits
         .await
         .unwrap();
     assert_eq!(cleared["content"]["gif"], gif("hello-hi"));
+
+    // Replacing a GIF and clearing a GIF during edits.
+    let swapped = persist_edit_with(
+        &pool,
+        "gif-channel",
+        &message,
+        token,
+        "with new gif",
+        3,
+        None,
+        Some(Some(gif("swapped"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(swapped["content"]["gif"], gif("swapped"));
+    // Retry of the GIF swap returns the same revision cleanly.
+    let swapped_retry = persist_edit_with(
+        &pool,
+        "gif-channel",
+        &message,
+        token,
+        "with new gif",
+        3,
+        None,
+        Some(Some(gif("swapped"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(swapped_retry["revision"], swapped["revision"]);
+    // Clearing the GIF while keeping text removes content.gif.
+    let removed = persist_edit_with(
+        &pool,
+        "gif-channel",
+        &message,
+        token,
+        "text only now",
+        4,
+        None,
+        Some(None),
+    )
+    .await
+    .unwrap();
+    assert!(removed["content"].get("gif").is_none());
+    assert_eq!(removed["content"]["text"], "text only now");
+    // Clearing the GIF AND text with no files is rejected.
+    assert_eq!(
+        persist_edit_with(
+            &pool,
+            "gif-channel",
+            &message,
+            token,
+            "",
+            5,
+            None,
+            Some(None)
+        )
+        .await
+        .unwrap_err()
+        .status,
+        StatusCode::BAD_REQUEST
+    );
     pool.close().await;
     admin
         .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())

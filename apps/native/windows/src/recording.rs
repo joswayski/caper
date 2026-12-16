@@ -800,9 +800,21 @@ impl App {
         self.rec_changed();
     }
 
-    /// Uploads and immediately sends a recorded voice note.
+    /// Uploads and immediately sends a recorded voice note, or stages it into
+    /// an active inline message edit.
     fn send_voice_prepared(&mut self, prepared: Arc<Prepared>) {
         self.playback.stop();
+        if self.edit.is_some() {
+            if let Some(live) = &mut self.live
+                && let Err(e) = live.stage_voice_draft(prepared)
+            {
+                self.attach_error = Some(e);
+            }
+            self.drafts_changed();
+            self.rec_changed();
+            self.set_composer_focus(true);
+            return;
+        }
         let reply = self.reply.as_ref().map(|r| r.target.id.clone());
         if let Some(live) = &mut self.live {
             match live.send_voice_now(prepared, reply) {
@@ -826,6 +838,15 @@ impl App {
 
     /// Stage by default; auto-send consumes only this recording and its reply.
     fn keep_voice(&mut self, prepared: Arc<Prepared>) {
+        if self.edit.is_some() {
+            if let Some(live) = &mut self.live
+                && let Err(e) = live.stage_voice_draft(prepared)
+            {
+                self.attach_error = Some(e);
+            }
+            self.drafts_changed();
+            return;
+        }
         let reply = self.reply.as_ref().map(|r| r.target.id.clone());
         if let Some(live) = &mut self.live {
             match live.stage_voice(prepared, reply) {
@@ -898,7 +919,7 @@ impl App {
             None => {
                 self.rec = None;
                 self.rec_changed();
-                if send_after {
+                if send_after && self.edit.is_none() {
                     let _ = self.send();
                 } else {
                     self.set_composer_focus(true);

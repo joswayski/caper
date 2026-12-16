@@ -13,6 +13,7 @@ struct RowContext {
     let focusedAt: Date
     let dateFormat: CaperDateFormat
     let timeFormat: CaperTimeFormat
+    let editingMessageID: String?
 
     @MainActor init(_ chat: ChatModel) {
         unreadThreads = chat.unreadThreadRoots
@@ -22,6 +23,7 @@ struct RowContext {
         focusedAt = chat.focusedAt
         dateFormat = CaperDateFormatStore.shared.format
         timeFormat = CaperDateFormatStore.shared.timeFormat
+        editingMessageID = chat.composerEdit?.message.id
     }
 }
 
@@ -91,6 +93,8 @@ struct MessageRowState: Equatable {
     var inPins = false
     /// Someone else's reply to you: terracotta tint and bar, as SwiftUI.
     var repliesToViewer = false
+    /// Currently being edited inline in the composer.
+    var editing = false
     var admin = false
     var guest = false
     /// The reader's date format the time and pin date are shown in: another
@@ -114,6 +118,7 @@ struct MessageRowState: Equatable {
         guest = message.author.isGuest
         repliesToViewer = !message.isDeleted && message.author.id != viewerID && viewerID != nil
             && message.replyTo?.author.id == viewerID
+        editing = !message.isDeleted && !inPins && context?.editingMessageID == message.id
         avatarID = message.author.avatarId
         picture = message.author.avatarPicture
         createdAt = message.createdAt
@@ -661,10 +666,11 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
             .filter { !$0.isEmpty }.joined(separator: ", ")
 
         tint.backgroundColor = Self.background(row)
+        let isEditing = row.editing && !row.inPins
         let isPinned = row.pinnedBy != nil && !row.inPins
         let highlighted = !isPinned && (row.mentionsViewer || row.repliesToViewer)
-        accent.isHidden = !(isPinned || highlighted || row.revealedBlocked)
-        accent.backgroundColor = isPinned ? UIKitStyle.pinGold : (highlighted ? UIKitStyle.terracotta : UIKitStyle.border)
+        accent.isHidden = !(isEditing || isPinned || highlighted || row.revealedBlocked)
+        accent.backgroundColor = isEditing ? UIKitStyle.terracotta : (isPinned ? UIKitStyle.pinGold : (highlighted ? UIKitStyle.terracotta : UIKitStyle.border))
         jumpStart = row.jumpAt
         paintJump()
 
@@ -938,6 +944,7 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
     /// highlight fades over it (`paintJump`).
     private static func background(_ row: MessageRowState) -> UIColor {
         if row.inPins { return .clear }
+        if row.editing { return UIKitStyle.terracotta.withAlphaComponent(0.13) }
         if row.pinnedBy != nil { return UIKitStyle.pinGold.withAlphaComponent(0.11) }
         if row.repliesToViewer { return UIKitStyle.terracotta.withAlphaComponent(0.12) }
         if row.mentionsViewer { return UIKitStyle.terracotta.withAlphaComponent(0.08) }

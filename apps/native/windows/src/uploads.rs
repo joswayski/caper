@@ -1136,7 +1136,7 @@ impl App {
 
     /// Whether the composer offers GIFs (KLIPY answered for this account).
     pub fn gif_shown(&self) -> bool {
-        self.edit.is_none() && self.live.as_ref().is_some_and(|l| l.can_gif())
+        self.live.as_ref().is_some_and(|l| l.can_gif())
     }
 
     /// The composer box's control under client point (x, y).
@@ -1167,7 +1167,7 @@ impl App {
         }
         let (bx, by, bw, _) = self.box_rect();
         let (drafts, tiles, top, _) = self.box_files(bw);
-        if self.edit.is_none() && inside(mic_rect(top, bw), x - bx, y - by) {
+        if inside(mic_rect(top, bw), x - bx, y - by) {
             return Some(Part::Mic);
         }
         if self.preview_card().is_some()
@@ -1327,20 +1327,10 @@ impl App {
                 return;
             }
             Part::Attach => {
-                if self.edit_blocks_attach() {
-                    self.attach_error = Some("GIF messages can’t include files.".into());
-                    self.drafts_changed();
-                    return;
-                }
-                if self.edit.is_some() {
-                    return self.pick_files();
-                }
                 return self.open_attach_menu();
             }
             Part::Gif => {
-                if self.edit.is_none() {
-                    self.toggle_gifs(None);
-                }
+                self.toggle_gifs(None);
                 return;
             }
             Part::Emoji => return self.toggle_composer_emoji(None),
@@ -1351,9 +1341,7 @@ impl App {
                 return;
             }
             Part::Mic => {
-                if self.edit.is_none() {
-                    self.start_recording();
-                }
+                self.start_recording();
                 return;
             }
             Part::RemovePreview => return self.remove_preview(),

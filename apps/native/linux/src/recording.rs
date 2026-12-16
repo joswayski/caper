@@ -636,7 +636,12 @@ impl App {
             None => {
                 self.dictation.take();
                 self.render();
-                if send_after {
+                let editing = !thread
+                    && matches!(
+                        self.state.borrow().compose,
+                        Some(super::Compose::Edit { .. })
+                    );
+                if send_after && !editing {
                     self.send_message(thread);
                 }
             }
@@ -694,7 +699,8 @@ impl App {
             if file.upload.restart().is_some() {
                 self.worker.send(file.command(token, settings));
             }
-            if send_immediately {
+            let editing = !thread && matches!(state.compose, Some(super::Compose::Edit { .. }));
+            if send_immediately && !editing {
                 let reply = match (&state.compose, thread) {
                     (Some(super::Compose::Reply { id, .. }), false) => Some(id.clone()),
                     _ => None,

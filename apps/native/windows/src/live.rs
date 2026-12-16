@@ -3326,6 +3326,31 @@ impl Live {
         Ok(true)
     }
 
+    /// Uploads a recording as a staged draft without auto-sending (used when
+    /// attaching a voice note to a message being edited).
+    pub fn stage_voice_draft(
+        &mut self,
+        prepared: Arc<caper_client::uploads::Prepared>,
+    ) -> Result<(), String> {
+        let (Some(token), Some(settings), Some(channel)) = (
+            self.token.clone(),
+            self.uploads.clone(),
+            self.channel.clone(),
+        ) else {
+            return Err(self.attach_unavailable().into());
+        };
+        if let Some(blocked) = self.voice_note_blocked() {
+            return Err(blocked.into());
+        }
+        self.draft_keys += 1;
+        let mut upload =
+            caper_client::drafts::Upload::recorded(self.draft_keys, channel, None, prepared);
+        upload.restart();
+        self.worker.send(upload.command(token, settings));
+        self.drafts.push(crate::uploads::Draft::new(upload));
+        Ok(())
+    }
+
     /// Uploads a recording now. When enabled, it sends alone with the reply.
     /// Returns whether the caller should consume its reply, never its text.
     pub fn stage_voice(
@@ -4745,6 +4770,7 @@ impl Live {
         original: &core::Message,
         text: String,
         attachments: Option<Vec<(String, bool)>>,
+        gif: Option<Option<caper_client::klipy::Gif>>,
     ) -> u64 {
         self.request += 1;
         let (Some(chat_token), Some(_)) = (&self.chat_token, &self.channel) else {
@@ -4761,6 +4787,7 @@ impl Live {
             original: Box::new(original.clone()),
             text,
             attachments,
+            gif,
         });
         self.republish(&original.id);
         self.request

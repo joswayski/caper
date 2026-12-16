@@ -511,6 +511,7 @@ pub enum Command {
         original: Box<Message>,
         text: String,
         attachments: Option<Vec<(String, bool)>>,
+        gif: Option<Option<crate::klipy::Gif>>,
     },
     DeleteMessage {
         generation: u64,
@@ -3612,6 +3613,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             original,
             text,
             attachments,
+            gif,
         } => Event::EditSnapshot {
             generation,
             request,
@@ -3625,6 +3627,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                     &original,
                     &text,
                     attachments.as_deref(),
+                    gif.as_ref().map(|next| next.as_ref()),
                 )
                 .map(Box::new)
                 .map_err(|error| error.to_string()),

@@ -1327,12 +1327,6 @@ pub(crate) async fn send_as(
     suppress_embeds: bool,
     rate_limited: bool,
 ) -> Result<(Value, bool, Option<i64>), ApiError> {
-    if gif.is_some() && !attachment_ids.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "send a gif on its own, without files",
-        ));
-    }
     if spoiler_attachment_ids
         .iter()
         .enumerate()
@@ -1408,10 +1402,22 @@ pub(crate) async fn send_as(
     // Preserve all existing nonspoiler retry hashes; replies are also bound to
     // their destination and broadcast choice below, and files to their ids.
     let hash = if let Some(gif) = content.get("gif") {
-        // Domain separated like spoilers; a GIF never travels with files.
         let mut hash = Sha256::new();
-        hash.update(b"\0gif\0");
-        hash.update(serde_json::to_vec(&(text, gif)).expect("serializable send request"));
+        if attachment_ids.is_empty() {
+            // Preserve the existing standalone-GIF retry hash.
+            hash.update(b"\0gif\0");
+            hash.update(serde_json::to_vec(&(text, gif)).expect("serializable send request"));
+        } else {
+            let spoilers: Vec<_> = attachment_ids
+                .iter()
+                .filter(|id| spoiler_attachment_ids.contains(id))
+                .collect();
+            hash.update(b"\0gif-attachments\0");
+            hash.update(
+                serde_json::to_vec(&(text, gif, attachment_ids, spoilers))
+                    .expect("serializable send request"),
+            );
+        }
         hash.finalize().to_vec()
     } else if !spoiler_attachment_ids.is_empty() {
         // Canonical attachment order makes the spoiler list a set, not a sequence.

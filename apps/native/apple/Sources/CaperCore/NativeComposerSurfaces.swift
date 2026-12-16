@@ -254,24 +254,45 @@ import AppKit
                 if let error = edit.error {
                     replyText.attributedStringValue = NSAttributedString(string: error, attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.error])
                     replyText.isHidden = false
-                    let key = "edit-error:\(edit.message.id):\(error):\(edit.saving)"
-                    if key != lastShelfKey {
-                        lastShelfKey = key
-                        shelfLoads.forEach { $0.cancel() }; shelfLoads = []
-                        replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                } else if let replyTo = edit.message.replyTo {
+                    let blocked = chat.blockedAuthorIDs.contains(replyTo.author.id) && replyTo.author.id != chat.viewerID
+                    let line = NSMutableAttributedString(string: "Replying to ", attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted])
+                    line.append(NSAttributedString(string: blocked ? "blocked message" : replyTo.author.name, attributes: [.font: AppKitKit.font(12, weight: .bold), .foregroundColor: AppKitKit.text]))
+                    if !blocked {
+                        let raw = (replyTo.fullText ?? replyTo.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let excerpt = !raw.isEmpty ? raw : (replyTo.gif != nil ? "GIF" : replyTo.hasAttachments == true ? "Attachment" : "Message")
+                        line.append(NSAttributedString(string: " · \(excerpt)", attributes: [.font: AppKitKit.font(12), .foregroundColor: AppKitKit.muted]))
+                    }
+                    replyText.attributedStringValue = line
+                    replyText.isHidden = false
+                } else {
+                    replyText.stringValue = ""
+                    replyText.isHidden = true
+                }
+                let shelfKey = "edit-shelf:\(edit.message.id):\(edit.error ?? ""):\(edit.gif?.slug ?? ""):\(edit.saving)"
+                if shelfKey != lastShelfKey {
+                    lastShelfKey = shelfKey
+                    shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+                    replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                    if let gif = edit.gif {
+                        let kind = gif.kind == "sticker" ? "Sticker" : "GIF"
+                        let title = gif.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let label = title.isEmpty ? "\(kind) ×" : "\(kind): \(title) ×"
+                        let removeGif = AppKitKitButton(label, kind: .secondary) { [chat, inThread] in
+                            chat.removeComposerEditGif(inThread: inThread)
+                        }
+                        removeGif.isEnabled = !edit.saving
+                        removeGif.setAccessibilityLabel("Remove \(kind)")
+                        replyShelf.addArrangedSubview(removeGif)
+                    }
+                    if edit.error != nil {
                         let reload = AppKitKitButton("Discard draft and load latest", kind: .secondary) { [chat, inThread] in
                             Task { await chat.reloadComposerEdit(inThread: inThread) }
                         }
                         reload.isEnabled = !edit.saving
                         replyShelf.addArrangedSubview(reload)
-                        replyShelf.isHidden = false
                     }
-                } else {
-                    replyText.stringValue = ""
-                    replyText.isHidden = true
-                    lastShelfKey = nil
-                    replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
-                    replyShelf.isHidden = true
+                    replyShelf.isHidden = replyShelf.arrangedSubviews.isEmpty
                 }
                 reply.isHidden = false
             } else if let state {
@@ -606,23 +627,44 @@ import UIKit
             if let error = edit.error {
                 replyText.attributedText = NSAttributedString(string: error, attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.error)])
                 replyText.isHidden = false
-                let key = "edit-error:\(edit.message.id):\(error):\(edit.saving)"
-                if key != lastShelfKey {
-                    lastShelfKey = key
-                    shelfLoads.forEach { $0.cancel() }; shelfLoads = []
-                    replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            } else if let replyTo = edit.message.replyTo {
+                let blocked = chat.blockedAuthorIDs.contains(replyTo.author.id) && replyTo.author.id != chat.viewerID
+                let line = NSMutableAttributedString(string: "Replying to ", attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)])
+                line.append(NSAttributedString(string: blocked ? "blocked message" : replyTo.author.name, attributes: [.font: replyTitle.font!, .foregroundColor: UIColor(CaperTheme.text)]))
+                if !blocked {
+                    let raw = (replyTo.fullText ?? replyTo.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let excerpt = !raw.isEmpty ? raw : (replyTo.gif != nil ? "GIF" : replyTo.hasAttachments == true ? "Attachment" : "Message")
+                    line.append(NSAttributedString(string: " · \(excerpt)", attributes: [.font: replyText.font!, .foregroundColor: UIColor(CaperTheme.muted)]))
+                }
+                replyText.attributedText = line
+                replyText.isHidden = false
+            } else {
+                replyText.isHidden = true
+            }
+            let shelfKey = "edit-shelf:\(edit.message.id):\(edit.error ?? ""):\(edit.gif?.slug ?? ""):\(edit.saving)"
+            if shelfKey != lastShelfKey {
+                lastShelfKey = shelfKey
+                shelfLoads.forEach { $0.cancel() }; shelfLoads = []
+                replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                if let gif = edit.gif {
+                    let kind = gif.kind == "sticker" ? "Sticker" : "GIF"
+                    let title = gif.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let label = title.isEmpty ? "\(kind) ×" : "\(kind): \(title) ×"
+                    let removeGif = UIKitMessageDialog.button(label) { [chat, inThread] in
+                        chat.removeComposerEditGif(inThread: inThread)
+                    }
+                    removeGif.isEnabled = !edit.saving
+                    removeGif.accessibilityLabel = "Remove \(kind)"
+                    replyShelf.addArrangedSubview(removeGif)
+                }
+                if edit.error != nil {
                     let reload = UIKitMessageDialog.button("Discard draft and load latest") { [chat, inThread] in
                         Task { await chat.reloadComposerEdit(inThread: inThread) }
                     }
                     reload.isEnabled = !edit.saving
                     replyShelf.addArrangedSubview(reload)
-                    replyShelf.isHidden = false
                 }
-            } else {
-                replyText.isHidden = true
-                lastShelfKey = nil
-                replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
-                replyShelf.isHidden = true
+                replyShelf.isHidden = replyShelf.arrangedSubviews.isEmpty
             }
             reply.isHidden = false
         } else if let state {

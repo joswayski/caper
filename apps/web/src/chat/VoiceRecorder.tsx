@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ArrowUp, CircleAlert, Mic, Pause, Play, RotateCcw, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, CircleAlert, Mic, Pause, Play, RotateCcw, Square, Trash2, X } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import { callAudio } from "../media/call-audio.ts";
 import type { ComposerInput } from "./MentionTextarea.tsx";
@@ -497,6 +497,8 @@ export function useVoiceRecorder({
 
   const active = flow.kind !== "idle";
   const blocked = disabled || !!voice?.sending;
+  const attachVoiceOnly = !!voice && !voice.onSendVoice;
+  const canSendDictation = !!onSendText;
   const prepareModel = () => {
     if (!active && !blocked) callAudio().prepare();
   };
@@ -563,20 +565,22 @@ export function useVoiceRecorder({
             <Square size={11} fill="currentColor" aria-hidden="true" />
           )}
         </button>
-        <button
-          type="button"
-          className="chat-dictate-send"
-          aria-label="Finish and send message"
-          title="Finish and send"
-          disabled={flow.phase === "finishing"}
-          onClick={() => void finishDictation("send")}
-        >
-          {flow.phase === "finishing" && flow.finishAction === "send" && slowFinishing ? (
-            <span className="chat-spinner" aria-hidden="true" />
-          ) : (
-            <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
-          )}
-        </button>
+        {canSendDictation && (
+          <button
+            type="button"
+            className="chat-dictate-send"
+            aria-label="Finish and send message"
+            title="Finish and send"
+            disabled={flow.phase === "finishing"}
+            onClick={() => void finishDictation("send")}
+          >
+            {flow.phase === "finishing" && flow.finishAction === "send" && slowFinishing ? (
+              <span className="chat-spinner" aria-hidden="true" />
+            ) : (
+              <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+            )}
+          </button>
+        )}
       </div>
     ) : null;
 
@@ -617,12 +621,16 @@ export function useVoiceRecorder({
         <button
           type="button"
           className="chat-voice-pill-send"
-          aria-label="Send voice note"
-          title="Send voice note"
+          aria-label={attachVoiceOnly ? "Attach voice note" : "Send voice note"}
+          title={attachVoiceOnly ? "Attach voice note" : "Send voice note"}
           disabled={flow.phase === "starting"}
           onClick={() => void finishVoiceNote(true)}
         >
-          <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+          {attachVoiceOnly ? (
+            <Check size={16} strokeWidth={2.4} aria-hidden="true" />
+          ) : (
+            <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+          )}
         </button>
       </div>
     ) : flow.kind === "voice-note-preview" ? (
@@ -630,6 +638,7 @@ export function useVoiceRecorder({
         recording={flow.recording}
         url={flow.url}
         seed={strata.current.seed}
+        attachOnly={attachVoiceOnly}
         onDiscard={() => resetAll(true)}
         onSend={() => sendPreviewRecording(flow.recording)}
       />
@@ -727,12 +736,14 @@ function VoiceNotePreviewPill({
   recording,
   url,
   seed,
+  attachOnly = false,
   onDiscard,
   onSend,
 }: {
   recording: VoiceRecording;
   url: string;
   seed: StrataSeed;
+  attachOnly?: boolean;
   onDiscard: () => void;
   onSend: () => void;
 }) {
@@ -898,11 +909,15 @@ function VoiceNotePreviewPill({
       <button
         type="button"
         className="chat-voice-pill-send"
-        aria-label="Send voice note"
-        title="Send voice note"
+        aria-label={attachOnly ? "Attach voice note" : "Send voice note"}
+        title={attachOnly ? "Attach voice note" : "Send voice note"}
         onClick={onSend}
       >
-        <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+        {attachOnly ? (
+          <Check size={16} strokeWidth={2.4} aria-hidden="true" />
+        ) : (
+          <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+        )}
       </button>
     </div>
   );

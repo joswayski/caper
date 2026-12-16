@@ -1079,6 +1079,15 @@ listview.messages > row:focus-within .message.call > overlay > .body {
   background-color: alpha(@caper_terracotta, 0.12);
 }
 
+/* Active inline message edit: botanical accent edge + wash + hairline rails. */
+.message.editing > overlay > .body {
+  background-color: alpha(@caper_terracotta, 0.13);
+  box-shadow:
+    inset 3px 0 0 @caper_terracotta,
+    inset 0 1px 0 alpha(@caper_terracotta, 0.35),
+    inset 0 -1px 0 alpha(@caper_terracotta, 0.35);
+}
+
 .notice {
   color: @caper_text_muted;
   font-size: 11px;

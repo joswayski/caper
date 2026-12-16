@@ -1691,6 +1691,7 @@ export class ChatClient {
     text: string,
     expectedRevision: number,
     attachments?: { id: string; spoiler: boolean }[],
+    gif?: ChatGif | null,
   ): Promise<void> {
     const generation = this.generation,
       channelId = this.state.channelId,
@@ -1704,6 +1705,7 @@ export class ChatClient {
     try {
       const payload: Record<string, unknown> = { text, expectedRevision };
       if (attachments !== undefined) payload.attachments = attachments;
+      if (gif !== undefined) payload.gif = gif;
       const response = await fetch(
         `/api/chat/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
         {

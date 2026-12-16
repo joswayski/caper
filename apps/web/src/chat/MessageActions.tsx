@@ -287,7 +287,7 @@ export default function MessageActions({
                 </button>
               )}
               {canEdit && (
-                <button type="button" onClick={onEdit}>
+                <button type="button" onClick={() => reply(onEdit)}>
                   <Pencil size={16} aria-hidden="true" />
                   Edit message
                 </button>

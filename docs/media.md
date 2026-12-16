@@ -1941,14 +1941,16 @@ it is searchable by name and space. Forward pickers still sort by name.
 ### Editing attachments after sending
 
 When editing a message in the composer, its author can add newly uploaded files
-(up to 10 total, unless the message carries a GIF), remove existing files, and
-toggle spoilers. The API also supports replacing a photo or video with an edited
-render or putting back the file first sent in that slot. Existing files keep
-their relative order.
+and voice notes (up to 10 total), remove existing files, toggle spoilers, and
+attach, replace, or remove a KLIPY GIF or sticker (including alongside files).
+The API also supports replacing a photo or video with an edited render or
+putting back the file first sent in that slot. Existing files keep their
+relative order.
 
 **Request.** The text edit `PUT /api/chat/channels/{channel}/messages/{message}`
-takes an optional `attachments` list: the message's files in their current order,
-one entry each.
+takes an optional `attachments` list (the message's files in their current
+order, one entry each) and an optional `gif` field (omitted keeps any existing
+GIF, `null` removes it, and a KLIPY GIF object sets or replaces it).
 
 ```json
 {

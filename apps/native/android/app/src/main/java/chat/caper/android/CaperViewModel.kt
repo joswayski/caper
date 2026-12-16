@@ -4052,6 +4052,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     fun sendVoice(recording: File, durationMs: Long, waveform: String?, threadRootId: String? = null, broadcast: Boolean = false) {
         val state = mutable.value
         val channel = state.selectedChannel?.takeIf { it.joined }
+        val edit = state.composerEdit
+        if (channel != null && edit != null && edit.message.channelId == channel.id && edit.rootId == threadRootId) {
+            stageVoice(recording, durationMs, waveform, AttachmentDraftTarget(channel.id, threadRootId))
+            return
+        }
         if (channel == null || accountToken == null || !state.canParticipate || !state.uploadsEnabled ||
             (threadRootId != null && state.thread?.rootId != threadRootId) || durationMs !in 1..VoiceMessages.MAX_DURATION_MS) {
             recording.delete(); return
@@ -4329,10 +4334,6 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (person == null && current.selectedChannel?.id == target?.channelId && !current.canParticipate) return emptyList()
         if (!current.uploadsEnabled || uris.isEmpty()) return emptyList()
         if (person != null && !profileDrafts[person].editable) return emptyList()
-        if (person == null && target != null && current.composerEdit != null && stashedEditTarget == target && current.composerEdit.message.content.gif != null) {
-            setAttachmentDrafts(target, current.attachmentDrafts[target].orEmpty(), "GIF messages can’t include files.")
-            return emptyList()
-        }
         val files = if (person == null) current.attachmentDrafts[target].orEmpty() else profileDrafts[person].files
         val room = AttachmentPolicy.MAX_ATTACHMENTS - files.size
         if (room <= 0) {
@@ -5172,6 +5173,19 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(composerEdit = current.copy(text = text))
     }
 
+    fun setComposerEditGif(gif: KlipyGif, kind: KlipyKind, query: String): Boolean {
+        val current = mutable.value.composerEdit ?: return false
+        if (current.saving) return false
+        mutable.value = mutable.value.copy(composerEdit = current.copy(gif = gif, gifKind = kind, gifQuery = query, error = null))
+        return true
+    }
+
+    fun removeComposerEditGif() {
+        val current = mutable.value.composerEdit ?: return
+        if (current.saving) return
+        mutable.value = mutable.value.copy(composerEdit = current.copy(gif = null, gifKind = null, gifQuery = null))
+    }
+
     fun cancelEditing() {
         val edit = mutable.value.composerEdit ?: return
         val target = stashedEditTarget
@@ -5221,14 +5235,20 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val next = files.mapNotNull { file -> file.attachment?.copy(spoiler = file.spoiler) }
-                val keptCount = next.size + if (active.message.content.gif != null) 1 else 0
+                val keptCount = next.size + if (active.gif != null) 1 else 0
                 if (!validEditText(active.text, keptCount)) {
                     mutable.value = mutable.value.copy(composerEdit = active.copy(saving = false, waitingUploads = false))
                     return@launch
                 }
                 val orig = active.message.content.attachments
                 val changed = next.size != orig.size || next.zip(orig).any { (a, b) -> a.id != b.id || a.spoiler != b.spoiler }
-                editMessage(active.message, active.text, if (changed) next else null)
+                val gifChanged = active.gif != active.message.content.gif
+                editMessage(active.message, active.text, if (changed) next else null, gifSet = gifChanged, gif = active.gif)
+                if (gifChanged && active.gif != null && active.gifKind != null && active.gifQuery != null) {
+                    mutable.value.klipy?.let { config ->
+                        viewModelScope.launch { klipy.share(config, active.gifKind, active.gif.slug, active.gifQuery, klipyUserAgent()) }
+                    }
+                }
                 if (mutable.value.composerEdit?.message?.id != active.message.id) return@launch
                 val restoreTarget = stashedEditTarget
                 val restoreFiles = stashedEditFiles
@@ -5284,6 +5304,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     composerEdit = active.copy(
                         message = latest,
                         text = latest.content.text,
+                        gif = latest.content.gif,
+                        gifKind = null,
+                        gifQuery = null,
                         focusKey = UUID.randomUUID().toString(),
                         saving = false,
                         waitingUploads = false,
@@ -5320,7 +5343,13 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    suspend fun editMessage(message: ChatMessage, text: String, attachments: List<ChatAttachment>? = null): Unit {
+    suspend fun editMessage(
+        message: ChatMessage,
+        text: String,
+        attachments: List<ChatAttachment>? = null,
+        gifSet: Boolean = false,
+        gif: KlipyGif? = null,
+    ): Unit {
         check(canEdit(message)) { "Only the author can edit while participating." }
         check(message.id !in mutable.value.editIntents) { "This message is already being saved." }
         val request = generation
@@ -5328,9 +5357,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = mutable.value.copy(editIntents = mutable.value.editIntents + (message.id to EditIntentUi(text, message.revision)))
         try {
             val capability = chatToken ?: createChatSession(accountGeneration) ?: error("Not connected to chat.")
-            val keptCount = attachments?.size ?: message.content.attachments.size
+            val keptCount = (attachments?.size ?: message.content.attachments.size) +
+                if ((if (gifSet) gif else message.content.gif) != null) 1 else 0
             val result = try {
-                api.editMessage(accountToken, capability, message.channelId, message.id, text, message.revision, attachments, keptCount)
+                api.editMessage(accountToken, capability, message.channelId, message.id, text, message.revision, attachments, keptCount, gifSet, gif)
             } catch (error: ApiException) {
                 if (error.status == 401 && chatToken == capability) chatToken = null
                 throw error

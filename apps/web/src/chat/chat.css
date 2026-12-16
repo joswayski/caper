@@ -1272,17 +1272,70 @@ button.chat-reply-source {
 .chat-edit-draft {
   padding-top: 5px;
   padding-bottom: 5px;
+  gap: 0;
 }
 .chat-edit-draft-icon {
   flex-shrink: 0;
   color: var(--accent-bright);
 }
+.chat-edit-draft-locate {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.chat-edit-draft-locate:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+.chat-edit-reply-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+  padding: 5px 0 1px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle, var(--border));
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  text-align: left;
+}
+button.chat-edit-reply-row {
+  cursor: pointer;
+}
+button.chat-edit-reply-row:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+.chat-edit-reply-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-edit-reply-text strong {
+  color: var(--text);
+}
 .chat-composer-shell[data-editing="true"] form .chat-rich-input {
-  padding-right: 84px;
+  padding-right: 152px;
 }
 @media (pointer: coarse) {
   .chat-composer-shell[data-editing="true"] form .chat-rich-input {
-    padding-right: 92px;
+    padding-right: 132px;
   }
 }
 .chat-reply-draft-head {
@@ -1380,6 +1433,34 @@ button.chat-reply-source {
 .chat-message-pinned:focus-within {
   background-color: var(--pin-wash);
   box-shadow: inset 3px 0 0 var(--pin-gold);
+}
+/* Active inline message edit: botanical accent edge + wash + hairline rails so
+   the edited message stays anchored to the composer across reply/mention/pin rows. */
+.chat-message.chat-message-editing,
+.chat-message.chat-message-editing:hover,
+.chat-message.chat-message-editing:focus-within {
+  background-color: rgb(var(--accent-rgb) / 13%);
+  box-shadow:
+    inset 3px 0 0 var(--accent-bright),
+    inset 0 1px 0 color-mix(in srgb, var(--accent-border) 55%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--accent-border) 55%, transparent);
+}
+.chat-editing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius-small);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-soft-text);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.1;
+  vertical-align: middle;
+}
+.chat-editing-grouped-row {
+  margin-bottom: 3px;
 }
 /* Follow-ups from the same person (grouping.ts): no avatar or name, symmetric
    vertical padding, and the time in the avatar column on hover. */
@@ -4108,6 +4189,20 @@ a.chat-draft-preview {
   justify-items: center;
   gap: 4px;
   font-size: 0.68rem;
+}
+.chat-draft-gif-tag {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 1px 5px;
+  border-radius: var(--radius-small);
+  background: rgb(9 10 12 / 78%);
+  color: #f4f4f6;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  pointer-events: none;
 }
 .chat-draft-video-play {
   position: absolute;

@@ -583,7 +583,6 @@ class CaperApi(
         suppressEmbeds: Boolean = false,
     ): ChatMessage {
         require(attachmentIds.size <= AttachmentPolicy.MAX_ATTACHMENTS) { "Attach up to 10 files." }
-        require(gif == null || attachmentIds.isEmpty()) { "A GIF is sent without files." }
         require(attachmentIds.containsAll(spoilerAttachmentIds)) { "Spoilers must be attached files." }
         val message: ChatMessage = post(
             "/api/chat/channels/${channel.pathId()}/messages",
@@ -791,6 +790,8 @@ class CaperApi(
         expectedRevision: Int,
         attachments: List<ChatAttachment>? = null,
         keptAttachmentCount: Int = attachments?.size ?: 0,
+        gifSet: Boolean = false,
+        gif: KlipyGif? = null,
     ): ChatMessage {
         require(messageId.matches(message) && expectedRevision > 0 && validEditText(text, keptAttachmentCount)) { "Invalid message edit." }
         val result: ChatMessage = request(
@@ -807,6 +808,9 @@ class CaperApi(
                             })
                         }
                     }
+                }
+                if (gifSet) {
+                    put("gif", gif?.toJson() ?: kotlinx.serialization.json.JsonNull)
                 }
             }.toString(),
             mapOf("x-caper-chat-token" to chatToken),

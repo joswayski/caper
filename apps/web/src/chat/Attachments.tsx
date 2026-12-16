@@ -32,6 +32,7 @@ import type { ViewAttachment, ViewerEditing } from "./MediaViewer.tsx";
 import { MediaPreviewContext } from "./MediaPreviewContext.ts";
 import type { AttachmentEdit, EditTool } from "./edit.ts";
 import { attachmentView, type ChatAttachment } from "./types.ts";
+import type { ChatGif } from "./klipy.ts";
 import { formatBytes, type UploadState } from "./uploads.ts";
 import { attachmentLabel, isVoiceAttachment } from "./voice.ts";
 import { VoiceMessage, VoicePlayer } from "./VoiceMessage.tsx";
@@ -913,12 +914,16 @@ function DraftAttachmentTile({
  * chip-level Retry. */
 export function DraftAttachments({
   drafts,
+  gif,
+  onRemoveGif,
   onRemove,
   onRetry,
   onToggleSpoiler,
   editing,
 }: {
   drafts: DraftAttachment[];
+  gif?: ChatGif;
+  onRemoveGif?: () => void;
   onRemove?: (key: string) => void;
   onRetry?: (key: string) => void;
   onToggleSpoiler?: (key: string) => void;
@@ -979,7 +984,11 @@ export function DraftAttachments({
     ];
   });
   const failed = drafts.filter((draft) => draft.error).length;
-  const motion = useDraftTrayMotion(drafts.length, `${failed}:${drafts.map((draft) => draft.key).join("\n")}`);
+  const totalCount = drafts.length + (gif ? 1 : 0);
+  const motion = useDraftTrayMotion(
+    totalCount,
+    `${failed}:${gif?.slug ?? ""}:${drafts.map((draft) => draft.key).join("\n")}`,
+  );
   if (!motion.shown) return null;
   return (
     <>
@@ -993,8 +1002,35 @@ export function DraftAttachments({
               </span>
             </p>
           )}
-          {drafts.length > 0 && (
+          {totalCount > 0 && (
             <ul className="chat-drafts" aria-label="Files to send">
+              {gif && (
+                <li className="chat-draft chat-draft-gif">
+                  <div
+                    className="chat-draft-preview"
+                    aria-label={gif.title || (gif.kind === "sticker" ? "Sticker" : "GIF")}
+                  >
+                    <img src={gif.webp ?? gif.gif ?? gif.still} alt={gif.title || ""} draggable={false} />
+                  </div>
+                  <span className="chat-draft-gif-tag" aria-hidden="true">
+                    {gif.kind === "sticker" ? "Sticker" : "GIF"}
+                  </span>
+                  {onRemoveGif && (
+                    <button
+                      type="button"
+                      className="chat-draft-corner"
+                      data-corner="remove"
+                      aria-label={gif.kind === "sticker" ? "Remove sticker" : "Remove GIF"}
+                      title={gif.kind === "sticker" ? "Remove sticker" : "Remove GIF"}
+                      onClick={onRemoveGif}
+                    >
+                      <span className="chat-draft-corner-face" aria-hidden="true">
+                        <X size={13} strokeWidth={2.4} />
+                      </span>
+                    </button>
+                  )}
+                </li>
+              )}
               {drafts.map((draft) => {
                 const url = draft.localUrl ?? draft.attachment?.url;
                 const kind = draft.localKind ?? draft.attachment?.kind;

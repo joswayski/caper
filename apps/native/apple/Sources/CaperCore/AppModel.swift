@@ -5117,6 +5117,8 @@ public final class ChatModel {
         public var targetKey: String
         public var stashedDraft: String
         public var stashedReply: MessageReply?
+        public var gif: ChatGif?
+        public var gifQuery: String?
         public var saving: Bool = false
         public var waitingUploads: Bool = false
         public var error: String?
@@ -5134,8 +5136,13 @@ public final class ChatModel {
 
     public func isEditing(inThread: Bool) -> Bool { editingSession(inThread: inThread) != nil }
 
-    public func editBlocksAttachments(inThread: Bool) -> Bool {
-        editingSession(inThread: inThread)?.message.content.gif != nil
+    public func editBlocksAttachments(inThread: Bool) -> Bool { false }
+
+    public func removeComposerEditGif(inThread: Bool) {
+        guard editingSession(inThread: inThread) != nil else { return }
+        composerEdit?.gif = nil
+        composerEdit?.gifQuery = nil
+        composerRevision += 1
     }
 
     public var draft = "" {
@@ -5244,8 +5251,8 @@ public final class ChatModel {
             guard !edit.saving, canSendMessages else { return false }
             let files = attachmentFiles(inThread: inThread)
             if files.contains(where: { $0.error != nil }) { return false }
-            let count = files.count + (edit.message.content.gif != nil ? 1 : 0)
-            return MessageValidation.error(for: inThread ? threadDraft : draft, attachmentCount: count) == nil
+            let count = files.count + (edit.gif != nil ? 1 : 0)
+            return MessageValidation.error(for: inThread ? threadDraft : draft, attachmentCount: count, hasGif: edit.gif != nil) == nil
         }
         if uploadSubmission != nil || delivery.rejected || !canSendMessages { return false }
         let root = inThread ? threadRootID : nil
@@ -5695,14 +5702,14 @@ public final class ChatModel {
         }
     }
 
-    func editMessage(_ message: ChatMessage, text: String, attachments: [EditAttachmentInput]? = nil) async throws {
+    func editMessage(_ message: ChatMessage, text: String, attachments: [EditAttachmentInput]? = nil, gif: EditGifChange = .keep) async throws {
         guard canEdit(message), let session else { throw UserFacingError(message: "Only the author can edit while participating.") }
         guard mutations.edits[message.id] == nil else { throw UserFacingError(message: "This message is already being saved.") }
         let request = generation
         mutations.edits[message.id] = (text, message.revision ?? 1)
         defer { if request == generation { mutations.edits[message.id] = nil } }
         let keptCount = attachments?.count ?? message.content.attachments?.count ?? 0
-        let result = try await api.editMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token, text: text, expectedRevision: message.revision ?? 1, attachments: attachments, keptAttachmentCount: keptCount)
+        let result = try await api.editMessage(channelID: message.channelId, messageID: message.id, sessionToken: session.token, text: text, expectedRevision: message.revision ?? 1, attachments: attachments, keptAttachmentCount: keptCount, gif: gif, hasGif: message.content.gif != nil)
         guard request == generation, canEdit(message) else { throw CancellationError() }
         guard result.author.id == session.author.id else { throw UserFacingError(message: "Couldn’t save your edit. Try again.") }
         if !applyEditSnapshot(result) { requestResync(generation: request, channelID: message.channelId) }
@@ -5778,7 +5785,8 @@ public final class ChatModel {
             message: message,
             targetKey: targetKey,
             stashedDraft: stashedDraft,
-            stashedReply: stashedReply
+            stashedReply: stashedReply,
+            gif: message.content.gif
         )
         let wasSyncing = syncingDraft
         syncingDraft = true
@@ -5853,8 +5861,10 @@ public final class ChatModel {
         let next: [EditAttachmentInput] = files.compactMap { item in
             item.attachment.map { EditAttachmentInput(id: $0.id, spoiler: item.spoiler) }
         }
-        let count = next.count + (session.message.content.gif != nil ? 1 : 0)
-        if let validationError = MessageValidation.error(for: text, attachmentCount: count) {
+        let nextGif = editingSession(inThread: inThread)?.gif
+        let gifQuery = editingSession(inThread: inThread)?.gifQuery
+        let count = next.count + (nextGif != nil ? 1 : 0)
+        if let validationError = MessageValidation.error(for: text, attachmentCount: count, hasGif: nextGif != nil) {
             composerEdit?.saving = false
             composerEdit?.waitingUploads = false
             composerEdit?.error = validationError
@@ -5863,8 +5873,18 @@ public final class ChatModel {
         let original: [EditAttachmentInput] = (session.message.content.attachments ?? []).map {
             EditAttachmentInput(id: $0.id, spoiler: $0.spoiler)
         }
+        let gifChange: EditGifChange = if nextGif == session.message.content.gif {
+            .keep
+        } else if let nextGif {
+            .set(nextGif)
+        } else {
+            .remove
+        }
         do {
-            try await editMessage(session.message, text: text, attachments: next == original ? nil : next)
+            try await editMessage(session.message, text: text, attachments: next == original ? nil : next, gif: gifChange)
+            if case .set(let sharedGif) = gifChange, let gifQuery, let klipy {
+                KlipyShare.send(sharedGif, query: gifQuery, configuration: klipy)
+            }
             guard editingSession(inThread: inThread)?.message.id == session.message.id else { return }
             let finished = composerEdit
             composerEdit = nil
@@ -5916,6 +5936,8 @@ public final class ChatModel {
                 attachmentNotices[target] = nil
             }
             composerEdit?.message = latest
+            composerEdit?.gif = latest.content.gif
+            composerEdit?.gifQuery = nil
             composerEdit?.saving = false
             composerEdit?.waitingUploads = false
             composerEdit?.error = nil
@@ -6758,6 +6780,10 @@ public final class ChatModel {
     /// through the same pending-delivery path as a re-uploaded message, so
     /// upload failures offer Retry and the completed description is what is sent.
     public func sendVoice(_ recording: VoiceRecording, inThread: Bool = false) async {
+        if isEditing(inThread: inThread) {
+            stageVoice(recording, inThread: inThread)
+            return
+        }
         guard canRecordVoice(inThread: inThread), let channelID, session != nil,
               let prepared = PreparedAttachment.voice(recording) else {
             AttachmentStaging.remove(recording.fileURL)
@@ -8085,16 +8111,27 @@ public final class ChatModel {
 
     /// Whether the GIF picker can send into this conversation now, as its composer could.
     public func canSendGif(inThread: Bool = false) -> Bool {
-        !isEditing(inThread: inThread) && klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
+        if let edit = editingSession(inThread: inThread) {
+            return !edit.saving && klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
+        }
+        return klipy != nil && canInteract && canAttachFiles && session != nil && channelID != nil && !loadFailed
             && !sending && uploadSubmission == nil && delivery.pending == nil && !delivery.rejected
             && (!inThread || (threadRootID != nil && !threadLoading))
     }
 
     /// Sends `gif` at once into the open conversation (or thread), replying
     /// to the composer's reply target, then tells KLIPY it was shared.
+    /// While editing a message, attaches/replaces the edit's staged GIF instead.
     /// `query` is the picker's search text, empty for trending.
     public func sendGif(_ gif: ChatGif, inThread: Bool = false, query: String) async {
         guard canSendGif(inThread: inThread), gif.isValid, let klipy else { return }
+        if editingSession(inThread: inThread) != nil {
+            composerEdit?.gif = gif
+            composerEdit?.gifQuery = query
+            composerEdit?.error = nil
+            composerRevision += 1
+            return
+        }
         let channel = channelID
         await send(inThread: inThread, gif: gif)
         guard channelID == channel, delivery.pending == nil, error == nil else { return }

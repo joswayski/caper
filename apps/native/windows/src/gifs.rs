@@ -992,6 +992,17 @@ impl App {
                     return;
                 }
                 // As in egui: sent at once, into its thread with the box's
+                if root.is_none()
+                    && let Some(edit) = &mut self.edit
+                {
+                    edit.gif = Some(gif);
+                    edit.gif_share = Some(share);
+                    edit.error = None;
+                    self.close_gifs(true);
+                    self.rebuild_edit_bar();
+                    self.set_composer_focus(true);
+                    return;
+                }
                 // "Also send to" choice (which stays), or answering the
                 // channel composer's reply.
                 let (reply, thread) = match root {

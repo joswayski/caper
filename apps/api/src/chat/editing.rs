@@ -7,6 +7,15 @@ use sqlx::{Postgres, Transaction};
 
 mod attachments;
 
+fn deserialize_gif_patch<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<crate::klipy::GifInput>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<crate::klipy::GifInput>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct EditInput {
@@ -15,6 +24,10 @@ pub(super) struct EditInput {
     /// The message's files after the edit, in their current order. Left out,
     /// the files stay exactly as they are.
     attachments: Option<Vec<AttachmentChange>>,
+    /// The message's KLIPY GIF after the edit. Left out, any existing GIF stays
+    /// as it is; `null` removes it; an object sets or replaces it.
+    #[serde(default, deserialize_with = "deserialize_gif_patch")]
+    gif: Option<Option<crate::klipy::GifInput>>,
 }
 
 pub(super) async fn edit(
@@ -24,6 +37,11 @@ pub(super) async fn edit(
     Json(input): Json<EditInput>,
 ) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
+    let gif = match input.gif.as_ref() {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(gif)) => Some(Some(crate::klipy::prepare(gif)?)),
+    };
     let result = persist_edit_with(
         &chat.pool,
         &channel,
@@ -32,6 +50,7 @@ pub(super) async fn edit(
         &input.text,
         input.expected_revision,
         input.attachments.as_deref(),
+        gif,
     )
     .await?;
     chat.wake.notify_one();
@@ -116,10 +135,21 @@ pub(super) async fn persist_edit(
     text: &str,
     expected_revision: i32,
 ) -> Result<Value, ApiError> {
-    persist_edit_with(pool, channel, message, token, text, expected_revision, None).await
+    persist_edit_with(
+        pool,
+        channel,
+        message,
+        token,
+        text,
+        expected_revision,
+        None,
+        None,
+    )
+    .await
 }
 
-/// One revision of a message's text and, when `files` is given, its files.
+/// One revision of a message's text and, when given, its files and KLIPY GIF.
+#[allow(clippy::too_many_arguments)]
 async fn persist_edit_with(
     pool: &PgPool,
     channel: &str,
@@ -128,6 +158,7 @@ async fn persist_edit_with(
     text: &str,
     expected_revision: i32,
     files: Option<&[AttachmentChange]>,
+    gif_patch: Option<Option<Value>>,
 ) -> Result<Value, ApiError> {
     // Text may be empty only for messages with files; checked once loaded.
     prepare_content(text, true)?;
@@ -166,11 +197,17 @@ async fn persist_edit_with(
             "call records can't be edited",
         ));
     }
-    // A text-only edit keeps the message's files as they are. When `files` is
-    // provided, omitted attachments are removed/retired while still requiring
-    // non-empty text, at least one remaining file, or a GIF.
+    // A text-only edit keeps the message's files and GIF as they are. When
+    // `files` or `gif` is provided, omitted attachments are removed/retired and
+    // `gif: null` clears the GIF, while still requiring non-empty text, at
+    // least one remaining file, or a GIF.
     let shown = payload["content"].get("attachments").cloned();
-    let gif = payload["content"].get("gif").cloned();
+    let existing_gif = payload["content"].get("gif").cloned();
+    let next_gif = match gif_patch {
+        None => existing_gif.clone(),
+        Some(next) => next,
+    };
+    let gif_changed = next_gif != existing_gif;
     let has_attachments = match files {
         Some(changes) => !changes.is_empty(),
         None => shown
@@ -178,18 +215,12 @@ async fn persist_edit_with(
             .and_then(Value::as_array)
             .is_some_and(|list| !list.is_empty()),
     };
-    if gif.is_some() && has_attachments {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "send a gif on its own, without files",
-        ));
-    }
-    let mut content = prepare_content(text, has_attachments || gif.is_some())?;
+    let mut content = prepare_content(text, has_attachments || next_gif.is_some())?;
     if let Some(attachments) = &shown {
         content["attachments"] = attachments.clone();
     }
-    if let Some(gif) = gif {
-        content["gif"] = gif;
+    if let Some(gif) = &next_gif {
+        content["gif"] = gif.clone();
     }
     let Some(owner) = user.filter(|user| Some(*user) == author) else {
         return Err(ApiError::new(
@@ -211,9 +242,11 @@ async fn persist_edit_with(
         let same_files = files.is_none_or(|changes| {
             self::files(&payload["content"]) == attachments::requested(changes)
         });
+        let same_gif = payload["content"].get("gif") == next_gif.as_ref();
         return if i64::from(revision) == i64::from(expected_revision) + 1
             && payload["content"]["text"] == content["text"]
             && same_files
+            && same_gif
         {
             Ok(enrich_author(payload, avatar, current_name))
         } else {
@@ -232,7 +265,7 @@ async fn persist_edit_with(
         }
         None => None,
     };
-    if payload["content"]["text"] == content["text"] && plan.is_none() {
+    if payload["content"]["text"] == content["text"] && plan.is_none() && !gif_changed {
         return Ok(enrich_author(payload, avatar, current_name));
     }
     let recent: i64 = sqlx::query_scalar(
@@ -254,6 +287,9 @@ async fn persist_edit_with(
     sqlx::query("INSERT INTO public.message_versions(message_id,revision,content,created_at) VALUES($1,1,$2,$3::text::timestamptz) ON CONFLICT DO NOTHING")
         .bind(message_id).bind(&payload["content"]).bind(payload["createdAt"].as_str())
         .execute(&mut *tx).await.map_err(database_error)?;
+    if gif_changed && next_gif.is_some() {
+        permissions::require(bits, permissions::ATTACH_FILES)?;
+    }
     if let Some(plan) = &plan {
         if !plan.uploads().is_empty() {
             permissions::require(bits, permissions::ATTACH_FILES)?;
@@ -313,6 +349,9 @@ async fn persist_edit_with(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    if gif_changed && next_gif.is_some() {
+        permissions::require(bits, permissions::ATTACH_FILES)?;
+    }
     if let Some(plan) = &plan {
         record_files(&mut tx, plan, message_id).await?;
     }

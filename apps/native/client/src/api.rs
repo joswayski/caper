@@ -2425,6 +2425,7 @@ impl Api {
         original: &Message,
         text: &str,
         attachments: Option<&[(String, bool)]>,
+        gif: Option<Option<&crate::klipy::Gif>>,
     ) -> Result<Message, ApiError> {
         let mut body = json!({"text":text,"expectedRevision":original.revision});
         if let Some(items) = attachments {
@@ -2434,6 +2435,12 @@ impl Api {
                     .map(|(id, spoiler)| json!({"id": id, "spoiler": spoiler}))
                     .collect::<Vec<_>>()
             );
+        }
+        if let Some(gif) = gif {
+            body["gif"] = match gif {
+                Some(gif) => gif.to_value(),
+                None => serde_json::Value::Null,
+            };
         }
         let message: Message = self.request(
             Method::PUT,

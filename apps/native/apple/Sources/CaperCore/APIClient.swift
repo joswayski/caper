@@ -80,7 +80,29 @@ public struct EditAttachmentInput: Encodable, Sendable, Equatable {
     public let spoiler: Bool
     public init(id: String, spoiler: Bool) { self.id = id; self.spoiler = spoiler }
 }
-private struct EditInput: Encodable { let text: String; let expectedRevision: Int; let attachments: [EditAttachmentInput]? }
+public enum EditGifChange: Equatable, Sendable {
+    case keep
+    case remove
+    case set(ChatGif)
+}
+private struct EditInput: Encodable {
+    let text: String
+    let expectedRevision: Int
+    let attachments: [EditAttachmentInput]?
+    let gif: EditGifChange
+    enum CodingKeys: String, CodingKey { case text, expectedRevision, attachments, gif }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(text, forKey: .text)
+        try container.encode(expectedRevision, forKey: .expectedRevision)
+        try container.encodeIfPresent(attachments, forKey: .attachments)
+        switch gif {
+        case .keep: break
+        case .remove: try container.encodeNil(forKey: .gif)
+        case .set(let value): try container.encode(value, forKey: .gif)
+        }
+    }
+}
 private struct SpaceInput: Encodable { let name: String }
 private struct SpaceOrderInput: Encodable { let spaces: [String] }
 private struct ChannelInput: Encodable {
@@ -966,8 +988,7 @@ public actor APIClient {
     public func send(channelID: String, sessionToken: String, clientMessageID: String, text: String, attachmentIDs: [String] = [],
                      spoilerAttachmentIDs: [String] = [], threadRootId: String? = nil, broadcast: Bool = false, replyToId: String? = nil,
                      gif: ChatGif? = nil, suppressEmbeds: Bool = false) async throws -> ChatMessage {
-        // A GIF travels on its own; the API refuses it alongside files.
-        guard gif == nil || (attachmentIDs.isEmpty && gif!.isValid) else { throw APIError(status: 400, message: "invalid gif") }
+        guard gif == nil || gif!.isValid else { throw APIError(status: 400, message: "invalid gif") }
         let spoilers = attachmentIDs.filter { spoilerAttachmentIDs.contains($0) }
         let body = SendInput(clientMessageId: clientMessageID, text: text, attachmentIds: attachmentIDs.isEmpty ? nil : attachmentIDs,
                              spoilerAttachmentIds: spoilers.isEmpty ? nil : spoilers,
@@ -983,11 +1004,16 @@ public actor APIClient {
         return body.embed
     }
 
-    public func editMessage(channelID: String, messageID: String, sessionToken: String, text: String, expectedRevision: Int, attachments: [EditAttachmentInput]? = nil, keptAttachmentCount: Int? = nil) async throws -> ChatMessage {
+    public func editMessage(channelID: String, messageID: String, sessionToken: String, text: String, expectedRevision: Int, attachments: [EditAttachmentInput]? = nil, keptAttachmentCount: Int? = nil, gif: EditGifChange = .keep, hasGif: Bool = false) async throws -> ChatMessage {
         let count = keptAttachmentCount ?? attachments?.count ?? 0
-        guard expectedRevision > 0, MessageValidation.error(for: text, attachmentCount: count) == nil else { throw APIError(status: 400, message: "Invalid message edit.") }
+        let finalHasGif: Bool = switch gif {
+        case .keep: hasGif
+        case .remove: false
+        case .set: true
+        }
+        guard expectedRevision > 0, MessageValidation.error(for: text, attachmentCount: count, hasGif: finalHasGif) == nil else { throw APIError(status: 400, message: "Invalid message edit.") }
         let message: ChatMessage = try await request("api/chat/channels/\(try pathID(channelID))/messages/\(try messagePathID(messageID))",
-            method: "PUT", body: EditInput(text: text, expectedRevision: expectedRevision, attachments: attachments), extraHeaders: ["x-caper-chat-token": sessionToken])
+            method: "PUT", body: EditInput(text: text, expectedRevision: expectedRevision, attachments: attachments, gif: gif), extraHeaders: ["x-caper-chat-token": sessionToken])
         return try validateSnapshot(message, channelID: channelID, messageID: messageID, failure: "Couldn’t save your edit. Try again.")
     }
 

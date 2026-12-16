@@ -43,6 +43,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var focusedAt = Date.distantPast
     private var pendingFocus: String?
     private var activeMessageID: String?
+    private var editingMessageID: String?
     private weak var observedWindow: NSWindow?
     var inThread = false
     /// The first unread message of this visit: it wears the "New messages"
@@ -196,6 +197,18 @@ enum PendingAction { case retry, edit, dismiss }
         if id == nil {
             DispatchQueue.main.async { [weak self] in self?.refreshHover() }
         }
+    }
+
+    /// Keeps a message row highlighted while it is being edited inline.
+    func setEditingMessageID(_ id: String?) {
+        guard editingMessageID != id else { return }
+        let previous = editingMessageID
+        editingMessageID = id
+        func row(_ id: String) -> MessageCell? {
+            rows[messages.first { $0.id == id }.map { $0.clientMessageId.isEmpty ? $0.id : $0.clientMessageId } ?? id]
+        }
+        if let previous { row(previous)?.setEditing(false) }
+        if let id { row(id)?.setEditing(true) }
     }
 
     @objc private func handleThemeChange() {
@@ -687,6 +700,7 @@ enum PendingAction { case retry, edit, dismiss }
                 reactionError: reactionErrors[message.id], pinError: pinErrors[message.id], pinPending: pendingPins.contains(message.id),
                 canReact: canReact, canReply: canReply, react: react)
             row.setActionActive(message.id == activeMessageID)
+            row.setEditing(message.id == editingMessageID)
         case .blocked(let run):
             row.configure(run, day: day) { [weak self] in
                 guard let self else { return }
@@ -1104,6 +1118,36 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     /// Resets every piece of row state before returning to the timeline reuse pool.
+    private var editingRow = false
+
+    func setEditing(_ active: Bool) {
+        guard editingRow != active else { return }
+        editingRow = active
+        applyRowHighlight()
+    }
+
+    private func applyRowHighlight() {
+        guard let message else { return }
+        let isJoin = !message.isDeleted && message.isJoin && callLine == nil
+        let mentionsViewer = !message.isDeleted && !isJoin && NativePresentation.mentionsViewer(message, viewerID: viewerID)
+        let pin = message.isDeleted ? nil : message.pin
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        if editingRow {
+            mentionTint.isHidden = false
+            mentionTint.backgroundColor = NativeStyle.accent.withAlphaComponent(0.13).cgColor
+            mentionBar.isHidden = false
+            mentionBar.backgroundColor = NativeStyle.accentBright.cgColor
+        } else {
+            mentionTint.isHidden = !mentionsViewer && pin == nil
+            mentionTint.backgroundColor = (pin != nil
+                ? NativeStyle.pinGold.withAlphaComponent(0.11)
+                : NativeStyle.accent.withAlphaComponent(0.08)).cgColor
+            mentionBar.isHidden = !mentionsViewer && pin == nil
+            mentionBar.backgroundColor = (pin != nil ? NativeStyle.pinGold : NativeStyle.accent).cgColor
+        }
+        CATransaction.commit()
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         cancelArrivalMotion()
@@ -1517,6 +1561,7 @@ enum PendingAction { case retry, edit, dismiss }
         layer?.backgroundColor = revealedBlocked ? NativeStyle.surface.cgColor : NSColor.clear.cgColor
         blockedBar.isHidden = !revealedBlocked
         let pin = message.isDeleted ? nil : message.pin
+        editingRow = false
         mentionTint.isHidden = !mentionsViewer && pin == nil
         mentionTint.backgroundColor = (pin != nil
             ? NativeStyle.pinGold.withAlphaComponent(0.11)

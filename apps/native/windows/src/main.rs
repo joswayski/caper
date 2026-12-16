@@ -427,6 +427,8 @@ pub struct EditCompose {
     pub stashed_text: Vec<u16>,
     pub stashed_reply: Option<caper_client::model::MessageReply>,
     pub stashed_drafts: Vec<uploads::Draft>,
+    pub gif: Option<caper_client::klipy::Gif>,
+    pub gif_share: Option<caper_client::klipy::Share>,
     pub request: u64,
     pub busy: bool,
     pub waiting_uploads: bool,
@@ -3660,9 +3662,7 @@ impl App {
     }
 
     pub fn edit_blocks_attach(&self) -> bool {
-        self.edit
-            .as_ref()
-            .is_some_and(|e| e.original.content.gif.is_some())
+        false
     }
 
     pub fn rebuild_edit_bar(&mut self) {
@@ -3671,7 +3671,14 @@ impl App {
             return;
         };
         let (_, _, bw, _) = self.box_rect();
-        match actions::EditBar::new(&self.g, bw.max(80.0), e.busy, e.error.as_deref()) {
+        match actions::EditBar::new(
+            &self.g,
+            bw.max(80.0),
+            e.busy,
+            e.error.as_deref(),
+            e.original.reply_to.as_ref(),
+            e.gif.as_ref(),
+        ) {
             Ok(bar) => self.edit_bar = Some(bar),
             Err(err) => eprintln!("edit bar layout failed: {err:?}"),
         }
@@ -3708,11 +3715,14 @@ impl App {
             live.seed_edit_attachments(&message);
         }
         let text = gfx::wide(&message.content.text);
+        let gif = message.content.gif.clone();
         self.edit = Some(EditCompose {
             original: Box::new(message),
             stashed_text,
             stashed_reply,
             stashed_drafts,
+            gif,
+            gif_share: None,
             request: 0,
             busy: false,
             waiting_uploads: false,
@@ -3723,6 +3733,7 @@ impl App {
         self.composer.caret = self.composer.text.len();
         self.composer.anchor = self.composer.caret;
         self.set_composer_focus(true);
+        self.dirty.list = true;
         self.rebuild_edit_bar();
         self.composer_changed();
     }
@@ -3746,6 +3757,7 @@ impl App {
             self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
         }
         self.attach_error = None;
+        self.dirty.list = true;
         self.dirty.layout = true;
         self.dirty.reply = true;
         self.events |= EV_SCREEN;
@@ -3760,6 +3772,7 @@ impl App {
             return;
         }
         let original = e.original.clone();
+        let next_gif = e.gif.clone();
         let text = String::from_utf16_lossy(&self.composer.text)
             .trim()
             .to_string();
@@ -3797,7 +3810,7 @@ impl App {
                     .map(|a| (a.id.clone(), d.upload.spoiler))
             })
             .collect();
-        let kept_for_validation = next.len() + usize::from(original.content.gif.is_some());
+        let kept_for_validation = next.len() + usize::from(next_gif.is_some());
         if !caper_client::edits::valid_edit(&text, kept_for_validation) {
             return;
         }
@@ -3808,7 +3821,8 @@ impl App {
             .map(|a| (a.id.clone(), a.spoiler))
             .collect();
         let attachments = (next != orig_files).then_some(next);
-        let req = live.edit(&original, text, attachments);
+        let gif_patch = (next_gif != original.content.gif).then_some(next_gif);
+        let req = live.edit(&original, text, attachments, gif_patch);
         if let Some(e) = &mut self.edit {
             e.request = req;
             e.busy = true;
@@ -3870,8 +3884,11 @@ impl App {
                     live.seed_edit_attachments(&m);
                 }
                 let text = gfx::wide(&m.content.text);
+                let gif = m.content.gif.clone();
                 if let Some(e) = &mut self.edit {
                     e.original = m;
+                    e.gif = gif;
+                    e.gif_share = None;
                     e.busy = false;
                     e.waiting_uploads = false;
                     e.error = None;
@@ -3887,6 +3904,9 @@ impl App {
                 let Some(edit) = self.edit.take() else {
                     return;
                 };
+                if let Some(share) = edit.gif_share {
+                    share.send();
+                }
                 self.edit_bar = None;
                 if let Some(live) = &mut self.live {
                     live.clear_edit_drafts(false);
@@ -3902,6 +3922,7 @@ impl App {
                     self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
                 }
                 self.attach_error = None;
+                self.dirty.list = true;
                 self.dirty.layout = true;
                 self.dirty.reply = true;
                 self.events |= EV_SCREEN;
@@ -5957,6 +5978,7 @@ impl App {
             if let Some((y, foot, lit)) = &foot {
                 list::draw_head_row(g, dc, foot, lw, *y, *lit)?;
             }
+            let editing_id = self.edit.as_ref().map(|e| e.original.id.as_str());
             for (i, y, h, rs, t) in tops {
                 // A row near the composer recedes with its highlights.
                 motion::recede(dc, rect(0.0, y, lw, y + h), t, || {
@@ -5964,10 +5986,24 @@ impl App {
                     let top = rows
                         .row(i)
                         .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
+                    let editing_row =
+                        !c.messages[i].pending && editing_id == Some(c.messages[i].id.as_str());
                     let pinned = c.messages[i].pinned_by.is_some();
                     let reply_to_me = !c.messages[i].pending && c.messages[i].reply_to_me;
                     let mentioned = !c.messages[i].pending && !pinned && c.messages[i].mentioned;
-                    if pinned {
+                    if editing_row {
+                        let wash = dc.CreateSolidColorBrush(
+                            &gfx::color(theme::terracotta_bright(), 0.13),
+                            None,
+                        )?;
+                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                        let rail = dc.CreateSolidColorBrush(
+                            &gfx::color(theme::terracotta_bright(), 0.35),
+                            None,
+                        )?;
+                        dc.FillRectangle(&rect(0.0, y + top, lw, y + top + 1.0), &rail);
+                        dc.FillRectangle(&rect(0.0, y + h - 1.0, lw, y + h), &rail);
+                    } else if pinned {
                         let (rgb, alpha) = theme::pin_wash();
                         let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
@@ -5985,7 +6021,10 @@ impl App {
                         dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.hover);
                     }
                     // Web's 3px accent bar at the highlight's left edge.
-                    if focused == Some(i) {
+                    if editing_row {
+                        let accent = g.solid(theme::terracotta_bright())?;
+                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &accent);
+                    } else if focused == Some(i) {
                         g.brushes.terracotta.SetOpacity(strength);
                         dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.terracotta);
                         g.brushes.terracotta.SetOpacity(1.0);
@@ -7568,7 +7607,7 @@ impl App {
             let can_attach = live.is_some_and(|l| l.can_attach()) && !self.edit_blocks_attach();
             let bar = self.dm_bar();
             let rec = self.rec().is_some();
-            let mic = (bw, self.edit.is_none() && self.mic_blocked().is_none());
+            let mic = (bw, self.mic_blocked().is_none());
             let schedule: Option<bool> = None;
             let voice = self.playback.view();
             let card = self.preview_card().cloned();

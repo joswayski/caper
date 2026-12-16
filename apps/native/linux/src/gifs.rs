@@ -151,8 +151,7 @@ impl App {
     /// conversation or thread went away closes.
     pub(super) fn render_gifs(&self, state: &State) {
         let shown = state.can_send_gif() && state.can_here(caper_client::permissions::ATTACH_FILES);
-        let editing = matches!(state.compose, Some(Compose::Edit { .. }));
-        self.ui.composer.gif.set_visible(shown && !editing);
+        self.ui.composer.gif.set_visible(shown);
         self.ui.thread_composer.gif.set_visible(shown);
         let stale = self.gif_picker.borrow().as_ref().is_some_and(|picker| {
             // A card's picker lasts while that card is open.
@@ -598,6 +597,29 @@ impl App {
                 self.send_inbox_reply(&item, Some((gif, share)));
             }
             return;
+        }
+        if root.is_none() {
+            let mut state = self.state.borrow_mut();
+            let config = state.klipy.clone();
+            if let Some(super::Compose::Edit {
+                gif: edit_gif,
+                gif_share,
+                ..
+            }) = &mut state.compose
+            {
+                *gif_share = config.map(|config| Share {
+                    config,
+                    kind,
+                    slug: gif.slug.clone(),
+                    query,
+                });
+                *edit_gif = Some(gif);
+                state.send_error = None;
+                drop(state);
+                self.render();
+                self.ui.composer.view.grab_focus();
+                return;
+            }
         }
         self.send_gif(root, gif, kind, query);
     }

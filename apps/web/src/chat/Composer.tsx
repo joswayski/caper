@@ -13,6 +13,7 @@ import {
 } from "react";
 import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { Check, Pencil, Send, X } from "lucide-react";
+import { Reply } from "../../../../shared/message-icons.ts";
 import AttachmentPicker from "./AttachmentPicker.tsx";
 import { DraftAttachments, type DraftAttachment, type DraftEditing } from "./Attachments.tsx";
 import { useComposerSuggestions } from "./ComposerSuggestions.tsx";
@@ -22,11 +23,14 @@ import { DraftEmbed } from "./Embeds.tsx";
 import { fetchPreview, previewLink, type ChatEmbed } from "./embeds.ts";
 import EmojiButton from "./EmojiButton.tsx";
 import { haptics } from "../haptics.ts";
-import type { ChatGif } from "./klipy.ts";
+import { gifOf, type ChatGif } from "./klipy.ts";
 import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 import type { MentionCandidate } from "./mentions.ts";
+import type { ChatReplyReference } from "./types.ts";
 import { MAX_ATTACHMENTS } from "./uploads.ts";
 import { useVoiceRecorder, type VoiceComposer } from "./VoiceRecorder.tsx";
+
+const EMPTY_DRAFTS: DraftAttachment[] = [];
 
 const ScheduleDialogModal = lazy(() =>
   import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduleDialogModal })),
@@ -41,7 +45,15 @@ export interface ComposerEdit {
   saving: boolean;
   error?: string;
   canSave: boolean;
-  hasGif?: boolean;
+  /** Existing reply target of the message being edited (read-only context). */
+  replyTo?: ChatReplyReference;
+  replyHidden?: boolean;
+  /** Staged KLIPY GIF/sticker on the message being edited. */
+  gif?: ChatGif;
+  onSelectGif?: (gif: ChatGif, query: string) => void;
+  onRemoveGif?: () => void;
+  onJumpToMessage?: () => void;
+  onJumpToReply?: (reference: ChatReplyReference) => void;
   onChange: (text: string) => void;
   onSave: () => Promise<void>;
   onReload: () => Promise<void>;
@@ -49,14 +61,45 @@ export interface ComposerEdit {
 }
 
 export function EditDraftBanner({ edit }: { edit: ComposerEdit }) {
+  const reply = edit.replyTo;
+  const replyText = reply ? (reply.fullText ?? reply.text).trim() : "";
+  const replyGif = reply ? gifOf({ gif: reply.gif }) : undefined;
+  const replyExcerpt =
+    !reply || edit.replyHidden
+      ? ""
+      : replyText ||
+        (replyGif
+          ? replyGif.kind === "sticker"
+            ? "Sticker"
+            : "GIF"
+          : reply.hasAttachments
+            ? "Attachment"
+            : "Message");
   return (
     <div className="chat-reply-draft chat-edit-draft" role="status">
       <div className="chat-reply-draft-head">
-        <Pencil size={13} className="chat-edit-draft-icon" aria-hidden="true" />
-        <span className="chat-reply-draft-heading">
-          <strong>Editing message</strong>
-          <span className="chat-reply-draft-inline-text"> · Previous versions remain visible</span>
-        </span>
+        {edit.onJumpToMessage ? (
+          <button
+            type="button"
+            className="chat-edit-draft-locate"
+            title="Jump to message"
+            onClick={edit.onJumpToMessage}
+          >
+            <Pencil size={13} className="chat-edit-draft-icon" aria-hidden="true" />
+            <span className="chat-reply-draft-heading">
+              <strong>Editing message</strong>
+              <span className="chat-reply-draft-inline-text"> · Previous versions remain visible</span>
+            </span>
+          </button>
+        ) : (
+          <>
+            <Pencil size={13} className="chat-edit-draft-icon" aria-hidden="true" />
+            <span className="chat-reply-draft-heading">
+              <strong>Editing message</strong>
+              <span className="chat-reply-draft-inline-text"> · Previous versions remain visible</span>
+            </span>
+          </>
+        )}
         <button
           type="button"
           className="chat-reply-draft-cancel"
@@ -68,6 +111,29 @@ export function EditDraftBanner({ edit }: { edit: ComposerEdit }) {
           <X size={15} aria-hidden="true" />
         </button>
       </div>
+      {reply &&
+        (edit.onJumpToReply ? (
+          <button
+            type="button"
+            className="chat-edit-reply-row"
+            title="Jump to replied message"
+            onClick={() => edit.onJumpToReply?.(reply)}
+          >
+            <Reply size={13} strokeWidth={2.4} className="chat-reply-arrow" aria-hidden="true" />
+            <span className="chat-edit-reply-text">
+              Replying to <strong>{edit.replyHidden ? "blocked message" : reply.author.name}</strong>
+              {replyExcerpt && <span className="chat-reply-draft-inline-text"> · {replyExcerpt}</span>}
+            </span>
+          </button>
+        ) : (
+          <div className="chat-edit-reply-row">
+            <Reply size={13} strokeWidth={2.4} className="chat-reply-arrow" aria-hidden="true" />
+            <span className="chat-edit-reply-text">
+              Replying to <strong>{edit.replyHidden ? "blocked message" : reply.author.name}</strong>
+              {replyExcerpt && <span className="chat-reply-draft-inline-text"> · {replyExcerpt}</span>}
+            </span>
+          </div>
+        ))}
     </div>
   );
 }
@@ -490,12 +556,16 @@ const Composer = memo(function Composer({
   const canAttach = !!attachments?.enabled;
   const showsPlus = !!attachments || showsSchedule;
   const voice = useVoiceRecorder({
-    voice: editing ? undefined : attachments?.voice,
+    voice: attachments?.voice,
     // One send at a time: a voice message waits for the pending one.
-    disabled: editing || !canAttach || disabled || !identityReady || sending || sendRejected || !!pendingSend,
+    disabled:
+      !canAttach ||
+      disabled ||
+      !!activeEdit?.saving ||
+      (!editing && (!identityReady || sending || sendRejected || !!pendingSend)),
     hasDraft: !!value.trim(),
     returnFocus: composerRef,
-    onSendText: (text) => void submit(text),
+    onSendText: editing ? undefined : (text) => void submit(text),
   });
 
   const clearSendHold = () => {
@@ -530,19 +600,21 @@ const Composer = memo(function Composer({
         data-editing={editing ? "true" : undefined}
       >
         {activeEdit ? <EditDraftBanner edit={activeEdit} /> : replyDraft}
-        {attachments && (
+        {(attachments || activeEdit?.gif) && (
           <DraftAttachments
-            drafts={attachments.drafts}
-            onRemove={activeEdit?.saving ? undefined : attachments.onRemove}
-            onRetry={attachments.onRetry}
-            onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments.onToggleSpoiler}
-            editing={attachments.editing}
+            drafts={attachments?.drafts ?? EMPTY_DRAFTS}
+            gif={activeEdit?.gif}
+            onRemoveGif={activeEdit?.saving ? undefined : activeEdit?.onRemoveGif}
+            onRemove={activeEdit?.saving ? undefined : attachments?.onRemove}
+            onRetry={attachments?.onRetry}
+            onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments?.onToggleSpoiler}
+            editing={attachments?.editing}
           />
         )}
         {voice.voicePill ?? (
           <form
             data-attach={showsPlus || undefined}
-            data-voice={(!editing && !!attachments?.voice) || undefined}
+            data-voice={!!attachments?.voice || undefined}
             data-dictating={voice.dictating}
             data-send={sendable || editing || undefined}
             onSubmit={(event) => {
@@ -572,7 +644,7 @@ const Composer = memo(function Composer({
                 filesEnabled={!!attachments && canAttach}
                 count={attachments?.drafts.length ?? 0}
                 onAdd={attachments?.onAdd}
-                onVoiceNote={!editing && attachments ? voice.startVoiceNote : undefined}
+                onVoiceNote={attachments ? voice.startVoiceNote : undefined}
                 voiceNoteDisabled={!!attachments?.voice?.blockedReason || !!voice.active}
                 voiceNoteReason={attachments?.voice?.blockedReason}
                 onSchedule={showsSchedule ? () => setScheduleOpen(true) : undefined}
@@ -659,19 +731,21 @@ const Composer = memo(function Composer({
                   disabled={disabled || !!activeEdit?.saving}
                   onSelect={chooseEmoji}
                   returnFocus={composerRef}
-                  gifDisabled={!identityReady || sending || !!pendingSend}
+                  gifDisabled={editing ? !!activeEdit.saving : !identityReady || sending || !!pendingSend}
                   onSendGif={
-                    !editing && onSendGif
-                      ? (gif, query) => {
-                          setValidationError(undefined);
-                          void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
-                            setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
-                          );
-                        }
-                      : undefined
+                    editing
+                      ? activeEdit.onSelectGif
+                      : onSendGif
+                        ? (gif, query) => {
+                            setValidationError(undefined);
+                            void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
+                              setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
+                            );
+                          }
+                        : undefined
                   }
                 />
-                {!editing && voice.button}
+                {voice.button}
                 {editing ? (
                   <button
                     type="submit"

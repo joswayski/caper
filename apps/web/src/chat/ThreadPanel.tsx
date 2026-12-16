@@ -718,27 +718,28 @@ export default function ThreadPanel({
     }
   };
   const voice = useVoiceRecorder({
-    voice:
-      !editing && threadVoice
-        ? {
+    voice: threadVoice
+      ? editing
+        ? threadVoice
+        : {
             ...threadVoice,
             // A voice reply follows the "Also send to" choice like a typed one.
             onRecorded: (recording) => threadVoice.onRecorded(recording, { broadcast: draft.broadcast }),
             onSendVoice: (recording) =>
               (threadVoice.onSendVoice ?? threadVoice.onRecorded)(recording, { broadcast: draft.broadcast }),
           }
-        : undefined,
+      : undefined,
     disabled:
-      editing ||
       !canAttach ||
       readOnly ||
       state.phase !== "ready" ||
       !!state.thread?.loading ||
-      !!state.pendingSend ||
+      !!activeEdit?.saving ||
+      (!editing && !!state.pendingSend) ||
       !client,
     hasDraft: !!inputText.trim(),
     returnFocus: composer,
-    onSendText: (text) => void submit(text),
+    onSendText: editing ? undefined : (text) => void submit(text),
   });
   const subChannelId = state.channelId;
   const subRootId = state.thread?.rootId;
@@ -1186,20 +1187,22 @@ export default function ThreadPanel({
                   />
                 )
               )}
-              {attachments && (
+              {(attachments || activeEdit?.gif) && (
                 <DraftAttachments
-                  drafts={attachments.drafts}
-                  onRemove={activeEdit?.saving ? undefined : attachments.onRemove}
-                  onRetry={attachments.onRetry}
-                  onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments.onToggleSpoiler}
-                  editing={attachments.editing}
+                  drafts={attachments?.drafts ?? []}
+                  gif={activeEdit?.gif}
+                  onRemoveGif={activeEdit?.saving ? undefined : activeEdit?.onRemoveGif}
+                  onRemove={activeEdit?.saving ? undefined : attachments?.onRemove}
+                  onRetry={attachments?.onRetry}
+                  onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments?.onToggleSpoiler}
+                  editing={attachments?.editing}
                 />
               )}
               {voice.voicePill ?? (
                 <form
                   className="chat-thread-send-row"
                   data-attach={!!attachments || undefined}
-                  data-voice={(!editing && !!attachments?.voice) || undefined}
+                  data-voice={!!attachments?.voice || undefined}
                   data-dictating={voice.dictating}
                   data-send={sendable || editing || undefined}
                   onSubmit={(event) => {
@@ -1234,7 +1237,7 @@ export default function ThreadPanel({
                       disabled={!canAttach || !!activeEdit?.saving || !!voice.dictating}
                       count={attachments.drafts.length}
                       onAdd={attachments.onAdd}
-                      onVoiceNote={!editing ? voice.startVoiceNote : undefined}
+                      onVoiceNote={voice.startVoiceNote}
                       voiceNoteDisabled={!!attachments.voice?.blockedReason || !!voice.active}
                       voiceNoteReason={attachments.voice?.blockedReason}
                     />
@@ -1313,19 +1316,25 @@ export default function ThreadPanel({
                         disabled={state.phase !== "ready" || state.thread.loading || !!activeEdit?.saving}
                         onSelect={chooseEmoji}
                         returnFocus={composer}
-                        gifDisabled={!client || readOnly || !!state.pendingSend || state.sendRejected}
+                        gifDisabled={
+                          editing
+                            ? !!activeEdit.saving
+                            : !client || readOnly || !!state.pendingSend || state.sendRejected
+                        }
                         onSendGif={
-                          !editing && onSendGif
-                            ? (gif, query) => {
-                                setValidation(undefined);
-                                onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
-                                  setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
-                                );
-                              }
-                            : undefined
+                          editing
+                            ? activeEdit.onSelectGif
+                            : onSendGif
+                              ? (gif, query) => {
+                                  setValidation(undefined);
+                                  onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
+                                    setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
+                                  );
+                                }
+                              : undefined
                         }
                       />
-                      {!editing && voice.button}
+                      {voice.button}
                     </div>
                   )}
                   {editing ? (

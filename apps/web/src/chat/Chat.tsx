@@ -565,6 +565,8 @@ function Chat({
     focusKey: number;
     text: string;
     attachments: DraftAttachment[];
+    gif?: ChatGif;
+    gifQuery?: string;
     saving: boolean;
     waiting?: boolean;
     error?: string;
@@ -882,6 +884,7 @@ function Chat({
       focusKey: Date.now(),
       text: target.content.text,
       attachments: attachmentsOf(target).map(existingEditDraft),
+      gif: gifOf(target.content),
       saving: false,
     });
   };
@@ -1818,12 +1821,6 @@ function Chat({
     const channel = state.channelId;
     const settings = compression;
     if (!session || !signedIn || !settings || !channel || !files.length) return;
-    if (gifOf(session.message.content)) {
-      setEditSession((current) =>
-        current ? { ...current, attachError: "GIF messages can’t include files." } : current,
-      );
-      return;
-    }
     const room = MAX_ATTACHMENTS - session.attachments.length;
     if (room <= 0) {
       setEditSession((current) =>
@@ -1870,6 +1867,45 @@ function Chat({
     setEditSession((current) =>
       current ? { ...current, attachError, attachments: [...current.attachments, ...added] } : current,
     );
+  };
+
+  const addEditVoice = (recording: VoiceRecording) => {
+    const session = latestEdit.current;
+    const channel = state.channelId;
+    if (!session || !signedIn || !channel || session.saving) return;
+    if (session.attachments.length >= MAX_ATTACHMENTS) {
+      setEditSession((current) =>
+        current ? { ...current, attachError: `You can attach up to ${MAX_ATTACHMENTS} files.` } : current,
+      );
+      return;
+    }
+    if (session.attachments.some((item) => item.voice)) return;
+    const key = crypto.randomUUID();
+    const localUrl = URL.createObjectURL(recording.blob);
+    editObjectUrls.current.add(localUrl);
+    const upload = AttachmentUpload.voice(channel, recording, (next) => {
+      setEditSession((current) =>
+        current
+          ? {
+              ...current,
+              attachments: current.attachments.map((item) => (item.key === key ? { ...item, ...next } : item)),
+            }
+          : current,
+      );
+    });
+    editUploads.current.set(key, upload);
+    const added: DraftAttachment = {
+      key,
+      name: VOICE_LABEL,
+      localUrl,
+      sourceSize: recording.blob.size,
+      progress: 0,
+      voice: { durationMs: recording.durationMs, waveform: recording.waveform },
+    };
+    setEditSession((current) =>
+      current ? { ...current, attachError: undefined, attachments: [...current.attachments, added] } : current,
+    );
+    void upload.ensure().catch(() => {});
   };
 
   const removeEditAttachment = (key: string) => {
@@ -1927,7 +1963,7 @@ function Chat({
     const session = latestEdit.current;
     const client = clientRef.current;
     if (!session || !client || session.saving) return;
-    const hasGif = !!gifOf(session.message.content);
+    const hasGif = !!session.gif;
     if ((!session.text.trim() && session.attachments.length === 0 && !hasGif) || countCodePoints(session.text) > 4_000)
       return;
     const newItems = session.attachments.filter((item) => !item.key.startsWith("existing:"));
@@ -1967,12 +2003,24 @@ function Chat({
         nextAttachments.some(
           (item, index) => item.id !== original[index].id || item.spoiler !== original[index].spoiler,
         );
+      const originalGif = gifOf(afterUpload.message.content);
+      const gifChanged =
+        (afterUpload.gif?.slug ?? null) !== (originalGif?.slug ?? null) ||
+        (afterUpload.gif?.kind ?? null) !== (originalGif?.kind ?? null) ||
+        (afterUpload.gif?.gif ?? null) !== (originalGif?.gif ?? null) ||
+        (afterUpload.gif?.webp ?? null) !== (originalGif?.webp ?? null);
+      const gifPatch: ChatGif | null | undefined = gifChanged ? (afterUpload.gif ?? null) : undefined;
       await client.editMessage(
         afterUpload.message.id,
         afterUpload.text,
         afterUpload.message.revision ?? 1,
         attachmentsChanged ? nextAttachments : undefined,
+        gifPatch,
       );
+      if (gifChanged && afterUpload.gif && afterUpload.gifQuery !== undefined) {
+        const key = await klipyConfig();
+        if (key) shareKlipy(key, afterUpload.gif, afterUpload.gifQuery);
+      }
       clearEditUploads(false);
       setEditSession(undefined);
     } catch (failure) {
@@ -2006,6 +2054,7 @@ function Chat({
         focusKey: Date.now(),
         text: latest.content.text,
         attachments: attachmentsOf(latest).map(existingEditDraft),
+        gif: gifOf(latest.content),
         saving: false,
       });
     } catch (failure) {
@@ -2763,6 +2812,7 @@ function Chat({
   });
   const rejectedEditBlocked = state.sendRejected ? hasDraft : undefined;
   const activeThreadRootId = state.thread?.rootId;
+  const editingMessageId = editSession?.message.id;
   const renderMessage = useCallback(
     (
       index: number,
@@ -2828,6 +2878,7 @@ function Chat({
           sendUploadFailed={channelPending ? state.sendUploadFailed : undefined}
           sendRejected={channelPending ? state.sendRejected : undefined}
           editBlocked={channelPending ? rejectedEditBlocked : undefined}
+          editing={!pending && editingMessageId === message.id}
           actions={rowActions}
         />
       );
@@ -2865,6 +2916,7 @@ function Chat({
       state.sendUploadFailed,
       state.sendRejected,
       rejectedEditBlocked,
+      editingMessageId,
       rowActions,
     ],
   );
@@ -2929,18 +2981,63 @@ function Chat({
   }, [signedIn, readOnly, composerCallbacks, sendOnStop, channelVoiceBlockedReason, channelVoiceStatus]);
   const channelEditing = editSession?.target === "channel" ? editSession : undefined;
   const threadEditing = state.thread && editSession?.target === state.thread.rootId ? editSession : undefined;
+  const editVoiceFor = (session: typeof editSession): VoiceComposer | undefined => {
+    if (!session || !signedIn || readOnly) return undefined;
+    const blockedReason = session.attachments.some((draft) => draft.voice)
+      ? "Remove the voice message to record another"
+      : session.attachments.length >= MAX_ATTACHMENTS
+        ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+        : undefined;
+    return {
+      onRecorded: addEditVoice,
+      blockedReason,
+    };
+  };
   const buildComposerEdit = (session: typeof editSession): ComposerEdit | undefined => {
     if (!session) return undefined;
-    const hasGif = !!gifOf(session.message.content);
+    const hasGif = !!session.gif;
     const count = session.text.length < 3000 ? session.text.length : countCodePoints(session.text);
     const hasFailedUpload = session.attachments.some((item) => !item.key.startsWith("existing:") && !!item.error);
+    const replyTo = session.message.replyTo;
+    const replyHidden = !!replyTo && blockedIds.has(replyTo.author.id) && replyTo.author.id !== viewerId;
     return {
       messageId: session.message.id,
       focusKey: session.focusKey,
       text: session.text,
       saving: session.saving,
       error: session.error,
-      hasGif,
+      replyTo,
+      replyHidden,
+      gif: session.gif,
+      onSelectGif:
+        signedIn && canSend && access.attach
+          ? (gif, query) =>
+              setEditSession((current) =>
+                current && current.message.id === session.message.id
+                  ? { ...current, gif, gifQuery: query, error: undefined }
+                  : current,
+              )
+          : undefined,
+      onRemoveGif: () =>
+        setEditSession((current) =>
+          current && current.message.id === session.message.id
+            ? { ...current, gif: undefined, gifQuery: undefined }
+            : current,
+        ),
+      onJumpToMessage: () => {
+        void goToMessage({
+          id: session.message.id,
+          channelId: session.message.channelId,
+          threadRootId: session.message.threadRootId,
+        });
+      },
+      onJumpToReply: (reference) => {
+        void goToMessage({
+          id: reference.id,
+          channelId: session.message.channelId,
+          threadRootId: reference.threadRootId,
+        });
+      },
       canSave:
         !session.saving &&
         !hasFailedUpload &&
@@ -2959,23 +3056,21 @@ function Chat({
   const threadEdit = buildComposerEdit(threadEditing);
   const channelAttachmentsActive =
     (signedIn && access.attach) || (channelEditing ? channelEditing.attachments.length > 0 : channelDrafts.length > 0);
-  const channelAttachmentsDisabledReason =
-    channelEditing && gifOf(channelEditing.message.content)
-      ? "GIF messages can’t include files."
-      : !access.attach
-        ? "You can’t attach files in this channel."
-        : compression === null || state.phase === "error" || readOnly || !signedIn
-          ? "File uploads are unavailable"
-          : "Checking file uploads…";
+  const channelAttachmentsDisabledReason = !access.attach
+    ? "You can’t attach files in this channel."
+    : compression === null || state.phase === "error" || readOnly || !signedIn
+      ? "File uploads are unavailable"
+      : "Checking file uploads…";
   const channelAttachmentsError = channelEditing ? channelEditing.attachError : attachErrors.channel;
   const channelSendWaiting = channelEditing ? !!channelEditing.waiting : !!uploadWaiting.channel;
   const channelHasPendingSend = !!state.pendingSend;
+  const channelEditVoice = editVoiceFor(channelEditing);
   const channelAttachments = useMemo(
     () =>
       channelAttachmentsActive
         ? channelEditing
           ? {
-              enabled: canAttach && !gifOf(channelEditing.message.content),
+              enabled: canAttach,
               disabledReason: channelAttachmentsDisabledReason,
               drafts: channelEditing.attachments,
               error: channelAttachmentsError,
@@ -2984,6 +3079,7 @@ function Chat({
               onRemove: removeEditAttachment,
               onRetry: retryEditAttachment,
               onToggleSpoiler: toggleEditSpoiler,
+              voice: channelEditVoice,
             }
           : {
               enabled: canAttach,
@@ -3013,6 +3109,7 @@ function Chat({
       channelHasPendingSend,
       draftEditing,
       channelVoice,
+      channelEditVoice,
     ],
   );
   const markListReady = useCallback(() => setListReady(true), []);
@@ -3973,14 +4070,12 @@ function Chat({
               (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
                 ? threadEditing
                   ? {
-                      enabled: canAttach && !state.thread.loading && !gifOf(threadEditing.message.content),
-                      disabledReason: gifOf(threadEditing.message.content)
-                        ? "GIF messages can’t include files."
-                        : !access.attach
-                          ? "You can’t attach files in this channel."
-                          : compression === null || state.phase === "error" || readOnly || !signedIn
-                            ? "File uploads are unavailable"
-                            : "Checking file uploads…",
+                      enabled: canAttach && !state.thread.loading,
+                      disabledReason: !access.attach
+                        ? "You can’t attach files in this channel."
+                        : compression === null || state.phase === "error" || readOnly || !signedIn
+                          ? "File uploads are unavailable"
+                          : "Checking file uploads…",
                       drafts: threadEditing.attachments,
                       error: threadEditing.attachError,
                       sendWaiting: !!threadEditing.waiting,
@@ -3988,6 +4083,7 @@ function Chat({
                       onRemove: removeEditAttachment,
                       onRetry: retryEditAttachment,
                       onToggleSpoiler: toggleEditSpoiler,
+                      voice: editVoiceFor(threadEditing),
                     }
                   : {
                       enabled: canAttach && !state.thread.loading,

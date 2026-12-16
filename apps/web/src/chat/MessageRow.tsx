@@ -12,7 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type Ref,
 } from "react";
-import { Ban, MoreHorizontal, Phone, Pin, SmilePlus, UserPlus } from "lucide-react";
+import { Ban, MoreHorizontal, Pencil, Phone, Pin, SmilePlus, UserPlus } from "lucide-react";
 import { Reply, Thread } from "../../../../shared/message-icons.ts";
 import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
@@ -395,6 +395,8 @@ export interface MessageRowProps {
   sendRejected?: boolean;
   /** A draft in the composer: a rejected send can't be edited over it. */
   editBlocked?: boolean;
+  /** Currently being edited inline in the composer. */
+  editing?: boolean;
   actions: RowActions;
 }
 
@@ -434,6 +436,7 @@ function MessageRowView({
   sendUploadFailed,
   sendRejected,
   editBlocked,
+  editing,
   actions,
 }: MessageRowProps) {
   const pending = !("content" in message);
@@ -636,7 +639,7 @@ function MessageRowView({
         )}
         <article
           ref={row}
-          className={`chat-message${join ? " chat-message-join" : ""}${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}`}
+          className={`chat-message${join ? " chat-message-join" : ""}${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}${editing ? " chat-message-editing" : ""}`}
           data-message-key={message.clientMessageId}
           data-message-id={"id" in message ? message.id : undefined}
           data-reply-to-me={
@@ -749,7 +752,21 @@ function MessageRowView({
                   {author?.isGuest && <span>Guest</span>}
                   {headerTime}
                   {!grouped && edited}
+                  {!grouped && editing && (
+                    <span className="chat-editing-badge">
+                      <Pencil size={11} aria-hidden="true" />
+                      Editing
+                    </span>
+                  )}
                 </header>
+                {grouped && editing && (
+                  <div className="chat-editing-grouped-row">
+                    <span className="chat-editing-badge">
+                      <Pencil size={11} aria-hidden="true" />
+                      Editing
+                    </span>
+                  </div>
+                )}
                 {!inThread && message.threadRootId && (
                   <button
                     type="button"
@@ -802,18 +819,20 @@ function MessageRowView({
             )}
             {"content" in message && (
               <>
-                <MessageTools
-                  ref={toolsRef}
-                  message={message}
-                  inThread={inThread}
-                  viewerId={viewerId}
-                  canReact={canReact}
-                  canAct={canAct}
-                  readOnly={readOnly}
-                  deleted={deleted}
-                  actionMode={actionMode}
-                  actions={actions}
-                />
+                {!editing && (
+                  <MessageTools
+                    ref={toolsRef}
+                    message={message}
+                    inThread={inThread}
+                    viewerId={viewerId}
+                    canReact={canReact}
+                    canAct={canAct}
+                    readOnly={readOnly}
+                    deleted={deleted}
+                    actionMode={actionMode}
+                    actions={actions}
+                  />
+                )}
                 {!deleted && (!!message.reactions?.length || !!reactionSave?.error) && (
                   <MessageReactions
                     message={message}

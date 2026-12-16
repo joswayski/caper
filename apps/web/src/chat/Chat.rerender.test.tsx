@@ -629,3 +629,67 @@ test("join notifications render individually and allow reactions, replies and th
   expect(labels).not.toContain("Edit message");
   expect(labels).not.toContain("Mark unread");
 });
+
+test("Edit message from the actions menu focuses the composer, highlights the row, and keeps reply context", async () => {
+  const replyHistory = {
+    space: { id: "space", name: "Fixture space" },
+    channel: { id: "channel", name: "general" },
+    hasMore: false,
+    messages: [
+      {
+        id: "msg-orig",
+        channelId: "channel",
+        seq: "1",
+        clientMessageId: "client-orig",
+        author: { id: "alex", name: "Alex", isGuest: false },
+        content: { version: 1, type: "text", text: "Can you drop the clip?" },
+        createdAt: new Date(Date.UTC(2026, 9, 10, 12, 0)).toISOString(),
+      },
+      {
+        id: "msg-reply",
+        channelId: "channel",
+        seq: "2",
+        clientMessageId: "client-reply",
+        author: { id: "viewer", name: "Viewer", isGuest: false },
+        content: { version: 1, type: "text", text: "CONE RPELY 4" },
+        replyTo: {
+          id: "msg-orig",
+          author: { id: "alex", name: "Alex", isGuest: false },
+          text: "Can you drop the clip?",
+          deleted: false,
+          hasAttachments: false,
+        },
+        createdAt: new Date(Date.UTC(2026, 9, 10, 12, 1)).toISOString(),
+      },
+    ],
+  } as GeneralChatHistory;
+  await render(
+    <Chat name="Viewer" signedIn identityReady accountId="viewer" channelId="channel" initialHistory={replyHistory} />,
+  );
+  await act(async () =>
+    fixture.clients.at(-1)!.emit({ phase: "ready", author: { id: "viewer", name: "Viewer", isGuest: false } }),
+  );
+  const replyRow = () => container.querySelector<HTMLElement>('[data-message-id="msg-reply"]')!;
+  await act(async () => replyRow().querySelector<HTMLButtonElement>(".chat-message-actions-trigger")!.click());
+  const editButton = [...document.querySelectorAll<HTMLButtonElement>(".chat-message-actions button")].find(
+    (button) => button.textContent?.trim() === "Edit message",
+  )!;
+  await act(async () => editButton.click());
+  await act(async () => Promise.resolve());
+
+  // Composer takes and keeps focus after the actions menu unmounts.
+  const composer = container.querySelector<ComposerInput>("#chat-message")!;
+  expect(document.activeElement).toBe(composer);
+  expect(composer.value).toBe("CONE RPELY 4");
+
+  // In-chat row is highlighted with an Editing badge and hides hover tools.
+  expect(replyRow().classList).toContain("chat-message-editing");
+  expect(replyRow().querySelector(".chat-editing-badge")?.textContent).toContain("Editing");
+  expect(replyRow().querySelector(".chat-message-tools")).toBeNull();
+
+  // Edit banner shows the existing reply context (read-only).
+  const banner = container.querySelector(".chat-edit-draft")!;
+  expect(banner.textContent).toContain("Editing message");
+  expect(banner.textContent).toContain("Replying to Alex");
+  expect(banner.textContent).toContain("Can you drop the clip?");
+});

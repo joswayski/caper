@@ -254,6 +254,8 @@ enum Compose {
         request: u64,
         stashed_text: String,
         stashed_files: Vec<DraftFile>,
+        gif: Option<caper_client::klipy::Gif>,
+        gif_share: Option<caper_client::klipy::Share>,
     },
 }
 
@@ -3377,6 +3379,7 @@ impl App {
                 surface: "pins",
                 images: &self.images,
                 reactions: &state.reactions,
+                editing_id: None,
             };
             let pinned: Vec<Message> = state.timeline.pinned_messages().cloned().collect();
             pinned
@@ -4100,17 +4103,6 @@ impl App {
                 return;
             };
             if paths.is_empty() || !Self::can_attach(&state) {
-                return;
-            }
-            if !thread
-                && matches!(
-                    &state.compose,
-                    Some(Compose::Edit { original, .. }) if original.content.gif.is_some()
-                )
-            {
-                state.send_error = Some("GIF messages can’t include files.".into());
-                drop(state);
-                self.render();
                 return;
             }
             let root = Self::composer_root(&state, thread);
@@ -4874,6 +4866,8 @@ impl App {
                     original,
                     stashed_text,
                     stashed_files,
+                    gif,
+                    gif_share,
                     ..
                 }) = state.compose.take()
             {
@@ -4887,13 +4881,15 @@ impl App {
                             .map(|a| (a.id.clone(), file.spoiler))
                     })
                     .collect();
-                let kept_for_validation = next.len() + usize::from(original.content.gif.is_some());
+                let kept_for_validation = next.len() + usize::from(gif.is_some());
                 if !caper_client::edits::valid_edit(text, kept_for_validation) {
                     state.compose = Some(Compose::Edit {
                         original,
                         request: 0,
                         stashed_text,
                         stashed_files,
+                        gif,
+                        gif_share,
                     });
                     return;
                 }
@@ -4904,6 +4900,7 @@ impl App {
                     .map(|a| (a.id.clone(), a.spoiler))
                     .collect();
                 let attachments = (next != orig_files).then_some(next);
+                let gif_patch = (gif != original.content.gif).then_some(gif.clone());
                 state.edit_request += 1;
                 let request = state.edit_request;
                 self.worker.send(Command::EditMessage {
@@ -4914,12 +4911,15 @@ impl App {
                     original: original.clone(),
                     text: text.to_owned(),
                     attachments,
+                    gif: gif_patch,
                 });
                 state.compose = Some(Compose::Edit {
                     original,
                     request,
                     stashed_text,
                     stashed_files,
+                    gif,
+                    gif_share,
                 });
                 state.send_error = None;
                 state.edit_failed = false;
@@ -5223,6 +5223,8 @@ impl App {
                 original,
                 stashed_text,
                 stashed_files,
+                gif,
+                gif_share,
                 ..
             }) = state.compose.take()
             else {
@@ -5242,6 +5244,8 @@ impl App {
                 request,
                 stashed_text,
                 stashed_files,
+                gif,
+                gif_share,
             });
             state.send_error = None;
             state.edit_failed = false;
@@ -5282,11 +5286,14 @@ impl App {
             state.files = kept;
             self.seed_edit_files(&mut state, &message);
             let text = message.content.text.clone();
+            let gif = message.content.gif.clone();
             state.compose = Some(Compose::Edit {
                 original: Box::new(message),
                 request: 0,
                 stashed_text,
                 stashed_files,
+                gif,
+                gif_share: None,
             });
             state.send_error = None;
             state.edit_failed = false;
@@ -5298,6 +5305,10 @@ impl App {
         buffer.place_cursor(&buffer.end_iter());
         self.restoring.set(false);
         self.ui.composer.view.grab_focus();
+        let composer_view = self.ui.composer.view.clone();
+        glib::idle_add_local_once(move || {
+            composer_view.grab_focus();
+        });
         self.render();
     }
 
@@ -7131,6 +7142,7 @@ impl App {
                             }) => (stashed_text, stashed_files),
                             _ => (String::new(), Vec::new()),
                         };
+                        let gif = snapshot.content.gif.clone();
                         self.clear_edit_files(state, true);
                         self.seed_edit_files(state, &snapshot);
                         state.compose = Some(Compose::Edit {
@@ -7138,6 +7150,8 @@ impl App {
                             request: 0,
                             stashed_text,
                             stashed_files,
+                            gif,
+                            gif_share: None,
                         });
                         state.send_error = None;
                         state.edit_failed = false;
@@ -7152,9 +7166,13 @@ impl App {
                             if let Some(Compose::Edit {
                                 stashed_text,
                                 stashed_files,
+                                gif_share,
                                 ..
                             }) = state.compose.take()
                             {
+                                if let Some(share) = gif_share {
+                                    share.send();
+                                }
                                 self.clear_edit_files(state, false);
                                 state.files.extend(stashed_files);
                                 state.files_revision += 1;
@@ -8375,18 +8393,12 @@ impl App {
         ui.composer.view.set_sensitive(can_send);
         self.render_scheduled(&state, joined && can_send && state.channel.is_some());
         let attach = Self::can_attach(&state);
-        let edit_gif = matches!(
-            &state.compose,
-            Some(Compose::Edit { original, .. }) if original.content.gif.is_some()
-        );
-        ui.composer.attach.set_sensitive(attach && !edit_gif);
+        ui.composer.attach.set_sensitive(attach);
         ui.thread_composer.attach.set_sensitive(attach);
         let attach_allowed = state.can_here(permissions::ATTACH_FILES);
         ui.composer.attach.set_visible(attach_allowed);
         ui.thread_composer.attach.set_visible(attach_allowed);
-        let why = if edit_gif {
-            "GIF messages can’t include files."
-        } else if attach {
+        let why = if attach {
             "Attach files"
         } else if !state.can_here(permissions::ATTACH_FILES) {
             "You don’t have permission to attach files in this channel."
@@ -8452,16 +8464,61 @@ impl App {
                 self.render_reply_shelf(0, &ui.compose_shelf, quote, &ui.window);
                 ui.compose_bar.set_visible(true);
             }
-            Some(Compose::Edit { .. }) => {
+            Some(Compose::Edit { original, gif, .. }) => {
                 ui.compose_arrow.set_visible(false);
                 ui.compose_label
-                    .set_label("Editing message · Enter to save, Escape to cancel");
-                ui.compose_excerpt.set_visible(false);
+                    .set_markup("<b>Editing message</b> · Previous versions remain visible");
+                if let Some(quote) = original.reply_to.as_ref() {
+                    let excerpt = reply_excerpt(quote);
+                    ui.compose_excerpt.set_markup(&format!(
+                        "Replying to <b>{}</b> · {}",
+                        glib::markup_escape_text(&quote.author.name),
+                        excerpt,
+                    ));
+                    ui.compose_excerpt.set_visible(true);
+                } else {
+                    ui.compose_excerpt.set_visible(false);
+                }
                 self.reply_shelves.borrow_mut()[0] = None;
                 while let Some(child) = ui.compose_shelf.first_child() {
                     ui.compose_shelf.remove(&child);
                 }
-                ui.compose_shelf.set_visible(false);
+                if let Some(gif) = gif {
+                    let kind_label = if gif.kind == caper_client::klipy::Kind::Sticker {
+                        "Sticker"
+                    } else {
+                        "GIF"
+                    };
+                    let title = if gif.title.trim().is_empty() {
+                        kind_label.to_owned()
+                    } else {
+                        format!("{kind_label}: {}", gif.title.trim())
+                    };
+                    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    chip.add_css_class("reply-file-chip");
+                    let name = gtk::Label::new(Some(&title));
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    name.set_max_width_chars(32);
+                    let remove = gtk::Button::with_label("×");
+                    remove.set_tooltip_text(Some("Remove GIF"));
+                    remove.add_css_class("flat");
+                    let app = self.clone();
+                    remove.connect_clicked(move |_| {
+                        if let Some(Compose::Edit { gif, gif_share, .. }) =
+                            &mut app.state.borrow_mut().compose
+                        {
+                            *gif = None;
+                            *gif_share = None;
+                        }
+                        app.render();
+                    });
+                    chip.append(&name);
+                    chip.append(&remove);
+                    ui.compose_shelf.append(&chip);
+                    ui.compose_shelf.set_visible(true);
+                } else {
+                    ui.compose_shelf.set_visible(false);
+                }
                 ui.compose_bar.set_visible(true);
             }
             None => {
@@ -8698,6 +8755,10 @@ impl App {
             let revealed = self.images.media.revealed.borrow();
             let blocked = state.blocked_ids();
             let bits = state.channel_bits();
+            let editing_id = match &state.compose {
+                Some(Compose::Edit { original, .. }) => Some(original.id.as_str()),
+                _ => None,
+            };
             let viewer = |in_thread| rows::Viewer {
                 thread_unread: &state.thread_unread,
                 reactors: &state.reactors,
@@ -8714,6 +8775,7 @@ impl App {
                 surface: if in_thread { "thread" } else { "channel" },
                 images: &self.images,
                 reactions: &state.reactions,
+                editing_id,
             };
             let draft = |thread: Option<&str>| {
                 state

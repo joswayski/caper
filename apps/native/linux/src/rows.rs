@@ -138,6 +138,8 @@ pub struct Row {
     pub mentioned: bool,
     /// Someone replied to you: the same row, tinted a little deeper.
     pub replied: bool,
+    /// Currently being edited inline in the composer.
+    pub editing: bool,
     /// The message a jump opened ("View original", a forward's original):
     /// when that jump began (monotonic µs), for its fading highlight
     /// (`flash`).
@@ -545,6 +547,7 @@ impl Row {
             broadcast: false,
             mentioned: false,
             replied: false,
+            editing: false,
             focused: None,
             unread: false,
             beginning: false,
@@ -972,6 +975,8 @@ pub struct Viewer<'a> {
     pub expanded_quotes: &'a std::collections::HashSet<String>,
     /// What each message link in the text resolved to.
     pub link_cards: &'a caper_client::link_cards::LinkCards,
+    /// The message currently being edited inline in the composer.
+    pub editing_id: Option<&'a str>,
 }
 
 impl Viewer<'_> {
@@ -1130,6 +1135,7 @@ pub fn build<'a>(
             broadcast: false,
             mentioned: false,
             replied: false,
+            editing: false,
             focused: None,
             unread: false,
             beginning: false,
@@ -1316,6 +1322,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                 viewer.me,
             ),
         replied: !deleted && message.pin.is_none() && replies_to_me,
+        editing: !deleted && viewer.editing_id == Some(message.id.as_str()),
         team_notice: !deleted && caper_client::mentions::notifies_team(&message.content.mentions),
         content: if deleted {
             crate::content::Content::default()
@@ -2749,7 +2756,9 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     // The wash. A jump's highlight lies under it (`Flash`).
     if row.blocked_run.is_none() {
-        if row.pinned_own {
+        if row.editing {
+            classes.push("editing");
+        } else if row.pinned_own {
             classes.push("pin-wash-own");
         } else if row.pinned_by.is_some() {
             classes.push("pin-wash");
@@ -3427,6 +3436,7 @@ mod tests {
             broadcast: false,
             mentioned: false,
             replied: false,
+            editing: false,
             focused: None,
             unread: false,
             beginning: false,

@@ -1640,6 +1640,11 @@ pub struct EditBar {
     title: IDWriteTextLayout,
     title_w: f32,
     hint: IDWriteTextLayout,
+    reply_line: Option<IDWriteTextLayout>,
+    reply_y: f32,
+    gif_label: Option<IDWriteTextLayout>,
+    gif_rect: Option<Rect>,
+    gif_remove_rect: Option<Rect>,
     error: Option<IDWriteTextLayout>,
     error_y: f32,
     reload_label: Option<IDWriteTextLayout>,
@@ -1647,10 +1652,18 @@ pub struct EditBar {
     pub height: f32,
     pub cancel_hover: bool,
     pub reload_hover: bool,
+    pub gif_remove_hover: bool,
 }
 
 impl EditBar {
-    pub fn new(g: &Gfx, width: f32, busy: bool, error: Option<&str>) -> Result<Self> {
+    pub fn new(
+        g: &Gfx,
+        width: f32,
+        busy: bool,
+        error: Option<&str>,
+        reply: Option<&caper_client::model::MessageReply>,
+        gif: Option<&caper_client::klipy::Gif>,
+    ) -> Result<Self> {
         let card_x = REPLY_SHELL_PAD;
         let card_w = (width - 2.0 * REPLY_SHELL_PAD).max(80.0);
         let content_x = card_x + REPLY_CARD_PAD_X;
@@ -1667,7 +1680,7 @@ impl EditBar {
         let hint_text = if busy {
             " \u{b7} Saving\u{2026}"
         } else {
-            " \u{b7} Enter to save, Escape to cancel"
+            " \u{b7} Previous versions remain visible"
         };
         let hint = g.layout(
             &gfx::wide(hint_text),
@@ -1675,6 +1688,59 @@ impl EditBar {
             (head_avail - title_w).max(16.0),
         )?;
         let mut cursor_y = REPLY_SHELL_PAD + pad_y + REPLY_HEAD_H;
+        let mut reply_line = None;
+        let mut reply_y = cursor_y;
+        if let Some(reply) = reply {
+            reply_y = cursor_y + 5.0;
+            let raw = reply
+                .full_text
+                .as_deref()
+                .unwrap_or(&reply.text)
+                .replace(['\n', '\r'], " ");
+            let excerpt = if !raw.trim().is_empty() {
+                raw.trim().to_string()
+            } else if reply.gif.is_some() {
+                "GIF".to_string()
+            } else if reply.has_attachments {
+                caper_client::model::attachments_label(&reply.attachments).to_string()
+            } else {
+                "Message".to_string()
+            };
+            let line_text = format!("Replying to {} \u{b7} {}", reply.author.name, excerpt);
+            let layout = g.layout(
+                &gfx::wide(&line_text),
+                &g.formats.quote_meta,
+                (content_w - head_left).max(32.0),
+            )?;
+            let lh = gfx::metrics(&layout).height.min(18.0);
+            cursor_y = reply_y + lh + 2.0;
+            reply_line = Some(layout);
+        }
+        let mut gif_label = None;
+        let mut gif_rect = None;
+        let mut gif_remove_rect = None;
+        if let Some(gif) = gif {
+            let gy = cursor_y + 5.0;
+            let kind = if gif.kind == caper_client::klipy::Kind::Sticker {
+                "Sticker"
+            } else {
+                "GIF"
+            };
+            let label_text = if gif.title.trim().is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind}: {}", gif.title.trim())
+            };
+            let max_label_w = (content_w - 36.0).max(40.0);
+            let layout = g.layout(&gfx::wide(&label_text), &g.formats.quote_name, max_label_w)?;
+            let lm = gfx::metrics(&layout);
+            let chip_h = 22.0;
+            let chip_w = (lm.widthIncludingTrailingWhitespace + 32.0).min(content_w);
+            gif_rect = Some((content_x, gy, chip_w, chip_h));
+            gif_remove_rect = Some((content_x + chip_w - 22.0, gy, 22.0, chip_h));
+            cursor_y = gy + chip_h;
+            gif_label = Some(layout);
+        }
         let mut error_layout = None;
         let mut error_y = cursor_y;
         let mut reload_label = None;
@@ -1702,6 +1768,11 @@ impl EditBar {
             title,
             title_w,
             hint,
+            reply_line,
+            reply_y,
+            gif_label,
+            gif_rect,
+            gif_remove_rect,
             error: error_layout,
             error_y,
             reload_label,
@@ -1709,6 +1780,7 @@ impl EditBar {
             height,
             cancel_hover: false,
             reload_hover: false,
+            gif_remove_hover: false,
         })
     }
 
@@ -1718,6 +1790,11 @@ impl EditBar {
 
     pub fn reload_rect(&self, (x, y, _, _): Rect) -> Option<Rect> {
         let (rx, ry, rw, rh) = self.reload_rect?;
+        Some((x + rx, y + ry, rw, rh))
+    }
+
+    pub fn gif_remove_rect(&self, (x, y, _, _): Rect) -> Option<Rect> {
+        let (rx, ry, rw, rh) = self.gif_remove_rect?;
         Some((x + rx, y + ry, rw, rh))
     }
 
@@ -1755,6 +1832,69 @@ impl EditBar {
         let ty = hy + 2.0;
         crate::text::draw(dc, &self.title, tx, ty, &g.brushes.text);
         crate::text::draw(dc, &self.hint, tx + self.title_w, ty, &g.brushes.muted);
+
+        if let Some(reply_line) = &self.reply_line {
+            let dy = y + self.reply_y - 3.0;
+            unsafe {
+                dc.DrawLine(
+                    D2D_POINT_2F { x: hx, y: dy },
+                    D2D_POINT_2F {
+                        x: card.right - REPLY_CARD_PAD_X,
+                        y: dy,
+                    },
+                    &g.brushes.border,
+                    1.0,
+                    None,
+                );
+            }
+            let riy = y + self.reply_y + 1.0;
+            icons::draw(
+                dc,
+                Icon::Reply,
+                rect(hx, riy, hx + REPLY_ARROW, riy + REPLY_ARROW),
+                crate::theme::text_muted(),
+                1.0,
+            );
+            crate::text::draw(dc, reply_line, tx, y + self.reply_y, &g.brushes.muted);
+        }
+
+        if let (Some(label), Some((gx, gy, gw, gh))) = (&self.gif_label, self.gif_rect) {
+            let gr = rect(x + gx, y + gy, x + gx + gw, y + gy + gh);
+            fill_round(dc, gr, RADIUS_ITEM, &g.brushes.raised);
+            stroke_round(dc, gr, RADIUS_ITEM, &g.brushes.border);
+            let lm = gfx::metrics(label);
+            crate::text::draw(
+                dc,
+                label,
+                gr.left + 8.0,
+                gr.top + (gh - lm.height) / 2.0,
+                &g.brushes.text,
+            );
+            if let Some((rx, ry, rw, rh)) = self.gif_remove_rect {
+                let rr = rect(x + rx, y + ry, x + rx + rw, y + ry + rh);
+                if self.gif_remove_hover {
+                    fill_round(dc, rr, RADIUS_ITEM, &g.brushes.hover);
+                }
+                let pad = (rw - 11.0) / 2.0;
+                let vpad = (rh - 11.0) / 2.0;
+                icons::draw(
+                    dc,
+                    Icon::Close,
+                    rect(
+                        rr.left + pad,
+                        rr.top + vpad,
+                        rr.right - pad,
+                        rr.bottom - vpad,
+                    ),
+                    if self.gif_remove_hover {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
+                    1.0,
+                );
+            }
+        }
 
         if let Some(err) = &self.error {
             crate::text::draw(dc, err, hx, y + self.error_y, &g.brushes.error);
@@ -2557,6 +2697,20 @@ impl App {
                 && self
                     .edit_bar
                     .as_ref()
+                    .and_then(|b| b.gif_remove_rect(bar))
+                    .is_some_and(|r| contains(r, x, y))
+            {
+                if let Some(e) = &mut self.edit {
+                    e.gif = None;
+                    e.gif_share = None;
+                }
+                self.rebuild_edit_bar();
+                return true;
+            }
+            if let Some(bar) = self.reply_rect()
+                && self
+                    .edit_bar
+                    .as_ref()
                     .and_then(|b| b.reload_rect(bar))
                     .is_some_and(|r| contains(r, x, y))
             {
@@ -2590,11 +2744,20 @@ impl App {
             let reload_hover = pointer
                 .zip(reload_rect)
                 .is_some_and(|((x, y), r)| contains(r, x, y));
+            let gif_remove_rect = self
+                .reply_rect()
+                .and_then(|bar| self.edit_bar.as_ref()?.gif_remove_rect(bar));
+            let gif_remove_hover = pointer
+                .zip(gif_remove_rect)
+                .is_some_and(|((x, y), r)| contains(r, x, y));
             if let Some(b) = &mut self.edit_bar
-                && (b.cancel_hover != cancel_hover || b.reload_hover != reload_hover)
+                && (b.cancel_hover != cancel_hover
+                    || b.reload_hover != reload_hover
+                    || b.gif_remove_hover != gif_remove_hover)
             {
                 b.cancel_hover = cancel_hover;
                 b.reload_hover = reload_hover;
+                b.gif_remove_hover = gif_remove_hover;
                 self.dirty.reply = true;
                 self.need = true;
             }
