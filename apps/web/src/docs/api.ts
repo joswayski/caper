@@ -37,6 +37,8 @@ interface OpenApiResponse {
 
 interface OpenApiOperation {
   operationId: string;
+  "x-slug"?: string;
+  "x-label"?: string;
   tags?: string[];
   summary: string;
   description?: string;
@@ -58,6 +60,8 @@ interface OpenApiSpec {
     schemas?: Record<string, OpenApiSchema>;
   };
 }
+
+export type ApiGroupTone = "discovery" | "platform" | "invites" | "releases";
 
 export interface ApiFieldDoc {
   name: string;
@@ -84,10 +88,13 @@ export interface ApiResponseDoc {
 
 export interface ApiEndpointDoc {
   id: string;
+  slug: string;
+  label: string;
   operationId: string;
   method: "GET";
   path: string;
   tag: string;
+  tone: ApiGroupTone;
   summary: string;
   description: string;
   cacheControl: string;
@@ -104,6 +111,7 @@ export interface ApiEndpointDoc {
 export interface ApiSectionDoc {
   id: string;
   title: string;
+  tone: ApiGroupTone;
   description: string;
   endpoints: ApiEndpointDoc[];
 }
@@ -116,6 +124,21 @@ function slugify(value: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
+}
+
+function toneForTag(tag: string): ApiGroupTone {
+  switch (tag.toLowerCase()) {
+    case "discovery":
+      return "discovery";
+    case "platform":
+      return "platform";
+    case "invites":
+      return "invites";
+    case "releases":
+      return "releases";
+    default:
+      return "platform";
+  }
 }
 
 function resolveSchema(schema: OpenApiSchema | undefined): OpenApiSchema | undefined {
@@ -243,6 +266,8 @@ function buildEndpoints(): ApiEndpointDoc[] {
     const op = item.get;
     if (!op) continue;
     const tag = op.tags?.[0] ?? "General";
+    const slug = op["x-slug"] ?? slugify(op.operationId);
+    const label = op["x-label"] ?? op.summary;
     const cacheControl = cacheControlFor(op);
     const parameters: ApiParameterDoc[] = (op.parameters ?? []).map((param) => ({
       name: param.name,
@@ -275,11 +300,14 @@ function buildEndpoints(): ApiEndpointDoc[] {
     }
 
     list.push({
-      id: slugify(op.operationId),
+      id: slug,
+      slug,
+      label,
       operationId: op.operationId,
       method: "GET",
       path,
       tag,
+      tone: toneForTag(tag),
       summary: op.summary,
       description: op.description ?? "",
       cacheControl,
@@ -311,6 +339,7 @@ export const apiSections: ApiSectionDoc[] = (() => {
     sections.push({
       id: slugify(tag.name),
       title: tag.name,
+      tone: toneForTag(tag.name),
       description: tag.description ?? "",
       endpoints,
     });
@@ -322,6 +351,7 @@ export const apiSections: ApiSectionDoc[] = (() => {
     sections.push({
       id: slugify(endpoint.tag),
       title: endpoint.tag,
+      tone: endpoint.tone,
       description: "",
       endpoints: apiEndpoints.filter((item) => item.tag === endpoint.tag),
     });
@@ -329,6 +359,24 @@ export const apiSections: ApiSectionDoc[] = (() => {
 
   return sections;
 })();
+
+export const orderedApiEndpoints: ApiEndpointDoc[] = apiSections.flatMap((section) => section.endpoints);
+
+export function getApiEndpointBySlug(slug: string): ApiEndpointDoc | undefined {
+  return orderedApiEndpoints.find((endpoint) => endpoint.slug === slug);
+}
+
+export function getApiEndpointNeighbors(slug: string): {
+  previous?: ApiEndpointDoc;
+  next?: ApiEndpointDoc;
+} {
+  const index = orderedApiEndpoints.findIndex((endpoint) => endpoint.slug === slug);
+  if (index === -1) return {};
+  return {
+    previous: index > 0 ? orderedApiEndpoints[index - 1] : undefined,
+    next: index + 1 < orderedApiEndpoints.length ? orderedApiEndpoints[index + 1] : undefined,
+  };
+}
 
 export function filterApiSections(sections: ApiSectionDoc[], query: string): ApiSectionDoc[] {
   const tokens = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
@@ -340,7 +388,7 @@ export function filterApiSections(sections: ApiSectionDoc[], query: string): Api
         const paramText = endpoint.parameters.map((param) => `${param.name} ${param.description}`).join(" ");
         const fieldText = endpoint.fields.map((field) => `${field.name} ${field.description ?? ""}`).join(" ");
         const haystack =
-          `${sectionText} ${endpoint.method} ${endpoint.path} ${endpoint.summary} ${endpoint.description} ${endpoint.cacheLabel} ${paramText} ${fieldText}`.toLowerCase();
+          `${sectionText} ${endpoint.method} ${endpoint.path} ${endpoint.label} ${endpoint.summary} ${endpoint.description} ${endpoint.cacheLabel} ${paramText} ${fieldText}`.toLowerCase();
         return tokens.every((token) => haystack.includes(token));
       });
       return { ...section, endpoints: matching };
@@ -356,20 +404,21 @@ export function buildSiteLlmsTxt(): string {
     "",
     "## Documentation",
     "",
-    `- [Docs overview](${OPENAPI_BASE_URL}/docs): Limits, permissions, and public API overview.`,
-    `- [Public API reference](${OPENAPI_BASE_URL}/docs/api): Interactive reference for all unauthenticated HTTP endpoints.`,
+    `- [Docs overview](${OPENAPI_BASE_URL}/docs): Limits, permissions, and API overview.`,
+    `- [API reference](${OPENAPI_BASE_URL}/docs/api): Interactive reference for all unauthenticated HTTP endpoints.`,
     `- [Limits & quotas](${OPENAPI_BASE_URL}/docs/limits): Current message, upload, storage, voice, space, and profile limits.`,
     `- [Permissions](${OPENAPI_BASE_URL}/docs/permissions): Space and channel permission bits, defaults, and role templates.`,
     `- [Live stats](${OPENAPI_BASE_URL}/stats): Anonymized platform totals.`,
     `- [Privacy](${OPENAPI_BASE_URL}/privacy): How Caper handles account and media data.`,
+    `- [Terms](${OPENAPI_BASE_URL}/terms): Terms of service.`,
     "",
     "## Machine-readable endpoints",
     "",
     `- [API index (JSON or Markdown)](${OPENAPI_BASE_URL}/api): Content-negotiated discovery endpoint (JSON by default, Markdown with Accept: text/markdown, redirects browsers to /docs/api).`,
     `- [OpenAPI 3.1 schema](${OPENAPI_BASE_URL}/api/openapi.json): Full OpenAPI 3.1 specification for Caper's public read-only API.`,
-    `- [API summary for agents](${OPENAPI_BASE_URL}/api/llms.txt): Concise Markdown summary of every public API endpoint.`,
+    `- [API summary for agents](${OPENAPI_BASE_URL}/api/llms.txt): Concise Markdown summary of every API endpoint.`,
     "",
-    "## Public API routes",
+    "## API routes",
     "",
     "All public endpoints below are read-only GET routes and require no authentication. Account, messaging, and bot APIs are not publicly exposed yet.",
     "",
@@ -378,10 +427,28 @@ export function buildSiteLlmsTxt(): string {
   for (const section of apiSections) {
     lines.push(`### ${section.title}`, "");
     for (const endpoint of section.endpoints) {
-      lines.push(`- \`GET ${endpoint.path}\` — ${endpoint.summary} (${endpoint.cacheLabel})`);
+      lines.push(
+        `- [${endpoint.label}](${OPENAPI_BASE_URL}/docs/api/${endpoint.slug}) — \`GET ${endpoint.path}\` (${endpoint.cacheLabel}): ${endpoint.summary}`,
+      );
     }
     lines.push("");
   }
 
   return `${lines.join("\n").trimEnd()}\n`;
+}
+
+export function buildSitemapXml(): string {
+  const urls = [
+    `${OPENAPI_BASE_URL}/`,
+    `${OPENAPI_BASE_URL}/docs`,
+    `${OPENAPI_BASE_URL}/docs/limits`,
+    `${OPENAPI_BASE_URL}/docs/permissions`,
+    `${OPENAPI_BASE_URL}/docs/api`,
+    ...orderedApiEndpoints.map((endpoint) => `${OPENAPI_BASE_URL}/docs/api/${endpoint.slug}`),
+    `${OPENAPI_BASE_URL}/stats`,
+    `${OPENAPI_BASE_URL}/privacy`,
+    `${OPENAPI_BASE_URL}/terms`,
+  ];
+  const entries = urls.map((url) => `  <url><loc>${url}</loc></url>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>\n`;
 }

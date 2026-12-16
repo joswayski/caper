@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Caper Public API",
+    "title": "Caper API",
     "version": "1",
     "description": "Unauthenticated read-only HTTP endpoints served by Caper. No API key or sign-in is required. Account, messaging, and bot APIs are not publicly exposed yet."
   },
@@ -37,8 +37,10 @@
     "/api": {
       "get": {
         "operationId": "getApiIndex",
+        "x-slug": "index",
+        "x-label": "API index",
         "tags": ["Discovery"],
-        "summary": "Public API index",
+        "summary": "API index",
         "description": "Negotiates format from the Accept header or ?format query parameter. Returns a compact JSON index by default, Markdown when Accept prefers text/markdown (or ?format=md), and redirects browsers requesting text/html to /docs/api.",
         "parameters": [
           {
@@ -69,7 +71,7 @@
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiIndex" },
                 "example": {
-                  "name": "Caper Public API",
+                  "name": "Caper API",
                   "version": "1",
                   "description": "Unauthenticated read-only HTTP endpoints served by Caper.",
                   "baseUrl": "https://caper.chat",
@@ -83,6 +85,7 @@
                       "path": "/api/limits",
                       "tag": "Platform",
                       "summary": "Live product limits and quotas",
+                      "docsUrl": "https://caper.chat/docs/api/limits",
                       "cacheControl": "public, max-age=300"
                     }
                   ]
@@ -102,6 +105,8 @@
     "/api/openapi.json": {
       "get": {
         "operationId": "getOpenApiSpec",
+        "x-slug": "openapi",
+        "x-label": "OpenAPI schema",
         "tags": ["Discovery"],
         "summary": "OpenAPI 3.1 specification",
         "description": "Returns this OpenAPI 3.1 JSON document describing every public Caper endpoint, parameter, and response schema.",
@@ -142,6 +147,8 @@
     "/api/llms.txt": {
       "get": {
         "operationId": "getApiLlmsTxt",
+        "x-slug": "llms-txt",
+        "x-label": "Agent summary",
         "tags": ["Discovery"],
         "summary": "Agent-friendly Markdown summary",
         "description": "Returns a concise plain-text Markdown overview of all public API routes, parameters, caching, and curl examples designed for LLMs and coding agents.",
@@ -167,6 +174,8 @@
     "/api/limits": {
       "get": {
         "operationId": "getLimits",
+        "x-slug": "limits",
+        "x-label": "Limits & quotas",
         "tags": ["Platform"],
         "summary": "Live product limits and quotas",
         "description": "Returns the active numeric limits enforced across messages, files, storage quotas, voice calls, screen shares, spaces, channels, invites, and profiles.",
@@ -202,6 +211,8 @@
     "/api/stats": {
       "get": {
         "operationId": "getStats",
+        "x-slug": "stats",
+        "x-label": "Platform stats",
         "tags": ["Platform"],
         "summary": "Aggregate platform totals",
         "description": "Returns anonymized platform-wide counts refreshed every 10 minutes: accounts, spaces, channels, messages, reactions, voice calls, screen shares, and Caper squish stats. Never includes personal or space-identifying data.",
@@ -265,6 +276,8 @@
     "/api/health": {
       "get": {
         "operationId": "getHealth",
+        "x-slug": "health",
+        "x-label": "Health check",
         "tags": ["Platform"],
         "summary": "Service liveness check",
         "description": "Lightweight health check returning 204 No Content when the API process is reachable.",
@@ -284,6 +297,8 @@
     "/api/invites/{code}": {
       "get": {
         "operationId": "previewInvite",
+        "x-slug": "invites",
+        "x-label": "Invite preview",
         "tags": ["Invites"],
         "summary": "Preview an invite or vanity link",
         "description": "Looks up a live space invite code or vanity name and returns public metadata about the space, landing channel, inviter, and member count. Does not consume a use.",
@@ -348,6 +363,8 @@
     "/api/whats-new": {
       "get": {
         "operationId": "getWhatsNew",
+        "x-slug": "whats-new",
+        "x-label": "Release highlights",
         "tags": ["Releases"],
         "summary": "Revision-bound release highlights",
         "description": "Returns release highlights up to a specific 40-character commit SHA for a given client platform. Never substitutes a newer revision.",
@@ -434,6 +451,8 @@
     "/api/updates/native": {
       "get": {
         "operationId": "getNativeUpdate",
+        "x-slug": "updates-native",
+        "x-label": "Desktop updates",
         "tags": ["Releases"],
         "summary": "Signed desktop update manifest",
         "description": "Returns the base64-encoded desktop update manifest along with its detached cryptographic signatures. Desktop clients verify signatures against compiled-in public keys.",
@@ -472,6 +491,8 @@
     "/api/updates/ios": {
       "get": {
         "operationId": "getIosUpdate",
+        "x-slug": "updates-ios",
+        "x-label": "iOS updates",
         "tags": ["Releases"],
         "summary": "Latest iOS build metadata",
         "description": "Returns the newest iOS TestFlight build number and version string so the app can indicate when an update is available.",
@@ -508,6 +529,8 @@
     "/api/updates/android": {
       "get": {
         "operationId": "getAndroidUpdate",
+        "x-slug": "updates-android",
+        "x-label": "Android updates",
         "tags": ["Releases"],
         "summary": "Latest Android build metadata",
         "description": "Returns the newest Android build number and version string so the app can indicate when an update is available.",
@@ -579,12 +602,13 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["method", "path", "tag", "summary", "cacheControl"],
+              "required": ["method", "path", "tag", "summary", "docsUrl", "cacheControl"],
               "properties": {
                 "method": { "type": "string" },
                 "path": { "type": "string" },
                 "tag": { "type": "string" },
                 "summary": { "type": "string" },
+                "docsUrl": { "type": "string", "format": "uri" },
                 "cacheControl": { "type": "string" }
               }
             }

@@ -59,6 +59,8 @@ struct OpenApiTag {
 
 #[derive(Deserialize)]
 struct OpenApiOperation {
+    #[serde(rename = "x-slug")]
+    slug: String,
     summary: String,
     #[serde(default)]
     description: String,
@@ -104,6 +106,7 @@ struct ApiIndexEndpoint {
     path: String,
     tag: String,
     summary: String,
+    docs_url: String,
     cache_control: String,
 }
 
@@ -172,11 +175,13 @@ fn build_catalog() -> Catalog {
             .cloned()
             .unwrap_or_else(|| "General".to_owned());
         let cache_control = cache_control_for(&operation);
+        let docs_url = format!("{DOCS_URL}/{}", operation.slug);
         endpoints.push(ApiIndexEndpoint {
             method: "GET",
             path: path.clone(),
             tag,
             summary: operation.summary.clone(),
+            docs_url,
             cache_control: cache_control.clone(),
         });
         detailed.push((path.clone(), operation, cache_control));
@@ -240,6 +245,7 @@ fn build_catalog() -> Catalog {
             if !op.description.is_empty() {
                 let _ = writeln!(md, "{}\n", op.description);
             }
+            let _ = writeln!(md, "- Docs: {DOCS_URL}/{}", op.slug);
             let _ = writeln!(md, "- Cache: `{cache_control}`");
             if !op.parameters.is_empty() {
                 let _ = writeln!(md, "- Parameters:");
@@ -553,8 +559,9 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
-        assert!(md_text.contains("# Caper Public API"));
+        assert!(md_text.contains("# Caper API"));
         assert!(md_text.contains("`GET /api/limits`"));
+        assert!(md_text.contains("https://caper.chat/docs/api/limits"));
 
         // Explicit JSON preferred over HTML -> JSON
         let weighted_res = router
@@ -625,6 +632,7 @@ mod tests {
         assert!(!paths.is_empty());
 
         let router = app(test_state());
+        let mut seen_slugs = std::collections::HashSet::new();
         for (path, item) in paths {
             assert!(
                 path == "/api" || path.starts_with("/api/"),
@@ -633,6 +641,20 @@ mod tests {
             let get_op = item
                 .get("get")
                 .unwrap_or_else(|| panic!("expected GET operation on {path}"));
+            let slug = get_op["x-slug"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing x-slug on {path}"));
+            assert!(
+                !slug.is_empty()
+                    && slug
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                "invalid x-slug '{slug}' on {path}"
+            );
+            assert!(
+                seen_slugs.insert(slug.to_owned()),
+                "duplicate x-slug '{slug}' in openapi.json"
+            );
             assert!(
                 get_op["operationId"]
                     .as_str()

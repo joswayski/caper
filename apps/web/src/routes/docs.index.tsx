@@ -6,7 +6,7 @@ import { formatLimitValue, limitsSpec } from "../docs/limits";
 const TOC: TocItem[] = [
   { id: "reference", label: "Reference guides" },
   { id: "highlights", label: "Common limits" },
-  { id: "machine-readable", label: "Public API & agents" },
+  { id: "machine-readable", label: "API & agents" },
 ];
 
 const CURL_SNIPPET = "curl -s https://caper.chat/api | jq";
@@ -92,7 +92,7 @@ function DocsOverview() {
               </span>
               <ArrowRight size={15} className="docs-sidebar-icon" aria-hidden="true" />
             </div>
-            <h3 className="docs-card-title">Public API</h3>
+            <h3 className="docs-card-title">API</h3>
             <p className="docs-card-desc">
               Unauthenticated read-only endpoints for limits, stats, invite previews, release highlights, and OpenAPI
               3.1 discovery.
@@ -114,7 +114,7 @@ function DocsOverview() {
       </section>
 
       <section className="docs-section" id="machine-readable">
-        <DocsSectionHeading id="machine-readable">Public API &amp; agents</DocsSectionHeading>
+        <DocsSectionHeading id="machine-readable">API &amp; agents</DocsSectionHeading>
         <p className="docs-section-desc">
           Call <code className="docs-inline-code">GET /api</code> for a JSON index of every public endpoint,{" "}
           <code className="docs-inline-code">GET /api/openapi.json</code> for the OpenAPI 3.1 schema, or{" "}

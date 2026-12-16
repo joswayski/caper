@@ -21,6 +21,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as MobileRouteImport } from './routes/mobile'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as ProfileRouteImport } from './routes/profile'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SpacesRouteImport } from './routes/spaces'
 import { Route as StatsRouteImport } from './routes/stats'
 import { Route as TermsRouteImport } from './routes/terms'
@@ -31,6 +32,8 @@ import { Route as DocsApiRouteImport } from './routes/docs.api'
 import { Route as DocsLimitsRouteImport } from './routes/docs.limits'
 import { Route as DocsPermissionsRouteImport } from './routes/docs.permissions'
 import { Route as InviteCodeRouteImport } from './routes/invite.$code'
+import { Route as DocsApiIndexRouteImport } from './routes/docs.api.index'
+import { Route as DocsApiEndpointRouteImport } from './routes/docs.api.$endpoint'
 import { Route as MChannelMessageRouteImport } from './routes/m.$channel.$message'
 
 const IndexRoute = IndexRouteImport.update({
@@ -93,6 +96,11 @@ const ProfileRoute = ProfileRouteImport.update({
   path: '/profile',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SpacesRoute = SpacesRouteImport.update({
   id: '/spaces',
   path: '/spaces',
@@ -145,6 +153,16 @@ const InviteCodeRoute = InviteCodeRouteImport.update({
   path: '/invite/$code',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocsApiIndexRoute = DocsApiIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DocsApiRoute,
+} as any)
+const DocsApiEndpointRoute = DocsApiEndpointRouteImport.update({
+  id: '/$endpoint',
+  path: '/$endpoint',
+  getParentRoute: () => DocsApiRoute,
+} as any)
 const MChannelMessageRoute = MChannelMessageRouteImport.update({
   id: '/m/$channel/$message',
   path: '/m/$channel/$message',
@@ -164,17 +182,20 @@ export interface FileRoutesByFullPath {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
-  '/docs/api': typeof DocsApiRoute
+  '/docs/api': typeof DocsApiRouteWithChildren
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs/': typeof DocsIndexRoute
+  '/docs/api/$endpoint': typeof DocsApiEndpointRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
+  '/docs/api/': typeof DocsApiIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -188,17 +209,19 @@ export interface FileRoutesByTo {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
-  '/docs/api': typeof DocsApiRoute
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs': typeof DocsIndexRoute
+  '/docs/api/$endpoint': typeof DocsApiEndpointRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
+  '/docs/api': typeof DocsApiIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -214,17 +237,20 @@ export interface FileRoutesById {
   '/mobile': typeof MobileRoute
   '/privacy': typeof PrivacyRoute
   '/profile': typeof ProfileRoute
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/spaces': typeof SpacesRoute
   '/stats': typeof StatsRoute
   '/terms': typeof TermsRoute
   '/.well-known/apple-app-site-association': typeof DotwellKnownAppleAppSiteAssociationRoute
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
-  '/docs/api': typeof DocsApiRoute
+  '/docs/api': typeof DocsApiRouteWithChildren
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs/': typeof DocsIndexRoute
+  '/docs/api/$endpoint': typeof DocsApiEndpointRoute
   '/m/$channel/$message': typeof MChannelMessageRoute
+  '/docs/api/': typeof DocsApiIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -241,6 +267,7 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/sitemap.xml'
     | '/spaces'
     | '/stats'
     | '/terms'
@@ -251,7 +278,9 @@ export interface FileRouteTypes {
     | '/docs/permissions'
     | '/invite/$code'
     | '/docs/'
+    | '/docs/api/$endpoint'
     | '/m/$channel/$message'
+    | '/docs/api/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -265,17 +294,19 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/sitemap.xml'
     | '/spaces'
     | '/stats'
     | '/terms'
     | '/.well-known/apple-app-site-association'
     | '/.well-known/assetlinks.json'
-    | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
     | '/invite/$code'
     | '/docs'
+    | '/docs/api/$endpoint'
     | '/m/$channel/$message'
+    | '/docs/api'
   id:
     | '__root__'
     | '/'
@@ -290,6 +321,7 @@ export interface FileRouteTypes {
     | '/mobile'
     | '/privacy'
     | '/profile'
+    | '/sitemap.xml'
     | '/spaces'
     | '/stats'
     | '/terms'
@@ -300,7 +332,9 @@ export interface FileRouteTypes {
     | '/docs/permissions'
     | '/invite/$code'
     | '/docs/'
+    | '/docs/api/$endpoint'
     | '/m/$channel/$message'
+    | '/docs/api/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -316,6 +350,7 @@ export interface RootRouteChildren {
   MobileRoute: typeof MobileRoute
   PrivacyRoute: typeof PrivacyRoute
   ProfileRoute: typeof ProfileRoute
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   SpacesRoute: typeof SpacesRoute
   StatsRoute: typeof StatsRoute
   TermsRoute: typeof TermsRoute
@@ -411,6 +446,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProfileRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/spaces': {
       id: '/spaces'
       path: '/spaces'
@@ -481,6 +523,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof InviteCodeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/docs/api/': {
+      id: '/docs/api/'
+      path: '/'
+      fullPath: '/docs/api/'
+      preLoaderRoute: typeof DocsApiIndexRouteImport
+      parentRoute: typeof DocsApiRoute
+    }
+    '/docs/api/$endpoint': {
+      id: '/docs/api/$endpoint'
+      path: '/$endpoint'
+      fullPath: '/docs/api/$endpoint'
+      preLoaderRoute: typeof DocsApiEndpointRouteImport
+      parentRoute: typeof DocsApiRoute
+    }
     '/m/$channel/$message': {
       id: '/m/$channel/$message'
       path: '/m/$channel/$message'
@@ -491,15 +547,28 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface DocsApiRouteChildren {
+  DocsApiEndpointRoute: typeof DocsApiEndpointRoute
+  DocsApiIndexRoute: typeof DocsApiIndexRoute
+}
+
+const DocsApiRouteChildren: DocsApiRouteChildren = {
+  DocsApiEndpointRoute: DocsApiEndpointRoute,
+  DocsApiIndexRoute: DocsApiIndexRoute,
+}
+
+const DocsApiRouteWithChildren =
+  DocsApiRoute._addFileChildren(DocsApiRouteChildren)
+
 interface DocsRouteChildren {
-  DocsApiRoute: typeof DocsApiRoute
+  DocsApiRoute: typeof DocsApiRouteWithChildren
   DocsLimitsRoute: typeof DocsLimitsRoute
   DocsPermissionsRoute: typeof DocsPermissionsRoute
   DocsIndexRoute: typeof DocsIndexRoute
 }
 
 const DocsRouteChildren: DocsRouteChildren = {
-  DocsApiRoute: DocsApiRoute,
+  DocsApiRoute: DocsApiRouteWithChildren,
   DocsLimitsRoute: DocsLimitsRoute,
   DocsPermissionsRoute: DocsPermissionsRoute,
   DocsIndexRoute: DocsIndexRoute,
@@ -520,6 +589,7 @@ const rootRouteChildren: RootRouteChildren = {
   MobileRoute: MobileRoute,
   PrivacyRoute: PrivacyRoute,
   ProfileRoute: ProfileRoute,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
   SpacesRoute: SpacesRoute,
   StatsRoute: StatsRoute,
   TermsRoute: TermsRoute,

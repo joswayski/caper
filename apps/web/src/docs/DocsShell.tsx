@@ -4,6 +4,8 @@ import {
   BookOpen,
   Braces,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   FileText,
   Gauge,
@@ -16,9 +18,10 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import Wordmark from "../components/Wordmark";
 import { loadSavedTheme, selectPresetTheme, subscribeTheme } from "../theme/themes";
+import { apiSections } from "./api";
 import "./docs.css";
 
 const REPOSITORY_URL = "https://github.com/joswayski/caper";
@@ -35,29 +38,20 @@ interface NavGroup {
   items: NavItem[];
 }
 
-const NAV_GROUPS: NavGroup[] = [
-  {
-    heading: "Getting started",
-    items: [{ label: "Overview", to: "/docs", icon: BookOpen }],
-  },
-  {
-    heading: "Reference",
-    items: [
-      { label: "Limits & quotas", to: "/docs/limits", icon: SlidersHorizontal },
-      { label: "Permissions", to: "/docs/permissions", icon: Shield },
-      { label: "Public API", to: "/docs/api", icon: Braces },
-    ],
-  },
-  {
-    heading: "Resources",
-    items: [
-      { label: "Stats", to: "/stats", icon: Gauge },
-      { label: "Privacy", to: "/privacy", icon: Shield },
-      { label: "Terms", to: "/terms", icon: FileText },
-      { label: "GitHub", to: REPOSITORY_URL, icon: ArrowUpRight, external: true },
-    ],
-  },
+const REFERENCE_ITEMS: NavItem[] = [
+  { label: "Limits & quotas", to: "/docs/limits", icon: SlidersHorizontal },
+  { label: "Permissions", to: "/docs/permissions", icon: Shield },
 ];
+
+const RESOURCE_GROUP: NavGroup = {
+  heading: "Resources",
+  items: [
+    { label: "Stats", to: "/stats", icon: Gauge },
+    { label: "Privacy", to: "/privacy", icon: Shield },
+    { label: "Terms", to: "/terms", icon: FileText },
+    { label: "GitHub", to: REPOSITORY_URL, icon: ArrowUpRight, external: true },
+  ],
+};
 
 export interface TocItem {
   id: string;
@@ -71,54 +65,164 @@ export interface PagerLink {
 
 function SidebarNav({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
   const normalized = pathname.endsWith("/") && pathname.length > 1 ? pathname.slice(0, -1) : pathname;
+  const inApi = normalized === "/docs/api" || normalized.startsWith("/docs/api/");
+  const [apiOpen, setApiOpen] = useState(inApi);
+
+  useEffect(() => {
+    if (inApi) setApiOpen(true);
+  }, [inApi]);
+
   return (
     <nav aria-label="Documentation">
-      {NAV_GROUPS.map((group) => (
-        <div className="docs-sidebar-group" key={group.heading}>
-          <p className="docs-sidebar-heading">{group.heading}</p>
-          <ul className="docs-sidebar-list">
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              if (item.external) {
-                return (
-                  <li key={item.to}>
-                    <a
-                      className="docs-sidebar-item"
-                      href={item.to}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={onNavigate}
-                    >
-                      <span className="docs-sidebar-item-left">
-                        <Icon className="docs-sidebar-icon" aria-hidden="true" />
-                        <span>{item.label}</span>
-                      </span>
-                      <ArrowUpRight className="docs-sidebar-ext" aria-hidden="true" />
-                    </a>
-                  </li>
-                );
-              }
-              const active = normalized === item.to;
+      <div className="docs-sidebar-group">
+        <p className="docs-sidebar-heading">Getting started</p>
+        <ul className="docs-sidebar-list">
+          <li>
+            <Link
+              className="docs-sidebar-item"
+              to="/docs"
+              data-active={normalized === "/docs"}
+              aria-current={normalized === "/docs" ? "page" : undefined}
+              onClick={onNavigate}
+            >
+              <span className="docs-sidebar-item-left">
+                <BookOpen className="docs-sidebar-icon" aria-hidden="true" />
+                <span>Overview</span>
+              </span>
+            </Link>
+          </li>
+        </ul>
+      </div>
+
+      <div className="docs-sidebar-group">
+        <p className="docs-sidebar-heading">Reference</p>
+        <ul className="docs-sidebar-list">
+          {REFERENCE_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = normalized === item.to;
+            return (
+              <li key={item.to}>
+                <Link
+                  className="docs-sidebar-item"
+                  to={item.to}
+                  data-active={active}
+                  aria-current={active ? "page" : undefined}
+                  onClick={onNavigate}
+                >
+                  <span className="docs-sidebar-item-left">
+                    <Icon className="docs-sidebar-icon" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+
+          <li className="docs-sidebar-dropdown">
+            <div className="docs-sidebar-dropdown-row" data-active={normalized === "/docs/api"}>
+              <Link
+                className="docs-sidebar-item docs-sidebar-dropdown-link"
+                to="/docs/api"
+                data-active={normalized === "/docs/api"}
+                aria-current={normalized === "/docs/api" ? "page" : undefined}
+                onClick={() => {
+                  setApiOpen(true);
+                  onNavigate?.();
+                }}
+              >
+                <span className="docs-sidebar-item-left">
+                  <Braces className="docs-sidebar-icon" aria-hidden="true" />
+                  <span>API</span>
+                </span>
+              </Link>
+              <button
+                type="button"
+                className="docs-sidebar-caret"
+                aria-expanded={apiOpen}
+                aria-controls="docs-api-sidebar-tree"
+                aria-label={apiOpen ? "Collapse API endpoints" : "Expand API endpoints"}
+                onClick={() => setApiOpen((open) => !open)}
+              >
+                {apiOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+              </button>
+            </div>
+
+            {apiOpen && (
+              <div className="docs-api-tree" id="docs-api-sidebar-tree">
+                {apiSections.map((section) => (
+                  <div className="docs-api-tree-group" data-tone={section.tone} key={section.id}>
+                    <div className="docs-api-tree-heading">
+                      <span className="docs-api-tone-dot" aria-hidden="true" />
+                      <span>{section.title}</span>
+                    </div>
+                    <ul className="docs-api-tree-list">
+                      {section.endpoints.map((endpoint) => {
+                        const target = `/docs/api/${endpoint.slug}`;
+                        const active = normalized === target;
+                        return (
+                          <li key={endpoint.slug}>
+                            <Link
+                              className="docs-api-tree-item"
+                              to="/docs/api/$endpoint"
+                              params={{ endpoint: endpoint.slug }}
+                              data-active={active}
+                              aria-current={active ? "page" : undefined}
+                              title={`${endpoint.method} ${endpoint.path}`}
+                              onClick={onNavigate}
+                            >
+                              <span className="docs-api-tree-method">{endpoint.method}</span>
+                              <span className="docs-api-tree-label">{endpoint.label}</span>
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </li>
+        </ul>
+      </div>
+
+      <div className="docs-sidebar-group">
+        <p className="docs-sidebar-heading">{RESOURCE_GROUP.heading}</p>
+        <ul className="docs-sidebar-list">
+          {RESOURCE_GROUP.items.map((item) => {
+            const Icon = item.icon;
+            if (item.external) {
               return (
                 <li key={item.to}>
-                  <Link
-                    className="docs-sidebar-item"
-                    to={item.to}
-                    data-active={active}
-                    aria-current={active ? "page" : undefined}
-                    onClick={onNavigate}
-                  >
+                  <a className="docs-sidebar-item" href={item.to} target="_blank" rel="noreferrer" onClick={onNavigate}>
                     <span className="docs-sidebar-item-left">
                       <Icon className="docs-sidebar-icon" aria-hidden="true" />
                       <span>{item.label}</span>
                     </span>
-                  </Link>
+                    <ArrowUpRight className="docs-sidebar-ext" aria-hidden="true" />
+                  </a>
                 </li>
               );
-            })}
-          </ul>
-        </div>
-      ))}
+            }
+            const active = normalized === item.to;
+            return (
+              <li key={item.to}>
+                <Link
+                  className="docs-sidebar-item"
+                  to={item.to}
+                  data-active={active}
+                  aria-current={active ? "page" : undefined}
+                  onClick={onNavigate}
+                >
+                  <span className="docs-sidebar-item-left">
+                    <Icon className="docs-sidebar-icon" aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </nav>
   );
 }
@@ -135,6 +239,14 @@ export function DocsShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setDrawerOpen(false);
+    if (window.location.hash) {
+      const target = document.getElementById(window.location.hash.slice(1));
+      if (target) {
+        target.scrollIntoView({ behavior: "auto", block: "start" });
+        return;
+      }
+    }
+    window.scrollTo(0, 0);
   }, [pathname]);
 
   useEffect(() => {
@@ -306,9 +418,12 @@ export function DocsSectionHeading({ id, children }: { id: string; children: Rea
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  const copyLink = async () => {
+  const onAnchorClick = async (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     const url = `${window.location.origin}${window.location.pathname}#${id}`;
     window.history.replaceState(null, "", `#${id}`);
+    document.getElementById(id)?.scrollIntoView({ behavior: "auto", block: "start" });
+    event.preventDefault();
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
@@ -319,17 +434,18 @@ export function DocsSectionHeading({ id, children }: { id: string; children: Rea
 
   return (
     <h2 className="docs-section-title">
-      <span>{children}</span>
-      <button
-        type="button"
-        className="docs-anchor-btn"
-        aria-label={`Copy link to ${typeof children === "string" ? children : id}`}
-        title={copied ? "Copied link" : "Copy link"}
+      <a
+        className="docs-section-anchor"
+        href={`#${id}`}
         data-copied={copied}
-        onClick={copyLink}
+        title={copied ? "Copied link" : "Copy link to section"}
+        onClick={onAnchorClick}
       >
-        {copied ? <Check size={14} aria-hidden="true" /> : <Hash size={14} aria-hidden="true" />}
-      </button>
+        <span>{children}</span>
+        <span className="docs-anchor-icon" aria-hidden="true">
+          {copied ? <Check size={14} /> : <Hash size={14} />}
+        </span>
+      </a>
     </h2>
   );
 }
