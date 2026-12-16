@@ -1,18 +1,20 @@
 import type { Account } from "../account/client.ts";
 import type { GeneralChatHistory } from "../chat/types.ts";
-import type { Space, SpaceLimits } from "./client.ts";
+import type { DirectConversation, Space, SpaceLimits } from "./client.ts";
 import type { PreparedSpace } from "./navigation.ts";
 
 /**
  * The last spaces screen this browser showed, so the next visit draws it at
  * once and refreshes it in the background. One account at a time; signing out
- * or in as someone else drops it. DMs are never stored.
+ * or in as someone else drops it. DM messages are never stored; the DM list
+ * (people and unread counts) is, so the sidebar doesn't grow after drawing.
  */
 export interface StartupSnapshot {
   version: 1;
   account: Account;
   spaceList: { spaces: Space[]; invitations?: Space[]; limits: SpaceLimits };
   view: PreparedSpace;
+  directs?: DirectConversation[];
 }
 
 const KEY = "caper:startup";
@@ -29,7 +31,12 @@ export function readStartup(): StartupSnapshot | undefined {
   return undefined;
 }
 
-export function saveStartup(account: Account, spaceList: StartupSnapshot["spaceList"], view: PreparedSpace) {
+export function saveStartup(
+  account: Account,
+  spaceList: StartupSnapshot["spaceList"],
+  view: PreparedSpace,
+  directs?: DirectConversation[],
+) {
   const history = view.history;
   // Only a space channel's latest page: never a DM or a jumped-to middle window.
   if (!history || history.channel.direct || history.hasNewer || history.channel.id !== view.channelId) return;
@@ -43,6 +50,7 @@ export function saveStartup(account: Account, spaceList: StartupSnapshot["spaceL
     account,
     spaceList,
     view: { detail: view.detail, channelId: view.channelId, history: trimmed },
+    directs,
   };
   try {
     localStorage.setItem(KEY, JSON.stringify(snapshot));

@@ -33,7 +33,7 @@ export const Route = createFileRoute("/spaces")({
         return {
           initialAccount: saved.account,
           initialSpaceList: saved.spaceList,
-          initialDirects: undefined,
+          initialDirects: saved.directs,
           initialSelection: { spaceId: saved.view.detail.space.id, channelId: saved.view.channelId },
           initialView: saved.view,
           stale: true,
@@ -50,7 +50,7 @@ export const Route = createFileRoute("/spaces")({
       void navigation.then((module) => module.speculateSpaceLanding(new URLSearchParams(location.searchStr)));
       // Read DMs beside the landing conversation so the sidebar arrives whole.
       let initialDirects: DirectConversation[] | undefined;
-      void listDirectConversations().then(
+      const directs = listDirectConversations().then(
         (result) => (initialDirects = result.conversations),
         () => undefined,
       );
@@ -67,7 +67,14 @@ export const Route = createFileRoute("/spaces")({
         ? await nav.prepareSpaceLanding(account.id, initialSpaceList.spaces, query)
         : undefined;
       void nav.preloadConversationMedia(landing?.initialView?.history?.messages);
-      // DMs already returned are used; otherwise the sidebar fetches them.
+      // The DM list sizes the sidebar: give it a moment so it doesn't grow after drawing.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1_000);
+        void directs.finally(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
       return {
         initialAccount: account,
         initialSpaceList,

@@ -3564,22 +3564,18 @@ export default function Spaces({
   const [railInvitation, setRailInvitation] = useState<Space>();
   const [limits, setLimits] = useState<SpaceLimits | undefined>(initialSpaceList?.limits);
   const [view, setView] = useState<PreparedSpace | undefined>(initialView);
-  // The screen the next visit draws first: the rail and the open channel's latest messages.
-  const startupState = useRef({ account, spaces, invitations, limits, view });
-  startupState.current = { account, spaces, invitations, limits, view };
+  // The screen the next visit draws first: the rail, the DM list and the open channel's latest messages.
+  const startupState = useRef({ account, spaces, invitations, limits, view, directs: initialDirects });
   // A saved screen is saved again only once the server confirms whose it is.
   const [verified, setVerified] = useState(!stale);
   const persistStartup = useCallback(
     (shown: PreparedSpace) => {
-      const { account: owner, spaces: rail, invitations: invited, limits: caps } = startupState.current;
+      const { account: owner, spaces: rail, invitations: invited, limits: caps, directs } = startupState.current;
       if (!embedded && verified && owner?.username && caps)
-        saveStartup(owner, { spaces: rail, invitations: invited, limits: caps }, shown);
+        saveStartup(owner, { spaces: rail, invitations: invited, limits: caps }, shown, directs);
     },
     [embedded, verified],
   );
-  useEffect(() => {
-    if (view) persistStartup(view);
-  }, [account, spaces, invitations, limits, view, persistStartup]);
   const [directSnapshots, setDirects] = useState<DirectConversation[]>(initialDirects ?? []);
   const directs = useMemo(
     () =>
@@ -3598,6 +3594,17 @@ export default function Spaces({
     [directSnapshots, account, profiles],
   );
   const [directsLoading, setDirectsLoading] = useState(!initialDirects);
+  startupState.current = {
+    account,
+    spaces,
+    invitations,
+    limits,
+    view,
+    directs: directsLoading ? startupState.current.directs : directSnapshots,
+  };
+  useEffect(() => {
+    if (view) persistStartup(view);
+  }, [account, spaces, invitations, limits, view, directSnapshots, directsLoading, persistStartup]);
   const [directError, setDirectError] = useState<string>();
   const [selfDirectPending, setSelfDirectPending] = useState(false);
   const [requestsOpen, setRequestsOpen] = useState<boolean>();
@@ -4541,7 +4548,7 @@ export default function Spaces({
         if (![...result.spaces, ...(result.invitations ?? [])].some((space) => space.id === selected.spaceId))
           choose(result.spaces[0]?.id, undefined, true, selected.dmId, selected.visit);
         try {
-          const conversations = initialDirects ?? (await listDirectConversations()).conversations;
+          const conversations = (!stale && initialDirects) || (await listDirectConversations()).conversations;
           if (current) setDirects(conversations);
         } catch (reason) {
           if (current) setDirectError(errorMessage(reason));

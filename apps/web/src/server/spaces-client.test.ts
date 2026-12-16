@@ -507,8 +507,16 @@ test("the saved spaces screen keeps only a channel's latest page, and only for t
     const spaceList = { spaces: [spaceDetail.space], limits: {} } as never;
     const messages = Array.from({ length: 80 }, (_, index) => ({ id: `m${index}`, seq: String(index + 1) }));
     const channel = { ...history("first1234567"), messages } as never;
-    saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "first1234567", history: channel });
+    const dmList = [{ id: "direct000001", lastSeq: "4", readSeq: "2", peer: { id: "peer", username: "mira" } }];
+    saveStartup(
+      account,
+      spaceList,
+      { detail: spaceDetail as never, channelId: "first1234567", history: channel },
+      dmList as never,
+    );
     const saved = readStartup();
+    // The DM list (people and unread counts) keeps the sidebar's size; DM messages are never stored.
+    assert.deepEqual(saved?.directs, dmList);
     assert.equal(saved?.view.history?.messages.length, 60);
     assert.equal(saved?.view.history?.messages[0]?.id, "m20");
     assert.equal(saved?.view.history?.hasMore, true);
@@ -519,7 +527,7 @@ test("the saved spaces screen keeps only a channel's latest page, and only for t
     const middle = { ...history("first1234567"), hasNewer: true } as never;
     saveStartup(account, spaceList, { detail: spaceDetail as never, channelId: "first1234567", history: middle });
     assert.equal(readStartup()?.view.history?.messages.length, 60);
-    assert.ok(![...storage.values()].some((value) => value.includes("direct000001")));
+    assert.ok(![...storage.values()].some((value) => value.includes("Direct messages")));
 
     forgetStartup("owner1234567");
     assert.ok(readStartup());
