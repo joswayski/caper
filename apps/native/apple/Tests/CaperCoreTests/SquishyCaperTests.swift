@@ -57,8 +57,10 @@ final class SquishyCaperTests: XCTestCase {
         for _ in 0..<180 {
             engine.step(rawDt: 0.016)
             if engine.mood != .dizzy { break }
-            let dSpin = engine.dizzySpin - lastSpin
+            let rawDelta = engine.dizzySpin - lastSpin
+            let dSpin = rawDelta < 0 ? rawDelta + .pi * 2 : rawDelta
             XCTAssertGreaterThanOrEqual(dSpin, 0)
+            XCTAssertLessThan(dSpin, .pi)
             lastSpin = engine.dizzySpin
 
             let recovery = engine.dizzyRecovery

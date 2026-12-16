@@ -79,7 +79,7 @@ class SquishyCaperPhysicsTest {
         repeat(10) { engine.step(0.016f) }
         assertTrue(engine.release())
         assertEquals(SquishyMood.Dizzy, engine.mood)
-        assertEquals(0f, engine.dizzyRecovery(), 0.0001f)
+        assertEquals(0f, engine.dizzyRecovery, 0.0001f)
 
         var lastSpin = engine.dizzySpin
         var earlySpinRate = 0f
@@ -90,11 +90,12 @@ class SquishyCaperPhysicsTest {
         for (i in 0 until 180) {
             engine.step(0.016f)
             if (engine.mood != SquishyMood.Dizzy) break
-            val dSpin = engine.dizzySpin - lastSpin
-            assertTrue("dizzySpin must not reverse: $dSpin", dSpin >= 0f)
+            val rawDelta = engine.dizzySpin - lastSpin
+            val dSpin = if (rawDelta < 0f) rawDelta + 360f else rawDelta
+            assertTrue("dizzySpin must not reverse: $dSpin", dSpin >= 0f && dSpin < 180f)
             lastSpin = engine.dizzySpin
 
-            val recovery = engine.dizzyRecovery()
+            val recovery = engine.dizzyRecovery
             assertTrue("dizzyRecovery must be monotonic", recovery >= lastRecovery)
             lastRecovery = recovery
 
@@ -103,8 +104,8 @@ class SquishyCaperPhysicsTest {
             }
             if (recovery in 0.2f..0.8f) {
                 sawMidRecovery = true
-                val cheek = engine.cheekAlpha()
-                assertTrue("cheekAlpha should blend down: $cheek", cheek > 0.2f && cheek < 0.62f)
+                val cheek = engine.blushOpacity
+                assertTrue("blushOpacity should blend down: $cheek", cheek > 0.2f && cheek < 0.62f)
             }
             if (recovery > 0.7f) {
                 lateSpinRate = dSpin
