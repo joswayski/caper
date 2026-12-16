@@ -25,8 +25,12 @@ import UIKit
     var scale: CGFloat = 1
     var offset: CGSize = .zero
     private var active = false
+    @ObservationIgnored private var occluded = false
     private var retry = 0
     private var frames: AttachmentOriginal?
+    @ObservationIgnored private var currentFrame: CGImage?
+    @ObservationIgnored private var frameIndex = 0
+    @ObservationIgnored var onFrame: ((CGImage?) -> Void)?
     private var loop: LoopingPlayback?
     private var loadTask: Task<Void, Never>?
     private var animationTask: Task<Void, Never>?
@@ -50,6 +54,7 @@ import UIKit
         return MediaViewerPolicy.latest(request.items, in: chat.messages, pinned: chat.pinnedMessages)
     }
     var available: Bool { item.map(MediaViewerPolicy.isViewable) ?? false }
+    var displayImage: CGImage? { currentFrame ?? image }
     /// Loading: a video spins over its poster until it can play; an image
     /// only until something shows, since its preview stands in meanwhile.
     var spinning: Bool { available && loading && !failed && (item?.kind == .video || image == nil) }
@@ -95,14 +100,26 @@ import UIKit
         guard let item else { return }
         stop(); request.hideSpoiler(item.id); close()
     }
+    func setOccluded(_ next: Bool) {
+        guard occluded != next else { return }
+        occluded = next
+        guard active else { return }
+        if occluded {
+            animationTask?.cancel(); animationTask = nil
+            if animated { player?.pause() }
+        } else {
+            if animated && playing { player?.play() }
+            animate()
+        }
+    }
     func stop() {
-        active = false; reset(); item = nil
+        active = false; occluded = false; reset(); item = nil
         if let motionObserver { motionCenter.removeObserver(motionObserver) }; motionObserver = nil
     }
     private func reset() {
         loadTask?.cancel(); animationTask?.cancel(); loadTask = nil; animationTask = nil
         actionTask?.cancel(); actionTask = nil; busy = false; status = nil
-        player?.pause(); player = nil; loop?.stop(); loop = nil; frames = nil; image = nil
+        player?.pause(); player = nil; loop?.stop(); loop = nil; frames = nil; currentFrame = nil; frameIndex = 0; image = nil
         loading = false; failed = false; animated = false; playing = false; retry = 0
         scale = 1; offset = .zero
     }
@@ -119,7 +136,7 @@ import UIKit
                 guard active, !Task.isCancelled, self.item?.id == item.id, available else { return }
                 loading = false; failed = result.failed
                 if let frames = result.frames {
-                    self.frames = frames; image = frames.images.first
+                    self.frames = frames; frameIndex = 0; currentFrame = frames.images.first; image = frames.images.first
                     animated = frames.images.count > 1; playing = animated && !CaperAccessibility.reduceMotion
                     animate()
                 } else if result.refusedURL && retry == 0 { request.chat?.requestFreshAttachmentURLs(ids: [item.id]) }
@@ -131,7 +148,7 @@ import UIKit
                 if item.animated {
                     let loop = LoopingPlayback(url: url); self.loop = loop; player = loop.player
                     animated = true; playing = !CaperAccessibility.reduceMotion
-                    if playing { player?.play() }
+                    if playing && !occluded { player?.play() }
                     let loaded = await loop.loads()
                     guard active, !Task.isCancelled, self.loop === loop else { return }
                     loading = false; failed = !loaded
@@ -153,19 +170,25 @@ import UIKit
     func toggleAnimation() {
         guard animated else { return }
         playing.toggle()
-        if playing { player?.play() } else { player?.pause() }
+        if playing && !occluded { player?.play() } else { player?.pause() }
         animate()
     }
     private func animate() {
         animationTask?.cancel(); animationTask = nil
-        guard active, playing, let frames, frames.images.count > 1 else { return }
+        guard active, playing, !occluded, let frames, frames.images.count > 1 else { return }
         animationTask = Task { [weak self] in
-            var index = 0
             while !Task.isCancelled {
-                guard let self, self.active, self.playing else { return }
-                self.image = frames.images[index]
+                guard let self, self.active, self.playing, !self.occluded else { return }
+                let index = self.frameIndex % frames.images.count
+                let frame = frames.images[index]
+                self.currentFrame = frame
+                if let onFrame = self.onFrame {
+                    onFrame(frame)
+                } else {
+                    self.image = frame
+                }
                 do { try await Task.sleep(for: .seconds(frames.durations[index])) } catch { return }
-                index = (index + 1) % frames.images.count
+                self.frameIndex = (index + 1) % frames.images.count
             }
         }
     }

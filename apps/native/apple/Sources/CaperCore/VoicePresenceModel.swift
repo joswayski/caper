@@ -27,12 +27,14 @@ public final class VoicePresenceModel {
     public private(set) var unavailableChannels: Set<String> = []
     public private(set) var online = false
     private let api: APIClient
+    @ObservationIgnored private let sharedGateway: Gateway?
+    @ObservationIgnored private var stateObserverID: UUID?
     @ObservationIgnored private var gatewayCreated = false
     @ObservationIgnored private lazy var gateway: Gateway = {
+        if let sharedGateway { return sharedGateway }
         gatewayCreated = true
         return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, _ in
-            self?.online = state == .connected && self?.spaceID != nil
-            if state != .connected { self?.rosters = [:]; self?.sessionStartedAt = [:]; self?.revisions = [:] }
+            self?.receiveGatewayState(state)
         }
     }()
     private var subscriptions: [String: String] = [:]
@@ -42,7 +44,30 @@ public final class VoicePresenceModel {
     private var generation = 0
     private var spaceID: String?
 
-    public init(api: APIClient) { self.api = api }
+    public init(api: APIClient, gateway: Gateway? = nil) {
+        self.api = api
+        self.sharedGateway = gateway
+    }
+
+    isolated deinit {
+        if let sharedGateway, let stateObserverID {
+            Task { await sharedGateway.removeStateObserver(stateObserverID) }
+        }
+    }
+
+    private func receiveGatewayState(_ state: GatewayState) {
+        online = state == .connected && spaceID != nil
+        if state != .connected { rosters = [:]; sessionStartedAt = [:]; revisions = [:] }
+    }
+
+    private func ensureStateObserver() async {
+        guard let sharedGateway, stateObserverID == nil else { return }
+        let id = await sharedGateway.addStateObserver { [weak self] state, _ in
+            self?.receiveGatewayState(state)
+        }
+        if stateObserverID == nil { stateObserverID = id }
+        else { await sharedGateway.removeStateObserver(id) }
+    }
 
     public func reportActivity() async {
         guard gatewayCreated else { return }
@@ -84,6 +109,7 @@ public final class VoicePresenceModel {
         subscriptions = [:]; watching = Set(wanted); rosters = [:]; sessionStartedAt = [:]; revisions = [:]; suppressedSelf = [:]; online = false
         unavailableChannels = []
         self.spaceID = spaceID
+        await ensureStateObserver()
         for id in previous { await gateway.unsubscribe(id) }
         guard generation == attempt, self.spaceID == spaceID else { return }
         for channelID in wanted {
@@ -95,6 +121,12 @@ public final class VoicePresenceModel {
                 return
             }
             subscriptions[channelID] = subscription
+        }
+        if !wanted.isEmpty {
+            let state = await gateway.connectionState()
+            if generation == attempt, self.spaceID == spaceID {
+                online = state == .connected
+            }
         }
     }
 

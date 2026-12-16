@@ -149,6 +149,30 @@ public struct VoiceContext: Equatable, Sendable {
     public var label: String { direct ? channelName : "#\(channelName)" }
 }
 
+private final class DetachedMediaCleanup: @unchecked Sendable {
+    var peer: RTCPeerConnection?
+    var microphone: RTCAudioTrack?
+    var remoteAudio: [RTCAudioTrack]
+    var factory: RTCPeerConnectionFactory?
+
+    init(peer: RTCPeerConnection?, microphone: RTCAudioTrack?, remoteAudio: [RTCAudioTrack], factory: RTCPeerConnectionFactory?) {
+        self.peer = peer
+        self.microphone = microphone
+        self.remoteAudio = remoteAudio
+        self.factory = factory
+    }
+
+    func finish() {
+        microphone?.isEnabled = false
+        remoteAudio.forEach { $0.isEnabled = false }
+        peer?.close()
+        microphone = nil
+        remoteAudio = []
+        peer = nil
+        factory = nil
+    }
+}
+
 @MainActor @Observable
 public final class VoiceClient {
     public enum Phase: Equatable { case idle, joining, connected, reconnecting, leaving, failed }
@@ -327,8 +351,13 @@ public final class VoiceClient {
     private var joinTiming: VoiceJoinTiming?
     private var joinChecks: String?
     private var delegate: PeerDelegate?
-    private let factory: RTCPeerConnectionFactory?
-    private let gateway: Gateway
+    private var factory: RTCPeerConnectionFactory?
+    private static let initializeSSL: Void = { RTCInitializeSSL() }()
+    private var gatewayCreated = false
+    private lazy var gateway: Gateway = {
+        gatewayCreated = true
+        return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { _, _ in }
+    }()
     private let requestMicrophonePermission: @MainActor () async -> Bool
     #if os(iOS)
     private var audioObservers: [NSObjectProtocol] = []
@@ -351,7 +380,6 @@ public final class VoiceClient {
     init(api: APIClient, requestMicrophonePermission: @escaping @MainActor () async -> Bool) {
         self.api = api
         self.requestMicrophonePermission = requestMicrophonePermission
-        RTCInitializeSSL()
         #if os(macOS)
         let audioDevice = CaperMacAudioDevice()
         #else
@@ -372,16 +400,22 @@ public final class VoiceClient {
             if select { if !audioDevice.selectInputUID(uid) { UserDefaults.standard.removeObject(forKey: key) } }
             else { _ = audioDevice.selectOutputUID(uid) }
         }
-        factory = CaperCreateAudioPeerFactory(audioDevice)
-        #else
-        factory = CaperCreateIOSAudioPeerFactory(audioDevice)
-        #endif
-        gateway = Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { _, _ in }
-        #if os(macOS)
         audioDevice.inputRoutesChanged = { [weak self] reopenFailed in
             Task { @MainActor [weak self] in await self?.inputRoutesChanged(reopenFailed: reopenFailed) }
         }
         #endif
+    }
+
+    private func ensureFactory() -> RTCPeerConnectionFactory? {
+        if let factory { return factory }
+        _ = Self.initializeSSL
+        #if os(macOS)
+        let created = CaperCreateAudioPeerFactory(audioDevice)
+        #else
+        let created = CaperCreateIOSAudioPeerFactory(audioDevice)
+        #endif
+        factory = created
+        return created
     }
 
     static func configuration(iceServers: [IceServer]) -> RTCConfiguration {
@@ -395,6 +429,7 @@ public final class VoiceClient {
     }
 
     public func reportActivity() async {
+        guard gatewayCreated else { return }
         await gateway.reportActivity()
     }
 
@@ -433,7 +468,6 @@ public final class VoiceClient {
             return Int(duration.components.seconds * 1_000 + duration.components.attoseconds / 1_000_000_000_000_000)
         }
         do {
-            guard let factory else { throw VoiceError.setup }
             #if os(iOS)
             // Closing the old peer and deactivating its audio session can take
             // seconds. Suspend Join, never the UI, before reusing that hardware.
@@ -463,6 +497,7 @@ public final class VoiceClient {
                 throw VoiceError.setup
             }
             #endif
+            guard let factory = ensureFactory() else { throw VoiceError.setup }
             let configuration = Self.configuration(iceServers: joined.iceServers)
             let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": kRTCMediaConstraintsValueTrue])
             let delegate = PeerDelegate()
@@ -1268,31 +1303,6 @@ public final class VoiceClient {
     }
 
     private func detachLocal(preservingContext: Bool = false) {
-        #if os(macOS) || os(iOS)
-        audioDevice.publicationEnabled = false
-        #if os(iOS)
-        audioDevice.playoutEnabled = false
-        removeAudioObservers()
-        let previousCleanup = audioCleanup
-        let oldPeer = peer, oldMicrophone = microphone, oldRemoteAudio = remoteAudio
-        CallAudioSession.active = false
-        audioCleanup = Task.detached(priority: .userInitiated) { [audioDevice] in
-            await previousCleanup?.value
-            _ = audioDevice.endComparison()
-            oldMicrophone?.isEnabled = false
-            oldRemoteAudio.forEach { $0.isEnabled = false }
-            oldPeer?.close()
-            audioDevice.releaseIdleDenoise()
-            let audio = RTCAudioSession.sharedInstance()
-            audio.lockForConfiguration()
-            try? audio.setActive(false)
-            audio.unlockForConfiguration()
-        }
-        #else
-        _ = audioDevice.endComparison()
-        #endif
-        comparisonPeer = nil; comparisonGeneration = nil
-        #endif
         diagnostics = nil; previousStatistics = nil; joinTiming = nil; joinChecks = nil
         pollTask?.cancel(); pollTask = nil
         pollRetryTask?.cancel(); pollRetryTask = nil; controlFailedSince = nil
@@ -1310,29 +1320,45 @@ public final class VoiceClient {
         endScreenShare()
         screenShareSettings = nil; watching = []; screenVideo = [:]
         remoteVideoByMID = [:]; kindByMID = [:]; lastSnapshot = nil
-        #if !os(iOS)
-        let oldPeer = peer, oldMicrophone = microphone, oldRemoteAudio = remoteAudio
-        #if os(macOS)
+        let oldFactory: RTCPeerConnectionFactory? = preservingContext ? nil : factory
+        if !preservingContext { factory = nil }
+        let mediaCleanup = DetachedMediaCleanup(peer: peer, microphone: microphone, remoteAudio: remoteAudio, factory: oldFactory)
+        peer = nil; delegate = nil; microphone = nil
+        remoteAudio = []; remoteAudioByMID = [:]; participantByMID = [:]
+        #if os(macOS) || os(iOS)
+        audioDevice.publicationEnabled = false
+        #if os(iOS)
+        audioDevice.playoutEnabled = false
+        removeAudioObservers()
+        let previousCleanup = audioCleanup
+        CallAudioSession.active = false
+        audioCleanup = Task.detached(priority: .userInitiated) { [audioDevice] in
+            await previousCleanup?.value
+            _ = audioDevice.endComparison()
+            mediaCleanup.finish()
+            audioDevice.releaseIdleDenoise()
+            let audio = RTCAudioSession.sharedInstance()
+            audio.lockForConfiguration()
+            try? audio.setActive(false)
+            audio.unlockForConfiguration()
+        }
+        #else
+        _ = audioDevice.endComparison()
         let previousCleanup = macAudioCleanup
         macAudioCleanup = Task.detached(priority: .userInitiated) { [audioDevice] in
             await previousCleanup?.value
-            oldMicrophone?.isEnabled = false
-            oldRemoteAudio.forEach { $0.isEnabled = false }
-            oldPeer?.close()
+            mediaCleanup.finish()
             audioDevice.releaseIdleDenoise()
         }
+        #endif
+        comparisonPeer = nil; comparisonGeneration = nil
         #else
-        if oldPeer != nil || oldMicrophone != nil || !oldRemoteAudio.isEmpty {
+        if mediaCleanup.peer != nil || mediaCleanup.microphone != nil || !mediaCleanup.remoteAudio.isEmpty || mediaCleanup.factory != nil {
             Task.detached(priority: .userInitiated) {
-                oldMicrophone?.isEnabled = false
-                oldRemoteAudio.forEach { $0.isEnabled = false }
-                oldPeer?.close()
+                mediaCleanup.finish()
             }
         }
         #endif
-        #endif
-        peer = nil; delegate = nil; microphone = nil
-        remoteAudio = []; remoteAudioByMID = [:]; participantByMID = [:]
         token = nil; selfID = nil; subscribed = [:]; participants = []; sessionStartedAt = nil
         publishedMID = nil; snapshotRevisions = MonotonicRevision(); signalingOwner = nil
         channelID = nil

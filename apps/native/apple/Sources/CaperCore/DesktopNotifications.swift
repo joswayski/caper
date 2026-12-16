@@ -33,6 +33,8 @@ public extension Notification.Name {
 final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
     private weak var model: AppModel?
     private var gateway: Gateway?
+    private var notificationSubscriptionID: String?
+    private var stateObserverID: UUID?
     private var accountID: String?
     /// The APNs platform this account registered its device token for.
     private var pushPlatform: String?
@@ -70,13 +72,9 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         let epoch = self.epoch
         install()
         let center = UNUserNotificationCenter.current()
-        let api = model.api
-        // While this feed is live, the shell polls only as a backstop.
-        let gateway = Gateway(baseURL: api.baseURL, token: { await api.authorizationToken() }) { [weak self] state, _ in
-            guard let self, self.accountID == account.id, self.epoch == epoch else { return }
-            if state != .connected { self.refused = false }
-            self.model?.notificationFeedChanged(live: state == .connected && !self.refused)
-        }
+        // Share the signed-in account's profiles socket so macOS does not keep
+        // a second always-on account WebSocket open for notifications.
+        let gateway = model.profileGateway
         self.gateway = gateway
         model.removeDeliveredNotifications = { id in
             Task {
@@ -86,14 +84,33 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
         model.retractNotification = { [weak self] messageID in self?.retract(messageID) }
         Task { [weak self] in
+            let observerID = await gateway.addStateObserver { [weak self] state, _ in
+                guard let self, self.accountID == account.id, self.epoch == epoch else { return }
+                if state != .connected { self.refused = false }
+                self.model?.notificationFeedChanged(live: state == .connected && !self.refused)
+            }
+            guard let self, self.accountID == account.id, self.epoch == epoch else {
+                await gateway.removeStateObserver(observerID)
+                return
+            }
+            self.stateObserverID = observerID
             let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) == true
-            guard self?.accountID == account.id, self?.epoch == epoch else { return }
-            if granted { await self?.registerForPush(account: account.id, epoch: epoch) }
-            await gateway.subscribeNotifications { [weak self] event in
+            guard self.accountID == account.id, self.epoch == epoch else { return }
+            if granted { await self.registerForPush(account: account.id, epoch: epoch) }
+            guard self.accountID == account.id, self.epoch == epoch else { return }
+            let subscriptionID = await gateway.subscribeNotifications { [weak self] event in
                 guard let self, self.accountID == account.id, self.epoch == epoch else { return }
                 if event["type"] as? String == "subscription.error" { self.refused = true; self.model?.notificationFeedChanged(live: false) }
                 self.receive(event)
             }
+            guard self.accountID == account.id, self.epoch == epoch else {
+                await gateway.unsubscribe(subscriptionID)
+                return
+            }
+            self.notificationSubscriptionID = subscriptionID
+            let state = await gateway.connectionState()
+            guard self.accountID == account.id, self.epoch == epoch else { return }
+            self.model?.notificationFeedChanged(live: state == .connected && !self.refused)
         }
     }
 
@@ -150,8 +167,15 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
         refused = false
         model?.notificationFeedChanged(live: false)
         retracted = []
-        let previous = gateway; gateway = nil
-        Task { await previous?.stop() }
+        let previousGateway = gateway; gateway = nil
+        let previousSubscription = notificationSubscriptionID; notificationSubscriptionID = nil
+        let previousObserver = stateObserverID; stateObserverID = nil
+        if let previousGateway {
+            Task {
+                if let previousObserver { await previousGateway.removeStateObserver(previousObserver) }
+                if let previousSubscription { await previousGateway.unsubscribe(previousSubscription) }
+            }
+        }
         // Logout reaches this in unit tests, whose xctest host is not an app
         // bundle; there the notification center throws.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }

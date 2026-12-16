@@ -804,8 +804,8 @@ public final class AppModel {
     private var visited: [String: PreparedNavigation] = [:]
     private var visitedOrder: [String] = []
     private var lastChannelBySpace: [String: String] = [:]
-    /// The live `profiles` feed's own socket, open while signed in.
-    @ObservationIgnored private lazy var profileGateway = Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, _ in
+    /// The live `profiles` (and notifications) feed's socket, open while signed in.
+    @ObservationIgnored lazy var profileGateway = Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, _ in
         self?.receiveProfileConnection(state)
     }
     private var profileConnection: GatewayState = .disconnected
@@ -872,10 +872,13 @@ public final class AppModel {
         let voiceClient = VoiceClient(api: api)
         chat = chatModel
         voice = voiceClient
-        presence = PresenceModel(api: api)
-        voicePresence = VoicePresenceModel(api: api)
-        visitVoicePresence = VoicePresenceModel(api: api)
-        directCallPresence = VoicePresenceModel(api: api)
+        // Share the conversation gateway across member presence and voice
+        // rosters (at most 1 chat + 5 presence + 24 voice + 1 visit/DM = 31,
+        // under the gateway's 32-subscription limit).
+        presence = PresenceModel(api: api, gateway: chatModel.gateway)
+        voicePresence = VoicePresenceModel(api: api, gateway: chatModel.gateway)
+        visitVoicePresence = VoicePresenceModel(api: api, gateway: chatModel.gateway)
+        directCallPresence = VoicePresenceModel(api: api, gateway: chatModel.gateway)
         // Every sequenced event in the open conversation. A read it sends
         // refreshes unread state once acknowledged; an event nobody reads
         // (in the background) leaves that to its notification and the polls.
@@ -954,9 +957,6 @@ public final class AppModel {
             await self.directCallPresence.reportActivity()
             await self.voice.reportActivity()
         }
-        #if os(macOS)
-        desktopNotifications.reportActivity()
-        #endif
     }
 
     public func start() async {
@@ -6076,6 +6076,10 @@ public final class ChatModel {
             return
         }
         subscriptionID = subscription
+        if await gateway.connectionState() == .connected,
+           generation == requestGeneration, channelID == actualChannel {
+            receiveGatewayState(.connected, error: nil)
+        }
         await refreshUnreadThreads()
     }
 
@@ -6238,6 +6242,10 @@ public final class ChatModel {
                 return
             }
             subscriptionID = newSubscription
+            if await gateway.connectionState() == .connected,
+               generation == requestGeneration, self.channelID == actualChannel {
+                receiveGatewayState(.connected, error: nil)
+            }
             onReadCursor?()
             if threadRootID != nil { await loadThread() }
             if CaperRuntime.isChatPreview("chat-rejected") {

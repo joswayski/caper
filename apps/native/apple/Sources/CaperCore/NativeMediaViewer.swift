@@ -78,7 +78,7 @@ import Observation
         return button
     }
     override func viewDidAppear() {
-        super.viewDidAppear(); state.start(); view.window?.makeFirstResponder(canvas)
+        super.viewDidAppear(); state.start(); canvas.updateVisibility(); view.window?.makeFirstResponder(canvas)
         observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
     }
     override func viewDidDisappear() { super.viewDidDisappear(); observation.stop(); state.stop(); canvas.refresh() }
@@ -227,6 +227,7 @@ import Observation
     private let video = AppKitMediaVideo()
     private var drag: CGPoint?
     private var offset = CGSize.zero
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.updateVisibility() }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     init(state: NativeMediaViewing) {
@@ -234,6 +235,9 @@ import Observation
         wantsLayer = true; layer?.backgroundColor = NSColor.black.withAlphaComponent(0.96).cgColor; layer?.masksToBounds = true
         picture.imageScaling = .scaleProportionallyUpOrDown; picture.setAccessibilityElement(false)
         video.onRightClick = { [weak self] event in self?.rightMouseDown(with: event) }
+        state.onFrame = { [weak self] frame in
+            self?.picture.image = frame.map { NSImage(cgImage: $0, size: .zero) }
+        }
         addSubview(picture); addSubview(video)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -241,8 +245,11 @@ import Observation
     private var fitted: CGSize {
         MediaViewerPolicy.fittedSize(width: Double(state.image?.width ?? 1), height: Double(state.image?.height ?? 1), in: container.size)
     }
+    func updateVisibility() {
+        state.setOccluded(window == nil || !visibility.visible || isHiddenOrHasHiddenAncestor)
+    }
     func refresh() {
-        picture.image = state.image.map { NSImage(cgImage: $0, size: .zero) }
+        picture.image = state.displayImage.map { NSImage(cgImage: $0, size: .zero) }
         // A video keeps its poster (the picture) on screen until the player
         // is ready, instead of the player's black frame.
         let videoShown = state.player != nil && !state.loading
@@ -264,8 +271,12 @@ import Observation
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        visibility.track(window)
+        updateVisibility()
         window?.invalidateCursorRects(for: self)
     }
+    override func viewDidHide() { super.viewDidHide(); updateVisibility() }
+    override func viewDidUnhide() { super.viewDidUnhide(); updateVisibility() }
     override func cancelOperation(_ sender: Any?) { state.finish() }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 123 { step?(-1) } else if event.keyCode == 124 { step?(1) } else { super.keyDown(with: event) }
@@ -348,12 +359,14 @@ struct NativeMediaViewerBridge: UIViewControllerRepresentable {
     private var lastBounds = CGSize.zero
     private var fittedSize = CGSize.zero
     private var pullingDown = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
     override var canBecomeFirstResponder: Bool { true }
     init(request: MediaViewerRequest, close: @escaping () -> Void) {
         state = NativeMediaViewing(request: request, close: close)
         super.init(nibName: nil, bundle: nil); modalPresentationStyle = .overFullScreen
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
     override func viewDidLoad() {
         super.viewDidLoad(); overrideUserInterfaceStyle = .dark; view.backgroundColor = .black
         view.accessibilityIdentifier = "media-viewer"; view.accessibilityViewIsModal = true
@@ -415,8 +428,32 @@ struct NativeMediaViewerBridge: UIViewControllerRepresentable {
         button.widthAnchor.constraint(equalToConstant: 44).isActive = true; button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         return button
     }
-    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); active = true; state.start(); observe(); becomeFirstResponder() }
-    override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); active = false; state.stop(); video.player = nil }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated); active = true
+        state.onFrame = { [weak self] frame in
+            self?.image.image = frame.map { UIImage(cgImage: $0) }
+        }
+        state.setOccluded(UIApplication.shared.applicationState == .background)
+        if lifecycleObservers.isEmpty {
+            let center = NotificationCenter.default
+            lifecycleObservers = [
+                center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.state.setOccluded(true) }
+                },
+                center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.state.setOccluded(false) }
+                },
+            ]
+        }
+        state.start(); observe(); becomeFirstResponder()
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated); active = false
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+        lifecycleObservers = []
+        state.onFrame = nil
+        state.stop(); video.player = nil
+    }
     private func observe() {
         guard active else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe() } }
@@ -441,7 +478,7 @@ struct NativeMediaViewerBridge: UIViewControllerRepresentable {
         // A video keeps its poster (the image) on screen until the player is
         // ready, instead of the player's black frame.
         let videoShown = state.player != nil && !state.loading
-        image.image = state.image.map { UIImage(cgImage: $0) }; scroll.isHidden = !state.available || videoShown
+        image.image = state.displayImage.map { UIImage(cgImage: $0) }; scroll.isHidden = !state.available || videoShown
         image.isAccessibilityElement = !scroll.isHidden && state.image != nil
         image.accessibilityTraits = .image; image.accessibilityIdentifier = "media-viewer-image"; image.accessibilityLabel = item?.name
         if video.player !== state.player { video.player = state.player }

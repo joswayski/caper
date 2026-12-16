@@ -102,14 +102,17 @@ public actor Gateway {
         let timeoutTask: Task<Void, Never>
     }
 
+    private static let sharedSession: URLSession = SecureSession.make()
+
     private let baseURL: URL
-    private let session: URLSession
-    private let ownsSession: Bool
+    private let session: URLSession?
     private let socketFactory: @Sendable (URLRequest) -> any GatewaySocket
     private let openTimeout: Duration
     private let catchupTimeout: Duration
     private let token: @Sendable () async -> String?
     private let state: StateHandler
+    private var stateObservers: [UUID: StateHandler] = [:]
+    private var currentState: GatewayState = .disconnected
     private var subscriptions: [String: Subscription] = [:]
     private var commands: [String: PendingCommand] = [:]
     private var active: Stream?
@@ -124,8 +127,8 @@ public actor Gateway {
     private var activityTask: Task<Void, Never>?
 
     public init(baseURL: URL, session: URLSession? = nil, token: @escaping @Sendable () async -> String?, state: @escaping StateHandler) {
-        let resolvedSession = session ?? SecureSession.make()
-        self.baseURL = baseURL; self.session = resolvedSession; self.ownsSession = session == nil
+        let resolvedSession = session ?? Self.sharedSession
+        self.baseURL = baseURL; self.session = resolvedSession
         self.socketFactory = { URLSessionGatewaySocket(resolvedSession.webSocketTask(with: $0)) }
         self.openTimeout = .seconds(10)
         self.catchupTimeout = .seconds(15)
@@ -135,13 +138,30 @@ public actor Gateway {
     init(baseURL: URL, socketFactory: @escaping @Sendable (URLRequest) -> any GatewaySocket,
          openTimeout: Duration = .seconds(10), catchupTimeout: Duration = .seconds(15),
          token: @escaping @Sendable () async -> String?, state: @escaping StateHandler) {
-        self.baseURL = baseURL; self.session = SecureSession.make(); self.ownsSession = true; self.socketFactory = socketFactory
+        self.baseURL = baseURL; self.session = nil; self.socketFactory = socketFactory
         self.openTimeout = openTimeout; self.catchupTimeout = catchupTimeout
         self.token = token; self.state = state
     }
 
-    deinit {
-        if ownsSession { session.invalidateAndCancel() }
+    public func connectionState() -> GatewayState { currentState }
+
+    @discardableResult
+    public func addStateObserver(_ observer: @escaping StateHandler) -> UUID {
+        let id = UUID()
+        stateObservers[id] = observer
+        return id
+    }
+
+    public func removeStateObserver(_ id: UUID) {
+        stateObservers.removeValue(forKey: id)
+    }
+
+    private func publishState(_ next: GatewayState, _ error: String?) async {
+        currentState = next
+        await state(next, error)
+        for observer in Array(stateObservers.values) {
+            await observer(next, error)
+        }
     }
 
     @discardableResult
@@ -285,7 +305,16 @@ public actor Gateway {
         generation &+= 1
         let requestGeneration = generation
         openingTask = Task { [weak self] in await self?.authorizeAndOpen(replacement: replacement, generation: requestGeneration) }
-        if !replacement { Task { await state(attempts == 0 ? .connecting : .reconnecting, nil) } }
+        if !replacement {
+            let next: GatewayState = attempts == 0 ? .connecting : .reconnecting
+            currentState = next
+            let primary = state
+            let observers = Array(stateObservers.values)
+            Task {
+                await primary(next, nil)
+                for observer in observers { await observer(next, nil) }
+            }
+        }
     }
 
     private func authorizeAndOpen(replacement: Bool, generation requestGeneration: UInt64) async {
@@ -351,7 +380,7 @@ public actor Gateway {
             startHeartbeat(stream)
             for id in subscriptions.keys { try await sendSubscription(id, on: stream) }
             if stream === active {
-                attempts = 0; await state(.connected, nil); await sendPendingCommands(on: stream)
+                attempts = 0; await publishState(.connected, nil); await sendPendingCommands(on: stream)
             }
             await maybePromote(stream); return
         }
@@ -385,7 +414,9 @@ public actor Gateway {
             subscriptions.removeValue(forKey: id)
             await subscription.handler(["type": "subscription.error", "status": frame["status"] as? Int ?? 0,
                                         "error": frame["error"] as? String ?? "Live updates failed."])
-            await state(.connected, frame["error"] as? String)
+            if stateObservers.isEmpty || subscription.frame["kind"] as? String == "chat" {
+                await state(.connected, frame["error"] as? String)
+            }
         default: break
         }
     }
@@ -523,7 +554,7 @@ public actor Gateway {
         // beside it would exceed the two-socket bound. Replace both after backoff.
         if let candidate { close(candidate); self.candidate = nil }
         if !stopped, !subscriptions.isEmpty || !commands.isEmpty {
-            await state(.reconnecting, "Live updates disconnected. Reconnecting…")
+            await publishState(.reconnecting, "Live updates disconnected. Reconnecting…")
             scheduleReconnect(replacement: false)
         }
     }
@@ -646,6 +677,7 @@ public actor Gateway {
         openingTask?.cancel(); reconnectTask?.cancel(); activityTask?.cancel()
         openingTask = nil; reconnectTask = nil; activityTask = nil
         close(active); close(candidate); active = nil; candidate = nil
+        currentState = .disconnected
         if publish { let current = generation; Task { [weak self] in await self?.publishDisconnected(generation: current) } }
     }
 
@@ -658,7 +690,7 @@ public actor Gateway {
 
     private func publishDisconnected(generation expected: UInt64) async {
         guard generation == expected, active == nil, candidate == nil else { return }
-        await state(.disconnected, nil)
+        await publishState(.disconnected, nil)
     }
 
     private func owns(_ stream: Stream) -> Bool { stream === active || stream === candidate }

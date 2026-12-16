@@ -173,6 +173,7 @@ static const unsigned kCaperIOSComparisonActive = 1u << 31;
     @synchronized (self) {
         CaperDenoisePipelineDestroy(_denoiser); _denoiser = NULL; _denoiserRate = 0;
         _deliverRecordedData = nil; _getPlayoutData = nil; _delegate = nil;
+        _terminating = NO;
     }
     return YES;
 }

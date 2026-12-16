@@ -17,14 +17,14 @@ public final class PresenceModel {
     @ObservationIgnored private var retries = 0
 
     private let api: APIClient
+    @ObservationIgnored private let sharedGateway: Gateway?
+    @ObservationIgnored private var stateObserverID: UUID?
     @ObservationIgnored private var gatewayCreated = false
     @ObservationIgnored private lazy var gateway: Gateway = {
+        if let sharedGateway { return sharedGateway }
         gatewayCreated = true
         return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { [weak self] state, message in
-            guard let self, self.spaceID != nil else { return }
-            if state != .connected { self.online = false }
-            if state == .reconnecting { self.loading = false }
-            if state == .connected, let message { self.error = message }
+            self?.receiveGatewayState(state, message: message)
         }
     }()
     private var subscriptionID: String?
@@ -47,8 +47,31 @@ public final class PresenceModel {
     /// The cursor the list's end last loaded, so a failed page waits for Show more members.
     @ObservationIgnored private var endLoaded: String?
 
-    public init(api: APIClient) {
+    public init(api: APIClient, gateway: Gateway? = nil) {
         self.api = api
+        self.sharedGateway = gateway
+    }
+
+    isolated deinit {
+        if let sharedGateway, let stateObserverID {
+            Task { await sharedGateway.removeStateObserver(stateObserverID) }
+        }
+    }
+
+    private func receiveGatewayState(_ state: GatewayState, message: String?) {
+        guard spaceID != nil else { return }
+        if state != .connected { online = false }
+        if state == .reconnecting { loading = false }
+        if state == .connected, let message { error = message }
+    }
+
+    private func ensureStateObserver() async {
+        guard let sharedGateway, stateObserverID == nil else { return }
+        let id = await sharedGateway.addStateObserver { [weak self] state, message in
+            self?.receiveGatewayState(state, message: message)
+        }
+        if stateObserverID == nil { stateObserverID = id }
+        else { await sharedGateway.removeStateObserver(id) }
     }
 
     public func reportActivity() async {
@@ -111,6 +134,8 @@ public final class PresenceModel {
         loading = snapshots[spaceID] == nil
         retries = 0
         scheduleRetry(generation: attempt, after: .seconds(10))
+        await ensureStateObserver()
+        guard generation == attempt, self.spaceID == spaceID else { return }
         syncExtraPresence()
         if let previous { await gateway.unsubscribe(previous) }
         await subscribe(generation: attempt)
