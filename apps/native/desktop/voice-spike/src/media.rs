@@ -1361,21 +1361,26 @@ impl JoinControl {
         self.stop.send_replace(true);
         self.activated.store(false, Ordering::Release);
         self.testing.store(false, Ordering::Release);
-        if let Ok(capture) = self.capture.lock()
-            && let Some(capture) = capture.as_ref()
-        {
+        let capture = self.capture.lock().ok().and_then(|mut c| c.take());
+        if let Some(capture) = capture {
             capture.cancel();
         }
-        if let Ok(local) = self.local.lock()
-            && let Some(local) = local.as_ref()
-        {
+        let local = self.local.lock().ok().and_then(|mut l| l.take());
+        if let Some(local) = local {
             local.silence();
         }
-        if let Ok(mut playback) = self.playback.lock() {
+        let tracks = if let Ok(mut playback) = self.playback.lock() {
             playback.silenced = true;
             for (id, track) in &playback.tracks {
                 playback.apply(id, track);
             }
+            std::mem::take(&mut playback.tracks)
+        } else {
+            BTreeMap::new()
+        };
+        drop(tracks);
+        if let Ok(mut screens) = self.screens.lock() {
+            screens.clear();
         }
     }
 

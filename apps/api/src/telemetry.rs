@@ -204,7 +204,7 @@ fn build_provider(config: AxiomConfig) -> Result<SdkLoggerProvider, &'static str
             BatchConfigBuilder::default()
                 .with_max_queue_size(QUEUE_SIZE)
                 .with_max_export_batch_size(BATCH_SIZE)
-                .with_scheduled_delay(Duration::from_secs(1))
+                .with_scheduled_delay(Duration::from_secs(3))
                 .build(),
         )
         .build();

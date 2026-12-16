@@ -1330,8 +1330,12 @@ const SpaceGlow = memo(function SpaceGlow({
     }
     railList.addEventListener("scroll", onScrollSync, { passive: true });
     panel?.addEventListener("scroll", onScrollSync, { passive: true, capture: true });
+    const onVisibility = () => {
+      if (document.hidden) onBlur();
+      else wake();
+    };
     window.addEventListener("resize", wake);
-    document.addEventListener("visibilitychange", wake);
+    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", wake);
     window.addEventListener("blur", onBlur);
     reduced.addEventListener("change", wake);
@@ -1385,7 +1389,7 @@ const SpaceGlow = memo(function SpaceGlow({
       railList.removeEventListener("scroll", onScrollSync);
       panel?.removeEventListener("scroll", onScrollSync, true);
       window.removeEventListener("resize", wake);
-      document.removeEventListener("visibilitychange", wake);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", wake);
       window.removeEventListener("blur", onBlur);
       reduced.removeEventListener("change", wake);

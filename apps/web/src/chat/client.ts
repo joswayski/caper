@@ -791,8 +791,14 @@ export class ChatClient {
             revision === this.threadUnreadRevision &&
             account === this.accountId &&
             channel === this.state.channelId
-          )
-            this.update({ unreadThreads });
+          ) {
+            const current = this.state.unreadThreads ?? {};
+            const nextKeys = Object.keys(unreadThreads);
+            const same =
+              nextKeys.length === Object.keys(current).length &&
+              nextKeys.every((key) => current[key] === unreadThreads[key]);
+            if (!same) this.update({ unreadThreads });
+          }
         } catch {
           // An outage is not a read. Keep the badge and retry on the next refresh.
         }

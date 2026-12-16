@@ -42,6 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import chat.caper.android.data.*
 import chat.caper.android.model.AppUiState
 import chat.caper.android.model.NotificationOverride
@@ -362,14 +365,17 @@ internal enum class NotificationMenuPage { Main, Level, Mute }
 @Composable internal fun rememberDndLabel(pausedUntil: String?): String? {
     // The chosen time format, as message times use it.
     val hour24 = rememberHour24()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(pausedUntil) {
-        while (true) {
-            now = Instant.now()
-            val end = dndEnd(pausedUntil)?.takeIf { it.isAfter(now) } ?: break
-            val zone = ZoneId.systemDefault()
-            val midnight = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
-            delay((Duration.between(Instant.now(), minOf(end, midnight)).toMillis() + 500).coerceAtLeast(0))
+    LaunchedEffect(pausedUntil, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = Instant.now()
+                val end = dndEnd(pausedUntil)?.takeIf { it.isAfter(now) } ?: break
+                val zone = ZoneId.systemDefault()
+                val midnight = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+                delay((Duration.between(Instant.now(), minOf(end, midnight)).toMillis() + 500).coerceAtLeast(0))
+            }
         }
     }
     return dndEndLabel(pausedUntil, now, hour24 = hour24)

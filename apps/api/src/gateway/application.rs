@@ -8,7 +8,10 @@ use axum::{
 };
 use futures_util::SinkExt;
 use serde::Serialize;
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Mutex, Weak},
+};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -54,11 +57,16 @@ pub(super) struct ChannelEvent {
 /// A subscribed account: its session hash and user.
 type Subscriber = (Option<Vec<u8>>, Option<i64>);
 
+/// Cached results of one batched durable-event access query.
+type SharedResults = HashMap<Subscriber, (bool, Option<crate::spaces::ChannelAccess>)>;
+
 /// Every subscriber's access for one durable event, from one query.
 struct SharedCheck {
     /// When the query started.
     at: tokio::time::Instant,
-    results: HashMap<Subscriber, (bool, Option<crate::spaces::ChannelAccess>)>,
+    /// Cleared once older than `EPHEMERAL_RECHECK` so idle broadcast ring slots
+    /// never pin historical subscriber maps in memory.
+    results: Mutex<Option<SharedResults>>,
 }
 
 pub(super) struct ChannelFeed {
@@ -78,9 +86,13 @@ pub(super) struct ChannelFeed {
     /// The shared check idle 10s periodic rechecks reuse across all subscribers
     /// on this pod, collapsing N individual queries into 1 batched query.
     periodic: Mutex<Option<(tokio::time::Instant, SharedCell)>>,
+    /// Weak refs to recent durable-event checks so expired subscriber maps are
+    /// freed without waiting for the 256-slot broadcast ring to wrap.
+    recent_checks: Mutex<VecDeque<WeakSharedCell>>,
 }
 
 type SharedCell = Arc<tokio::sync::OnceCell<Result<SharedCheck, ()>>>;
+type WeakSharedCell = Weak<tokio::sync::OnceCell<Result<SharedCheck, ()>>>;
 
 /// Reuse a shared periodic access batch across subscribers waking within 5s.
 const PERIODIC_RECHECK: Duration = Duration::from_secs(5);
@@ -112,6 +124,43 @@ impl ChannelFeed {
                 cell
             }
         }
+    }
+
+    /// Frees expired `SharedCheck` subscriber maps so idle channels do not
+    /// retain dead access tables inside the broadcast ring buffer.
+    fn prune_expired_checks(&self) {
+        {
+            let mut ephemeral = self.ephemeral.lock().unwrap();
+            if ephemeral
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() >= EPHEMERAL_RECHECK)
+            {
+                *ephemeral = None;
+            }
+        }
+        {
+            let mut periodic = self.periodic.lock().unwrap();
+            if periodic
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() >= PERIODIC_RECHECK)
+            {
+                *periodic = None;
+            }
+        }
+        let mut recent = self.recent_checks.lock().unwrap();
+        recent.retain(|weak| {
+            let Some(cell) = weak.upgrade() else {
+                return false;
+            };
+            match cell.get() {
+                Some(Err(())) => false,
+                Some(Ok(shared)) if shared.at.elapsed() >= EPHEMERAL_RECHECK => {
+                    *shared.results.lock().unwrap() = None;
+                    false
+                }
+                None | Some(Ok(_)) => true,
+            }
+        });
     }
 
     /// Counts `identity` among this feed's subscribers until the guard drops.
@@ -172,7 +221,7 @@ impl Enrolled<'_> {
                 .map_err(|_| ())?;
                 Ok(SharedCheck {
                     at,
-                    results: subscribers.into_iter().zip(results).collect(),
+                    results: Mutex::new(Some(subscribers.into_iter().zip(results).collect())),
                 })
             })
             .await;
@@ -181,8 +230,14 @@ impl Enrolled<'_> {
             // query itself failed: propagate 503 directly to prevent a herd.
             Err(()) => Err(chat::unavailable()),
             Ok(shared) if arrived.saturating_duration_since(shared.at) < max_age => {
-                if let Some((session, access)) = shared.results.get(&self.key) {
-                    standing(*session, access.clone()).map(|access| (access, shared.at))
+                let cached = shared
+                    .results
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|map| map.get(&self.key).cloned());
+                if let Some((session, access)) = cached {
+                    standing(session, access).map(|access| (access, shared.at))
                 } else {
                     let at = tokio::time::Instant::now();
                     let access = identity.check_channel(state, channel).await?;
@@ -228,6 +283,8 @@ struct RoomFeed {
     value: watch::Sender<Option<Result<RoomRead, ()>>>,
     /// Watching account sessions, with how many subscriptions each holds.
     sessions: Mutex<HashMap<Vec<u8>, usize>>,
+    /// Wakes `read_room` immediately when the last watcher drops.
+    wake: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
@@ -246,12 +303,18 @@ struct RoomWatcher {
 
 impl Drop for RoomWatcher {
     fn drop(&mut self) {
-        let mut sessions = self.feed.sessions.lock().unwrap();
-        if let Some(count) = sessions.get_mut(&self.session) {
-            *count -= 1;
-            if *count == 0 {
-                sessions.remove(&self.session);
+        let empty = {
+            let mut sessions = self.feed.sessions.lock().unwrap();
+            if let Some(count) = sessions.get_mut(&self.session) {
+                *count -= 1;
+                if *count == 0 {
+                    sessions.remove(&self.session);
+                }
             }
+            sessions.is_empty()
+        };
+        if empty {
+            self.feed.wake.notify_one();
         }
     }
 }
@@ -300,6 +363,7 @@ async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed:
         }
         tokio::select! {
             _ = updates.changed() => {},
+            () = feed.wake.notified() => {},
             _ = repair.tick() => {},
             () = tokio::time::sleep(Duration::from_secs(2)), if published.is_none() => {},
         }
@@ -416,6 +480,7 @@ impl Application {
                     subscribers: Mutex::default(),
                     ephemeral: Mutex::default(),
                     periodic: Mutex::default(),
+                    recent_checks: Mutex::default(),
                 })
             })
             .clone();
@@ -454,29 +519,43 @@ impl Application {
     }
 
     fn person(&self, id: &str) -> Arc<PersonFeed> {
-        self.people
-            .lock()
-            .unwrap()
-            .entry(id.into())
-            .or_insert_with(|| {
-                Arc::new(PersonFeed {
-                    value: watch::channel(Value::Null).0,
+        let (feed, was_empty) = {
+            let mut people = self.people.lock().unwrap();
+            let was_empty = people.is_empty();
+            let feed = people
+                .entry(id.into())
+                .or_insert_with(|| {
+                    Arc::new(PersonFeed {
+                        value: watch::channel(Value::Null).0,
+                    })
                 })
-            })
-            .clone()
+                .clone();
+            (feed, was_empty)
+        };
+        if was_empty {
+            self.presence_wake.notify_one();
+        }
+        feed
     }
 
     fn notifications(&self, user: i64) -> Arc<NotificationFeed> {
-        self.notifications
-            .lock()
-            .unwrap()
-            .entry(user)
-            .or_insert_with(|| {
-                Arc::new(NotificationFeed {
-                    head: watch::channel(-1).0,
+        let (feed, was_empty) = {
+            let mut notifications = self.notifications.lock().unwrap();
+            let was_empty = notifications.is_empty();
+            let feed = notifications
+                .entry(user)
+                .or_insert_with(|| {
+                    Arc::new(NotificationFeed {
+                        head: watch::channel(-1).0,
+                    })
                 })
-            })
-            .clone()
+                .clone();
+            (feed, was_empty)
+        };
+        if was_empty {
+            self.notifications_wake.notify_one();
+        }
+        feed
     }
 
     /// Joins `channel`'s voice room watchers on this pod as `session`,
@@ -494,6 +573,7 @@ impl Application {
                 let feed = Arc::new(RoomFeed {
                     value: watch::channel(None).0,
                     sessions: Mutex::default(),
+                    wake: tokio::sync::Notify::new(),
                 });
                 rooms.insert(channel.to_owned(), feed.clone());
                 tokio::spawn(read_room(
@@ -649,7 +729,16 @@ impl Application {
         if ephemeral {
             let _ = feed.ephemeral_events.send(item);
         } else {
+            let track = Arc::downgrade(&item.access);
             let _ = feed.events.send(item);
+            let should_prune = {
+                let mut recent = feed.recent_checks.lock().unwrap();
+                recent.push_back(track);
+                recent.len() > 8
+            };
+            if should_prune {
+                feed.prune_expired_checks();
+            }
         }
     }
 
@@ -677,11 +766,21 @@ impl Application {
                 }
                 // Batch recovery-head reads once per interested channel per pod,
                 // rather than a Postgres poll per connected recipient.
-                let ids: Vec<String> = {
+                let (ids, active_feeds): (Vec<String>, Vec<Arc<ChannelFeed>>) = {
                     let mut feeds = app.channels.lock().unwrap();
                     feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
-                    feeds.keys().cloned().collect()
+                    if feeds.capacity() > 64 && feeds.len() * 4 < feeds.capacity() {
+                        let target = feeds.len() * 2;
+                        feeds.shrink_to(target);
+                    }
+                    (
+                        feeds.keys().cloned().collect(),
+                        feeds.values().cloned().collect(),
+                    )
                 };
+                for feed in active_feeds {
+                    feed.prune_expired_checks();
+                }
                 for chunk in ids.chunks(256) {
                     if let Ok(rows) = sqlx::query_as::<_, (String, i64)>("SELECT external_id,last_seq FROM public.channels WHERE external_id = ANY($1)")
                         .bind(chunk).fetch_all(&chat.pool).await {
@@ -696,6 +795,10 @@ impl Application {
                 {
                     let mut feeds = app.profiles.lock().unwrap();
                     feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
+                    if feeds.capacity() > 64 && feeds.len() * 4 < feeds.capacity() {
+                        let target = feeds.len() * 2;
+                        feeds.shrink_to(target);
+                    }
                 }
                 tokio::time::sleep(Duration::from_secs(15)).await;
             }
@@ -746,6 +849,10 @@ impl Application {
             // A failed read is retried with a full read two seconds later.
             if failed {
                 swept = None;
+            }
+            if !failed && self.notifications.lock().unwrap().is_empty() {
+                self.notifications_wake.notified().await;
+                continue;
             }
             let due = swept.map_or_else(
                 || tokio::time::Instant::now() + Duration::from_secs(2),
@@ -832,6 +939,10 @@ impl Application {
                 _ => {}
             }
             // While checks fail, sweep again every two seconds.
+            if failing.is_none() && self.people.lock().unwrap().is_empty() {
+                self.presence_wake.notified().await;
+                continue;
+            }
             let due = match (failing, swept) {
                 (None, Some(at)) => at + PRESENCE_SWEEP,
                 _ => tokio::time::Instant::now() + Duration::from_secs(2),

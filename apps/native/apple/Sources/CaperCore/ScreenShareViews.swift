@@ -133,7 +133,8 @@ private final class ScreenVideoSink: NSObject, RTCVideoRenderer, @unchecked Send
         guard !pending else { return }
         DispatchQueue.main.async { [self] in
             lock.lock(); drawPending = false; lock.unlock()
-            metal?.draw()
+            guard let metal, metal.window?.occlusionState.contains(.visible) != false else { return }
+            metal.draw()
         }
     }
 }

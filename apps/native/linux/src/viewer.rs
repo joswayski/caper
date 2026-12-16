@@ -114,6 +114,8 @@ impl Viewer {
             index.saturating_sub(1)
         };
         if next != index {
+            let prev = &self.files[index];
+            self.images.media.release(&Media::full_key(&prev.id));
             self.index.set(next);
             self.show();
         }
@@ -401,8 +403,11 @@ pub fn open(
     });
     viewer.index.set(index.min(viewer.files.len() - 1));
     viewer.show();
-    let (shown, closing) = (viewer.clone(), window.downgrade());
+    let (shown, closing) = (Rc::downgrade(&viewer), window.downgrade());
     hide.connect_clicked(move |_| {
+        let Some(shown) = shown.upgrade() else {
+            return;
+        };
         let current = &shown.files[shown.index.get()];
         if current.spoiler
             && let Some(hide) = &shown.on_hide
@@ -414,26 +419,44 @@ pub fn open(
             hide(&current.id);
         }
     });
-    let shown = viewer.clone();
-    previous.connect_clicked(move |_| shown.step(false));
-    let shown = viewer.clone();
-    next.connect_clicked(move |_| shown.step(true));
-    let (shown, parent) = (viewer.clone(), window.downgrade());
+    let shown = Rc::downgrade(&viewer);
+    previous.connect_clicked(move |_| {
+        if let Some(shown) = shown.upgrade() {
+            shown.step(false);
+        }
+    });
+    let shown = Rc::downgrade(&viewer);
+    next.connect_clicked(move |_| {
+        if let Some(shown) = shown.upgrade() {
+            shown.step(true);
+        }
+    });
+    let (shown, parent) = (Rc::downgrade(&viewer), window.downgrade());
     save.connect_clicked(move |_| {
-        if let Some(parent) = parent.upgrade() {
+        if let (Some(shown), Some(parent)) = (shown.upgrade(), parent.upgrade()) {
             shown.save(&parent);
         }
     });
     let motion = gtk::EventControllerMotion::new();
-    let shown = viewer.clone();
-    motion.connect_motion(move |_, x, y| shown.pointer.set(Some((x, y))));
-    let shown = viewer.clone();
-    motion.connect_leave(move |_| shown.pointer.set(None));
+    let shown = Rc::downgrade(&viewer);
+    motion.connect_motion(move |_, x, y| {
+        if let Some(shown) = shown.upgrade() {
+            shown.pointer.set(Some((x, y)));
+        }
+    });
+    let shown = Rc::downgrade(&viewer);
+    motion.connect_leave(move |_| {
+        if let Some(shown) = shown.upgrade() {
+            shown.pointer.set(None);
+        }
+    });
     scroller.add_controller(motion);
     let clicks = gtk::GestureClick::new();
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     clicks.connect_pressed(move |_, presses, x, y| {
-        if presses == 2 {
+        if presses == 2
+            && let Some(shown) = shown.upgrade()
+        {
             shown.pointer.set(Some((x, y)));
             let zoomed = shown.scale.get() > 1.0;
             shown.zoom_to(if zoomed { 1.0 } else { DOUBLE_CLICK_ZOOM });
@@ -441,7 +464,7 @@ pub fn open(
     });
     scroller.add_controller(clicks);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     scroll.connect_scroll(move |controller, _, dy| {
         if !controller
             .current_event_state()
@@ -449,22 +472,28 @@ pub fn open(
         {
             return glib::Propagation::Proceed;
         }
-        shown.zoom_to(shown.scale.get() * 1.2_f64.powf(-dy));
+        if let Some(shown) = shown.upgrade() {
+            shown.zoom_to(shown.scale.get() * 1.2_f64.powf(-dy));
+        }
         glib::Propagation::Stop
     });
     scroller.add_controller(scroll);
     let drag = gtk::GestureDrag::new();
     let start: Rc<Cell<(f64, f64)>> = Rc::default();
-    let (shown, from) = (viewer.clone(), start.clone());
+    let (shown, from) = (Rc::downgrade(&viewer), start.clone());
     drag.connect_drag_begin(move |_, _, _| {
-        from.set((
-            shown.scroller.hadjustment().value(),
-            shown.scroller.vadjustment().value(),
-        ));
+        if let Some(shown) = shown.upgrade() {
+            from.set((
+                shown.scroller.hadjustment().value(),
+                shown.scroller.vadjustment().value(),
+            ));
+        }
     });
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     drag.connect_drag_update(move |_, dx, dy| {
-        if shown.scale.get() > 1.0 {
+        if let Some(shown) = shown.upgrade()
+            && shown.scale.get() > 1.0
+        {
             let (x, y) = start.get();
             shown.scroller.hadjustment().set_value(x - dx);
             shown.scroller.vadjustment().set_value(y - dy);
@@ -474,8 +503,11 @@ pub fn open(
     // Right-clicking the viewer stage offers direct Copy / Download / Copy link / Open actions.
     let context_click = gtk::GestureClick::new();
     context_click.set_button(gdk::BUTTON_SECONDARY);
-    let (shown, parent) = (viewer.clone(), window.downgrade());
+    let (shown_weak, parent) = (Rc::downgrade(&viewer), window.downgrade());
     context_click.connect_pressed(move |gesture, _, x, y| {
+        let Some(shown) = shown_weak.upgrade() else {
+            return;
+        };
         let Some(anchor) = gesture.widget() else {
             return;
         };
@@ -503,9 +535,15 @@ pub fn open(
             button.set_child(Some(&crate::ui::menu_line(&shown.images, icon, text)));
             button.add_css_class("flat");
             button.add_css_class("menu-item");
-            let (shown, menu, parent) = (shown.clone(), popover.clone(), parent.clone());
+            let (shown, menu, parent) =
+                (Rc::downgrade(&shown), popover.downgrade(), parent.clone());
             button.connect_clicked(move |button| {
-                menu.popdown();
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                let Some(shown) = shown.upgrade() else {
+                    return;
+                };
                 match item {
                     0 => match shown
                         .picture
@@ -545,20 +583,27 @@ pub fn open(
         crate::app::popup_at(&popover, &anchor, Some((x, y)));
     });
     body.add_controller(context_click);
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     browser.connect_clicked(move |_| {
-        let file = shown.files[shown.index.get()].clone();
-        shown.images.media.open(&file);
+        if let Some(shown) = shown.upgrade() {
+            let file = shown.files[shown.index.get()].clone();
+            shown.images.media.open(&file);
+        }
     });
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     link.connect_clicked(move |button| {
-        if let Some(url) = shown.url() {
+        if let Some(shown) = shown.upgrade()
+            && let Some(url) = shown.url()
+        {
             button.clipboard().set_text(&url);
             shown.status.set_label("Link copied");
         }
     });
-    let shown = viewer.clone();
+    let shown = Rc::downgrade(&viewer);
     copy.connect_clicked(move |button| {
+        let Some(shown) = shown.upgrade() else {
+            return;
+        };
         match shown
             .picture
             .paintable()
@@ -578,7 +623,7 @@ pub fn open(
         }
     });
     let keys = gtk::EventControllerKey::new();
-    let (shown, closing) = (viewer.clone(), window.downgrade());
+    let (shown, closing) = (Rc::downgrade(&viewer), window.downgrade());
     keys.connect_key_pressed(move |_, key, _, _| match key {
         gdk::Key::Escape => {
             if let Some(window) = closing.upgrade() {
@@ -587,23 +632,45 @@ pub fn open(
             glib::Propagation::Stop
         }
         gdk::Key::Left => {
-            shown.step(false);
+            if let Some(shown) = shown.upgrade() {
+                shown.step(false);
+            }
             glib::Propagation::Stop
         }
         gdk::Key::Right => {
-            shown.step(true);
+            if let Some(shown) = shown.upgrade() {
+                shown.step(true);
+            }
             glib::Propagation::Stop
         }
-        gdk::Key::space => match shown.video.borrow().as_ref() {
-            Some(video) => {
-                video.toggle();
-                glib::Propagation::Stop
-            }
-            None => glib::Propagation::Proceed,
-        },
+        gdk::Key::space => {
+            shown.upgrade().map_or(glib::Propagation::Proceed, |shown| {
+                match shown.video.borrow().as_ref() {
+                    Some(video) => {
+                        video.toggle();
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            })
+        }
         _ => glib::Propagation::Proceed,
     });
     window.add_controller(keys);
+    // Keep the single strong `Rc<Viewer>` tied to the window lifecycle and
+    // release full-res viewer textures/animations/video cleanly on destroy.
+    let owned = RefCell::new(Some(viewer));
+    window.connect_destroy(move |_| {
+        if let Some(viewer) = owned.borrow_mut().take() {
+            crate::animate::stop(&viewer.picture);
+            viewer.picture.set_paintable(None::<&gdk::Paintable>);
+            viewer.video.borrow_mut().take();
+            viewer.chooser.borrow_mut().take();
+            for file in &viewer.files {
+                viewer.images.media.release(&Media::full_key(&file.id));
+            }
+        }
+    });
     window.present();
     // As web's viewer, focus starts on Close.
     close.grab_focus();

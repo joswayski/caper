@@ -32,6 +32,9 @@ final class SpeakerTest {
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var volume: AVAudioUnitEQ?
+    #if os(iOS)
+    private var ownsAudioSession = false
+    #endif
 
     func toggle(voice: VoiceClient) {
         if playing { stop() } else { start(voice: voice) }
@@ -50,6 +53,7 @@ final class SpeakerTest {
         if session.category != .playAndRecord && session.category != .record {
             try? session.setCategory(.playback, options: [.mixWithOthers])
             try? session.setActive(true)
+            ownsAudioSession = true
         }
         #endif
         let engine = AVAudioEngine(), player = AVAudioPlayerNode()
@@ -83,6 +87,15 @@ final class SpeakerTest {
         player?.stop(); engine?.stop()
         player = nil; engine = nil; volume = nil
         playing = false
+        #if os(iOS)
+        if ownsAudioSession {
+            ownsAudioSession = false
+            let session = AVAudioSession.sharedInstance()
+            if session.category == .playback {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+        #endif
     }
 
     private func fail() {

@@ -47,43 +47,27 @@ int32_t SyntheticAudioDevice::Init() {
   if (initialized_)
     return 0;
 
-  audio_queue_ =
-      env_.task_queue_factory().CreateTaskQueue(
-          "SyntheticAudioDevice", webrtc::TaskQueueFactory::Priority::NORMAL);
-
-  audio_task_ =
-      webrtc::RepeatingTaskHandle::Start(audio_queue_.get(), [this]() {
-        webrtc::MutexLock lock(&mutex_);
-
-        if (playing_) {
-          int64_t elapsed_time_ms = -1;
-          int64_t ntp_time_ms = -1;
-          size_t n_samples_out = 0;
-          void* data = data_.data();
-
-          // Request the AudioData, otherwise WebRTC will ignore the packets.
-          // 10ms of audio data.
-          audio_transport_->NeedMorePlayData(
-              kSamplesPer10Ms, kBytesPerSample, kChannels, kSampleRate, data,
-              n_samples_out, &elapsed_time_ms, &ntp_time_ms);
-        }
-
-        return webrtc::TimeDelta::Millis(10);
-      });
-
   initialized_ = true;
   return 0;
 }
 
 int32_t SyntheticAudioDevice::Terminate() {
+  std::unique_ptr<webrtc::TaskQueueBase, webrtc::TaskQueueDeleter> queue;
   {
     webrtc::MutexLock lock(&mutex_);
     if (!initialized_)
       return 0;
 
     initialized_ = false;
+    playing_ = false;
+    queue = std::move(audio_queue_);
   }
-  audio_queue_ = nullptr;
+  queue.reset();
+  {
+    webrtc::MutexLock lock(&mutex_);
+    task_running_ = false;
+    audio_task_ = {};
+  }
   return 0;
 }
 
@@ -156,6 +140,40 @@ bool SyntheticAudioDevice::RecordingIsInitialized() const {
 int32_t SyntheticAudioDevice::StartPlayout() {
   webrtc::MutexLock lock(&mutex_);
   playing_ = true;
+  if (!initialized_)
+    return 0;
+  if (!audio_queue_) {
+    audio_queue_ = env_.task_queue_factory().CreateTaskQueue(
+        "SyntheticAudioDevice", webrtc::TaskQueueFactory::Priority::NORMAL);
+  }
+  if (!task_running_) {
+    task_running_ = true;
+    audio_task_ =
+        webrtc::RepeatingTaskHandle::Start(audio_queue_.get(), [this]() {
+          webrtc::MutexLock lock(&mutex_);
+
+          if (!playing_ || !initialized_) {
+            task_running_ = false;
+            audio_task_.Stop();
+            return webrtc::TimeDelta::Millis(10);
+          }
+
+          if (audio_transport_) {
+            int64_t elapsed_time_ms = -1;
+            int64_t ntp_time_ms = -1;
+            size_t n_samples_out = 0;
+            void* data = data_.data();
+
+            // Request the AudioData, otherwise WebRTC will ignore the packets.
+            // 10ms of audio data.
+            audio_transport_->NeedMorePlayData(
+                kSamplesPer10Ms, kBytesPerSample, kChannels, kSampleRate, data,
+                n_samples_out, &elapsed_time_ms, &ntp_time_ms);
+          }
+
+          return webrtc::TimeDelta::Millis(10);
+        });
+  }
   return 0;
 }
 

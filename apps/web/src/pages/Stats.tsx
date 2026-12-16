@@ -94,9 +94,24 @@ export default function StatsPage({ initial }: Readonly<{ initial: Stats | null 
   // Where those squishes count (Cloudflare's country for this visitor), so its row climbs too.
   const [myCountry, setMyCountry] = useState<string | null>(null);
   useEffect(() => {
-    setNow(Date.now());
-    const interval = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(interval);
+    let interval: number | undefined;
+    const sync = () => {
+      if (document.hidden) {
+        if (interval !== undefined) {
+          window.clearInterval(interval);
+          interval = undefined;
+        }
+      } else {
+        setNow(Date.now());
+        if (interval === undefined) interval = window.setInterval(() => setNow(Date.now()), 60_000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      if (interval !== undefined) window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, []);
   useEffect(() => {
     let current = true;

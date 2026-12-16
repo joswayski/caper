@@ -492,6 +492,15 @@ impl Media {
         frames
     }
 
+    /// Drops one cached key (such as a full-res viewer image after closing).
+    /// Any live `gtk::Picture` still holds its own texture reference.
+    pub fn release(&self, key: &str) {
+        let mut entries = self.entries.borrow_mut();
+        if matches!(entries.get(key), Some(Entry::Ready { .. })) {
+            entries.remove(key);
+        }
+    }
+
     /// Releases cached decoded media no widget currently displays and drops
     /// raw animation files (already cached on disk) when minimized or idle.
     pub fn trim_idle(&self) {

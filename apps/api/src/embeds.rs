@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -42,7 +42,7 @@ const MAX_QUEUED_JOBS: usize = 256;
 static SPAWN_LIMIT: Semaphore = Semaphore::const_new(MAX_QUEUED_JOBS);
 
 pub(crate) struct Embeds {
-    client: reqwest::Client,
+    client: OnceLock<reqwest::Client>,
     endpoint: String,
     secret: String,
     permits: Semaphore,
@@ -77,11 +77,7 @@ impl Embeds {
 
     pub(crate) fn new(endpoint: String, secret: String) -> Self {
         Self {
-            client: crate::http_client_builder()
-                .timeout(REQUEST_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("embed client"),
+            client: OnceLock::new(),
             endpoint,
             secret,
             permits: Semaphore::new(CONCURRENCY),
@@ -89,12 +85,22 @@ impl Embeds {
         }
     }
 
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            crate::http_client_builder()
+                .timeout(REQUEST_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("embed client")
+        })
+    }
+
     /// The Worker's card for one link, distinguishing a transient error from a
     /// permanent "no preview" answer so background unfurls can retry safely.
     async fn try_unfurl(&self, url: &str) -> Result<Option<Value>, ()> {
         let _permit = self.permits.acquire().await.map_err(|_| ())?;
         let mut response = self
-            .client
+            .client()
             .post(&self.endpoint)
             .bearer_auth(&self.secret)
             .json(&json!({ "url": url }))

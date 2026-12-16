@@ -250,6 +250,7 @@ export class AttachmentUpload {
         },
         signal,
       );
+      this.prepared = undefined;
       this.completedAt = this.now();
       this.update({ attachment, progress: 1 });
       return attachment;

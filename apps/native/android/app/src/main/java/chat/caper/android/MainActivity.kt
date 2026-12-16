@@ -360,6 +360,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         viewModel.setForeground(false)
         VoiceCallService.setForeground(false)
+        VoicePlayback.releaseOnStop()
         super.onStop()
     }
 

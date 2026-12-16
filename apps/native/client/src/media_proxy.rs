@@ -67,6 +67,11 @@ impl CacheState {
     fn insert_ready(&mut self, token: String, content_type: Option<String>, bytes: Arc<Vec<u8>>) {
         let len = bytes.len();
         if len > self.max_entry_bytes || len > self.max_total_bytes {
+            // Bound `Uncacheable` markers so long sessions cannot grow the map forever.
+            if self.entries.len() >= 256 {
+                self.entries
+                    .retain(|_, slot| !matches!(slot, CacheSlot::Uncacheable));
+            }
             self.entries.insert(token, CacheSlot::Uncacheable);
             return;
         }
@@ -232,6 +237,8 @@ impl MediaProxy {
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(crate::api::MEDIA_STALL)
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .map_err(std::io::Error::other)?;
         let shared = routes.clone();

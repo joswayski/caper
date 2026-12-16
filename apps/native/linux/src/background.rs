@@ -48,6 +48,7 @@ impl App {
                     && !app.ui.window.is_active()
                 {
                     app.images.release_hidden();
+                    app.ui.rail_glow.release_hidden();
                 }
             });
             glib::Propagation::Stop
@@ -58,6 +59,7 @@ impl App {
                 window.remove_css_class("window-inactive");
                 if let Some(app) = weak.upgrade() {
                     app.closed_away.set(false);
+                    app.ui.rail_glow.kick();
                 }
             } else {
                 window.add_css_class("window-inactive");

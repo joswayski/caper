@@ -11,7 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::OnceCell;
@@ -24,7 +24,7 @@ const TTL: Duration = Duration::from_secs(60);
 const CAPACITY: usize = 32;
 
 pub(super) struct WhatsNew {
-    client: reqwest::Client,
+    client: OnceLock<reqwest::Client>,
     upstream: String,
     cache: Mutex<Cache>,
 }
@@ -215,15 +215,21 @@ impl Feed {
 impl WhatsNew {
     pub(super) fn new() -> Self {
         Self {
-            client: crate::http_client_builder()
+            client: OnceLock::new(),
+            upstream: BASE_URL.into(),
+            cache: Mutex::default(),
+        }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            crate::http_client_builder()
                 .https_only(true)
                 .timeout(Duration::from_secs(5))
                 .user_agent("caper-whats-new")
                 .build()
-                .expect("valid highlights HTTP client"),
-            upstream: BASE_URL.into(),
-            cache: Mutex::default(),
-        }
+                .expect("valid highlights HTTP client")
+        })
     }
 
     async fn response(&self, request: Request) -> Result<Response, ApiError> {
@@ -279,7 +285,7 @@ impl WhatsNew {
             self.upstream, request.platform, request.revision
         );
         let mut response = self
-            .client
+            .client()
             .get(url)
             .send()
             .await
@@ -381,7 +387,7 @@ mod tests {
             Arc::new(crate::Cloudflare::new()),
         );
         let mut highlights = WhatsNew::new();
-        highlights.client = crate::test_http_client();
+        highlights.client = OnceLock::from(crate::test_http_client());
         highlights.upstream = format!("http://{address}");
         state.whats_new = Arc::new(highlights);
         let cache = state.whats_new.clone();

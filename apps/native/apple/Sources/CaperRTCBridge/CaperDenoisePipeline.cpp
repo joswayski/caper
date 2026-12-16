@@ -112,7 +112,7 @@ struct CaperDenoisePipeline {
             return;
         }
         if (wakeSem) {
-            if (dispatch_semaphore_wait(wakeSem, dispatch_time(DISPATCH_TIME_NOW, 50LL * NSEC_PER_MSEC)) == 0) {
+            if (dispatch_semaphore_wait(wakeSem, DISPATCH_TIME_FOREVER) == 0) {
                 // Seq-cst store pairs with signalWorker()'s seq-cst exchange so a push
                 // racing this wake is always observed on the next loop iteration.
                 wakeSignaled.store(false, std::memory_order_seq_cst);

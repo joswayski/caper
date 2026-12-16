@@ -404,6 +404,9 @@ struct State {
     /// Frames still to render after a change, so the one after the layout
     /// it caused (new tiles, rows, zoom) is drawn too.
     settle: u8,
+    /// Consecutive unready (`None`) frames, capped so a hidden/zero-sized
+    /// target can never spin GTK's frame clock forever.
+    empty_frames: u8,
     /// The desktop's power saver, followed once the glow watches its window.
     power: Option<gio::PowerProfileMonitor>,
     /// What the pictures show now, so a frame with the same inputs (a
@@ -608,9 +611,23 @@ impl RailGlow {
         self.kick_with_settle(2);
     }
 
+    /// Releases glow slice textures when minimized/backgrounded.
+    pub fn release_hidden(&self) {
+        self.picture.set_paintable(None::<&gdk::Paintable>);
+        self.picture.set_visible(false);
+        self.sidebar_picture.set_paintable(None::<&gdk::Paintable>);
+        self.sidebar_picture.set_visible(false);
+        let mut state = self.state.borrow_mut();
+        state.drawn = None;
+        if let Some(timer) = state.slow_timer.take() {
+            timer.remove();
+        }
+    }
+
     fn kick_with_settle(self: &Rc<Self>, settle: u8) {
         let mut state = self.state.borrow_mut();
         state.settle = state.settle.max(settle);
+        state.empty_frames = 0;
         if let Some(timer) = state.slow_timer.take() {
             timer.remove();
         }
@@ -623,9 +640,18 @@ impl RailGlow {
                 return glib::ControlFlow::Break;
             };
             match glow.frame() {
-                None => glib::ControlFlow::Continue,
+                None => {
+                    let mut state = glow.state.borrow_mut();
+                    state.empty_frames = state.empty_frames.saturating_add(1);
+                    if state.empty_frames >= 4 || !glow.host.is_mapped() {
+                        state.tick = None;
+                        return glib::ControlFlow::Break;
+                    }
+                    glib::ControlFlow::Continue
+                }
                 Some(pace) => {
                     let mut state = glow.state.borrow_mut();
+                    state.empty_frames = 0;
                     state.settle = state.settle.saturating_sub(1);
                     if pace == Pace::Fast || (state.settle > 0 && glow.host.is_mapped()) {
                         return glib::ControlFlow::Continue;
@@ -778,8 +804,8 @@ impl RailGlow {
                     bounds.width(),
                     bounds.height(),
                 ))
-            } else if row.is_mapped() || (row.is_visible() && row.parent().is_some()) {
-                // Newly built row has not been mapped/allocated yet: wait one frame.
+            } else if row.is_mapped() {
+                // Newly built row has not been allocated yet: wait briefly.
                 return None;
             } else {
                 None

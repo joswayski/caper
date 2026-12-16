@@ -14,6 +14,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::future::Future;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
@@ -27,7 +28,7 @@ const MLDSA65_SIGNATURE_BYTES: usize = 3309;
 const MAX_PHONE_BYTES: usize = 1024;
 
 pub(super) struct Updates {
-    client: reqwest::Client,
+    client: OnceLock<reqwest::Client>,
     upstream: String,
     cache: Mutex<Cache<Envelope>>,
     ios: Mutex<Cache<PhoneRelease>>,
@@ -70,17 +71,23 @@ struct Envelope {
 impl Updates {
     pub(super) fn new() -> Self {
         Self {
-            client: crate::http_client_builder()
-                .https_only(true)
-                .user_agent("caper-api-updates")
-                .timeout(Duration::from_secs(5))
-                .build()
-                .expect("valid updater HTTP client"),
+            client: OnceLock::new(),
             upstream: MANIFEST_URL.into(),
             cache: Cache::new(),
             ios: Cache::new(),
             android: Cache::new(),
         }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            crate::http_client_builder()
+                .https_only(true)
+                .user_agent("caper-api-updates")
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("valid updater HTTP client")
+        })
     }
 
     async fn response(&self) -> Result<Response, ApiError> {
@@ -157,7 +164,7 @@ impl Updates {
 
     async fn fetch_limited(&self, url: &str, limit: usize) -> Result<Vec<u8>, ApiError> {
         let response = self
-            .client
+            .client()
             .get(url)
             .send()
             .await
@@ -172,7 +179,7 @@ impl Updates {
         limit: usize,
     ) -> Result<Option<Vec<u8>>, ApiError> {
         let response = self
-            .client
+            .client()
             .get(url)
             .send()
             .await
@@ -355,7 +362,7 @@ mod tests {
         });
         let mut updates = Updates::new();
         // Insecure loopback is only injected by these tests, not by a request or env.
-        updates.client = crate::test_http_client();
+        updates.client = OnceLock::from(crate::test_http_client());
         updates.upstream = format!("http://{address}/latest.json");
         (Arc::new(updates), upstream)
     }

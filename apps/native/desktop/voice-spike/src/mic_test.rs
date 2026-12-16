@@ -285,7 +285,7 @@ impl MicTestControl {
         self.gate_notify.notify_waiters();
         self.finish_notify.notify_waiters();
         self.playback_notify.notify_waiters();
-        if let Ok(mut devices) = self.devices.lock() {
+        let dropped = if let Ok(mut devices) = self.devices.lock() {
             devices.capture_epoch = devices.capture_epoch.wrapping_add(1);
             devices.bound_epoch = None;
             self.playback_generation.fetch_add(1, Ordering::AcqRel);
@@ -323,7 +323,16 @@ impl MicTestControl {
                 output.release_platform_adm();
             }
             devices.released = true;
-        }
+            Some((
+                devices.capture_track.take(),
+                devices.playback.take(),
+                devices.input.take(),
+                devices.output.take(),
+            ))
+        } else {
+            None
+        };
+        drop(dropped);
         self.gate_notify.notify_waiters();
     }
 

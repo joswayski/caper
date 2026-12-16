@@ -181,9 +181,11 @@ private enum SpoilerBlur {
         let center = NotificationCenter.default
         let memory = center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
             cache.removeAllObjects()
+            context.clearCaches()
         }
         let background = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             cache.removeAllObjects()
+            context.clearCaches()
         }
         return [memory, background]
     }()
@@ -191,6 +193,7 @@ private enum SpoilerBlur {
     nonisolated(unsafe) private static let lifecycleObservers: [NSObjectProtocol] = [
         NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { _ in
             cache.removeAllObjects()
+            context.clearCaches()
         },
     ]
     #endif

@@ -1649,6 +1649,25 @@ fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
 /// Recycled message row widgets: each list item builds its widgets once and
 /// fills them whenever it is bound to another row.
 ///
+fn reset_widgets(widgets: &Widgets) {
+    for container in [
+        &widgets.content,
+        &widgets.forward,
+        &widgets.links,
+        &widgets.reactions,
+        &widgets.quote_shelf,
+    ] {
+        while let Some(child) = container.first_child() {
+            crate::animate::stop_subtree(&child);
+            container.remove(&child);
+        }
+    }
+    widgets.avatar.clear();
+    widgets.quote_avatar.clear();
+    widgets.join_face.clear();
+    *widgets.row.borrow_mut() = None;
+}
+
 /// GTK 4.8 gives every row a page of history brings into range a new list
 /// item, all in the frame that page lands in (about 1 ms each). So torn-down
 /// rows' widgets are kept for new items, and idle time builds `spare` ahead.
@@ -1722,6 +1741,8 @@ pub fn factory(images: Rc<Images>, handler: Handler, spare: usize) -> gtk::Signa
                 }
                 fill(&widgets, &images, &row, &handler);
                 *widgets.row.borrow_mut() = Some(row);
+            } else {
+                reset_widgets(&widgets);
             }
         });
     });
@@ -1733,25 +1754,11 @@ pub fn factory(images: Rc<Images>, handler: Handler, spare: usize) -> gtk::Signa
             return;
         };
         item.set_child(None::<&gtk::Widget>);
-        if let Some(widgets) = live.borrow_mut().remove(item)
-            && pool.borrow().len() < spare * 2
-        {
-            for container in [
-                &widgets.content,
-                &widgets.forward,
-                &widgets.links,
-                &widgets.reactions,
-            ] {
-                while let Some(child) = container.first_child() {
-                    crate::animate::stop_subtree(&child);
-                    container.remove(&child);
-                }
+        if let Some(widgets) = live.borrow_mut().remove(item) {
+            reset_widgets(&widgets);
+            if pool.borrow().len() < spare * 2 {
+                pool.borrow_mut().push(widgets);
             }
-            widgets.avatar.clear();
-            widgets.quote_avatar.clear();
-            widgets.join_face.clear();
-            *widgets.row.borrow_mut() = None;
-            pool.borrow_mut().push(widgets);
         }
     });
     factory

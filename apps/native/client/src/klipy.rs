@@ -427,6 +427,8 @@ fn client() -> Option<&'static Client> {
             crate::init_tls();
             Client::builder()
                 .timeout(Duration::from_secs(15))
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("Caper-Desktop/", env!("CARGO_PKG_VERSION")))
                 .build()

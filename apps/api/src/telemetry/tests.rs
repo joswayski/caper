@@ -143,7 +143,7 @@ async fn otlp_batch_reaches_collector_with_expected_headers_and_resource_fields(
     tracing::subscriber::with_default(subscriber, || {
         tracing::warn!(target: "caper_api", event_name = "axiom_test", id = "test-error-id", "test provider failure");
     });
-    let (headers, body) = tokio::time::timeout(Duration::from_secs(4), received.recv())
+    let (headers, body) = tokio::time::timeout(Duration::from_secs(6), received.recv())
         .await
         .unwrap()
         .unwrap();

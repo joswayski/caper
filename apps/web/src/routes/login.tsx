@@ -73,11 +73,36 @@ function Login() {
     if (!pending) (challengeId ? codeInput : emailInput).current?.focus();
   }, [pending, challengeId]);
 
-  // Tick only while the resend countdown is visible.
+  // Tick only while the resend countdown is visible and active.
   useEffect(() => {
     if (!challengeId || resendAt <= Date.now()) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= resendAt) stop();
+    };
+    const sync = () => {
+      if (document.hidden || Date.now() >= resendAt) {
+        stop();
+        if (Date.now() >= resendAt) setNow(Date.now());
+      } else if (timer === undefined) {
+        tick();
+        if (Date.now() < resendAt) timer = window.setInterval(tick, 1000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", sync);
+    };
   }, [challengeId, resendAt]);
 
   useEffect(() => {

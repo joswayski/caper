@@ -1002,10 +1002,17 @@ impl App {
                         self.gif_rows.push(row);
                     }
                 }
-                let due = Instant::now() + next;
-                if self.gif_due.is_none_or(|d| due < d) {
-                    self.gif_due = Some(due);
-                    arm_frame_timer(self.hwnd, crate::TIMER_MEDIA, next);
+                let visible = self.visible_rows();
+                if self.gif_rows.iter().any(|r| visible.contains(r)) {
+                    if !self.gifs_watched() {
+                        self.gifs_paused = true;
+                    } else {
+                        let due = Instant::now() + next;
+                        if self.gif_due.is_none_or(|d| due < d) {
+                            self.gif_due = Some(due);
+                            arm_frame_timer(self.hwnd, crate::TIMER_MEDIA, next);
+                        }
+                    }
                 }
             }
             if busy {
@@ -1050,11 +1057,17 @@ impl App {
         self.dirty.thread |= self.thread.is_some();
         self.dirty.gifs |= self.gifs.is_some();
         self.dirty.pins |= self.pins.is_some();
-        // Animated avatars in the rail, sidebar and member list, likewise.
+        // Animated avatars in the rail, sidebar, members, and open overlays, likewise.
         let panels = std::mem::take(&mut self.avatar_panels);
         self.dirty.rail |= panels.rail;
         self.dirty.sidebar |= panels.sidebar;
         self.dirty.members |= panels.members;
+        self.dirty.overlay |= panels.overlay;
+        self.dirty.pins |= panels.pins;
+        self.dirty.settings |= panels.settings;
+        self.dirty.card |= panels.card;
+        self.dirty.profile |= panels.profile;
+        self.dirty.suggest |= panels.suggest;
         self.need = true;
     }
 
@@ -1066,10 +1079,21 @@ impl App {
         if self.pause_gifs() {
             return;
         }
-        // A new frame changes no row's accessible content.
+        // Only redraw animated rows currently intersecting the visible viewport;
+        // rows sitting in the pre-rendered offscreen margin stay parked until
+        // scrolling brings them into view.
+        let visible = self.visible_rows();
         let rows = std::mem::take(&mut self.gif_rows);
-        if !rows.is_empty() {
-            self.redraw.extend(rows);
+        let mut redraw_any = false;
+        for row in rows {
+            if visible.contains(&row) {
+                self.redraw.push(row);
+                redraw_any = true;
+            } else if row >= self.rows.lo && self.rows.row(row).is_some() {
+                self.gif_rows.push(row);
+            }
+        }
+        if redraw_any {
             self.need = true;
         }
     }

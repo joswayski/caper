@@ -125,5 +125,6 @@ class SyntheticAudioDevice : public webrtc::AudioDeviceModule {
   const webrtc::Environment& env_;
   bool playing_{false};
   bool initialized_{false};
+  bool task_running_{false};
 };
 }  // namespace livekit_ffi

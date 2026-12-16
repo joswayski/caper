@@ -374,17 +374,23 @@ pub(crate) fn test_http_client() -> reqwest::Client {
 }
 
 pub struct Cloudflare {
-    client: reqwest::Client,
+    client: std::sync::OnceLock<reqwest::Client>,
 }
 impl Cloudflare {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            client: http_client_builder()
+            client: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.client.get_or_init(|| {
+            http_client_builder()
                 .timeout(Duration::from_secs(10))
                 .build()
-                .expect("HTTP client"),
-        }
+                .expect("HTTP client")
+        })
     }
 }
 impl Default for Cloudflare {
@@ -438,7 +444,7 @@ impl Provider for Cloudflare {
         let value = self
             .execute(
                 "turn_issue",
-                self.client
+                self.client()
                     .post(format!(
                         "{}/turn/keys/{}/credentials/generate-ice-servers",
                         c.provider_base,
@@ -480,7 +486,7 @@ impl Provider for Cloudflare {
             .push("revoke");
         self.execute(
             "turn_revoke",
-            self.client.post(url).bearer_auth(required(&c.turn_token)),
+            self.client().post(url).bearer_auth(required(&c.turn_token)),
         )
         .await?;
         Ok(())
@@ -563,7 +569,7 @@ impl Cloudflare {
         body: Value,
     ) -> Result<Value, ProviderError> {
         let request = self
-            .client
+            .client()
             .request(method.clone(), format!("{}/{path}", c.provider_base))
             .bearer_auth(required(&c.app_secret));
         // Session creation has no request body. Sending {} selects the legacy

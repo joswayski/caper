@@ -970,7 +970,8 @@ async fn timeout_is_distinct_from_upstream_http_failure() {
         client: crate::http_client_builder()
             .timeout(Duration::from_millis(40))
             .build()
-            .unwrap(),
+            .unwrap()
+            .into(),
     };
     let error = provider.create_session(&config).await.unwrap_err();
     assert!(error.transient());
@@ -1000,7 +1001,8 @@ async fn body_timeout_preserves_the_status_and_ray_received_before_it_stalled() 
         client: crate::http_client_builder()
             .timeout(Duration::from_millis(40))
             .build()
-            .unwrap(),
+            .unwrap()
+            .into(),
     };
     let error = provider.create_session(&config).await.unwrap_err();
     let ProviderError::Request(f) = error else {

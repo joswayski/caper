@@ -6018,16 +6018,19 @@ public final class ChatModel {
                                                                             avatarAsset: account.avatarAsset, avatarUrl: account.avatarUrl))
     }
 
-    /// A token-free copy of only the timeline currently retained by this model.
+    /// A token-free copy of the tail timeline retained for fast channel revisit.
     public func currentSnapshot() -> ChatHistory? {
         guard session != nil || isPreview, let channelID, let spaceID else { return nil }
+        let limit = 100
+        let truncated = channelMessages.count > limit
+        let kept = truncated ? Array(channelMessages.suffix(limit)) : channelMessages
         return ChatHistory(
             space: HistoryIdentity(id: spaceID, name: spaceName),
             channel: HistoryIdentity(id: channelID, name: channelName, direct: spaceID.isEmpty ? true : nil),
-            messages: channelMessages.map(overlaySnapshots),
+            messages: kept.map(overlaySnapshots),
             pinnedMessages: pinnedMessages.map(overlaySnapshots),
             cursor: delivery.cursor,
-            hasMore: hasMore, hasNewer: hasNewer
+            hasMore: hasMore || truncated, hasNewer: hasNewer
         )
     }
 

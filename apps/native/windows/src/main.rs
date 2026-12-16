@@ -4112,6 +4112,25 @@ impl App {
                     let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
                 }
             } else {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
+                    let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
+                }
+                self.gif_due = None;
+                self.avatar_due = None;
+                if !self.gif_rows.is_empty()
+                    || self.avatar_panels.rail
+                    || self.avatar_panels.sidebar
+                    || self.avatar_panels.members
+                    || self.avatar_panels.overlay
+                    || self.avatar_panels.pins
+                    || self.avatar_panels.settings
+                    || self.avatar_panels.card
+                    || self.avatar_panels.profile
+                    || self.avatar_panels.suggest
+                {
+                    self.gifs_paused = true;
+                }
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
                 self.sync_inbox_timer(false);
@@ -4337,6 +4356,12 @@ impl App {
                 let (pw, ph) = ((lp.0 & 0xffff) as f32, ((lp.0 >> 16) & 0xffff) as f32);
                 self.resized(pw, ph);
                 if wp.0 == SIZE_MINIMIZED as usize {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
+                        let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
+                    }
+                    self.gif_due = None;
+                    self.avatar_due = None;
                     files::release_fine_timers_now();
                     self.pause_clicker_timer();
                     self.set_glow_timer(false);
@@ -6102,6 +6127,8 @@ impl App {
         }
         // Releasing decoded avatar and media bitmaps does not alter already-painted
         // DirectComposition surfaces, so taskbar minimize can free them too.
+        self.stop_web_player();
+        self.stop_inline_video();
         avatars::release_hidden();
         if let Some(live) = &mut self.live {
             live.media.release_hidden();
@@ -6347,6 +6374,18 @@ impl App {
             }
         }
         self.recede_drawn = line;
+        if self.gif_due.is_none() && !self.gif_rows.is_empty() {
+            let visible = self.visible_rows();
+            if self.gif_rows.iter().any(|r| visible.contains(r)) {
+                if self.gifs_watched() {
+                    let next = Duration::from_millis(16);
+                    self.gif_due = Some(Instant::now() + next);
+                    files::arm_frame_timer(self.hwnd, TIMER_MEDIA, next);
+                } else {
+                    self.gifs_paused = true;
+                }
+            }
+        }
         match self.bar_row() {
             Some(i) => {
                 let (x, y, _, _) = self.bar_rect_for(i);
@@ -7787,6 +7826,10 @@ impl App {
         self.avatar_panels.card |= panels.card;
         self.avatar_panels.profile |= panels.profile;
         self.avatar_panels.suggest |= panels.suggest;
+        if !self.gifs_watched() {
+            self.gifs_paused = true;
+            return;
+        }
         let due = Instant::now() + next;
         if self.avatar_due.is_none_or(|d| due < d) {
             self.avatar_due = Some(due);

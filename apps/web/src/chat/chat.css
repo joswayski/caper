@@ -745,21 +745,6 @@
   margin-bottom: 14px;
   user-select: none;
   filter: drop-shadow(0 8px 20px rgb(111 153 72 / 18%));
-  animation: caper-float 4.2s ease-in-out infinite;
-}
-@keyframes caper-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .chat-empty-caper {
-    animation: none;
-  }
 }
 .chat-empty p {
   max-width: 360px;

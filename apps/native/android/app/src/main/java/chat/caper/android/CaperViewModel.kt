@@ -551,6 +551,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         conversationHistories.entries.removeAll { it.key != keepConversation }
         val keepThread = current.thread?.rootId
         threadPages.entries.removeAll { it.key != keepThread }
+        if (current.voice.phase == VoiceState.Phase.IDLE) {
+            SharedHttpClient.base.connectionPool.evictAll()
+        }
     }
 
     private fun loadHome(clearStoredToken: Boolean = false) {
@@ -1346,9 +1349,12 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         conversationHistories.remove(id)
+        val all = authoritativeMessages().filter { (it.threadRootId == null || it.broadcast) && it.id !in state.threadOnlyRows }
+        val truncated = all.size > 100
+        val kept = if (truncated) all.takeLast(100) else all
         conversationHistories[id] = ChatHistory(
-            messages = authoritativeMessages().filter { (it.threadRootId == null || it.broadcast) && it.id !in state.threadOnlyRows },
-            cursor = cursor, hasMore = state.hasMoreMessages,
+            messages = kept,
+            cursor = cursor, hasMore = state.hasMoreMessages || truncated,
             pinnedMessages = pinSnapshots.values.filter { it.pin != null },
             space = ChatRoom(channel.spaceId, if (channel.direct) "Direct messages" else state.selectedSpace?.space?.name.orEmpty()),
             channel = ChatRoom(id, channel.name, direct = channel.direct),
@@ -4242,10 +4248,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val loader = AttachmentImages.loader(app)
         val framePx = (360 * app.resources.displayMetrics.density).toInt()
         val requests = LinkedHashMap<String, coil3.request.ImageRequest>()
-        fun addEmbed(url: String?) {
+        fun addEmbed(url: String?, maxPx: Int = framePx) {
             if (url.isNullOrBlank() || !isWebLink(url) || requests.size >= 16) return
             val key = "embed:$url"
-            requests.putIfAbsent(key, AttachmentImages.request(app, url, key))
+            requests.putIfAbsent(
+                key,
+                AttachmentImages.request(app, url, key)
+                    .newBuilder()
+                    .size(maxPx, maxPx)
+                    .scale(coil3.size.Scale.FIT)
+                    .precision(coil3.size.Precision.INEXACT)
+                    .build(),
+            )
         }
         for (message in recent) {
             if (message.deletedAt != null) continue
@@ -4269,7 +4283,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             for (embed in message.content.embeds) {
                 for (block in embed.blocks) {
                     when (block) {
-                        is EmbedBlock.Author -> addEmbed(block.icon)
+                        is EmbedBlock.Author -> addEmbed(block.icon, (48 * app.resources.displayMetrics.density).toInt().coerceAtLeast(48))
                         is EmbedBlock.Images -> block.items.forEach { addEmbed(it.url) }
                         is EmbedBlock.Video -> addEmbed(block.poster)
                         is EmbedBlock.Player -> addEmbed(block.poster)

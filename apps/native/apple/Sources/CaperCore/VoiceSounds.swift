@@ -5,7 +5,7 @@ import AVFoundation
 /// subtle mute/deafen toggle foley, plus the DM call ring, ringtone and
 /// no-answer cues.
 @MainActor
-final class VoiceSounds {
+final class VoiceSounds: NSObject, AVAudioPlayerDelegate {
     enum Sound: String {
         case join = "voice-join"
         case leave = "voice-leave"
@@ -30,7 +30,15 @@ final class VoiceSounds {
     func play(_ sound: Sound, gain: Int) {
         playing.removeAll { !$0.isPlaying }
         guard let player = makePlayer(sound, gain: gain) else { return }
+        player.delegate = self
         if player.play() { playing.append(player) }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            self?.playing.removeAll { ObjectIdentifier($0) == id || !$0.isPlaying }
+        }
     }
 
     /// Repeats `sound` (the gentle pulse while you call someone, the ringtone
