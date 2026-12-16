@@ -1,0 +1,242 @@
+//! Video keyframe sampling and audio-track extraction for multimodal search.
+//!
+//! Uses `ffprobe` / `ffmpeg` (bundled in the API/worker container image) on a
+//! bounded temporary file so large uploads stay out of memory and every
+//! temporary artifact is removed on drop.
+
+use serde::Deserialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+use tokio::process::Command;
+
+/// Maximum keyframes sampled from a single video regardless of duration.
+pub(crate) const MAX_VIDEO_FRAMES: usize = 60;
+/// Cap downloaded original video bytes per attachment (128 MiB).
+pub(crate) const MAX_VIDEO_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
+/// Cap each extracted JPEG keyframe (1.5 MiB; typical 768px frame is ~25–60 KiB).
+const MAX_FRAME_BYTES: usize = 1_500_000;
+/// Cap extracted mono MP3 audio sent to transcription (12 MiB ≈ 50 min at 32 kbps).
+const MAX_AUDIO_BYTES: usize = 12 * 1024 * 1024;
+/// Maximum audio duration extracted per video (30 minutes).
+const MAX_AUDIO_DURATION_SECS: &str = "1800";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const FRAME_TIMEOUT: Duration = Duration::from_secs(20);
+const AUDIO_TIMEOUT: Duration = Duration::from_secs(90);
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct VideoProbe {
+    pub duration_secs: f64,
+    pub has_audio: bool,
+}
+
+/// RAII temporary working directory cleaned up automatically when dropped.
+pub(crate) struct TempWorkDir {
+    path: PathBuf,
+}
+
+impl TempWorkDir {
+    pub(crate) async fn create(tag: &str) -> Result<Self, ()> {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("caper-search-{tag}-{pid}-{seq}"));
+        tokio::fs::create_dir_all(&path).await.map_err(|_| ())?;
+        Ok(Self { path })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempWorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Computes evenly-spaced integer-second timestamps to sample across a video.
+///
+/// - `<= 10s`: up to 3 frames (start / middle / end)
+/// - `10–60s`: ~1 frame every 8s (3 to 8 frames)
+/// - `> 60s`: scales evenly (~1 frame every 12s), capped at `MAX_VIDEO_FRAMES` (60)
+pub(crate) fn compute_frame_timestamps(duration_secs: f64) -> Vec<u32> {
+    if !duration_secs.is_finite() || duration_secs <= 0.5 {
+        return Vec::new();
+    }
+    let target_count = if duration_secs <= 10.0 {
+        3
+    } else if duration_secs <= 60.0 {
+        ((duration_secs / 8.0).ceil() as usize).clamp(3, 8)
+    } else {
+        ((duration_secs / 12.0).ceil() as usize).clamp(8, MAX_VIDEO_FRAMES)
+    };
+
+    let max_sec = (duration_secs - 0.25).max(0.0);
+    let step = duration_secs / target_count as f64;
+    let mut out = Vec::with_capacity(target_count);
+    for idx in 0..target_count {
+        let t = ((idx as f64 + 0.5) * step).clamp(0.0, max_sec);
+        let sec = t.floor() as u32;
+        if out.last().copied() != Some(sec) {
+            out.push(sec);
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct FfprobeOutput {
+    #[serde(default)]
+    streams: Vec<FfprobeStream>,
+    format: Option<FfprobeFormat>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeStream {
+    codec_type: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeFormat {
+    duration: Option<String>,
+}
+
+/// Probes duration and audio stream presence via `ffprobe`.
+pub(crate) async fn probe_video(path: &Path) -> Option<VideoProbe> {
+    let output = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration:stream=codec_type",
+                "-of",
+                "json",
+            ])
+            .arg(path)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: FfprobeOutput = serde_json::from_slice(&output.stdout).ok()?;
+    let duration_secs = parsed
+        .format
+        .and_then(|f| f.duration)
+        .and_then(|d| d.trim().parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .unwrap_or(0.0);
+    let has_audio = parsed
+        .streams
+        .iter()
+        .any(|s| s.codec_type.as_deref() == Some("audio"));
+    Some(VideoProbe {
+        duration_secs,
+        has_audio,
+    })
+}
+
+/// Extracts a single resized JPEG frame at `second` using fast input seeking.
+pub(crate) async fn extract_frame_jpeg(video_path: &Path, second: u32) -> Option<Vec<u8>> {
+    let sec_arg = second.to_string();
+    let output = tokio::time::timeout(
+        FRAME_TIMEOUT,
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-ss", &sec_arg, "-i"])
+            .arg(video_path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease",
+                "-q:v",
+                "4",
+                "-f",
+                "mjpeg",
+                "pipe:1",
+            ])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > MAX_FRAME_BYTES
+    {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+/// Extracts a compact mono 16 kHz MP3 audio track for transcription.
+pub(crate) async fn extract_audio_mp3(video_path: &Path, out_path: &Path) -> Option<Vec<u8>> {
+    let status = tokio::time::timeout(
+        AUDIO_TIMEOUT,
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-i"])
+            .arg(video_path)
+            .args([
+                "-vn",
+                "-t",
+                MAX_AUDIO_DURATION_SECS,
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-b:a",
+                "32k",
+                "-f",
+                "mp3",
+            ])
+            .arg(out_path)
+            .status(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let meta = tokio::fs::metadata(out_path).await.ok()?;
+    if meta.len() == 0 || meta.len() > MAX_AUDIO_BYTES as u64 {
+        return None;
+    }
+    tokio::fs::read(out_path).await.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_schedule_scales_smoothly_and_caps_at_max() {
+        assert!(compute_frame_timestamps(0.0).is_empty());
+        assert!(compute_frame_timestamps(f64::NAN).is_empty());
+
+        let short = compute_frame_timestamps(6.0);
+        assert_eq!(short, vec![1, 3, 5]);
+
+        let medium = compute_frame_timestamps(48.0);
+        assert_eq!(medium.len(), 6);
+        assert_eq!(medium, vec![4, 12, 20, 28, 36, 44]);
+
+        let one_min = compute_frame_timestamps(60.0);
+        assert_eq!(one_min.len(), 8);
+
+        let ten_min = compute_frame_timestamps(600.0);
+        assert_eq!(ten_min.len(), 50);
+
+        let hour_long = compute_frame_timestamps(3600.0);
+        assert_eq!(hour_long.len(), MAX_VIDEO_FRAMES);
+        assert!(*hour_long.first().unwrap() < 60);
+        assert!(*hour_long.last().unwrap() > 3500);
+    }
+}

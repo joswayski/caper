@@ -828,6 +828,46 @@ impl Assets {
         Ok(bytes)
     }
 
+    /// Streams an object directly to a local file so large media (e.g. videos
+    /// for ffmpeg keyframe/audio extraction) stay out of worker RAM.
+    pub(crate) async fn download_object_to_file(
+        &self,
+        key: &str,
+        dest: &std::path::Path,
+        max_bytes: u64,
+    ) -> Result<u64, ()> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut response = self
+            .r2
+            .http
+            .get(self.r2.presign("GET", key, 300, &[]))
+            .timeout(Duration::from_secs(180))
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if !response.status().is_success() {
+            return Err(());
+        }
+        if let Some(len) = response.content_length()
+            && len > max_bytes
+        {
+            return Err(());
+        }
+        let mut file = tokio::fs::File::create(dest).await.map_err(|_| ())?;
+        let mut written: u64 = 0;
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            written = written.saturating_add(chunk.len() as u64);
+            if written > max_bytes {
+                let _ = tokio::fs::remove_file(dest).await;
+                return Err(());
+            }
+            file.write_all(&chunk).await.map_err(|_| ())?;
+        }
+        file.flush().await.map_err(|_| ())?;
+        Ok(written)
+    }
+
     pub(crate) fn compression(&self) -> Compression {
         self.compression.clone()
     }

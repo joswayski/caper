@@ -59,8 +59,21 @@ export interface SearchHit {
   matchKind: "message" | "image" | "video" | "transcript" | "document" | "embed_image" | string;
   matchSource: "keyword" | "semantic" | "hybrid" | "filter" | string;
   matchedAssetId: string | null;
+  matchedTimestampSeconds?: number | null;
   snippet: string | null;
   score: number;
+}
+
+export function formatMatchTimestamp(seconds: number | null | undefined): string | null {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return null;
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 export interface SearchResponse {

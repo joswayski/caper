@@ -957,7 +957,8 @@ impl AppState {
         if run_background_workers(environment)
             && let Some(search) = &self.search
         {
-            search.spawn_worker_if_enabled(self.assets.clone());
+            let ai = ai::Ai::from_env(environment)?;
+            search.spawn_worker_if_enabled(self.assets.clone(), ai);
         }
         Ok(())
     }
@@ -1011,13 +1012,13 @@ pub async fn start_worker_loops(
     let assets = assets::Assets::from_env(Some(pool), environment)?;
     let ai = ai::Ai::from_env(environment)?;
     if let Some(assets) = assets.clone() {
-        if let Some(ai) = ai {
+        if let Some(ai) = ai.clone() {
             assets::spawn_transcriber(assets.clone(), ai, None);
         }
         assets::spawn_purger(assets);
     }
     if let Some(search) = search::Search::from_env(Some(pool), environment)? {
-        search.spawn_worker_if_enabled(assets);
+        search.spawn_worker_if_enabled(assets, ai);
     }
     Ok(())
 }

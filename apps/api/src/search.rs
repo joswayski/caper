@@ -9,7 +9,7 @@
 
 use crate::{
     ApiError, AppState, RuntimeEnvironment,
-    ai::Embedder,
+    ai::{Ai, Embedder},
     assets::{self, Assets, CdnSigner},
     auth::Principal,
     chat,
@@ -35,6 +35,7 @@ use tokio::sync::Notify;
 pub(crate) mod chunker;
 pub(crate) mod query;
 pub(crate) mod turbopuffer;
+pub(crate) mod video;
 pub(crate) mod worker;
 
 use query::{
@@ -82,7 +83,7 @@ impl Search {
         }))
     }
 
-    pub(crate) fn spawn_worker_if_enabled(&self, assets: Option<Assets>) {
+    pub(crate) fn spawn_worker_if_enabled(&self, assets: Option<Assets>, ai: Option<Ai>) {
         let Some(turbopuffer) = self.turbopuffer.clone() else {
             return;
         };
@@ -94,6 +95,7 @@ impl Search {
         worker::spawn_worker(worker::WorkerContext {
             pool: self.pool.clone(),
             assets,
+            ai,
             embedder: self.embedder.clone(),
             turbopuffer,
             http,
@@ -933,6 +935,7 @@ async fn query_postgres_fallback(
                 message_id,
                 doc_kind: "message".into(),
                 asset_id: None,
+                chunk_index: None,
                 text,
                 created_at: created_at.timestamp_millis(),
                 score: 1.0 / (i as f64 + 1.0),
@@ -1012,6 +1015,11 @@ async fn hydrate_hits(
             MatchSource::Hybrid => "hybrid",
             MatchSource::Filter => "filter",
         };
+        let matched_timestamp_seconds = if hit.doc_kind == "video" {
+            hit.chunk_index.filter(|&s| s >= 0)
+        } else {
+            None
+        };
         out.push(json!({
             "message": message,
             "spaceId": ch.space_external_id,
@@ -1022,6 +1030,7 @@ async fn hydrate_hits(
             "matchKind": hit.doc_kind,
             "matchSource": match_source,
             "matchedAssetId": hit.asset_id,
+            "matchedTimestampSeconds": matched_timestamp_seconds,
             "snippet": snippet,
             "score": hit.score,
         }));

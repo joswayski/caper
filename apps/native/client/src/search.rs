@@ -131,6 +131,7 @@ pub struct SearchHit {
     #[serde(default)]
     pub match_source: String,
     pub matched_asset_id: Option<String>,
+    pub matched_timestamp_seconds: Option<i64>,
     pub snippet: Option<String>,
     #[serde(default)]
     pub score: f64,
@@ -151,13 +152,16 @@ pub struct SearchPage {
 }
 
 impl SearchHit {
-    pub fn match_badge(&self) -> Option<&'static str> {
+    pub fn match_badge(&self) -> Option<String> {
         match self.match_kind.as_str() {
-            "image" => Some("Photo match"),
-            "video" => Some("Video match"),
-            "transcript" => Some("Voice transcript"),
-            "document" => Some("Document match"),
-            "embed_image" => Some("Link image"),
+            "image" => Some("Photo match".into()),
+            "video" => match self.matched_timestamp_seconds.filter(|&s| s >= 0) {
+                Some(sec) => Some(format!("Video match · {}", format_timestamp(sec))),
+                None => Some("Video match".into()),
+            },
+            "transcript" => Some("Transcript".into()),
+            "document" => Some("Document match".into()),
+            "embed_image" => Some("Link image".into()),
             _ => None,
         }
     }
@@ -177,6 +181,17 @@ impl SearchHit {
             }
             _ => self.channel_name.clone(),
         }
+    }
+}
+
+fn format_timestamp(total_secs: i64) -> String {
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
     }
 }
 

@@ -70,6 +70,7 @@ data class SearchHit(
     val matchKind: String = "message",
     val matchSource: String = "keyword",
     val matchedAssetId: String? = null,
+    val matchedTimestampSeconds: Long? = null,
     val snippet: String? = null,
     val score: Double = 0.0,
 ) {
@@ -85,8 +86,19 @@ data class SearchHit(
     val matchBadge: String?
         get() = when (matchKind) {
             "image" -> "Photo match"
-            "video" -> "Video match"
-            "transcript" -> "Voice transcript"
+            "video" -> {
+                val secs = matchedTimestampSeconds?.takeIf { it >= 0 }
+                if (secs != null) {
+                    val hours = secs / 3600
+                    val mins = (secs % 3600) / 60
+                    val rem = secs % 60
+                    val stamp = if (hours > 0) "%d:%02d:%02d".format(hours, mins, rem) else "%d:%02d".format(mins, rem)
+                    "Video match · $stamp"
+                } else {
+                    "Video match"
+                }
+            }
+            "transcript" -> "Transcript"
             "document" -> "Document match"
             "embed_image" -> "Link image"
             else -> null

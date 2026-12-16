@@ -5853,7 +5853,7 @@ impl Live {
                 crate::browse::Row {
                     id: hit.message.id.clone(),
                     name: if snippet.is_empty() {
-                        hit.match_badge().unwrap_or("Attachment").into()
+                        hit.match_badge().unwrap_or_else(|| "Attachment".into())
                     } else {
                         snippet.chars().take(90).collect()
                     },

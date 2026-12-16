@@ -12,6 +12,7 @@ import {
   describeHistoryFilters,
   EMPTY_SEARCH_FILTERS,
   fetchSearchHistory,
+  formatMatchTimestamp,
   getSearchSuggestions,
   isoDateDaysAgo,
   normalizeFilters,
@@ -45,10 +46,24 @@ interface SearchDialogProps {
 const MATCH_KIND_LABELS: Record<string, string> = {
   image: "Photo match",
   video: "Video match",
-  transcript: "Voice transcript",
+  transcript: "Transcript",
   document: "Document match",
   embed_image: "Link image",
 };
+
+function formatMatchBadge(hit: SearchHit): string | null {
+  if (hit.matchKind === "video") {
+    const ts = formatMatchTimestamp(hit.matchedTimestampSeconds);
+    return ts ? `Video match · ${ts}` : "Video match";
+  }
+  if (hit.matchKind === "transcript") {
+    const att = hit.message.content.attachments?.find((a) => a.id === hit.matchedAssetId);
+    if (att?.kind === "video") return "Video transcript";
+    if (att?.voice) return "Voice transcript";
+    return "Transcript";
+  }
+  return MATCH_KIND_LABELS[hit.matchKind] ?? null;
+}
 
 function gifThumbnail(content: { gif?: unknown }): { url: string; title: string } | null {
   const gif = gifOf(content);
@@ -1298,7 +1313,7 @@ export function SearchDialog({
                 const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
                 const gif = gifThumbnail(msg.content);
                 const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
-                const matchLabel = MATCH_KIND_LABELS[hit.matchKind];
+                const matchLabel = formatMatchBadge(hit);
                 const rawSnippet = (hit.snippet || msg.content.text || "").trim();
                 const isAttachmentFilenameOnly =
                   !msg.content.text.trim() &&

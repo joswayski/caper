@@ -9,9 +9,10 @@
 use super::{
     chunker,
     turbopuffer::{SearchRow, TurbopufferClient},
+    video,
 };
 use crate::{
-    ai::Embedder,
+    ai::{Ai, Embedder},
     assets::{self, Assets},
 };
 use chrono::{DateTime, Utc};
@@ -34,6 +35,7 @@ const MAX_EMBED_THUMB_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) struct WorkerContext {
     pub pool: PgPool,
     pub assets: Option<Assets>,
+    pub ai: Option<Ai>,
     pub embedder: Option<Embedder>,
     pub turbopuffer: TurbopufferClient,
     pub http: reqwest::Client,
@@ -296,6 +298,7 @@ type AssetRow = (
     Option<String>,
     bool,
     Option<String>,
+    Option<String>,
 );
 
 async fn run_upsert(
@@ -336,7 +339,7 @@ async fn run_upsert(
     }
 
     let asset_rows: Vec<AssetRow> = sqlx::query_as(
-        "SELECT id, external_id, kind, content_type, filename, preview_content_type, voice, transcript
+        "SELECT id, external_id, kind, content_type, filename, preview_content_type, voice, transcript, transcript_status
          FROM public.assets
          WHERE message_id = $1 AND deleted_at IS NULL AND purged_at IS NULL
          ORDER BY position ASC NULLS LAST, id ASC",
@@ -410,14 +413,15 @@ async fn run_upsert(
     // Index each attachment: multimodal image/video embeddings + chunked documents.
     if let Some(assets_store) = &ctx.assets {
         for (
-            _asset_pk,
+            asset_pk,
             external_id,
             kind,
             content_type,
             filename,
             preview_content_type,
             _voice,
-            _transcript,
+            cached_transcript,
+            transcript_status,
         ) in &asset_rows
         {
             match kind.as_str() {
@@ -453,6 +457,8 @@ async fn run_upsert(
                     }
                 }
                 "video" => {
+                    // 1. Always embed the lightweight poster thumbnail first so even
+                    //    oversized or unprobed videos are immediately searchable.
                     if let (Some(embedder), Some(pt)) =
                         (&ctx.embedder, preview_content_type.as_deref())
                     {
@@ -469,7 +475,8 @@ async fn run_upsert(
                                     json!({"messageId": id, "asset": external_id, "kind": "video_preview"}),
                                 )
                                 .await;
-                            assets::record_calls(&ctx.pool, None, "embed_video", &calls).await;
+                            assets::record_calls(&ctx.pool, Some(*asset_pk), "embed_video", &calls)
+                                .await;
                             if let Some(vec) = vec {
                                 let mut att_row = base_row.clone();
                                 att_row.id = format!("att:{external_id}");
@@ -479,6 +486,166 @@ async fn run_upsert(
                                 att_row.vector = Some(vec);
                                 rows.push(att_row);
                             }
+                        }
+                    }
+
+                    // 2. Stream original video to a temp file for adaptive multi-frame
+                    //    keyframe sampling and audio-track transcription.
+                    let mut video_transcript = cached_transcript
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned);
+                    let needs_transcript =
+                        ctx.ai.is_some() && transcript_status.as_deref() != Some("ready");
+
+                    if (ctx.embedder.is_some() || needs_transcript)
+                        && let Ok(workdir) = video::TempWorkDir::create(external_id).await
+                    {
+                        let video_path = workdir.path().join("source.media");
+                        let orig_key = assets::original_key(external_id);
+                        if assets_store
+                            .download_object_to_file(
+                                &orig_key,
+                                &video_path,
+                                video::MAX_VIDEO_DOWNLOAD_BYTES,
+                            )
+                            .await
+                            .is_ok()
+                            && let Some(probe) = video::probe_video(&video_path).await
+                        {
+                            if let Some(embedder) = &ctx.embedder {
+                                let timestamps =
+                                    video::compute_frame_timestamps(probe.duration_secs);
+                                for sec in timestamps {
+                                    let Some(jpeg) =
+                                        video::extract_frame_jpeg(&video_path, sec).await
+                                    else {
+                                        continue;
+                                    };
+                                    let (vec, calls) = embedder
+                                        .embed_media(
+                                            &jpeg,
+                                            "image/jpeg",
+                                            Some(filename),
+                                            json!({
+                                                "messageId": id,
+                                                "asset": external_id,
+                                                "kind": "video_frame",
+                                                "sec": sec
+                                            }),
+                                        )
+                                        .await;
+                                    assets::record_calls(
+                                        &ctx.pool,
+                                        Some(*asset_pk),
+                                        "embed_video_frame",
+                                        &calls,
+                                    )
+                                    .await;
+                                    if let Some(vec) = vec {
+                                        let mut frame_row = base_row.clone();
+                                        frame_row.id = format!("vid:{external_id}:{sec}");
+                                        frame_row.doc_kind = "video".into();
+                                        frame_row.asset_id = Some(external_id.clone());
+                                        frame_row.chunk_index = Some(i64::from(sec));
+                                        frame_row.text = filename.clone();
+                                        frame_row.vector = Some(vec);
+                                        rows.push(frame_row);
+                                    }
+                                }
+                            }
+
+                            if needs_transcript && let Some(ai) = &ctx.ai {
+                                if !probe.has_audio {
+                                    let _ = sqlx::query(
+                                        "UPDATE public.assets
+                                         SET transcript = '', transcript_status = 'ready'
+                                         WHERE id = $1 AND NOT voice AND transcript_status IS NULL",
+                                    )
+                                    .bind(*asset_pk)
+                                    .execute(&ctx.pool)
+                                    .await;
+                                } else {
+                                    let audio_path = workdir.path().join("audio.mp3");
+                                    if let Some(audio_bytes) =
+                                        video::extract_audio_mp3(&video_path, &audio_path).await
+                                    {
+                                        let (text_opt, calls) = ai
+                                            .transcribe(
+                                                &audio_bytes,
+                                                "mp3",
+                                                json!({
+                                                    "messageId": id,
+                                                    "asset": external_id,
+                                                    "kind": "video_audio"
+                                                }),
+                                            )
+                                            .await;
+                                        assets::record_calls(
+                                            &ctx.pool,
+                                            Some(*asset_pk),
+                                            "transcribe_video",
+                                            &calls,
+                                        )
+                                        .await;
+                                        if let Some(text) = text_opt {
+                                            let trimmed = text.trim().to_owned();
+                                            let _ = sqlx::query(
+                                                "UPDATE public.assets
+                                                 SET transcript = $2, transcript_status = 'ready'
+                                                 WHERE id = $1 AND NOT voice",
+                                            )
+                                            .bind(*asset_pk)
+                                            .bind(&trimmed)
+                                            .execute(&ctx.pool)
+                                            .await;
+                                            if !trimmed.is_empty() {
+                                                video_transcript = Some(trimmed);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Index video audio transcript chunks (BM25 + semantic) when available.
+                    if let Some(transcript_text) = video_transcript {
+                        let chunks = chunker::chunk_document(&transcript_text);
+                        for (chunk_idx, chunk_str) in chunks.into_iter().enumerate() {
+                            let vec = if let Some(embedder) = &ctx.embedder {
+                                let (v, calls) = embedder
+                                    .embed_text(
+                                        &chunk_str,
+                                        false,
+                                        json!({
+                                            "messageId": id,
+                                            "asset": external_id,
+                                            "kind": "video_transcript",
+                                            "chunk": chunk_idx
+                                        }),
+                                    )
+                                    .await;
+                                assets::record_calls(
+                                    &ctx.pool,
+                                    Some(*asset_pk),
+                                    "embed_video_transcript",
+                                    &calls,
+                                )
+                                .await;
+                                v
+                            } else {
+                                None
+                            };
+                            let mut tr_row = base_row.clone();
+                            tr_row.id = format!("vidtr:{external_id}:{chunk_idx}");
+                            tr_row.doc_kind = "transcript".into();
+                            tr_row.asset_id = Some(external_id.clone());
+                            tr_row.chunk_index = Some(chunk_idx as i64);
+                            tr_row.text = chunk_str;
+                            tr_row.vector = vec;
+                            rows.push(tr_row);
                         }
                     }
                 }
@@ -724,7 +891,7 @@ fn extract_has_tags(payload: &Value, assets: &[AssetRow], is_pinned: bool) -> Ve
     if text.contains("http://") || text.contains("https://") {
         push_dedup(&mut tags, "link");
     }
-    for (_, _, kind, content_type, _, _, voice, _) in assets {
+    for (_, _, kind, content_type, _, _, voice, _, _) in assets {
         if *voice {
             push_dedup(&mut tags, "voice");
             push_dedup(&mut tags, "audio");
@@ -766,7 +933,7 @@ fn build_message_text(payload: &Value, assets: &[AssetRow]) -> String {
             extract_embed_text(embed, &mut parts);
         }
     }
-    for (_, _, _, _, filename, _, _, transcript) in assets {
+    for (_, _, _, _, filename, _, _, transcript, _) in assets {
         let name = filename.trim();
         if !name.is_empty() && name != "Voice message.m4a" {
             parts.push(name.to_owned());

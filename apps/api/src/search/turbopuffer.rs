@@ -16,14 +16,14 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum cosine distance accepted for a vector-only match when no keyword
 /// matched (cosine distance = 1 - cosine_similarity).
 ///
-/// Cross-modal text-to-image embeddings naturally have slightly larger cosine
-/// distances than text-to-text embeddings, so visual attachments get a wider
-/// window (`0.48`, similarity >= 0.52) while text messages require a tighter
-/// match (`0.34`, similarity >= 0.66) to avoid pulling in unrelated short chat
+/// Cross-modal text-to-image embeddings naturally have larger cosine distances
+/// than text-to-text embeddings, so visual attachments get a wider window
+/// (`0.62`, similarity >= 0.38) while text messages require a tighter match
+/// (`0.34`, similarity >= 0.66) to avoid pulling in unrelated short chat
 /// messages like "Based" or "lol".
 pub(crate) const MAX_TEXT_SEMANTIC_DISTANCE: f64 = 0.34;
 pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
-pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.48;
+pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
 
 fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
     match doc_kind.unwrap_or("message") {
@@ -78,6 +78,7 @@ pub(crate) struct RawHit {
     pub message_id: i64,
     pub doc_kind: String,
     pub asset_id: Option<String>,
+    pub chunk_index: Option<i64>,
     pub text: String,
     pub created_at: i64,
     pub score: f64,
@@ -115,6 +116,7 @@ struct QueryRow {
     message_id: Option<i64>,
     doc_kind: Option<String>,
     asset_id: Option<String>,
+    chunk_index: Option<i64>,
     text: Option<String>,
     created_at: Option<i64>,
 }
@@ -299,6 +301,7 @@ impl TurbopufferClient {
             "space_id",
             "doc_kind",
             "asset_id",
+            "chunk_index",
             "text",
             "created_at"
         ]);
@@ -527,6 +530,7 @@ fn dedupe_single(rows: Vec<QueryRow>, source: MatchSource) -> Vec<RawHit> {
             message_id,
             doc_kind: row.doc_kind.unwrap_or_else(|| "message".into()),
             asset_id: row.asset_id,
+            chunk_index: row.chunk_index,
             text: row.text.unwrap_or_default(),
             created_at: row.created_at.unwrap_or_default(),
             score,
@@ -580,6 +584,7 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
                 message_id,
                 doc_kind: row.doc_kind.clone().unwrap_or_else(|| "message".into()),
                 asset_id: row.asset_id.clone(),
+                chunk_index: row.chunk_index,
                 text: row.text.clone().unwrap_or_default(),
                 created_at: row.created_at.unwrap_or_default(),
                 score: rrf,
@@ -617,12 +622,14 @@ fn fuse_hybrid(bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Vec<RawHit> {
                 if existing.asset_id.is_none() && row.asset_id.is_some() {
                     existing.asset_id = row.asset_id.clone();
                     existing.doc_kind = row_kind.clone();
+                    existing.chunk_index = row.chunk_index;
                 }
             })
             .or_insert_with(|| RawHit {
                 message_id,
                 doc_kind: row_kind,
                 asset_id: row.asset_id.clone(),
+                chunk_index: row.chunk_index,
                 text: row.text.clone().unwrap_or_default(),
                 created_at: row.created_at.unwrap_or_default(),
                 score: rrf,

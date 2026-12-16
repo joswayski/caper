@@ -5,6 +5,7 @@ import {
   countActiveFilters,
   describeHistoryFilters,
   EMPTY_SEARCH_FILTERS,
+  formatMatchTimestamp,
   getSearchSuggestions,
 } from "./search";
 
@@ -122,5 +123,13 @@ describe("search helpers", () => {
         pinned: "true",
       }),
     ).toEqual(["from:@joswayski", "in:#general", "has:image", "is:pinned"]);
+  });
+
+  it("formats matched video timestamps cleanly", () => {
+    expect(formatMatchTimestamp(null)).toBeNull();
+    expect(formatMatchTimestamp(0)).toBe("0:00");
+    expect(formatMatchTimestamp(24)).toBe("0:24");
+    expect(formatMatchTimestamp(135)).toBe("2:15");
+    expect(formatMatchTimestamp(3665)).toBe("1:01:05");
   });
 });

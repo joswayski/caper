@@ -103,6 +103,7 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
     public let matchKind: String
     public let matchSource: String
     public let matchedAssetId: String?
+    public let matchedTimestampSeconds: Int?
     public let snippet: String?
     public let score: Double
 
@@ -124,12 +125,27 @@ public struct SearchHit: Codable, Equatable, Identifiable, Sendable {
 
     public var matchBadge: String? {
         switch matchKind {
-        case "image": "Photo match"
-        case "video": "Video match"
-        case "transcript": "Voice transcript"
-        case "document": "Document match"
-        case "embed_image": "Link image"
-        default: nil
+        case "image":
+            return "Photo match"
+        case "video":
+            if let secs = matchedTimestampSeconds, secs >= 0 {
+                let hours = secs / 3600
+                let mins = (secs % 3600) / 60
+                let rem = secs % 60
+                let stamp = hours > 0
+                    ? String(format: "%d:%02d:%02d", hours, mins, rem)
+                    : String(format: "%d:%02d", mins, rem)
+                return "Video match · \(stamp)"
+            }
+            return "Video match"
+        case "transcript":
+            return "Transcript"
+        case "document":
+            return "Document match"
+        case "embed_image":
+            return "Link image"
+        default:
+            return nil
         }
     }
 }
