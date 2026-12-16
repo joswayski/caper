@@ -1511,6 +1511,17 @@ impl App {
         self.need = true;
     }
 
+    fn thread_code_copy_at(&self, x: f32, y: f32) -> Option<String> {
+        let t = self.thread.as_ref()?;
+        let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            return None;
+        };
+        let top = t.row_y(i)? + HEADER_H - t.scroll;
+        let grouped = t.c.messages.get(i)?.grouped;
+        t.rows
+            .code_copy_at(i, grouped, x - self.thread_x(), y - top)
+    }
+
     /// The person a point on a thread row names (its author, quoted
     /// author or a mention pill), as `person_at` in the history.
     pub fn thread_person_at(
@@ -2495,6 +2506,9 @@ impl App {
                 self.thread.as_mut()?.tool_focus = None;
                 self.thread.as_mut()?.history_focused = false;
                 match part {
+                    Some(Part::Row(_)) if let Some(code) = self.thread_code_copy_at(x, y) => {
+                        crate::set_clipboard(self.hwnd, &gfx::wide(&code));
+                    }
                     Some(Part::Row(_))
                         if let Some((id, entry, author)) = self.thread_person_at(x, y) =>
                     {
@@ -2657,7 +2671,8 @@ impl App {
                     Some(Part::Field) => IDC_IBEAM,
                     _ if self.thread.as_ref()?.history_drag => IDC_IBEAM,
                     Some(Part::Row(_))
-                        if self.thread_person_at(px, py).is_some()
+                        if self.thread_code_copy_at(px, py).is_some()
+                            || self.thread_person_at(px, py).is_some()
                             || self.thread_text_link_at(px, py).is_some()
                             || self.thread_edited_at(px, py).is_some() =>
                     {

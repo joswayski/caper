@@ -29,9 +29,13 @@ use caper_client::model::{AuditEntry, Member, Overwrite, OverwriteKind, Role, Sp
 use caper_client::permissions::{self, Permission, Scope, Setting};
 use caper_client::worker::RolesOperation;
 use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, channel};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::Result;
 
 // `Part::Roles` slots. Space settings' and Channel settings' openers:
@@ -69,6 +73,7 @@ const FILTER_NEXT: u16 = 32;
 const CH_FILTER_PREV: u16 = 33;
 const CH_FILTER: u16 = 34;
 const CH_FILTER_NEXT: u16 = 35;
+const COLOR_CUSTOM: u16 = 36;
 /// Swatch `i` (`permissions::SWATCHES`).
 const SWATCH: u16 = 40;
 /// Role `k`'s row: `ROW + 4k + ROW_*`.
@@ -130,6 +135,7 @@ pub struct View {
     /// The editor's color and permissions (the dialog's field holds the
     /// name).
     color: Option<u32>,
+    color_picker: Option<Receiver<Option<[u8; 3]>>>,
     bits: u64,
     busy: bool,
     audit: Vec<AuditEntry>,
@@ -158,6 +164,7 @@ impl View {
             member: None,
             template: 0,
             color: None,
+            color_picker: None,
             bits: 0,
             busy: false,
             audit: Vec::new(),
@@ -476,6 +483,12 @@ impl Dialog {
             COLOR_LABEL => "Color".into(),
             COLOR_NONE if v.color.is_none() => "No color, selected".into(),
             COLOR_NONE => "No color".into(),
+            COLOR_CUSTOM => match v.color {
+                Some(c) if !permissions::SWATCHES.contains(&c) => {
+                    format!("Custom color {}, selected", permissions::hex(c))
+                }
+                _ => "Custom color".into(),
+            },
             SPACE_HEAD => "Space".into(),
             CHANNEL_HEAD => "Channels".into(),
             READ_ONLY_NOTE => "You can only change roles below your highest role.".into(),
@@ -653,6 +666,7 @@ impl Dialog {
                 BACK | TEMPLATE_PREV | TEMPLATE_NEXT => true,
                 CREATE | DELETE => !v.busy,
                 COLOR_NONE => editable,
+                COLOR_CUSTOM => editable && v.color_picker.is_none(),
                 READ_ONLY => {
                     manage
                         && !v.busy
@@ -827,6 +841,13 @@ impl Dialog {
                         }
                         let nw = button_w("No color")?;
                         parts.push((Part::Roles(COLOR_NONE), (x, y, nw, 28.0)));
+                        x += nw + 8.0;
+                        let cw = button_w("Custom")?;
+                        if x + cw > inner {
+                            x = 0.0;
+                            y += 34.0;
+                        }
+                        parts.push((Part::Roles(COLOR_CUSTOM), (x, y, cw, 28.0)));
                         y += 28.0 + 16.0;
                     }
                     let all = perms();
@@ -1256,6 +1277,19 @@ impl Dialog {
                     );
                 }
             }
+            COLOR_CUSTOM => {
+                draw_button(g, dc, "Custom", (x, y, w, h), Tone::Secondary, state)?;
+                if let Some(rgb) = v.color
+                    && !permissions::SWATCHES.contains(&rgb)
+                {
+                    stroke_round(
+                        dc,
+                        rect(x - 2.0, y - 2.0, x + w + 2.0, y + h + 2.0),
+                        12.0,
+                        &g.solid(rgb)?,
+                    );
+                }
+            }
             k if (SWATCH..SWATCH + 8).contains(&k) => {
                 let color = permissions::SWATCHES[usize::from(k - SWATCH)];
                 fill_round(dc, r, h / 2.0, &g.solid(color)?);
@@ -1537,6 +1571,27 @@ impl App {
     }
 
     /// Clicks, Enter and UIA Invoke on the card's parts.
+    /// Receives a chosen custom role color from `ChooseColorW`.
+    pub fn poll_roles_color(&mut self) {
+        let chosen = self
+            .dialog
+            .as_mut()
+            .and_then(|d| d.roles.as_deref_mut())
+            .and_then(|v| {
+                let res = v.color_picker.as_ref()?.try_recv().ok()?;
+                v.color_picker = None;
+                Some(res)
+            });
+        let Some(picked) = chosen else { return };
+        if let Some([r, g, b]) = picked
+            && let Some(v) = self.dialog.as_mut().and_then(|d| d.roles.as_deref_mut())
+        {
+            let rgb = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+            v.color = (rgb > 0).then_some(rgb);
+        }
+        self.dialog_changed();
+    }
+
     pub fn roles_activate(&mut self, p: Part) {
         let Some(d) = &mut self.dialog else { return };
         if !d.roles_enabled(p) {
@@ -1605,6 +1660,42 @@ impl App {
                         });
                     }
                     COLOR_NONE => v.color = None,
+                    COLOR_CUSTOM => {
+                        let (tx, rx) = channel();
+                        v.color_picker = Some(rx);
+                        let window = self.hwnd.0 as isize;
+                        let rgb = v.color.unwrap_or(0x638E46);
+                        let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+                        std::thread::spawn(move || {
+                            let owner = HWND(window as _);
+                            let mut colors = [COLORREF(0xFFFFFF); 16];
+                            let mut picker = CHOOSECOLORW {
+                                lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+                                hwndOwner: owner,
+                                rgbResult: COLORREF(
+                                    u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16,
+                                ),
+                                lpCustColors: colors.as_mut_ptr(),
+                                Flags: CC_RGBINIT | CC_FULLOPEN,
+                                ..Default::default()
+                            };
+                            let chosen = unsafe { ChooseColorW(&mut picker) }.as_bool();
+                            let c = picker.rgbResult.0;
+                            let _ = tx.send(chosen.then_some([
+                                c as u8,
+                                (c >> 8) as u8,
+                                (c >> 16) as u8,
+                            ]));
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(owner),
+                                    crate::live::WM_LIVE,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        });
+                    }
                     DELETE => {
                         if let Mode::Edit(id) = mode {
                             v.mode = Mode::Confirm(id);

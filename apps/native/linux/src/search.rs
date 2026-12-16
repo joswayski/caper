@@ -282,6 +282,7 @@ impl App {
 
         // From members (quick toggle pills when members loaded)
         let mut from_pills: Vec<(String, gtk::ToggleButton)> = Vec::new();
+        let mut mentions_pills: Vec<(String, gtk::ToggleButton)> = Vec::new();
         if !members.is_empty() {
             filters_panel.append(&label("From", &["search-filter-heading"]));
             let flow = gtk::FlowBox::new();
@@ -295,6 +296,19 @@ impl App {
                 from_pills.push((m.username.clone(), b));
             }
             filters_panel.append(&flow);
+
+            filters_panel.append(&label("Mentions", &["search-filter-heading"]));
+            let mflow = gtk::FlowBox::new();
+            mflow.set_selection_mode(gtk::SelectionMode::None);
+            mflow.set_row_spacing(6);
+            mflow.set_column_spacing(6);
+            for m in members.iter().take(10) {
+                let b = gtk::ToggleButton::with_label(&format!("@{}", m.username));
+                b.add_css_class("search-has-pill");
+                mflow.append(&b);
+                mentions_pills.push((m.username.clone(), b));
+            }
+            filters_panel.append(&mflow);
         }
 
         // In channels/DMs
@@ -350,6 +364,19 @@ impl App {
         date_row.append(&date_clear);
         date_row.append(&date_status);
         filters_panel.append(&date_row);
+
+        let custom_dates = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let after_entry = gtk::Entry::builder()
+            .placeholder_text("After YYYY-MM-DD")
+            .hexpand(true)
+            .build();
+        let before_entry = gtk::Entry::builder()
+            .placeholder_text("Before YYYY-MM-DD")
+            .hexpand(true)
+            .build();
+        custom_dates.append(&after_entry);
+        custom_dates.append(&before_entry);
+        filters_panel.append(&custom_dates);
 
         // Author type & Pinned
         let meta_filters = gtk::Box::new(gtk::Orientation::Horizontal, 16);
@@ -1060,6 +1087,7 @@ impl App {
 
         // Wire Filters drawer toggle & sync
         let from_pills_rc = Rc::new(from_pills);
+        let mentions_pills_rc = Rc::new(mentions_pills);
         let in_pills_rc = Rc::new(in_pills);
         let has_pills_rc = Rc::new(has_pills);
         let author_pills_rc = Rc::new(author_pills);
@@ -1069,11 +1097,14 @@ impl App {
             let draft = draft_filters.clone();
             let syncing_drawer = syncing_drawer.clone();
             let from_pills = from_pills_rc.clone();
+            let mentions_pills = mentions_pills_rc.clone();
             let in_pills = in_pills_rc.clone();
             let has_pills = has_pills_rc.clone();
             let author_pills = author_pills_rc.clone();
             let pin_pills = pin_pills_rc.clone();
             let date_status = date_status.clone();
+            let after_entry = after_entry.clone();
+            let before_entry = before_entry.clone();
             Rc::new(move || {
                 // Clone before calling `set_active` so `draft` is not borrowed while
                 // GTK emits `toggled` signals, and suppress re-entrant handlers.
@@ -1081,6 +1112,9 @@ impl App {
                 syncing_drawer.set(true);
                 for (u, b) in from_pills.iter() {
                     b.set_active(d.from.iter().any(|x| x == u));
+                }
+                for (u, b) in mentions_pills.iter() {
+                    b.set_active(d.mentions.iter().any(|x| x == u));
                 }
                 for (c, b) in in_pills.iter() {
                     b.set_active(d.in_channels.iter().any(|x| x == c));
@@ -1094,11 +1128,18 @@ impl App {
                 for (p, b) in pin_pills.iter() {
                     b.set_active(&d.pinned == p);
                 }
+                if after_entry.text().as_str() != d.after {
+                    after_entry.set_text(&d.after);
+                }
+                if before_entry.text().as_str() != d.before {
+                    before_entry.set_text(&d.before);
+                }
                 syncing_drawer.set(false);
-                if !d.after.is_empty() {
-                    date_status.set_text(&format!("After {}", d.after));
-                } else {
-                    date_status.set_text("");
+                match (d.after.is_empty(), d.before.is_empty()) {
+                    (false, false) => date_status.set_text(&format!("{} to {}", d.after, d.before)),
+                    (false, true) => date_status.set_text(&format!("After {}", d.after)),
+                    (true, false) => date_status.set_text(&format!("Before {}", d.before)),
+                    (true, true) => date_status.set_text(""),
                 }
             })
         };
@@ -1135,6 +1176,22 @@ impl App {
                     d.add_from(&u);
                 } else {
                     d.from.retain(|x| x != &u);
+                }
+            });
+        }
+        for (u, btn) in mentions_pills_rc.iter() {
+            let u = u.clone();
+            let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
+            btn.connect_toggled(move |b| {
+                if syncing.get() {
+                    return;
+                }
+                let mut d = draft.borrow_mut();
+                if b.is_active() {
+                    d.add_mention(&u);
+                } else {
+                    d.mentions.retain(|x| x != &u);
                 }
             });
         }
@@ -1203,6 +1260,42 @@ impl App {
                 d.before.clear();
                 drop(d);
                 sync();
+            });
+        }
+        {
+            let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
+            let date_status = date_status.clone();
+            after_entry.connect_changed(move |entry| {
+                if syncing.get() {
+                    return;
+                }
+                let mut d = draft.borrow_mut();
+                d.after = entry.text().trim().to_owned();
+                match (d.after.is_empty(), d.before.is_empty()) {
+                    (false, false) => date_status.set_text(&format!("{} to {}", d.after, d.before)),
+                    (false, true) => date_status.set_text(&format!("After {}", d.after)),
+                    (true, false) => date_status.set_text(&format!("Before {}", d.before)),
+                    (true, true) => date_status.set_text(""),
+                }
+            });
+        }
+        {
+            let draft = draft_filters.clone();
+            let syncing = syncing_drawer.clone();
+            let date_status = date_status.clone();
+            before_entry.connect_changed(move |entry| {
+                if syncing.get() {
+                    return;
+                }
+                let mut d = draft.borrow_mut();
+                d.before = entry.text().trim().to_owned();
+                match (d.after.is_empty(), d.before.is_empty()) {
+                    (false, false) => date_status.set_text(&format!("{} to {}", d.after, d.before)),
+                    (false, true) => date_status.set_text(&format!("After {}", d.after)),
+                    (true, false) => date_status.set_text(&format!("Before {}", d.before)),
+                    (true, true) => date_status.set_text(""),
+                }
             });
         }
         for (val, btn) in author_pills_rc.iter() {

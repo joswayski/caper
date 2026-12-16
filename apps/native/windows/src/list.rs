@@ -1895,6 +1895,38 @@ impl Rows {
         Some(Who::Mention(start as usize, end as usize))
     }
 
+    /// Row `i`'s fenced code block Copy pill under (x, y), returning the code
+    /// body (without its language header line) to copy to the clipboard.
+    pub fn code_copy_at(&self, i: usize, grouped: bool, x: f32, y: f32) -> Option<String> {
+        let row = self.row(i)?;
+        if row.code_blocks.is_empty() {
+            return None;
+        }
+        let ty = content_top(grouped) + row.text_y;
+        for &(s, l) in &row.code_blocks {
+            if let Some((t, b)) = gfx::range_extent(&row.text, s, l) {
+                let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
+                if card.right - card.left > 72.0 {
+                    let btn = rect(
+                        card.right - 52.0,
+                        card.top + 3.0,
+                        card.right - 4.0,
+                        card.top + 21.0,
+                    );
+                    if x >= btn.left && x < btn.right && y >= btn.top && y < btn.bottom {
+                        let slice = row.plain16.get(s as usize..(s + l) as usize)?;
+                        let full = String::from_utf16_lossy(slice);
+                        let body = full
+                            .split_once('\n')
+                            .map_or(full.as_str(), |(_, rest)| rest);
+                        return Some(body.to_owned());
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Row `i`'s hidden spoiler under (x, y), in row-local DIPs as
     /// `who_at`: its index in `Row::spoilers`.
     pub fn spoiler_at(&self, i: usize, grouped: bool, x: f32, y: f32) -> Option<usize> {
@@ -2606,12 +2638,32 @@ fn draw_content(
                 );
             }
         }
-        // Fenced code blocks: recessed surface card with hairline border.
+        // Fenced code blocks: recessed surface card with hairline border and Copy pill.
         for &(s, l) in &row.code_blocks {
             if let Some((t, b)) = gfx::range_extent(&row.text, s, l) {
                 let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
                 fill_round(dc, card, RADIUS_ITEM, &g.brushes.surface);
                 stroke_round(dc, card, RADIUS_ITEM, &g.brushes.border);
+                if card.right - card.left > 72.0 {
+                    let btn = rect(
+                        card.right - 52.0,
+                        card.top + 3.0,
+                        card.right - 4.0,
+                        card.top + 21.0,
+                    );
+                    fill_round(dc, btn, RADIUS_SMALL, &g.brushes.raised);
+                    stroke_round(dc, btn, RADIUS_SMALL, &g.brushes.border);
+                    if let Ok(lbl) = g.layout(&gfx::wide("Copy"), &g.formats.file_detail, 44.0) {
+                        let m = gfx::metrics(&lbl);
+                        crate::text::draw(
+                            dc,
+                            &lbl,
+                            btn.left + (48.0 - m.widthIncludingTrailingWhitespace) / 2.0,
+                            btn.top + (18.0 - m.height) / 2.0,
+                            &g.brushes.muted,
+                        );
+                    }
+                }
             }
         }
         // Inline code pills.

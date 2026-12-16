@@ -578,7 +578,19 @@ import SwiftUI
         let privacyPane = AppKitKit.stack([privacyPaneView], spacing: 18)
 
         // About pane
-        let buttons = row([check, notes])
+        let clicker = AppKitKitButton("Caper Clicker") { [weak self] in
+            guard let self else { return }
+            CaperClickerEngine.isEasterEggUnlocked = true
+            let sheet = NSHostingController(rootView: CaperClickerView(model: self.model) { [weak self] in
+                if let presented = self?.presentedViewControllers?.first {
+                    self?.dismiss(presented)
+                }
+            })
+            sheet.preferredContentSize = NSSize(width: 520, height: 640)
+            self.presentAsSheet(sheet)
+        }
+        clicker.setAccessibilityIdentifier("about-caper-clicker")
+        let buttons = row([check, notes, clicker])
         let privacyLink = AppKitKitLink("Privacy", url: PrivacySettings.privacyURL, color: AppKitKit.muted, help: nil)
         privacyLink.setAccessibilityIdentifier("about-privacy-link")
         let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)

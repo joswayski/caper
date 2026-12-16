@@ -427,6 +427,18 @@ extension NSColor {
     private let readOnlyNote = AppKitKit.label("This role is at or above your highest role, so you can view it but not change it.", size: 12, color: AppKitKit.muted)
     private let error = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private var swatches: [AppKitRoleSwatch] = []
+    private let customColor: NSColorWell = {
+        let well = NSColorWell()
+        well.supportsAlpha = false
+        well.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            well.widthAnchor.constraint(equalToConstant: 24),
+            well.heightAnchor.constraint(equalToConstant: 24),
+        ])
+        well.setAccessibilityLabel("Custom role color")
+        well.setAccessibilityIdentifier("space-role-custom-color")
+        return well
+    }()
     private var toggles: [(PermissionInfo, AppKitKitSwitchRow)] = []
     private var create: AppKitKitButton!, save: AppKitKitButton!, cancel: AppKitKitButton!, delete: AppKitKitButton!
     private var shownKey = ""
@@ -444,6 +456,8 @@ extension NSColor {
             }
             swatches.append(swatch); swatchRow.addArrangedSubview(swatch)
         }
+        customColor.target = self; customColor.action = #selector(pickCustomColor)
+        swatchRow.addArrangedSubview(customColor)
         save = AppKitKitButton("Save role", kind: .primary) { [state] in state.save() }; save.setAccessibilityIdentifier("space-role-save")
         cancel = AppKitKitButton("Close") { [state] in state.closeEditor() }
         delete = AppKitKitButton("Delete role", kind: .destructive, icon: "trash") { [weak self] in self?.confirmDelete() }
@@ -480,6 +494,15 @@ extension NSColor {
         let text = String(name.stringValue.prefix(NativeSpaceRoles.nameLimit)); if name.stringValue != text { name.stringValue = text }
         state.name = text; state.error = nil
     }
+    @objc private func pickCustomColor() {
+        guard let role = state.editing, !role.everyone, state.editable(role), !state.pending else { return }
+        guard let rgb = customColor.color.usingColorSpace(.sRGB) else { return }
+        let r = min(255, max(0, Int((rgb.redComponent * 255).rounded())))
+        let g = min(255, max(0, Int((rgb.greenComponent * 255).rounded())))
+        let b = min(255, max(0, Int((rgb.blueComponent * 255).rounded())))
+        let value = (r << 16) | (g << 8) | b
+        state.color = value > 0 ? value : nil
+    }
     private func render() {
         guard state.live else { isHidden = true; return }
         isHidden = false
@@ -499,6 +522,12 @@ extension NSColor {
             swatch.chosen = swatch.color == state.color
             swatch.isHidden = role.everyone
             swatch.isEnabled = editable && !role.everyone && !state.pending
+        }
+        customColor.isHidden = role.everyone
+        customColor.isEnabled = editable && !role.everyone && !state.pending
+        if let value = state.color {
+            let target = NSColor(caperRGB: value)
+            if customColor.color != target { customColor.color = target }
         }
         for (permission, row) in toggles {
             row.isOn = SpacePermissions.has(state.bits, permission.value)

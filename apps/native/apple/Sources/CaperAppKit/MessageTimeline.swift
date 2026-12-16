@@ -870,6 +870,8 @@ enum PendingAction { case retry, edit, dismiss }
     private var toggleBlocked: (() -> Void)?
     private var blockedToggleButton: NativeButton?
     private var reactions: [NativeButton] = []
+    /// Copy buttons placed at the top-right of each fenced code block in `body`.
+    private var codeCopyButtons: [(blockIndex: Int, code: String, button: NativeButton)] = []
     private var message: ChatMessage?
     /// Spoiler groups the reader revealed in this row (not persisted).
     private var revealedSpoilers = Set<Int>()
@@ -963,6 +965,11 @@ enum PendingAction { case retry, edit, dismiss }
         pendingFailure.isHidden = true
         joinIcon.image = NSImage(systemSymbolName: "person.badge.plus", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        for entry in codeCopyButtons {
+            entry.button.contentTintColor = NativeStyle.muted
+            entry.button.layer?.backgroundColor = NativeStyle.surface.cgColor
+            entry.button.layer?.borderColor = NativeStyle.border.cgColor
+        }
         joinIcon.contentTintColor = NativeStyle.accentBright; joinIcon.imageScaling = .scaleNone
         joinIcon.setAccessibilityElement(false); joinIcon.isHidden = true
         body.openJoinPerson = { [weak self] _ in
@@ -1203,6 +1210,7 @@ enum PendingAction { case retry, edit, dismiss }
         pendingFailure.stringValue = ""; pendingFailure.isHidden = true
         retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        clearCodeCopyButtons()
         attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
         setAccessibilityLabel(nil)
@@ -1339,6 +1347,11 @@ enum PendingAction { case retry, edit, dismiss }
         } else if let blockedRun {
             layer?.backgroundColor = blockedRun.revealed ? NativeStyle.surface.cgColor : NSColor.clear.cgColor
         }
+        for entry in codeCopyButtons {
+            entry.button.contentTintColor = NativeStyle.muted
+            entry.button.layer?.backgroundColor = NativeStyle.surface.cgColor
+            entry.button.layer?.borderColor = NativeStyle.border.cgColor
+        }
         joinIcon.contentTintColor = NativeStyle.accentBright
         body.needsDisplay = true
     }
@@ -1393,6 +1406,7 @@ enum PendingAction { case retry, edit, dismiss }
         reactionFailure.isHidden = true; retryReactionButton?.isHidden = true; dismissReactionButton?.isHidden = true
         pinFailure.isHidden = true; retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        clearCodeCopyButtons()
         self.day.stringValue = day ?? ""
         self.day.isHidden = day == nil
         self.day.setAccessibilityIdentifier("date-\(pending.id)")
@@ -1597,6 +1611,7 @@ enum PendingAction { case retry, edit, dismiss }
             body.linkTextAttributes = Self.joinLinkAttributes
             body.textStorage?.setAttributedString(joinText(message, includingDate: inPins))
             body.configureMentions([])
+            clearCodeCopyButtons()
             body.setAccessibilityCustomActions(message.author.isGuest ? [] : [
                 NSAccessibilityCustomAction(name: "Open profile for \(message.author.name)") { [weak self] in
                     guard let self else { return false }
@@ -1607,6 +1622,7 @@ enum PendingAction { case retry, edit, dismiss }
             body.linkTextAttributes = [.foregroundColor: NativeStyle.link, .cursor: NSCursor.pointingHand]
             body.textStorage?.setAttributedString(bodyText(message))
             body.configureMentions(message.isDeleted || callLine != nil ? [] : message.content.mentions)
+            syncCodeCopyButtons(message.isDeleted || callLine != nil ? "" : message.content.text)
             body.setAccessibilityCustomActions([])
         }
         body.setAccessibilityIdentifier("message-\(message.id)")
@@ -1791,6 +1807,7 @@ enum PendingAction { case retry, edit, dismiss }
         pinnedByButton?.isHidden = true; pinFailure.isHidden = true; retryPinButton?.isHidden = true; dismissPinButton?.isHidden = true
         pendingFailure.isHidden = true; retrySendButton?.isHidden = true; editPendingButton?.isHidden = true; dismissPendingButton?.isHidden = true
         reactions.forEach { $0.removeFromSuperview() }; reactions = []
+        clearCodeCopyButtons()
         attachments?.removeFromSuperview(); attachments = nil; attachmentHeight = 0
         quote?.removeFromSuperview(); quote = nil; quoteHeight = 0
         threadButton?.isHidden = true
@@ -1983,6 +2000,7 @@ enum PendingAction { case retry, edit, dismiss }
         if let editedButton, !editedButton.isHidden {
             editedButton.frame = editedFrame(width: textWidth).map { $0.frame.offsetBy(dx: body.frame.minX, dy: body.frame.minY) } ?? .zero
         }
+        layoutCodeCopyButtons()
         attachments?.frame = NSRect(x: textInset, y: body.frame.maxY, width: textWidth, height: attachmentHeight)
         for (reaction, frame) in zip(reactions, reactionFrames) {
             reaction.frame = frame.offsetBy(dx: textInset, dy: bounds.height - failureHeight - threadHeight - reactionHeight - bottomPadding + 4)
@@ -2018,6 +2036,85 @@ enum PendingAction { case retry, edit, dismiss }
 
     /// The (edited) button follows the last word as on web, in body
     /// coordinates, or starts its own line when the last line is full.
+    private func clearCodeCopyButtons() {
+        for entry in codeCopyButtons { entry.button.removeFromSuperview() }
+        codeCopyButtons = []
+    }
+
+    private func syncCodeCopyButtons(_ text: String) {
+        let blocks = text.contains("```") ? MessageFormatting.codeBlocks(text) : []
+        var items: [(Int, String)] = []
+        for (index, block) in blocks.enumerated() {
+            if case let .code(codeText, _, _) = block {
+                items.append((index + 1, codeText))
+            }
+        }
+        if codeCopyButtons.count == items.count
+            && zip(codeCopyButtons, items).allSatisfy({ $0.0.blockIndex == $0.1.0 && $0.0.code == $0.1.1 }) {
+            return
+        }
+        clearCodeCopyButtons()
+        for (blockID, codeText) in items {
+            weak var buttonRef: NativeButton?
+            let button = NativeButton("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(codeText, forType: .string)
+                guard let btn = buttonRef else { return }
+                btn.title = "Copied"
+                Task { @MainActor [weak btn] in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    btn?.title = "Copy"
+                }
+            }
+            buttonRef = button
+            button.font = NativeStyle.font(11, bold: true)
+            button.contentTintColor = NativeStyle.muted
+            button.layer?.backgroundColor = NativeStyle.surface.cgColor
+            button.layer?.borderWidth = 1
+            button.layer?.borderColor = NativeStyle.border.cgColor
+            button.layer?.cornerRadius = CaperTheme.Radius.small
+            button.setAccessibilityLabel("Copy code")
+            button.setAccessibilityIdentifier("code-copy-\(blockID)")
+            addSubview(button, positioned: .below, relativeTo: controls)
+            codeCopyButtons.append((blockID, codeText, button))
+        }
+    }
+
+    private func layoutCodeCopyButtons() {
+        guard !codeCopyButtons.isEmpty, let layoutManager = body.layoutManager, let storage = body.textStorage else { return }
+        var rects: [Int: CGRect] = [:]
+        storage.enumerateAttribute(.codeBlockFill, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let blockID = value as? Int else { return }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            var union: CGRect?
+            layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, _, _ in
+                let full = CGRect(
+                    x: line.minX + container.lineFragmentPadding,
+                    y: line.minY,
+                    width: max(line.width - container.lineFragmentPadding * 2, 0),
+                    height: line.height
+                )
+                union = union.map { $0.union(full) } ?? full
+            }
+            if let rect = union { rects[blockID] = rect }
+        }
+        for entry in codeCopyButtons {
+            guard let rect = rects[entry.blockIndex], rect.width > 64 else {
+                entry.button.isHidden = true
+                continue
+            }
+            entry.button.isHidden = false
+            let w: CGFloat = 54, h: CGFloat = 20
+            entry.button.frame = NSRect(
+                x: body.frame.minX + rect.maxX - w - 6,
+                y: body.frame.minY + rect.minY,
+                width: w,
+                height: h
+            )
+        }
+    }
+
     private func editedFrame(width: CGFloat) -> (frame: NSRect, ownLine: Bool)? {
         guard let editedButton, !editedButton.isHidden, let layoutManager = body.layoutManager, layoutManager.numberOfGlyphs > 0 else { return nil }
         let size = NSSize(width: ceil(editedButton.cell?.cellSize.width ?? 44), height: 16)

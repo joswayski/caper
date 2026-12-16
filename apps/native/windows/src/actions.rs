@@ -1837,10 +1837,10 @@ impl EditBar {
             let dy = y + self.reply_y - 3.0;
             unsafe {
                 dc.DrawLine(
-                    D2D_POINT_2F { x: hx, y: dy },
-                    D2D_POINT_2F {
-                        x: card.right - REPLY_CARD_PAD_X,
-                        y: dy,
+                    windows_numerics::Vector2 { X: hx, Y: dy },
+                    windows_numerics::Vector2 {
+                        X: card.right - REPLY_CARD_PAD_X,
+                        Y: dy,
                     },
                     &g.brushes.border,
                     1.0,

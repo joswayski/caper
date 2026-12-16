@@ -41,6 +41,8 @@ private final class ProfileHoverView: NSView {
     private let observation = AppKitObservation()
     private let body = AppKitKit.stack([], spacing: 12)
     private let choices = AppKitKit.stack([], spacing: 6)
+    private let rolesSection = AppKitKit.stack([], spacing: 6)
+    private var rolesKey = ""
     private var choiceButtons: [String: AppKitKitButton] = [:]
     private var spaceIDs: [String] = []
     private let status = AppKitKit.label("", size: 12, color: AppKitKit.muted)
@@ -133,7 +135,9 @@ private final class ProfileHoverView: NSView {
         selfRow.detachesHiddenViews = true; selfRow.isHidden = !person.isSelf
         status.setAccessibilityIdentifier("mention-card-status"); error.setAccessibilityIdentifier("mention-card-error")
         choices.setAccessibilityLabel("Spaces you own")
-        chrome = [header, selfRow, choices, status, error]
+        rolesSection.setAccessibilityIdentifier("mention-card-roles-section")
+        rolesSection.isHidden = true
+        chrome = [header, selfRow, rolesSection, choices, status, error]
         for row in chrome { body.addArrangedSubview(row); AppKitKit.fillWidth(row, of: body) }
         let scroll = appKitKitScroll(body, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
         view.addSubview(scroll)
@@ -178,6 +182,7 @@ private final class ProfileHoverView: NSView {
         message.setAccessibilityLabel(state.pending == "message" ? "Opening…" : "Open conversation")
         done.isEnabled = !state.draft.preventsImplicitDismissal
         chrome.first?.isHidden = expanded
+        renderRoles(expanded: expanded)
         status.stringValue = state.status ?? ""; status.isHidden = expanded || state.status == nil
         error.stringValue = state.error ?? ""; error.isHidden = expanded || state.error == nil
         choices.isHidden = expanded || !state.choosingSpace || !state.canInvite
@@ -201,6 +206,51 @@ private final class ProfileHoverView: NSView {
             composer?.state.enabled = state.pending == nil
         } else { composer?.stop(); composer?.removeFromSuperview(); composer = nil }
         view.needsLayout = true
+    }
+    private func renderRoles(expanded: Bool) {
+        let member = state.model.detail?.members.first { $0.id == state.person.id }
+        let heldIDs = Set(member?.roleIds ?? [])
+        let heldRoles = (state.model.detail?.orderedRoles ?? []).filter { !$0.everyone && heldIDs.contains($0.id) }
+        let editableMember = state.roleMember
+        let show = !expanded && (!heldRoles.isEmpty || editableMember != nil)
+        rolesSection.isHidden = !show
+        guard show else { return }
+        let key = heldRoles.map { "\($0.id):\($0.name):\($0.color ?? -1)" }.joined(separator: ",")
+            + "#\(editableMember != nil)"
+        guard key != rolesKey else { return }
+        rolesKey = key
+        rolesSection.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let headingRow = NSStackView()
+        headingRow.orientation = .horizontal; headingRow.alignment = .centerY; headingRow.spacing = 8
+        headingRow.addArrangedSubview(AppKitKit.label("Roles", size: 11, weight: .bold, color: AppKitKit.muted, wraps: false))
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        headingRow.addArrangedSubview(spacer)
+        if let editableMember {
+            let editRoles = AppKitKitButton("Manage", kind: .plain) { [weak self] in
+                guard let self else { return }
+                let menu = AppKitRoleMenuItem.memberRoles(self.state.model, member: editableMember)
+                CaperMenu.show(menu, below: self.rolesSection)
+            }
+            editRoles.setAccessibilityIdentifier("mention-card-manage-roles")
+            headingRow.addArrangedSubview(editRoles)
+        }
+        rolesSection.addArrangedSubview(headingRow)
+        AppKitKit.fillWidth(headingRow, of: rolesSection)
+        if !heldRoles.isEmpty {
+            let chips = AppKitKit.stack([], spacing: 4)
+            for role in heldRoles {
+                let row = NSStackView(); row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 6
+                let dot = NSView(); dot.translatesAutoresizingMaskIntoConstraints = false
+                dot.wantsLayer = true; dot.layer?.cornerRadius = 4
+                dot.layer?.backgroundColor = (role.color.map(NSColor.init(caperRGB:)) ?? AppKitKit.muted).cgColor
+                NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8)])
+                let name = AppKitKit.label(role.title, size: 12, color: role.color.map(NSColor.init(caperRGB:)) ?? AppKitKit.text, wraps: false)
+                row.addArrangedSubview(dot); row.addArrangedSubview(name)
+                chips.addArrangedSubview(row)
+            }
+            rolesSection.addArrangedSubview(chips)
+            AppKitKit.fillWidth(chips, of: rolesSection)
+        }
     }
     private func showMore() {
         guard !state.busy else { return }

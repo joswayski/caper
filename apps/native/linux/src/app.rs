@@ -243,6 +243,7 @@ fn reply_excerpt(quote: &MessageReply) -> String {
 }
 
 /// What the main composer is doing besides a new message.
+#[allow(clippy::large_enum_variant)]
 enum Compose {
     Reply {
         id: String,

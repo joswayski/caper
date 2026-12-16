@@ -1344,6 +1344,7 @@ impl App {
         self.poll_profile_editor();
         self.poll_add_emoji();
         self.poll_attachment_editor();
+        self.poll_roles_color();
         self.poll_viewer();
         self.poll_menu_copy();
         self.gifs_poll();
@@ -3733,7 +3734,7 @@ impl App {
         self.composer.caret = self.composer.text.len();
         self.composer.anchor = self.composer.caret;
         self.set_composer_focus(true);
-        self.dirty.list = true;
+        self.drawn = None;
         self.rebuild_edit_bar();
         self.composer_changed();
     }
@@ -3757,7 +3758,7 @@ impl App {
             self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
         }
         self.attach_error = None;
-        self.dirty.list = true;
+        self.drawn = None;
         self.dirty.layout = true;
         self.dirty.reply = true;
         self.events |= EV_SCREEN;
@@ -3922,7 +3923,7 @@ impl App {
                     self.reply = actions::ReplyBar::new(&self.g, target, bw.max(80.0)).ok();
                 }
                 self.attach_error = None;
-                self.dirty.list = true;
+                self.drawn = None;
                 self.dirty.layout = true;
                 self.dirty.reply = true;
                 self.events |= EV_SCREEN;
@@ -4677,6 +4678,8 @@ impl App {
                         self.embed_activate(i, k);
                     } else if let Some((i, action)) = self.action_at(x, y) {
                         self.row_action(i, action);
+                    } else if let Some(code) = self.code_copy_at(x, y) {
+                        set_clipboard(self.hwnd, &gfx::wide(&code));
                     } else if let Some((i, k)) = self.spoiler_at(x, y) {
                         self.reveal_spoiler(i, k);
                     } else if let Some((id, entry, author)) = self.person_at(x, y) {
@@ -4874,6 +4877,7 @@ impl App {
                             || self.edited_at(x, y).is_some()
                             || self.file_at(x, y).is_some()
                             || self.embed_at(x, y).is_some()
+                            || self.code_copy_at(x, y).is_some()
                             || self.spoiler_at(x, y).is_some()
                             || self.person_at(x, y).is_some()
                             || self.empty_squishy_hit(x, y)

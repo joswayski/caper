@@ -1361,6 +1361,33 @@ impl Composer {
             };
             self.draw_text(g, dc, ox, oy, hint.as_ref().map(|l| (l, &g.brushes.muted)));
             dc.PopAxisAlignedClip();
+            if self.rich.is_some() {
+                let count = String::from_utf16_lossy(&self.text).chars().count();
+                if count >= 3000 {
+                    let s = count.to_string();
+                    let formatted = if s.len() > 3 {
+                        let split = s.len() - 3;
+                        format!("{},{} / 4,000", &s[..split], &s[split..])
+                    } else {
+                        format!("{s} / 4,000")
+                    };
+                    if let Ok(l) = g.layout(&gfx::wide(&formatted), &g.formats.file_detail, 120.0) {
+                        let m = gfx::metrics(&l);
+                        let brush = if count >= 4000 {
+                            &g.brushes.error
+                        } else {
+                            &g.brushes.muted
+                        };
+                        crate::text::draw(
+                            dc,
+                            &l,
+                            (w - PAD - m.widthIncludingTrailingWhitespace).max(PAD),
+                            (h - m.height - 4.0).max(2.0),
+                            brush,
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }

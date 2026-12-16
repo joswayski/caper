@@ -302,8 +302,8 @@ fn build_squishy_area_with_caption(
 
     // Re-arm the tick callback when the widget maps or its host window regains focus,
     // disconnecting the window signal on unmap so popovers do not leak handlers.
-    let active_signal: Rc<Cell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>> =
-        Rc::new(Cell::new(None));
+    type ActiveSignal = Rc<Cell<Option<(glib::WeakRef<gtk::Window>, glib::SignalHandlerId)>>>;
+    let active_signal: ActiveSignal = Rc::new(Cell::new(None));
     {
         let wake = ensure_tick.clone();
         let active_signal = active_signal.clone();

@@ -115,6 +115,8 @@ pub struct Row {
     pub edited: bool,
     /// "Pinned by …".
     pub pinned_by: Option<String>,
+    /// Who pinned this message, so clicking "Pinned by …" opens their profile.
+    pub pinned_author: Option<Author>,
     /// You pinned it: a terracotta wash rather than other pins' gold, as web.
     pub pinned_own: bool,
     /// The quoted message, drawn as desktop's card.
@@ -131,6 +133,8 @@ pub struct Row {
     /// "3 replies ● Unread View thread" (Pango markup), on a thread root in
     /// the main list.
     pub replies: Option<String>,
+    /// Up to three recent thread participant avatars beside the reply summary.
+    pub thread_participants: Vec<crate::images::Avatar>,
     /// A thread reply also sent to the channel, in the main list: "Replied
     /// to a thread · View thread" above it.
     pub broadcast: bool,
@@ -536,6 +540,7 @@ impl Row {
             pending: false,
             edited: false,
             pinned_by: None,
+            pinned_author: None,
             pinned_own: false,
             reply: None,
             reply_target: None,
@@ -544,6 +549,7 @@ impl Row {
             reactions: Vec::new(),
             reaction_error: None,
             replies: None,
+            thread_participants: Vec::new(),
             broadcast: false,
             mentioned: false,
             replied: false,
@@ -1128,6 +1134,7 @@ pub fn build<'a>(
             pending: true,
             edited: false,
             pinned_by: None,
+            pinned_author: None,
             pinned_own: false,
             reply: None,
             reply_target: None,
@@ -1136,6 +1143,7 @@ pub fn build<'a>(
             reactions: Vec::new(),
             reaction_error: None,
             replies: None,
+            thread_participants: Vec::new(),
             broadcast: false,
             mentioned: false,
             replied: false,
@@ -1209,6 +1217,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
             .pin
             .as_ref()
             .map(|pin| format!("Pinned by {}", pin.author.name)),
+        pinned_author: message.pin.as_ref().map(|pin| pin.author.clone()),
         pinned_own: message
             .pin
             .as_ref()
@@ -1312,6 +1321,21 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                 let muted = crate::settings::active_theme().text.muted;
                 format!("<b>{count}</b>{unread}  <span foreground=\"{muted}\">View thread</span>")
             }),
+        thread_participants: message
+            .thread
+            .as_ref()
+            .filter(|thread| {
+                !viewer.in_thread && message.thread_root_id.is_none() && thread.reply_count > 0
+            })
+            .map(|thread| {
+                thread
+                    .participants
+                    .iter()
+                    .take(3)
+                    .map(author_avatar)
+                    .collect()
+            })
+            .unwrap_or_default(),
         broadcast: !viewer.in_thread && message.broadcast && message.thread_root_id.is_some(),
         // As desktop: a pinned row keeps its pin wash instead.
         focused: None,
@@ -1559,6 +1583,8 @@ struct Widgets {
     retry_reaction: gtk::Button,
     dismiss_reaction: gtk::Button,
     replies: gtk::Button,
+    replies_avatars: [AvatarView; 3],
+    replies_label: gtk::Label,
     thread_context: gtk::Button,
     /// Holds the toolbar: hover shows it, `offers` hides it.
     tools: gtk::Box,
@@ -1669,6 +1695,9 @@ fn reset_widgets(widgets: &Widgets) {
     widgets.avatar.clear();
     widgets.quote_avatar.clear();
     widgets.join_face.clear();
+    for face in &widgets.replies_avatars {
+        face.clear();
+    }
     *widgets.row.borrow_mut() = None;
 }
 
@@ -1920,7 +1949,21 @@ fn build_widgets() -> Widgets {
     thread_context.set_halign(gtk::Align::Start);
     thread_context.set_visible(false);
     let replies = gtk::Button::new();
-    replies.set_child(Some(&gtk::Label::new(None)));
+    let replies_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let replies_faces = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    let replies_avatars = [
+        AvatarView::new(20, false),
+        AvatarView::new(20, false),
+        AvatarView::new(20, false),
+    ];
+    for face in &replies_avatars {
+        face.root.set_visible(false);
+        replies_faces.append(&face.root);
+    }
+    let replies_label = gtk::Label::new(None);
+    replies_box.append(&replies_faces);
+    replies_box.append(&replies_label);
+    replies.set_child(Some(&replies_box));
     replies.add_css_class("flat");
     replies.add_css_class("replies");
     replies.set_halign(gtk::Align::Start);
@@ -2123,6 +2166,8 @@ fn build_widgets() -> Widgets {
         retry_reaction,
         dismiss_reaction,
         replies,
+        replies_avatars,
+        replies_label,
         thread_context,
         tools: slot,
         toolbar: RefCell::new(None),
@@ -2447,6 +2492,33 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
                 .and_then(|widgets| widgets.row.borrow().as_ref().map(|row| row.person.clone()));
             if let (Some(person), Some(anchor)) =
                 (person.filter(|person| !person.is_guest), anchor.upgrade())
+            {
+                handler(Action::Profile {
+                    id: person.id.clone(),
+                    author: Some(person),
+                    anchor,
+                });
+            }
+        });
+        target.add_controller(click);
+        target.set_cursor_from_name(Some("pointer"));
+    }
+    for target in [
+        widgets.pinned.clone().upcast::<gtk::Widget>(),
+        widgets.join_pinned.clone().upcast(),
+    ] {
+        let click = gtk::GestureClick::new();
+        let (weak, handler, anchor) = (Rc::downgrade(widgets), handler.clone(), target.downgrade());
+        click.connect_released(move |_, _, _, _| {
+            let pinner = weak.upgrade().and_then(|widgets| {
+                widgets
+                    .row
+                    .borrow()
+                    .as_ref()
+                    .and_then(|row| row.pinned_author.clone())
+            });
+            if let (Some(person), Some(anchor)) =
+                (pinner.filter(|person| !person.is_guest), anchor.upgrade())
             {
                 handler(Action::Profile {
                     id: person.id.clone(),
@@ -3043,12 +3115,17 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets.retry_reaction.set_visible(row.offers.act);
     widgets.replies.set_visible(row.replies.is_some());
     widgets.thread_context.set_visible(row.broadcast);
-    if let Some(label) = widgets
-        .replies
-        .child()
-        .and_then(|child| child.downcast::<gtk::Label>().ok())
-    {
-        label.set_markup(row.replies.as_deref().unwrap_or_default());
+    widgets
+        .replies_label
+        .set_markup(row.replies.as_deref().unwrap_or_default());
+    for (idx, face) in widgets.replies_avatars.iter().enumerate() {
+        if let Some(avatar) = row.thread_participants.get(idx) {
+            face.root.set_visible(true);
+            face.set(images, avatar);
+        } else {
+            face.root.set_visible(false);
+            face.clear();
+        }
     }
     widgets.tools.set_visible(row.offers.act);
     if let Some(toolbar) = widgets.toolbar.borrow().as_ref() {
@@ -3436,6 +3513,7 @@ mod tests {
             pending: false,
             edited: false,
             pinned_by: None,
+            pinned_author: None,
             pinned_own: false,
             reply: None,
             reply_target: None,
@@ -3444,6 +3522,7 @@ mod tests {
             reactions: Vec::new(),
             reaction_error: None,
             replies: None,
+            thread_participants: Vec::new(),
             broadcast: false,
             mentioned: false,
             replied: false,

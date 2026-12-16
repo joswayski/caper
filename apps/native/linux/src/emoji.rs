@@ -25,10 +25,12 @@ pub(super) struct EmojiUi {
     request: u64,
 }
 
+type IntroKey = (Option<(String, String, bool)>, bool);
+
 struct AddDialog {
     window: gtk::Window,
     intro: gtk::Box,
-    intro_key: Option<(Option<(String, String, bool)>, bool)>,
+    intro_key: Option<IntroKey>,
     choose: gtk::Button,
     preview: gtk::Image,
     name: gtk::Entry,

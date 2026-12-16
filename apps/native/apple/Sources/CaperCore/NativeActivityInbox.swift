@@ -241,7 +241,9 @@ import AppKit
     func update(_ group: ActivityGroup) {
         self.group = group
         let item = group.newest, target = model.activityReplyTarget(group)
-        open.update(group)
+        let picture = model.detail?.members.first(where: { $0.id == item.actorId })?.avatarPicture
+            ?? model.people?.first(where: { $0.id == item.actorId })?.avatarPicture
+        open.update(group, picture: picture)
         open.isEnabled = !model.activityStale && model.activityOpening != group.id
         read.isHidden = !group.unread; read.isEnabled = !model.activityStale
         read.setAccessibilityLabel(group.readLabel)
@@ -273,6 +275,7 @@ import AppKit
 /// Width-constrained labels measure the row; NSButtonCell's single-line
 /// intrinsic size cannot measure a notification at a narrow window width.
 @MainActor private final class AppKitActivityOpenButton: NSButton {
+    private let avatar = AppKitAvatar()
     private let actor = AppKitKit.label("", size: 13)
     private let summary = AppKitKit.label("", size: 13, color: AppKitKit.muted)
     private let preview = AppKitKit.label("", size: 13)
@@ -285,12 +288,22 @@ import AppKit
         title = ""; isBordered = false; focusRingType = .default
         target = self; self.action = #selector(open)
         preview.maximumNumberOfLines = 3; preview.lineBreakMode = .byTruncatingTail
+        avatar.frame = NSRect(x: 0, y: 0, width: 32, height: 32)
+        let avatarWrap = NSView(); avatarWrap.translatesAutoresizingMaskIntoConstraints = false
+        avatarWrap.addSubview(avatar)
+        NSLayoutConstraint.activate([
+            avatarWrap.widthAnchor.constraint(equalToConstant: 32),
+            avatarWrap.heightAnchor.constraint(equalToConstant: 32),
+        ])
         let content = AppKitKit.stack([actor, summary, preview, location], spacing: 5)
         [actor, summary, preview, location].forEach { AppKitKit.fillWidth($0, of: content) }
-        addSubview(content)
+        let row = NSStackView(views: [avatarWrap, content])
+        row.orientation = .horizontal; row.alignment = .top; row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 4), content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor), content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 4), row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -310,8 +323,9 @@ import AppKit
     }
     override var isEnabled: Bool { didSet { alphaValue = isEnabled ? 1 : 0.5 } }
     @objc private func open() { handler() }
-    func update(_ group: ActivityGroup) {
+    func update(_ group: ActivityGroup, picture: CaperPicture? = nil) {
         let item = group.newest, description = group.summary
+        avatar.update(name: item.actorName, avatarId: item.avatarId, picture: picture)
         actor.stringValue = "\(group.unread ? "● " : "")\(group.names)"
         actor.font = AppKitKit.font(13, weight: group.unread ? .bold : .medium)
         summary.stringValue = description ?? ""; summary.isHidden = description == nil

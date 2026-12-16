@@ -1,5 +1,6 @@
 import AppKit
 import CaperCore
+import SwiftUI
 
 @MainActor final class SignInController: NSViewController, NSTextFieldDelegate {
     private let model: AppModel
@@ -25,6 +26,11 @@ import CaperCore
         self?.errorStale = false
         self?.model.challengeID = nil; self?.model.error = nil; self?.code.stringValue = ""
     }
+    private lazy var clickerButton: NativeButton = {
+        let button = NativeButton("Caper Clicker") { [weak self] in self?.openClicker() }
+        button.setAccessibilityIdentifier("wordmark-caper-clicker")
+        return button
+    }()
     private var timer: Timer?
     /// A field changed since the error was shown. An outdated error stays in
     /// place, dimmed, until the next result replaces it, so the form never jumps.
@@ -55,7 +61,7 @@ import CaperCore
         limitNote.maximumNumberOfLines = 3
         limitNote.lineBreakMode = .byWordWrapping
         limitNote.setAccessibilityIdentifier("login-resend-limit")
-        [heading, error, submit, resend, limitNote, changeEmail].forEach { view.addSubview($0) }
+        [heading, error, submit, resend, limitNote, changeEmail, clickerButton].forEach { view.addSubview($0) }
         observation.start { [weak self] in self?.update() }
     }
     override func viewDidAppear() {
@@ -89,6 +95,17 @@ import CaperCore
             y += controlHeight(control) + 10
         }
         error.frame = NSRect(x: x, y: y, width: width, height: 80)
+        clickerButton.frame = NSRect(x: (view.bounds.width - 130) / 2, y: max(y + 84, view.bounds.height - 48), width: 130, height: 30)
+    }
+    private func openClicker() {
+        CaperClickerEngine.isEasterEggUnlocked = true
+        let sheet = NSHostingController(rootView: CaperClickerView(model: model) { [weak self] in
+            if let presented = self?.presentedViewControllers?.first {
+                self?.dismiss(presented)
+            }
+        })
+        sheet.preferredContentSize = NSSize(width: 520, height: 640)
+        presentAsSheet(sheet)
     }
     private func update() {
         let onboarding = model.phase == .onboarding

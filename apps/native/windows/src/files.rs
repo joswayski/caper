@@ -1128,6 +1128,18 @@ impl App {
         ))
     }
 
+    /// The channel row's fenced code block Copy pill under client point (x, y).
+    pub fn code_copy_at(&self, x: f32, y: f32) -> Option<String> {
+        if !self.in_history(x, y) {
+            return None;
+        }
+        let ay = self.scroll_top + (y - self.history_y()) as f64;
+        let i = self.rows.row_at(ay)?;
+        let grouped = self.c.messages.get(i)?.grouped;
+        let ry = (ay - self.rows.top[i]) as f32;
+        self.rows.code_copy_at(i, grouped, x - self.list_x(), ry)
+    }
+
     /// The channel row's hidden text spoiler under client point (x, y):
     /// its row and its index in the row's spoilers.
     pub fn spoiler_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {

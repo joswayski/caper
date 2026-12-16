@@ -924,8 +924,35 @@ impl Composer {
         let check = schedule_check.clone();
         chips.connect_visible_notify(move |_| check());
         let empty = placeholder.clone();
-        view.buffer()
-            .connect_changed(move |buffer| empty.set_visible(buffer.char_count() == 0));
+        let counter = label("", &["small", "muted", "composer-counter"]);
+        counter.set_halign(gtk::Align::End);
+        counter.set_visible(false);
+        let counter_ref = counter.clone();
+        view.buffer().connect_changed(move |buffer| {
+            let count = buffer.char_count();
+            empty.set_visible(count == 0);
+            if count >= 3000 {
+                let formatted = format!("{count}");
+                let with_commas = if formatted.len() > 3 {
+                    let split = formatted.len() - 3;
+                    format!("{},{}", &formatted[..split], &formatted[split..])
+                } else {
+                    formatted
+                };
+                counter_ref.set_label(&format!("{with_commas} / 4,000"));
+                if count >= 4000 {
+                    counter_ref.add_css_class("error");
+                    counter_ref.remove_css_class("muted");
+                } else {
+                    counter_ref.remove_css_class("error");
+                    counter_ref.add_css_class("muted");
+                }
+                counter_ref.set_visible(true);
+            } else if counter_ref.is_visible() {
+                counter_ref.set_visible(false);
+            }
+        });
+        root.append(&counter);
         let broadcast: gtk::CheckButton =
             crate::app::named("GtkCheckButton", "Also send to channel");
         broadcast.add_css_class("broadcast");

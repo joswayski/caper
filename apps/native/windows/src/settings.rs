@@ -398,6 +398,8 @@ impl SPart {
             Self::Unblock(k) => 1000 + k,
             Self::Open(k) => 1_000_000 + 2 * k,
             Self::MarkRead(k) => 1_000_001 + 2 * k,
+            Self::PrivacyPolicy => 5200,
+            Self::Terms => 5201,
         }
     }
 
