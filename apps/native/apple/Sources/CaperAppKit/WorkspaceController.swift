@@ -1459,10 +1459,8 @@ import QuartzCore
             }
             let item = menu.addItem(withTitle: "Upload a file", action: #selector(pickFiles), keyEquivalent: "")
             item.target = self; item.caperSymbol = "arrow.up.doc"; item.isEnabled = !editBlocksAttach && count < AttachmentPolicy.maxAttachments
-            if !editing {
-                let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
-                voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
-            }
+            let voiceItem = menu.addItem(withTitle: "Voice note", action: #selector(recordVoiceNote), keyEquivalent: "")
+            voiceItem.target = self; voiceItem.caperSymbol = "waveform"; voiceItem.isEnabled = model.chat.canInteract && model.chat.canSendMessages
         }
         if !editing && !inThread && model.chat.showsSchedule {
             let scheduleItem = menu.addItem(withTitle: "Schedule message", action: #selector(scheduleFromMenu), keyEquivalent: "")
