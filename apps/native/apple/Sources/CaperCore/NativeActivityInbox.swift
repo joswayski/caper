@@ -387,10 +387,14 @@ import Observation
     private var more: UIButton!
     private var polling: Task<Void, Never>?
     private var active = false
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     init(model: AppModel) { self.model = model; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    deinit { polling?.cancel() }
+    isolated deinit {
+        polling?.cancel()
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -513,6 +517,20 @@ import Observation
     // and never its unconfigured controls.
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if lifecycleObservers.isEmpty {
+            let center = NotificationCenter.default
+            lifecycleObservers = [
+                center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.polling?.cancel(); self?.polling = nil }
+                },
+                center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.active, self.polling == nil else { return }
+                        self.polling = pollActivity(self.model)
+                    }
+                },
+            ]
+        }
         if polling == nil { active = true; model.activityShown = true; polling = pollActivity(model); observe() }
     }
     override func viewDidAppear(_ animated: Bool) {

@@ -318,8 +318,9 @@ private val EmbedMediaShape = ItemShape
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
-    LifecycleStartEffect(player) {
-        player.playWhenReady = true
+    val covered = LocalSpaceGlowPaused.current
+    LifecycleStartEffect(player, covered) {
+        if (covered) player.pause() else player.playWhenReady = true
         onStopOrDispose { player.pause() }
     }
     if (failed) return Text("This video can’t be played here.", Modifier.align(Alignment.Center).padding(12.dp), color = TextMuted, fontSize = 12.sp)

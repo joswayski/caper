@@ -972,6 +972,7 @@ final class VoiceMessagePlayer {
             if playing {
                 player?.pause()
                 playing = false
+                endSession()
             } else if let player {
                 beginSession()
                 player.playImmediately(atRate: playbackSpeed)
@@ -1043,6 +1044,7 @@ final class VoiceMessagePlayer {
             if playing {
                 player?.pause()
                 playing = false
+                endSession()
             } else if let player {
                 beginSession()
                 player.playImmediately(atRate: playbackSpeed)

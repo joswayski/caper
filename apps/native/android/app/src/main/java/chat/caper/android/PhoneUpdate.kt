@@ -87,11 +87,12 @@ private fun installedFromPlay(context: Context): Boolean = runCatching {
 @Composable internal fun UpdateAvailableButton(modifier: Modifier = Modifier, still: Boolean = reducedMotion()) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val covered = LocalSpaceGlowPaused.current
     // Frame time, not an Animatable, so the system animation scale only matters through `still`.
     var sweep by remember { mutableFloatStateOf(-1f) }
-    LaunchedEffect(still, lifecycle) {
+    LaunchedEffect(still, covered, lifecycle) {
         sweep = -1f
-        if (still) return@LaunchedEffect
+        if (still || covered) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             try {
                 while (isActive) {

@@ -544,6 +544,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Releases off-screen conversation and thread caches under memory pressure or backgrounding. */
+    fun trimMemory() {
+        val current = mutable.value
+        val keepConversation = current.selectedDirectId ?: current.selectedChannel?.id
+        conversationHistories.entries.removeAll { it.key != keepConversation }
+        val keepThread = current.thread?.rootId
+        threadPages.entries.removeAll { it.key != keepThread }
+    }
+
     private fun loadHome(clearStoredToken: Boolean = false) {
         val requestAccountGeneration = accountGeneration
         val routing = ++homeRoutingRequests

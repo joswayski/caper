@@ -46,6 +46,7 @@ private enum NativeEmbedSource {
     #else
     private let button = UIButton(type: .custom)
     private var playerController: AVPlayerViewController?
+    private var backgrounded = false
     #endif
     init(_ source: NativeEmbedSource, title: String) {
         self.source = source; self.title = title
@@ -64,6 +65,8 @@ private enum NativeEmbedSource {
         button.addTarget(self, action: #selector(activate), for: .touchUpInside); button.accessibilityLabel = title
         if case .video(let video) = source, video.gif {
             NotificationCenter.default.addObserver(self, selector: #selector(motionChanged), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(enteredBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(enteredForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         }
         #endif
         picture.contentsGravity = .resizeAspectFill; picture.masksToBounds = true
@@ -117,12 +120,20 @@ private enum NativeEmbedSource {
     #else
     override func didMoveToWindow() { super.didMoveToWindow(); attachmentChanged(window != nil) }
     override func layoutSubviews() { super.layoutSubviews(); layoutMedia() }
+    @objc private func enteredBackground() {
+        backgrounded = true
+        loop?.player.pause()
+    }
+    @objc private func enteredForeground() {
+        backgrounded = false
+        if active, playing { loop?.player.play() }
+    }
     #endif
     private var shows: Bool {
         #if os(macOS)
         visibility.visible && !isHiddenOrHasHiddenAncestor
         #else
-        true
+        !backgrounded
         #endif
     }
     private func ensureAnimationLayer() -> AVPlayerLayer {

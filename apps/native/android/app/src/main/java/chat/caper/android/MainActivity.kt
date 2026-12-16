@@ -312,6 +312,7 @@ class MainActivity : ComponentActivity() {
             EmojiArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
             AttachmentImages.trimMemory(this)
+            viewModel.trimMemory()
         }
     }
     // Type to compose, as on Win32: a hardware key no field took (nothing has focus, as after a
@@ -6028,9 +6029,9 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
     Text(indicator.label, color = TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** A typist's emoji (up to 3) in the dots' place, bouncing in turn like them, still when animations are off. */
+/** A typist's emoji (up to 3) in the dots' place, bouncing in turn like them, still when animations are off or covered. */
 @Composable private fun TypingEmojis(emojis: List<String>) {
-    val still = reducedMotion()
+    val still = reducedMotion() || LocalSpaceGlowPaused.current
     val transition = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-emojis")
     // The label says who is typing; the emoji are decoration.
     Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -6055,9 +6056,9 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
         initialStartOffset = androidx.compose.animation.core.StartOffset(150 * index),
     ), label = "bounce$index")
 
-/** Web's three 4px dots: 1.2 s bounce staggered by .15 s, still when animations are off. */
+/** Web's three 4px dots: 1.2 s bounce staggered by .15 s, still when animations are off or covered. */
 @Composable private fun TypingDots() {
-    val still = reducedMotion()
+    val still = reducedMotion() || LocalSpaceGlowPaused.current
     val transition = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "typing-dots")
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         repeat(3) { index ->

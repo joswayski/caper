@@ -17,6 +17,8 @@ import WebKit
     private var maximum = 360
     private var limit = 4 * 1024 * 1024
     private var motion: NSObjectProtocol?
+    private var animation: CAKeyframeAnimation?
+    private var hidden = false
     private var stopped = true
     var failed: ((Bool) -> Void)?
 
@@ -43,7 +45,16 @@ import WebKit
         guard stopped || sources != self.sources || still != self.still || maximum != self.maximum || limit != self.limit else { return }
         self.sources = sources; self.still = still; self.maximum = maximum; self.limit = limit; load()
     }
-    func stop() { stopped = true; task?.cancel(); task = nil; layer.removeAllAnimations(); layer.contents = nil }
+    func stop() { stopped = true; task?.cancel(); task = nil; animation = nil; layer.removeAllAnimations(); layer.contents = nil }
+    func setHidden(_ hidden: Bool) {
+        guard self.hidden != hidden else { return }
+        self.hidden = hidden
+        if hidden {
+            layer.removeAnimation(forKey: "frames")
+        } else if !stopped, let animation {
+            layer.add(animation, forKey: "frames")
+        }
+    }
     private func load() {
         stop(); stopped = false
         let reduced = CaperAccessibility.reduceMotion
@@ -73,7 +84,10 @@ import WebKit
                             defer { time += duration }; return NSNumber(value: time / total)
                         } + [1]
                         animation.duration = total; animation.calculationMode = .discrete; animation.repeatCount = .infinity
-                        self.layer.add(animation, forKey: "frames")
+                        self.animation = animation
+                        if !self.hidden {
+                            self.layer.add(animation, forKey: "frames")
+                        }
                     }
                 }
                 return

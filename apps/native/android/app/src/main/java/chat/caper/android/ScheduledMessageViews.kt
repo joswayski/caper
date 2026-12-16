@@ -40,6 +40,9 @@ import chat.caper.android.data.rememberHour24
 import chat.caper.android.model.ConversationTimeZones
 import chat.caper.android.model.ScheduledMessage
 import chat.caper.android.ui.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -49,17 +52,23 @@ import java.time.ZonedDateTime
 import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 // The Schedule message dialog and the bar above the composer with its list
 // (docs/media.md "Scheduled messages > Clients").
 
-/** The current time, ticking each minute while [active], for "It's 3:12 PM for Bob" and the dialog's earliest time. */
+/** The current time, ticking each minute while [active] and started, for "It's 3:12 PM for Bob" and the dialog's earliest time. */
 @Composable private fun rememberMinute(active: Boolean): Instant {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val covered = LocalSpaceGlowPaused.current
     var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(active) {
-        while (active) {
-            now = Instant.now()
-            delay(60_000L - now.toEpochMilli() % 60_000L)
+    LaunchedEffect(active, covered, lifecycle) {
+        if (!active || covered) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                now = Instant.now()
+                delay(60_000L - now.toEpochMilli() % 60_000L)
+            }
         }
     }
     return now

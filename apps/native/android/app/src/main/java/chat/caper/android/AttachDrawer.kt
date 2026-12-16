@@ -191,6 +191,8 @@ internal object AttachDrawerCache {
 
     fun trimMemory() {
         thumbnails.evictAll()
+        library = null
+        warmed = Long.MIN_VALUE / 2
     }
 
     /** Called while a composer is on screen. Never asks for access. */

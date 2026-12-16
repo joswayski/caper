@@ -161,15 +161,13 @@ final class AttachmentImageLoader: @unchecked Sendable {
 
     func cached(_ key: String) -> CGImage? { cache.object(forKey: key as NSString)?.image }
 
-    /// Drops cached viewer originals (keys ending in ":original"). Views keep
-    /// the pixels they are showing.
+    /// Drops cached decoded images and animation buffers on background trim.
+    /// Visible views keep the `CGImage` currently attached to their layers.
     func evictOriginals() {
-        let keys = inFlightLock.withLock { () -> Set<String> in
-            defer { originalKeys.removeAll() }
-            return originalKeys
-        }
-        for key in keys { cache.removeObject(forKey: key as NSString) }
+        inFlightLock.withLock { originalKeys.removeAll() }
+        cache.removeAllObjects()
         animationCache.removeAllObjects()
+        animationFiles.removeAllObjects()
     }
 
     /// A remounted message must paint its previous pixels before its task starts.

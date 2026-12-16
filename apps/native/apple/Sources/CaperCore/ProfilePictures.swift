@@ -541,9 +541,12 @@ public final class ProfilePictureLoader {
         cache.countLimit = ProfilePicturePolicy.cacheCount
         files.totalCostLimit = ProfilePicturePolicy.fileCacheBytes
         #if os(macOS) || os(iOS)
-        // Pictures on screen stay with their views; the rest decode again from `files`.
+        // Pictures on screen stay with their views; drop decoded and raw caches on trim.
         _ = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cache.removeAllObjects() }
+            MainActor.assumeIsolated {
+                self?.cache.removeAllObjects()
+                self?.files.removeAllObjects()
+            }
         }
         #endif
     }

@@ -586,9 +586,9 @@ private fun Modifier.waveform(
     }
 }
 
-/** "Transcribing…" breathes (opacity 1 → 0.4 → 1, ease-in-out, every 2 s) until the text arrives; still under Remove animations. */
+/** "Transcribing…" breathes (opacity 1 → 0.4 → 1, ease-in-out, every 2 s) until the text arrives; still under Remove animations or when covered. */
 @Composable private fun Modifier.breathing(): Modifier {
-    if (reducedMotion()) return this
+    if (reducedMotion() || LocalSpaceGlowPaused.current) return this
     val breath = rememberInfiniteTransition(label = "transcribing")
         .animateFloat(1f, 0.4f, infiniteRepeatable(tween(1_000, easing = EaseInOut), RepeatMode.Reverse), label = "breath")
     return graphicsLayer { alpha = breath.value }

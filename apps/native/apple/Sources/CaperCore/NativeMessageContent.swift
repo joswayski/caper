@@ -10,6 +10,7 @@ import AppKit
     private var gif: ChatGif
     private var failed = false
     private var measuredWidth: CGFloat = 0
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.visibilityChanged() }
     init(_ gif: ChatGif, show: @escaping (MediaViewerRequest) -> Void) {
         self.gif = gif; self.show = show; super.init(frame: .zero)
         wantsLayer = true; layer?.addSublayer(image.layer); addSubview(label); label.isHidden = true
@@ -20,7 +21,14 @@ import AppKit
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
     func update(_ gif: ChatGif) { guard self.gif != gif else { return }; self.gif = gif; load(); invalidateIntrinsicContentSize() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window != nil { load() } else { image.stop() } }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        visibility.track(window); visibilityChanged()
+        if window != nil { load() } else { image.stop() }
+    }
+    override func viewDidHide() { super.viewDidHide(); visibilityChanged() }
+    override func viewDidUnhide() { super.viewDidUnhide(); visibilityChanged() }
+    private func visibilityChanged() { image.setHidden(window != nil && (!visibility.visible || isHiddenOrHasHiddenAncestor)) }
     private func load() { image.set(sources: gif.animatedSources, still: gif.still.flatMap(URL.init(string:)), maximum: 600, limit: 24 * 1024 * 1024) }
     override var intrinsicContentSize: NSSize {
         let maximum: CGFloat = gif.kind == .sticker ? 160 : 300
@@ -138,6 +146,7 @@ import UIKit
     private var gif: ChatGif
     private var failed = false
     private var measuredWidth: CGFloat = 0
+    private var lifecycleObservers: [NSObjectProtocol] = []
     init(_ gif: ChatGif, show: @escaping (MediaViewerRequest) -> Void) {
         self.gif = gif; self.show = show; super.init(frame: .zero)
         layer.addSublayer(image.layer); addSubview(label); label.isHidden = true; clipsToBounds = true
@@ -149,8 +158,18 @@ import UIKit
         }
         accessibilityIdentifier = "message-gif"; isAccessibilityElement = true; accessibilityTraits = .button
         accessibilityLabel = "Open \(gif.accessibilityLabel)"; addTarget(self, action: #selector(open), for: .touchUpInside)
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.image.setHidden(true) }
+            },
+            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.image.setHidden(false) }
+            },
+        ]
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { lifecycleObservers.forEach(NotificationCenter.default.removeObserver) }
     func update(_ gif: ChatGif) { guard self.gif != gif else { return }; self.gif = gif; load(); invalidateIntrinsicContentSize() }
     override func didMoveToWindow() { super.didMoveToWindow(); if window != nil { load() } else { image.stop() } }
     private func load() { image.set(sources: gif.animatedSources, still: gif.still.flatMap(URL.init(string:)), maximum: 600, limit: 24 * 1024 * 1024) }

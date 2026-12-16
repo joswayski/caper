@@ -422,9 +422,10 @@ internal object InlineLoopingVideoSlots {
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
-    // Like the viewer's video: plays only while the app is visible, and pauses when it is stopped.
-    LifecycleStartEffect(player) {
-        player.playWhenReady = true
+    // Like the viewer's video: plays only while the app is visible and not covered by Settings.
+    val covered = LocalSpaceGlowPaused.current
+    LifecycleStartEffect(player, covered) {
+        if (covered) player.pause() else player.playWhenReady = true
         onStopOrDispose { player.pause() }
     }
     if (failed) return

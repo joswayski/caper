@@ -318,8 +318,10 @@ internal fun formatVoiceSessionDuration(startedAt: Long, now: Long): String {
 
 @Composable internal fun VoiceSessionTimer(startedAt: Long, modifier: Modifier = Modifier, color: Color = VoiceSessionGreen) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val covered = LocalSpaceGlowPaused.current
     var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt, lifecycle) {
+    LaunchedEffect(startedAt, covered, lifecycle) {
+        if (covered) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
                 now = System.currentTimeMillis()

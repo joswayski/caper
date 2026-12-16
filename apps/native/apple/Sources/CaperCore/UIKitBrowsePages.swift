@@ -13,6 +13,7 @@ import Observation
     private let refresh = UIRefreshControl()
     private var generation = 0
     private var clock: Timer?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var rows: [String: BrowseInboxButton] = [:]
     private let emptyState = FeedbackEmptyState()
 
@@ -47,16 +48,37 @@ import Observation
         super.viewWillAppear(animated); generation += 1; observe(generation)
         if kind == .feedback {
             refreshFeedback()
-            clock?.invalidate()
-            clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.render() }
+            startClock()
+            if lifecycleObservers.isEmpty {
+                let center = NotificationCenter.default
+                lifecycleObservers = [
+                    center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated { self?.clock?.invalidate(); self?.clock = nil }
+                    },
+                    center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            guard let self, self.kind == .feedback, self.viewIfLoaded?.window != nil else { return }
+                            self.render()
+                            self.startClock()
+                        }
+                    },
+                ]
             }
         }
     }
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated); generation += 1; clock?.invalidate(); clock = nil
     }
-    deinit { clock?.invalidate() }
+    isolated deinit {
+        clock?.invalidate()
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+    private func startClock() {
+        clock?.invalidate()
+        clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.render() }
+        }
+    }
     private func observe(_ token: Int) {
         guard token == generation else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } }

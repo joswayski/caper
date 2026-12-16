@@ -41,6 +41,15 @@ public enum BackgroundMemoryTrim {
             center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { pending?.cancel(); pending = nil }
             },
+            center.addObserver(forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    if !NSApp.occlusionState.contains(.visible) {
+                        schedule()
+                    } else if NSApp.isActive {
+                        pending?.cancel(); pending = nil
+                    }
+                }
+            },
         ]
         #endif
     }
