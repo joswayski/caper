@@ -356,7 +356,9 @@ pub fn watch(
             let mut live = false;
             let result = (|| {
                 let mut connection = Connection::open(&url, Some(&token), &stop)?;
-                connection.poll(true)?;
+                // Account feed has no interactive channel switches, so a 5s read
+                // slice avoids 1Hz idle wakeups while staying inside the 10s heartbeat.
+                connection.poll_for(Duration::from_secs(5))?;
                 while !stop.load(Ordering::Relaxed) {
                     let Some(frame) = connection.read(&activity)? else {
                         continue;

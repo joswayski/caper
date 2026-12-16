@@ -733,6 +733,7 @@ impl App {
             {
                 app.load_voice_activity();
                 app.refresh_membership();
+                app.start_membership_refresh();
                 if app.follow.get()
                     && let Ok(mut state) = app.state.try_borrow_mut()
                     && state.joined()
@@ -1933,24 +1934,21 @@ impl App {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if app.ui.window.is_active() {
-                app.load_voice_activity();
-            }
-            if app
-                .state
-                .try_borrow()
-                .is_ok_and(|state| state.token.is_none())
+            // Park completely when unfocused/minimized or signed out; regaining
+            // focus refreshes immediately and re-arms this timer.
+            if !app.ui.window.is_active()
+                || app
+                    .state
+                    .try_borrow()
+                    .is_ok_and(|state| state.token.is_none())
             {
                 if let Ok(mut state) = app.state.try_borrow_mut() {
                     state.admin.ticking = false;
                 }
                 return glib::ControlFlow::Break;
             }
-            // Regaining focus refreshes both; an unfocused window needn't
-            // poll the API every 15 seconds.
-            if app.ui.window.is_active() {
-                app.refresh_membership();
-            }
+            app.load_voice_activity();
+            app.refresh_membership();
             glib::ControlFlow::Continue
         });
     }

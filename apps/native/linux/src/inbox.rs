@@ -324,35 +324,72 @@ impl App {
             }
             glib::Propagation::Proceed
         });
-        // The 15-second refresh, checked each second while open and in
-        // front; a window brought back catches up within the second.
-        // It ends with its own window: one reopened within the second
-        // starts its own clock instead of running two.
-        let app = Rc::downgrade(self);
-        let own = window.downgrade();
-        glib::timeout_add_seconds_local(1, move || {
-            let Some(app) = app.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if app
-                .inbox_window
-                .borrow()
-                .as_ref()
-                .is_none_or(|open| own.upgrade().is_none_or(|own| own != open.window))
-            {
-                return glib::ControlFlow::Break;
-            }
-            if let Some(own) = own.upgrade()
-                && crate::animate::visible(own.upcast_ref())
-                && let Ok(mut state) = app.state.try_borrow_mut()
-                && state.inbox.due()
-            {
-                app.load_inbox(&mut state, false, true);
-                drop(state);
-                app.render_inbox();
-            }
-            glib::ControlFlow::Continue
-        });
+        // Refresh every 15s only while open and active; park when unfocused or
+        // minimized and catch up immediately on focus return.
+        let timer: Rc<std::cell::RefCell<Option<glib::SourceId>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let arm_inbox_timer = {
+            let app = Rc::downgrade(self);
+            let own = window.downgrade();
+            let timer = timer.clone();
+            Rc::new(move || {
+                if timer.borrow().is_some() {
+                    return;
+                }
+                let app = app.clone();
+                let own = own.clone();
+                let timer_ref = timer.clone();
+                let id = glib::timeout_add_seconds_local(15, move || {
+                    let Some(app) = app.upgrade() else {
+                        *timer_ref.borrow_mut() = None;
+                        return glib::ControlFlow::Break;
+                    };
+                    let still_open = app
+                        .inbox_window
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|open| own.upgrade().is_some_and(|w| w == open.window));
+                    if !still_open
+                        || own
+                            .upgrade()
+                            .is_none_or(|w| !crate::animate::visible(w.upcast_ref()))
+                    {
+                        *timer_ref.borrow_mut() = None;
+                        return glib::ControlFlow::Break;
+                    }
+                    if let Ok(mut state) = app.state.try_borrow_mut()
+                        && state.inbox.due()
+                    {
+                        app.load_inbox(&mut state, false, true);
+                        drop(state);
+                        app.render_inbox();
+                    }
+                    glib::ControlFlow::Continue
+                });
+                *timer.borrow_mut() = Some(id);
+            })
+        };
+        {
+            let app = Rc::downgrade(self);
+            let timer = timer.clone();
+            let arm = arm_inbox_timer.clone();
+            window.connect_is_active_notify(move |w| {
+                if w.is_active() {
+                    if let Some(app) = app.upgrade()
+                        && let Ok(mut state) = app.state.try_borrow_mut()
+                        && state.inbox.due()
+                    {
+                        app.load_inbox(&mut state, false, true);
+                        drop(state);
+                        app.render_inbox();
+                    }
+                    arm();
+                } else if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+            });
+        }
+        arm_inbox_timer();
         *self.inbox_window.borrow_mut() = Some(InboxWindow {
             window: window.clone(),
             chooser: Default::default(),

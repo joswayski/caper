@@ -188,7 +188,12 @@ impl Connection {
     /// How long a read waits for a frame: [`IDLE_POLL`] while this is the
     /// only socket, `POLL` while a replacement is caught up beside it.
     pub fn poll(&mut self, alone: bool) -> Result<(), Failure> {
-        let poll = if alone { IDLE_POLL } else { POLL };
+        self.poll_for(if alone { IDLE_POLL } else { POLL })
+    }
+
+    /// Sets a custom read timeout for sockets without interactive channel-switch
+    /// wakeups (e.g. background account notification/profile feeds).
+    pub fn poll_for(&mut self, poll: Duration) -> Result<(), Failure> {
         if self.poll != poll {
             set_timeout(self.socket.get_mut(), poll)
                 .map_err(|_| Failure::Retry("could not configure gateway".into()))?;
@@ -210,12 +215,17 @@ impl Connection {
                 self.send(json!({"type":"heartbeat", "activityAgeMs":age}))?;
                 self.last_heartbeat = Instant::now();
                 self.last_sent_activity = recorded;
-            } else if recorded.is_some()
+            } else if let Some(at) = recorded
                 && recorded != self.last_sent_activity
+                && self
+                    .last_sent_activity
+                    .is_none_or(|prev| at.saturating_duration_since(prev) >= HEARTBEAT)
                 && self
                     .last_activity_frame
                     .is_none_or(|sent| sent.elapsed() >= ACTIVITY_THROTTLE)
             {
+                // Send an immediate activity pulse when waking from idle; steady-state
+                // activity already rides on the regular 10s heartbeat frame.
                 self.send(json!({"type":"activity", "activityAgeMs":age}))?;
                 self.last_sent_activity = recorded;
                 self.last_activity_frame = Some(Instant::now());
