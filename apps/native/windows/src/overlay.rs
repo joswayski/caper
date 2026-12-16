@@ -899,6 +899,7 @@ impl Dialog {
                     .as_ref()
                     .map_or("", |(a, _)| a.display_name.as_str())
             ),
+            Kind::Browse if self.is_search() => "Search".into(),
             Kind::Browse if self.shortcut_help() => "Keyboard shortcuts".into(),
             Kind::Browse if self.switcher() => "Quick switcher".into(),
             Kind::Browse => "Browse channels".into(),
@@ -934,6 +935,9 @@ impl Dialog {
             ),
             Kind::StartDirect => caper_client::model::NEW_MESSAGE_NOTE.into(),
             Kind::Block => "You won't see their messages unless you choose to, and they can't send you DMs or requests.".into(),
+            Kind::Browse if self.is_search() => {
+                "Messages, photos, videos, voice notes, files, and emoji. Supports from:, in:, has:.".into()
+            }
             Kind::Browse if self.shortcut_help() => "Type to filter. Esc closes.".into(),
             Kind::Browse if self.switcher() => {
                 "Channels, direct messages, spaces and people. Unread first; Enter opens.".into()
@@ -2908,8 +2912,25 @@ impl App {
         if let Some(d) = &mut self.dialog {
             if d.is_search() {
                 let query = d.draft();
-                if let Some(live) = &mut self.live {
-                    live.run_search(&query);
+                if query != d.resolved {
+                    d.resolved = query.clone();
+                    let trimmed = query.trim();
+                    if trimmed.is_empty() {
+                        if let Some(b) = d.browse.as_mut() {
+                            b.rows.clear();
+                            b.searching = false;
+                        }
+                        if let Some(live) = &mut self.live {
+                            live.run_search("");
+                        }
+                    } else {
+                        if let Some(b) = d.browse.as_mut() {
+                            b.searching = true;
+                        }
+                        if let Some(live) = &mut self.live {
+                            live.run_search(trimmed);
+                        }
+                    }
                 }
             }
             if d.kind == Kind::Profile {

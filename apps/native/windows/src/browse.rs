@@ -93,6 +93,8 @@ pub struct Browse {
     pub help: bool,
     /// Hybrid message/media/file search (Ctrl+F); rows are supplied by the API.
     pub search: bool,
+    /// Whether a hybrid search request is currently in flight.
+    pub searching: bool,
 }
 
 impl Browse {
@@ -225,7 +227,9 @@ impl Dialog {
     pub fn browse_empty(&self) -> &'static str {
         if self.is_search() {
             return if self.draft().trim().is_empty() {
-                "Type to search messages, photos, voice notes, and files."
+                "Type to search messages, photos, videos, voice notes, files, and emoji."
+            } else if self.browse.as_ref().is_some_and(|b| b.searching) {
+                "Searching\u{2026}"
             } else {
                 "No matches."
             };
@@ -255,7 +259,8 @@ impl Dialog {
     /// that scrolls once it fills the room. The body keeps the height the
     /// whole list needs, so the search stays put as it narrows the list.
     pub(crate) fn relayout_browse(&mut self, g: &Gfx, w: f32, h: f32) -> Result<()> {
-        let card_w = WIDTH.min(w - 48.0).max(240.0);
+        let max_w = if self.is_search() { 640.0 } else { WIDTH };
+        let card_w = max_w.min(w - 48.0).max(240.0);
         let inner = card_w - 2.0 * CARD_PAD;
         let mut parts = Vec::new();
         parts.push((Part::Close, (inner - CLOSE, 0.0, CLOSE, CLOSE)));
@@ -291,15 +296,20 @@ impl Dialog {
             }
         }
         let all = self.browse.as_ref().map_or(0, |b| b.rows.len()).max(1);
-        let room = (h - 48.0 - 2.0 * CARD_PAD - body_top).clamp(ROW_H, 6.5 * ROW_H);
+        let max_rows = if self.is_search() { 8.5 } else { 6.5 };
+        let room = (h - 48.0 - 2.0 * CARD_PAD - body_top).clamp(ROW_H, max_rows * ROW_H);
         let view = (all as f32 * ROW_H).min(room);
         let content = shown as f32 * ROW_H;
         self.scroll = self.scroll.clamp(0.0, (content - view).max(0.0));
         let card_h = body_top + view + 2.0 * CARD_PAD;
-        let (cx, cy) = (
-            ((w - card_w) / 2.0).round(),
-            ((h - card_h) / 2.0).max(24.0).round(),
-        );
+        let cy = if self.is_search() {
+            (h * 0.12)
+                .clamp(24.0, (h - card_h - 24.0).max(24.0))
+                .round()
+        } else {
+            ((h - card_h) / 2.0).max(24.0).round()
+        };
+        let (cx, cy) = (((w - card_w) / 2.0).round(), cy);
         self.card = (cx, cy, card_w, card_h);
         for (p, r) in &mut parts {
             r.0 += cx + CARD_PAD;
@@ -368,7 +378,9 @@ impl Dialog {
                         );
                     }
                     let (ox, oy) = self.text_origin();
-                    let hint = if self.shortcut_help() {
+                    let hint = if self.is_search() {
+                        "Search everywhere — words, photos, videos, emoji\u{2026}"
+                    } else if self.shortcut_help() {
                         "Search shortcuts"
                     } else if self.switcher() {
                         "Find a channel, DM, space or person"
@@ -408,26 +420,29 @@ impl Dialog {
             if self.hover == Some(*part) || self.hover == Some(Part::ManageRow(k)) || selected {
                 fill_round(dc, rect(x, y, full, y + h), RADIUS, &g.brushes.hover);
             }
-            // A private channel gets the lock icon the channel lists use,
-            // not an emoji.
-            let mark = match row.target {
-                Target::Channel(_) if row.private => "",
-                Target::Channel(_) => "#",
-                Target::Direct | Target::Person(_) => "@",
-                Target::Space => "\u{25C6}",
-                Target::Shortcut => "\u{2328}",
-                Target::Message(_) => "\u{1F50D}",
+            // Private channels and search hits draw vector icons rather than emoji.
+            let icon = match row.target {
+                Target::Channel(_) if row.private => Some(Icon::Lock),
+                Target::Message(_) => Some(Icon::Search),
+                _ => None,
             };
-            if mark.is_empty() {
+            if let Some(icon) = icon {
                 let cy = y + h / 2.0;
                 icons::draw(
                     dc,
-                    Icon::Lock,
+                    icon,
                     rect(x + 12.0, cy - 7.0, x + 26.0, cy + 7.0),
                     crate::theme::text_muted(),
                     1.0,
                 );
             } else {
+                let mark = match row.target {
+                    Target::Channel(_) => "#",
+                    Target::Direct | Target::Person(_) => "@",
+                    Target::Space => "\u{25C6}",
+                    Target::Shortcut => "\u{2328}",
+                    Target::Message(_) => "",
+                };
                 let l = layout(g, mark, &g.formats.channel, 40.0)?;
                 crate::emoji::apply(&l, mark, 15.0, 0.9)?;
                 crate::text::draw(
@@ -539,6 +554,7 @@ impl App {
             switcher: true,
             help: false,
             search: true,
+            searching: false,
         }));
     }
 
@@ -547,14 +563,21 @@ impl App {
         let Some(rows) = self.live.as_ref().map(|l| l.search_rows()) else {
             return;
         };
+        let (g, w, h) = (&self.g, self.w, self.h);
         let Some(dialog) = self.dialog.as_mut().filter(|d| d.is_search()) else {
             return;
         };
         if let Some(browse) = dialog.browse.as_mut() {
             browse.rows = rows;
+            browse.searching = false;
         }
         dialog.selected = 0;
+        dialog.scroll = 0.0;
+        if let Err(e) = dialog.relayout(g, w, h) {
+            eprintln!("search dialog layout failed: {e:?}");
+        }
         self.dirty.overlay = true;
+        self.events |= crate::EV_SCREEN;
         self.need = true;
     }
 
@@ -615,6 +638,7 @@ impl App {
             switcher: true,
             help: true,
             search: false,
+            searching: false,
         }));
     }
 
@@ -682,6 +706,7 @@ mod tests {
             switcher: false,
             help: false,
             search: false,
+            searching: false,
         };
         let names = |q: &str| {
             browse

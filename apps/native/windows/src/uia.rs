@@ -1190,6 +1190,9 @@ fn name(a: &App, id: Id) -> String {
                 DPart::SpaceEmoji(k) => d.space_emoji_name(k),
                 DPart::Field if d.kind == Kind::AddEmoji => "Emoji name".into(),
                 DPart::Field | DPart::Label if d.kind == Kind::StartDirect => "To".into(),
+                DPart::Field if d.is_search() => {
+                    "Search messages, photos, videos, and files".into()
+                }
                 DPart::Field if d.shortcut_help() => "Search shortcuts".into(),
                 DPart::Field if d.switcher() => "Find a conversation".into(),
                 DPart::Field if d.kind == Kind::Browse => "Search channels".into(),

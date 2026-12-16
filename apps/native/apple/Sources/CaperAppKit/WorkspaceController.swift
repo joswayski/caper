@@ -81,9 +81,24 @@ import CaperCore
         self.view.needsLayout = true
         self.view.layoutSubtreeIfNeeded()
     }
-    private lazy var searchButton: NativeButton = NativeButton.icon("Search", symbol: "magnifyingglass") { [weak self] in
-        self?.toggleSearch()
-    }
+    private lazy var searchButton: NativeButton = {
+        let button = NativeButton("Search messages, photos, emoji…") { [weak self] in
+            self?.toggleSearch()
+        }
+        button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.alignment = .left
+        button.font = NativeStyle.font(13)
+        button.contentInset(10, trailing: 10)
+        button.mutesAtRest = true
+        button.contentTintColor = NativeStyle.muted
+        button.setAccessibilityLabel("Search")
+        button.layer?.cornerRadius = CaperTheme.Radius.control
+        button.layer?.backgroundColor = NativeStyle.composer.cgColor
+        button.layer?.borderWidth = 1
+        button.layer?.borderColor = NativeStyle.border.cgColor
+        return button
+    }()
     private lazy var pinsButton: NativeButton = NativeButton.icon("Pins", symbol: "pin") { [weak self] in
         guard let self else { return }
         self.picker.close(restoringFocus: false)
@@ -835,11 +850,39 @@ import CaperCore
         callButton.frame = NSRect(x: pinsButton.frame.minX - 8 - callWidth, y: 8, width: callWidth, height: 32)
         searchButton.isHidden = inThread || model.account == nil || model.visit != nil
         let searchAnchorX = callWidth > 0 ? callButton.frame.minX : pinsButton.frame.minX
-        let searchWidth: CGFloat = searchButton.isHidden ? 0 : 32
-        searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 8, width: searchWidth, height: 32)
         let headerLeft: CGFloat = browse.isHidden ? 20 : 52
-        let headerRight: CGFloat = (inThread ? (compactBack ? 56 : 175) + (subW > 0 ? subW + 8 : 0) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0) + (searchWidth > 0 ? searchWidth + 8 : 0)
-        let headerAvailable = max(0, center - headerLeft - headerRight)
+        let trailingReserved: CGFloat = (inThread ? (compactBack ? 56 : 175) + (subW > 0 ? subW + 8 : 0) : trailingAction ? 100 : 60) + (callWidth > 0 ? callWidth + 8 : 0)
+        let maxHeaderWithoutSearch = max(0, center - headerLeft - trailingReserved)
+        let titleNatural: CGFloat = headerMenuButton.isHidden
+            ? ceil(header.fittingSize.width)
+            : ceil(headerMenuButton.fittingSize.width)
+        let cappedTitle = min(max(60, titleNatural), max(60, maxHeaderWithoutSearch * 0.42))
+        let wideAvail = (searchAnchorX - 10) - (headerLeft + cappedTitle + 16)
+        let headerAvailable: CGFloat
+        if searchButton.isHidden {
+            headerAvailable = maxHeaderWithoutSearch
+            searchButton.frame = .zero
+        } else if wideAvail >= 140 {
+            let searchLeft = headerLeft + cappedTitle + 16
+            let searchWidth = max(140, (searchAnchorX - 10) - searchLeft)
+            headerAvailable = cappedTitle
+            searchButton.title = searchWidth >= 260 ? "Search messages, photos, emoji…" : "Search…"
+            searchButton.imagePosition = .imageLeading
+            searchButton.alignment = .left
+            searchButton.layer?.backgroundColor = NativeStyle.composer.cgColor
+            searchButton.layer?.borderWidth = 1
+            searchButton.layer?.borderColor = NativeStyle.border.cgColor
+            searchButton.frame = NSRect(x: searchLeft, y: 9, width: searchWidth, height: 30)
+        } else {
+            let searchWidth: CGFloat = 32
+            headerAvailable = max(0, maxHeaderWithoutSearch - (searchWidth + 8))
+            searchButton.title = ""
+            searchButton.imagePosition = .imageOnly
+            searchButton.alignment = .center
+            searchButton.layer?.backgroundColor = NSColor.clear.cgColor
+            searchButton.layer?.borderWidth = 0
+            searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 8, width: searchWidth, height: 32)
+        }
         header.frame = NSRect(x: headerLeft, y: 14, width: headerAvailable, height: 26)
         let menuWidth = min(headerAvailable + 16, ceil(headerMenuButton.fittingSize.width))
         headerMenuButton.frame = NSRect(x: headerLeft - 8, y: 9, width: max(0, menuWidth), height: 32)
@@ -1904,6 +1947,7 @@ import CaperCore
         emptyTitle.textColor = NativeStyle.text
         emptyNote.textColor = NativeStyle.muted
         updateComposer()
+        view.needsLayout = true
     }
 
     private func submit() {

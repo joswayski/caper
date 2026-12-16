@@ -5659,6 +5659,7 @@ impl Live {
             switcher: false,
             help: false,
             search: false,
+            searching: false,
         })
     }
 
@@ -5781,6 +5782,7 @@ impl Live {
             switcher: true,
             help: false,
             search: false,
+            searching: false,
         }
     }
 
@@ -9425,7 +9427,11 @@ impl Live {
                     }
                     out.push(Update::Search);
                 }
-                Err(error) => out.push(Update::Warning(error)),
+                Err(error) => {
+                    self.search_hits.clear();
+                    out.push(Update::Search);
+                    out.push(Update::Warning(error));
+                }
             },
             Event::ActivityLoaded {
                 epoch,

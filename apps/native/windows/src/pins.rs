@@ -573,9 +573,7 @@ impl App {
         };
         let avail = right - title_right;
         if avail >= 140.0 {
-            let w = avail.min(440.0);
-            let x = title_right + ((avail - w) * 0.5).max(0.0);
-            Some((x, (HEADER_H - 28.0) / 2.0, w, 28.0))
+            Some((title_right, (HEADER_H - 30.0) / 2.0, avail, 30.0))
         } else if right - 28.0 >= lx + 40.0 {
             Some((right - 28.0, (HEADER_H - 28.0) / 2.0, 28.0, 28.0))
         } else {

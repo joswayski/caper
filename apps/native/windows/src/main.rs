@@ -6775,12 +6775,8 @@ impl App {
                             RADIUS,
                             &g.brushes.border,
                         );
-                        let icon = rect(
-                            r.left + 9.0,
-                            r.top + 7.0,
-                            r.left + 23.0,
-                            r.top + 21.0,
-                        );
+                        let cy = (r.top + r.bottom) * 0.5;
+                        let icon = rect(r.left + 10.0, cy - 7.0, r.left + 24.0, cy + 7.0);
                         let color = if lit {
                             theme::text()
                         } else {

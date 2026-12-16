@@ -1884,8 +1884,26 @@ impl Ui {
         channel_title_button.set_visible(false);
         header.append(&channel_title_button);
         let status = label("", &["muted", "status"]);
-        status.set_hexpand(true);
         header.append(&status);
+        let search_button: gtk::Button = crate::app::named("GtkButton", "Search");
+        let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        search_box.append(&images.icon_image(Icon::Search, "#b9bcbe", 15));
+        let search_placeholder = label(
+            "Search messages, photos, emoji\u{2026}",
+            &["muted", "header-search-placeholder"],
+        );
+        search_placeholder.set_hexpand(true);
+        search_placeholder.set_xalign(0.0);
+        search_placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        search_box.append(&search_placeholder);
+        let search_kbd = label("Ctrl+F", &["muted", "header-search-kbd"]);
+        search_box.append(&search_kbd);
+        search_button.set_child(Some(&search_box));
+        search_button.set_tooltip_text(Some("Search (Ctrl+F)"));
+        search_button.set_valign(gtk::Align::Center);
+        search_button.set_hexpand(true);
+        search_button.add_css_class("header-search-bar");
+        header.append(&search_button);
         // A feedback visit's way back: "Back to feedback" or "Close".
         let visit_back = gtk::Button::with_label("Back to feedback");
         visit_back.set_valign(gtk::Align::Center);
@@ -1904,12 +1922,6 @@ impl Ui {
         direct_call.set_valign(gtk::Align::Center);
         direct_call.set_visible(false);
         header.append(&direct_call);
-        let search_button: gtk::Button = crate::app::named("GtkButton", "Search");
-        search_button.set_child(Some(&images.icon_image(Icon::Search, "#f3f4f5", 18)));
-        search_button.set_tooltip_text(Some("Search (Ctrl+F)"));
-        search_button.set_valign(gtk::Align::Center);
-        search_button.add_css_class("flat");
-        header.append(&search_button);
         let pins_button: gtk::Button = crate::app::named("GtkButton", "Pins");
         pins_button.set_child(Some(&images.icon_image(Icon::Pin, "#f3f4f5", 18)));
         pins_button.set_tooltip_text(Some("Pins"));

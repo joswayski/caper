@@ -685,6 +685,28 @@ button.dm-title-button:hover {
   font-size: 12px;
 }
 
+button.header-search-bar {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: @caper_radius;
+  background: @caper_surface_composer;
+  border: 1px solid @caper_border;
+}
+
+button.header-search-bar:hover {
+  background: @caper_surface_hover;
+  border-color: @caper_border_solid;
+}
+
+.header-search-placeholder {
+  font-size: 13px;
+}
+
+.header-search-kbd {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
 .banner {
   padding: 8px 20px;
 }
