@@ -548,7 +548,10 @@ async fn run_upsert(
     if let Some(embedder) = &ctx.embedder {
         if let Some(gif) = payload.pointer("/content/gif").and_then(Value::as_object) {
             let gif_url = gif
-                .get("previewUrl")
+                .get("still")
+                .or_else(|| gif.get("webp"))
+                .or_else(|| gif.get("gif"))
+                .or_else(|| gif.get("previewUrl"))
                 .or_else(|| gif.get("url"))
                 .and_then(Value::as_str)
                 .filter(|u| u.starts_with("https://"));
@@ -576,33 +579,34 @@ async fn run_upsert(
             }
         }
 
-        // Index cached link-embed images (e.g. from embed.caper.chat).
+        // Index link-embed images, thumbnails, and video/player posters (Caper v1 blocks[] and legacy).
         if let Some(embeds) = payload.pointer("/content/embeds").and_then(Value::as_array) {
-            for (idx, embed) in embeds.iter().take(5).enumerate() {
-                let img_url = embed
-                    .pointer("/image/url")
-                    .and_then(Value::as_str)
-                    .filter(|u| u.starts_with("https://"));
-                let title = embed.get("title").and_then(Value::as_str);
-                if let Some(url) = img_url
-                    && let Some((bytes, mime)) = fetch_public_image(&ctx.http, url).await
-                {
-                    let (vec, calls) = embedder
-                        .embed_media(
-                            &bytes,
-                            &mime,
-                            title,
-                            json!({"messageId": id, "kind": "embed_image", "embedIndex": idx}),
-                        )
-                        .await;
-                    assets::record_calls(&ctx.pool, None, "embed_link_image", &calls).await;
-                    if let Some(vec) = vec {
-                        let mut emb_row = base_row.clone();
-                        emb_row.id = format!("emb:{id}:{idx}");
-                        emb_row.doc_kind = "embed_image".into();
-                        emb_row.text = title.unwrap_or("").to_owned();
-                        emb_row.vector = Some(vec);
-                        rows.push(emb_row);
+            let mut visual_idx = 0usize;
+            for embed in embeds.iter().take(5) {
+                let embed_caption = extract_embed_caption(embed);
+                for img_url in extract_embed_image_urls(embed) {
+                    if visual_idx >= 6 {
+                        break;
+                    }
+                    if let Some((bytes, mime)) = fetch_public_image(&ctx.http, &img_url).await {
+                        let (vec, calls) = embedder
+                            .embed_media(
+                                &bytes,
+                                &mime,
+                                embed_caption.as_deref(),
+                                json!({"messageId": id, "kind": "embed_image", "embedIndex": visual_idx}),
+                            )
+                            .await;
+                        assets::record_calls(&ctx.pool, None, "embed_link_image", &calls).await;
+                        if let Some(vec) = vec {
+                            let mut emb_row = base_row.clone();
+                            emb_row.id = format!("emb:{id}:{visual_idx}");
+                            emb_row.doc_kind = "embed_image".into();
+                            emb_row.text = embed_caption.clone().unwrap_or_default();
+                            emb_row.vector = Some(vec);
+                            rows.push(emb_row);
+                            visual_idx += 1;
+                        }
                     }
                 }
             }
@@ -759,16 +763,7 @@ fn build_message_text(payload: &Value, assets: &[AssetRow]) -> String {
     }
     if let Some(embeds) = payload.pointer("/content/embeds").and_then(Value::as_array) {
         for embed in embeds {
-            for field in ["title", "description", "siteName", "url"] {
-                if let Some(v) = embed
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    parts.push(v.to_owned());
-                }
-            }
+            extract_embed_text(embed, &mut parts);
         }
     }
     for (_, _, _, _, filename, _, _, transcript) in assets {
@@ -791,4 +786,97 @@ fn push_dedup(list: &mut Vec<String>, value: &str) {
     if !list.iter().any(|existing| existing == value) {
         list.push(value.to_owned());
     }
+}
+
+fn push_trimmed(parts: &mut Vec<String>, value: Option<&str>) {
+    if let Some(v) = value.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(v.to_owned());
+    }
+}
+
+/// Extracts searchable text from both Caper v1 `blocks[]` embeds (tweets,
+/// YouTube, articles, etc.) and legacy flat embed objects.
+fn extract_embed_text(embed: &Value, parts: &mut Vec<String>) {
+    for field in ["title", "description", "siteName", "url"] {
+        push_trimmed(parts, embed.get(field).and_then(Value::as_str));
+    }
+    if let Some(site) = embed.get("site").and_then(Value::as_object) {
+        push_trimmed(parts, site.get("name").and_then(Value::as_str));
+        push_trimmed(parts, site.get("domain").and_then(Value::as_str));
+    }
+    if let Some(blocks) = embed.get("blocks").and_then(Value::as_array) {
+        for block in blocks {
+            let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "author" => {
+                    push_trimmed(parts, block.get("name").and_then(Value::as_str));
+                    push_trimmed(parts, block.get("handle").and_then(Value::as_str));
+                }
+                "title" | "text" | "footer" => {
+                    push_trimmed(parts, block.get("text").and_then(Value::as_str));
+                }
+                "images" => {
+                    if let Some(items) = block.get("items").and_then(Value::as_array) {
+                        for item in items {
+                            push_trimmed(parts, item.get("alt").and_then(Value::as_str));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn extract_embed_caption(embed: &Value) -> Option<String> {
+    if let Some(blocks) = embed.get("blocks").and_then(Value::as_array) {
+        for target in ["title", "text"] {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some(target)
+                    && let Some(t) = block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    return Some(t.chars().take(180).collect());
+                }
+            }
+        }
+    }
+    embed
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(180).collect())
+}
+
+fn extract_embed_image_urls(embed: &Value) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut add = |u: Option<&str>| {
+        if let Some(url) = u.map(str::trim).filter(|u| u.starts_with("https://")) {
+            push_dedup(&mut urls, url);
+        }
+    };
+    if let Some(blocks) = embed.get("blocks").and_then(Value::as_array) {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "images" => {
+                    if let Some(items) = block.get("items").and_then(Value::as_array) {
+                        for item in items.iter().take(4) {
+                            add(item.get("url").and_then(Value::as_str));
+                        }
+                    }
+                }
+                "video" | "player" => {
+                    add(block.get("poster").and_then(Value::as_str));
+                }
+                _ => {}
+            }
+        }
+    }
+    add(embed.pointer("/image/url").and_then(Value::as_str));
+    add(embed.pointer("/thumbnail/url").and_then(Value::as_str));
+    urls
 }

@@ -789,14 +789,16 @@
   border: 1px solid transparent;
   cursor: pointer;
   transition:
-    background 120ms ease-out,
-    border-color 120ms ease-out;
+    background 100ms ease-out,
+    border-color 100ms ease-out,
+    box-shadow 100ms ease-out;
 }
 
 .search-hit:hover,
 .search-hit[aria-selected="true"] {
-  background: var(--surface-raised);
-  border-color: var(--border);
+  background: var(--surface-hover);
+  border-color: var(--accent-border);
+  box-shadow: inset 2px 0 0 var(--accent-bright);
 }
 
 .search-hit-meta {
@@ -806,6 +808,39 @@
   gap: 8px;
   font-size: 0.78rem;
   color: var(--text-muted);
+}
+
+.search-hit-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.search-hit-jump {
+  opacity: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-small);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 0.72rem;
+  font-weight: 500;
+  transition: opacity 100ms ease-out;
+}
+
+.search-hit:hover .search-hit-jump,
+.search-hit[aria-selected="true"] .search-hit-jump {
+  opacity: 1;
+}
+
+.search-hit-filename {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  opacity: 0.75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .search-hit-where {

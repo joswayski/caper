@@ -63,6 +63,29 @@ function embedThumbnail(embeds: unknown): { url: string; title: string } | null 
   for (const raw of embeds) {
     if (!raw || typeof raw !== "object") continue;
     const e = raw as Record<string, unknown>;
+    if (Array.isArray(e.blocks)) {
+      let title = "Link preview";
+      let url: string | null = null;
+      for (const b of e.blocks) {
+        if (!b || typeof b !== "object") continue;
+        const blk = b as Record<string, unknown>;
+        if ((blk.type === "title" || blk.type === "text") && typeof blk.text === "string" && blk.text.trim()) {
+          if (title === "Link preview") title = blk.text.trim();
+        }
+        if (!url && blk.type === "images" && Array.isArray(blk.items)) {
+          const first = blk.items[0] as Record<string, unknown> | undefined;
+          if (typeof first?.url === "string" && first.url) url = first.url;
+        } else if (
+          !url &&
+          (blk.type === "video" || blk.type === "player") &&
+          typeof blk.poster === "string" &&
+          blk.poster
+        ) {
+          url = blk.poster;
+        }
+      }
+      if (url) return { url, title };
+    }
     const image = e.image as Record<string, unknown> | undefined;
     const thumb = e.thumbnail as Record<string, unknown> | undefined;
     const url =
@@ -1276,7 +1299,12 @@ export function SearchDialog({
                 const gif = gifThumbnail(msg.content);
                 const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
                 const matchLabel = MATCH_KIND_LABELS[hit.matchKind];
-                const textToShow = hit.snippet || msg.content.text;
+                const rawSnippet = (hit.snippet || msg.content.text || "").trim();
+                const isAttachmentFilenameOnly =
+                  !msg.content.text.trim() &&
+                  visualAttachments.some((a) => a.name.trim().toLowerCase() === rawSnippet.toLowerCase());
+                const textToShow = isAttachmentFilenameOnly ? "" : rawSnippet;
+                const subtleFilename = isAttachmentFilenameOnly ? rawSnippet : null;
 
                 const showSpaceName =
                   !!hit.spaceName && (scope === "all" || !currentSpace || hit.spaceId !== currentSpace.id);
@@ -1302,7 +1330,12 @@ export function SearchDialog({
                         <span className="search-hit-channel">{whereLabel}</span>
                         {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
                       </span>
-                      <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
+                      <span className="search-hit-meta-right">
+                        <span className="search-hit-jump" aria-hidden="true">
+                          Jump
+                        </span>
+                        <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
+                      </span>
                     </div>
 
                     {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
@@ -1348,6 +1381,8 @@ export function SearchDialog({
                         ))}
                       </div>
                     )}
+
+                    {subtleFilename && <span className="search-hit-filename">{subtleFilename}</span>}
                   </li>
                 );
               })}
