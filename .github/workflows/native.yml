@@ -152,7 +152,7 @@ jobs:
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
       - name: Linux native build dependencies
         run: |
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 3 \
@@ -246,7 +246,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         if: matrix.platform == 'macos'
         with:
@@ -425,7 +425,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - name: Create the iPhone 16 simulator the UI tests target
         # As for the shipping iOS job: the Xcode 27 image has the device type
         # but no device, and iOS 27 runtimes refuse it.
@@ -478,7 +478,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

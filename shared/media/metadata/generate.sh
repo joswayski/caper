@@ -5,7 +5,7 @@
 # refusal). Expected outputs come from the web cleaner and are accepted only
 # after ExifTool finds no identifying tag left and FFmpeg/ImageMagick still
 # decode them. Needs ffmpeg (with libx264, libvpx, libvorbis, libopus,
-# libspeex, libtheora), exiftool, ImageMagick 7 and Node 24.
+# libspeex, libtheora), exiftool, ImageMagick 7 and Node 26.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"

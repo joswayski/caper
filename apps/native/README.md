@@ -291,7 +291,7 @@ The web UI is the visual reference. Every client uses the committed Figtree and 
 fonts in [shared/fonts](../../shared/fonts/README.md).
 
 The parity fixture is a disposable, loopback-only fake API. After `npm ci`, run
-with Node 24:
+with Node 26:
 
 ```sh
 npm run test:native

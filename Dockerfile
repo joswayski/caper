@@ -1,6 +1,6 @@
 # syntax=mirror.gcr.io/docker/dockerfile:1
 
-FROM mirror.gcr.io/library/node:24-alpine AS build
+FROM mirror.gcr.io/library/node:26-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -14,7 +14,7 @@ ARG CAPER_RELEASE_SHA=""
 ENV CAPER_RELEASE_SHA=$CAPER_RELEASE_SHA
 RUN npm run build:web
 
-FROM mirror.gcr.io/library/node:24-alpine
+FROM mirror.gcr.io/library/node:26-alpine
 WORKDIR /app
 
 ENV NODE_ENV=production
