@@ -430,16 +430,17 @@ impl App {
         }
     }
 
-    /// Lights the Add reaction under the pointer and settles the one it left.
+    /// Lights the Add reaction or reaction chip under the pointer and
+    /// settles the one it left.
     pub fn track_add_hover(&mut self) {
         let hover = self
             .pointer
             .and_then(|(x, y)| self.action_at(x, y))
-            .and_then(|(i, a)| (a == list::Action::Add).then_some(i));
-        if hover != self.rows.add_hover {
-            self.redraw.extend(self.rows.add_hover);
-            self.redraw.extend(hover);
-            self.rows.add_hover = hover;
+            .filter(|(_, a)| matches!(a, list::Action::Add | list::Action::Chip(_)));
+        if hover != self.rows.control_hover {
+            self.redraw.extend(self.rows.control_hover.map(|(i, _)| i));
+            self.redraw.extend(hover.map(|(i, _)| i));
+            self.rows.control_hover = hover;
             self.need = true;
         }
     }

@@ -653,8 +653,9 @@ pub struct Rows {
     pub arrivals: crate::motion::Arrivals,
     /// The row whose quote panel is under the pointer: drawn lifted.
     pub quote_hover: Option<usize>,
-    /// The row whose Add reaction is under the pointer: drawn lit, as web.
-    pub add_hover: Option<usize>,
+    /// The row whose Add reaction or reaction chip is under the pointer:
+    /// drawn lit, as web.
+    pub control_hover: Option<(usize, Action)>,
     /// The row whose thread link is under the pointer: drawn lit, as web.
     pub thread_hover: Option<usize>,
     /// Each drawn reply's hanging string, by message id, and when it last
@@ -685,7 +686,7 @@ impl Rows {
             pictures: HashMap::new(),
             arrivals: Default::default(),
             quote_hover: None,
-            add_hover: None,
+            control_hover: None,
             thread_hover: None,
             dangles: HashMap::new(),
         }
@@ -2212,7 +2213,9 @@ pub fn draw_row(
     };
     let progress = rows.arrivals.progress(&m.id);
     let quote_lit = rows.quote_hover == Some(i);
-    let add_lit = rows.add_hover == Some(i);
+    let lit = rows
+        .control_hover
+        .and_then(|(row, action)| (row == i).then_some(action));
     let thread_lit = rows.thread_hover == Some(i);
     let dangles = &mut rows.dangles;
     crate::motion::row(
@@ -2232,7 +2235,7 @@ pub fn draw_row(
                 bitmap,
                 files,
                 quote_lit,
-                add_lit,
+                lit,
                 thread_lit,
                 Some(dangles),
             )
@@ -2252,7 +2255,8 @@ fn draw_content(
     bitmap: Option<ID2D1Bitmap1>,
     mut files: Option<&mut crate::files::Ctx>,
     quote_lit: bool,
-    add_lit: bool,
+    // The Add reaction or chip under the pointer.
+    lit: Option<Action>,
     thread_lit: bool,
     // The reply strings by message id; none for a forwarded original, which has no quote.
     dangles: Option<&mut HashMap<String, (Dangle, std::time::Instant)>>,
@@ -2841,7 +2845,7 @@ fn draw_content(
                     None,
                     files.as_deref_mut(),
                     false,
-                    false,
+                    None,
                     false,
                     None,
                 );
@@ -2882,6 +2886,7 @@ fn draw_content(
         }
         for (action, r) in controls(row, top) {
             if action == Action::Add {
+                let add_lit = lit == Some(Action::Add);
                 if add_lit {
                     fill_round(dc, r, RADIUS, &g.brushes.hover);
                 }
@@ -2931,6 +2936,19 @@ fn draw_content(
                 RADIUS
             };
             fill_round(dc, r, radius, fill);
+            // A chip under the pointer lifts as web's: a text wash, with a
+            // brighter edge (terracotta when yours).
+            let border = match action {
+                Action::Chip(k) if lit == Some(action) => {
+                    fill_round(dc, r, radius, &g.brushes.quote_wash);
+                    if row.reactions[k].2 {
+                        &g.brushes.terracotta_bright
+                    } else {
+                        &g.brushes.quote_edge
+                    }
+                }
+                _ => border,
+            };
             stroke_round(dc, r, radius, border);
             let y = r.top + (r.bottom - r.top - gfx::metrics(l).height) / 2.0;
             crate::text::draw(dc, l, r.left + pad, y, label);

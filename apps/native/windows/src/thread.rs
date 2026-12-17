@@ -682,8 +682,9 @@ impl Pane {
             }
         }
         let active_row = self.bar.as_ref().map(|(row, _)| *row).or(self.hover_row);
-        self.rows.add_hover = match self.hover {
-            Some(Part::Add(i)) => Some(i),
+        self.rows.control_hover = match self.hover {
+            Some(Part::Add(i)) => Some((i, list::Action::Add)),
+            Some(Part::Chip(i, k)) => Some((i, list::Action::Chip(k))),
             _ => None,
         };
         for (i, y) in rows {
