@@ -1835,6 +1835,62 @@
   }
 }
 
+/* iOS Safari and WKWebView browsers (Brave, Chrome on iOS) ignore
+   interactive-widget=resizes-content and keep 100dvh at full screen height
+   behind the soft keyboard. Pin the workspace to the unzoomed visual viewport
+   whenever an overlay soft keyboard shrinks it, including phone landscape and
+   tablets, so the header stays at the top and the composer stays above it. */
+:root[data-keyboard-open] .call-page:not(.call-embedded) {
+  position: fixed;
+  top: var(--visual-viewport-top, 0px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  height: var(--visual-viewport-height, 100dvh);
+  min-height: 0;
+  overflow: hidden;
+}
+:root[data-keyboard-open] .call-page:not(.call-embedded) > .call-header {
+  display: none;
+}
+:root[data-keyboard-open] .call-page:not(.call-embedded) > .call-room {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  margin-bottom: 0;
+}
+:root[data-keyboard-open] .call-page:not(.call-embedded) > .call-room.spaces-room {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+@media ((max-width: 760px) or (pointer: coarse)) and (max-height: 520px) {
+  /* Android Chrome resizes 100dvh directly via interactive-widget=resizes-content.
+     When the soft keyboard leaves a short viewport, reclaim the wordmark bar so
+     the conversation and composer stay comfortably visible. */
+  .call-page:not(.call-embedded):has(.chat-rich-input:focus) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .call-page:not(.call-embedded):has(.chat-rich-input:focus) > .call-header {
+    display: none;
+  }
+  .call-page:not(.call-embedded):has(.chat-rich-input:focus) > .call-room {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+    margin-bottom: 0;
+  }
+  .call-page:not(.call-embedded):has(.chat-rich-input:focus) > .call-room.spaces-room {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+}
+
 /* A 120px button wrapped "Test microphone" onto two cramped lines on phones;
    stack the full-width action above a full-width meter instead. */
 @media (max-width: 540px) {

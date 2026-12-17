@@ -25,6 +25,24 @@
 .chat-panel:has(> .voice-strip) {
   grid-template-rows: auto auto minmax(140px, 1fr) auto auto;
 }
+@media (max-width: 760px), (pointer: coarse) {
+  /* Short touch viewports (open soft keyboard or landscape) must shrink the
+     message list to 0 instead of pushing the composer below the panel edge. */
+  .spaces-room .chat-panel {
+    min-height: 0;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+  }
+  .spaces-room .chat-panel:has(> .voice-strip) {
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  }
+}
+:root[data-keyboard-open] .spaces-room .chat-panel {
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+:root[data-keyboard-open] .spaces-room .chat-panel:has(> .voice-strip) {
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
 /* The conversation runs on under the typing row and composer (the last two
    rows), so nothing separates the newest message from the input. The list
    reserves the composer's measured --composer-height at its end. */
@@ -3397,7 +3415,7 @@ button.chat-mention-card-avatar {
   resize: none;
   overflow-y: auto;
   min-height: 42px;
-  max-height: min(320px, 40vh);
+  max-height: min(320px, calc(var(--visual-viewport-height, 100dvh) * 0.4));
   padding: 10px 14px;
   border: 1px solid var(--composer-border);
   border-radius: var(--radius-composer);
@@ -3465,7 +3483,14 @@ button.chat-mention-card-avatar {
 .chat-composer form[data-voice] .chat-rich-input {
   padding-right: 84px;
 }
+:root[data-keyboard-open] :is(.chat-composer, .chat-profile-composer) .chat-rich-input {
+  max-height: min(160px, calc(var(--visual-viewport-height, 100dvh) * 0.35));
+}
 @media (max-width: 760px), (pointer: coarse) {
+  :is(.chat-composer, .chat-profile-composer) .chat-rich-input {
+    padding-top: 9px;
+    padding-bottom: 9px;
+  }
   .chat-composer-send-touch {
     display: grid;
   }
@@ -6761,11 +6786,11 @@ a.chat-draft-preview {
       max(8px, env(safe-area-inset-left));
   }
   .chat-forward-dialog {
-    max-height: calc(100dvh - 8px - max(8px, env(safe-area-inset-top)));
+    max-height: calc(var(--visual-viewport-height, 100dvh) - 8px - max(8px, env(safe-area-inset-top)));
     padding-bottom: env(safe-area-inset-bottom);
   }
   .chat-pins-dialog {
-    height: min(76dvh, calc(100dvh - 8px - max(8px, env(safe-area-inset-top))));
+    height: min(76dvh, calc(var(--visual-viewport-height, 100dvh) - 8px - max(8px, env(safe-area-inset-top))));
   }
   /* A 44px close target; the X glyph stays near the 16px inset. */
   .chat-forward-dialog > .chat-reaction-picker-heading {
@@ -6776,6 +6801,18 @@ a.chat-draft-preview {
     width: 44px;
     height: 44px;
   }
+}
+:root[data-keyboard-open] :is(.chat-actions-overlay, .chat-forward-overlay) {
+  top: var(--visual-viewport-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--visual-viewport-height, 100dvh) !important;
+}
+:root[data-keyboard-open] :is(.chat-mention-card-drawer, .chat-forward-dialog) {
+  padding-bottom: 12px;
+}
+:root[data-keyboard-open] .chat-edit-dialog {
+  margin-top: calc(var(--visual-viewport-top, 0px) + 8px);
+  max-height: calc(var(--visual-viewport-height, 100dvh) - 16px);
 }
 .chat-edited {
   padding: 0;

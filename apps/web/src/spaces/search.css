@@ -1217,11 +1217,16 @@
   }
 }
 
+:root[data-keyboard-open] .search-dialog:not([data-anchored="true"]) {
+  max-height: calc(var(--visual-viewport-height, 100dvh) - 16px);
+  margin: calc(var(--visual-viewport-top, 0px) + 8px) auto auto;
+}
+
 @media (max-width: 640px) {
   .search-dialog {
     width: calc(100vw - 12px);
-    max-height: calc(100dvh - 16px);
-    margin: 8px auto auto;
+    max-height: calc(var(--visual-viewport-height, 100dvh) - 16px);
+    margin: calc(var(--visual-viewport-top, 0px) + 8px) auto auto;
   }
 
   .search-controls {

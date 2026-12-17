@@ -81,9 +81,10 @@
 }
 
 /* Safari zooms text-entry controls below 16px on focus, moving the whole page.
-   Apply the same size before and during focus, including search and readonly
-   invite links. This invariant must win over compact component font rules;
-   leave non-text controls alone and preserve the user's ability to zoom. */
+   Apply the same size before and during focus, including rich contenteditable
+   composers (and inline code spans inside them), search, and readonly invite
+   links. This invariant must win over compact component font rules; leave
+   non-text controls alone and preserve the user's ability to zoom. */
 @media (max-width: 760px), (pointer: coarse) {
   input:not(
     [type="checkbox"],
@@ -98,7 +99,11 @@
     [type="image"]
   ),
   textarea,
-  select {
+  select,
+  .chat-rich-input,
+  [contenteditable]:not([contenteditable="false"]),
+  .chat-rich-input :is(.chat-code-draft, .chat-code-block-draft),
+  [contenteditable]:not([contenteditable="false"]) :is(.chat-code-draft, .chat-code-block-draft) {
     font-size: max(16px, 1rem) !important;
   }
 }

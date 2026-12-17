@@ -1777,7 +1777,7 @@ html[data-resizing-sections] * {
 .space-dialog {
   --dialog-top: max(16px, 10vh);
   width: min(460px, calc(100vw - 32px));
-  max-height: calc(100dvh - var(--dialog-top) - 16px);
+  max-height: calc(var(--visual-viewport-height, 100dvh) - var(--dialog-top) - 16px);
   margin: var(--dialog-top) auto auto;
   padding: 0;
   overflow-y: auto;
@@ -1786,6 +1786,10 @@ html[data-resizing-sections] * {
   color: var(--text);
   background: var(--surface);
   box-shadow: var(--dialog-shadow);
+}
+:root[data-keyboard-open] .space-dialog {
+  --dialog-top: calc(var(--visual-viewport-top, 0px) + 8px);
+  max-height: calc(var(--visual-viewport-height, 100dvh) - 16px);
 }
 .space-dialog-wide {
   width: min(600px, calc(100vw - 32px));

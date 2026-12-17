@@ -6,6 +6,7 @@ import StatusPage from "../components/StatusPage";
 import { membersWidthScript, sidebarWidthScript } from "../layout-scripts";
 import { applyTheme, loadSavedTheme, themeInitScript } from "../theme/themes";
 import { labelApiRequests } from "../client-label";
+import { observeMobileViewport } from "../mobile-viewport";
 import "../index.css";
 
 if (typeof window !== "undefined") labelApiRequests();
@@ -87,6 +88,7 @@ function RootComponent() {
   useEffect(() => {
     applyTheme(loadSavedTheme());
   }, []);
+  useEffect(() => observeMobileViewport(), []);
   return (
     <RootDocument>
       <Outlet />
