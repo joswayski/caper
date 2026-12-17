@@ -1122,6 +1122,11 @@ listview.messages > row:focus-within .message.call > overlay > .body {
   font-size: 13px;
 }
 
+/* As web: the name underlines under the pointer, as it opens the profile. */
+.message .author:hover {
+  text-decoration-line: underline;
+}
+
 .time {
   color: @caper_text_muted;
   font-size: 10px;

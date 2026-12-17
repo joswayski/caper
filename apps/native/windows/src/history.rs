@@ -419,6 +419,33 @@ impl App {
         .then_some(i)
     }
 
+    /// Underlines the author name under the pointer and settles the one it
+    /// left, as web.
+    pub fn track_name_hover(&mut self) {
+        let hover = self.pointer.and_then(|(x, y)| {
+            if !self.in_history(x, y) || self.live.is_none() {
+                return None;
+            }
+            let ay = self.scroll_top + (y - self.history_y()) as f64;
+            let i = self.rows.row_at(ay)?;
+            let grouped = self.c.messages.get(i)?.grouped;
+            self.rows
+                .on_name(
+                    i,
+                    grouped,
+                    x - self.list_x(),
+                    (ay - self.rows.top[i]) as f32,
+                )
+                .then_some(i)
+        });
+        if hover != self.rows.name_hover {
+            self.redraw.extend(self.rows.name_hover);
+            self.redraw.extend(hover);
+            self.rows.name_hover = hover;
+            self.need = true;
+        }
+    }
+
     /// Lifts the quote panel under the pointer and settles the one it left.
     pub fn track_quote_hover(&mut self) {
         let hover = self.pointer.and_then(|(x, y)| self.quote_link_at(x, y));

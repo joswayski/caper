@@ -954,6 +954,8 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.layer?.backgroundColor = NSColor.clear.cgColor
         avatarAction.layer?.backgroundColor = NSColor.clear.cgColor
         authorAction.profileFeedback = true; avatarAction.profileFeedback = true
+        // As web, the name underlines under the pointer so it reads as a link to the profile.
+        authorAction.hoverChanged = { [weak self] entered in self?.underlineAuthor(entered) }
         reactionFailure.textColor = NativeStyle.error
         reactionFailure.maximumNumberOfLines = 2; reactionFailure.lineBreakMode = .byWordWrapping
         reactionFailure.isHidden = true
@@ -1592,6 +1594,7 @@ enum PendingAction { case retry, edit, dismiss }
         mentionBar.backgroundColor = (pin != nil ? NativeStyle.pinGold : NativeStyle.accent).cgColor
         CATransaction.commit()
         author.stringValue = message.author.name
+        underlineAuthor(false)
         author.setAccessibilityElement(message.author.isGuest)
         authorAction.setAccessibilityLabel("Open profile for \(message.author.name)")
         authorAction.setAccessibilityIdentifier("profile-author-\(message.id)")
@@ -1693,6 +1696,14 @@ enum PendingAction { case retry, edit, dismiss }
         for button in previousReactions where !reactions.contains(where: { $0 === button }) { button.removeFromSuperview() }
         for button in reactions where button.superview == nil { addSubview(button) }
         needsLayout = true
+    }
+
+    private func underlineAuthor(_ on: Bool) {
+        author.attributedStringValue = NSAttributedString(string: author.stringValue, attributes: [
+            .font: author.font ?? NativeStyle.font(13, bold: true),
+            .foregroundColor: author.textColor ?? NativeStyle.text,
+            .underlineStyle: on ? NSUnderlineStyle.single.rawValue : 0,
+        ])
     }
 
     private static func showsEdited(_ message: ChatMessage) -> Bool {

@@ -2441,6 +2441,31 @@ impl App {
         }
     }
 
+    /// Underlines the thread row author name under `pointer`, as web.
+    fn set_thread_name_hover(&mut self, pointer: Option<(f32, f32)>) {
+        let hover = pointer.and_then(|(x, y)| {
+            if !self.in_thread(x, y) {
+                return None;
+            }
+            let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+                return None;
+            };
+            let t = self.thread.as_ref()?;
+            let top = t.row_y(i)? + HEADER_H - t.scroll;
+            let grouped = t.c.messages.get(i)?.grouped;
+            t.rows
+                .on_name(i, grouped, x - self.thread_x(), y - top)
+                .then_some(i)
+        });
+        if let Some(t) = &mut self.thread
+            && t.rows.name_hover != hover
+        {
+            t.rows.name_hover = hover;
+            self.dirty.thread = true;
+            self.need = true;
+        }
+    }
+
     pub(crate) fn clear_thread_hover(&mut self) {
         if let Some(t) = &mut self.thread
             && t.hover_row.take().is_some()
@@ -2493,11 +2518,13 @@ impl App {
                         )
                     });
                 self.set_thread_hover(hover);
+                self.set_thread_name_hover(Some((x, y)));
                 None
             }
             WM_MOUSELEAVE => {
                 self.thread.as_mut()?.hover_row = None;
                 self.set_thread_hover(None);
+                self.set_thread_name_hover(None);
                 self.dirty.thread = true;
                 self.need = true;
                 None

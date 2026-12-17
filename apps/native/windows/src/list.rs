@@ -658,6 +658,8 @@ pub struct Rows {
     pub control_hover: Option<(usize, Action)>,
     /// The row whose thread link is under the pointer: drawn lit, as web.
     pub thread_hover: Option<usize>,
+    /// The row whose author name is under the pointer: underlined, as web.
+    pub name_hover: Option<usize>,
     /// Each drawn reply's hanging string, by message id, and when it last
     /// stepped.
     dangles: HashMap<String, (Dangle, std::time::Instant)>,
@@ -688,6 +690,7 @@ impl Rows {
             quote_hover: None,
             control_hover: None,
             thread_hover: None,
+            name_hover: None,
             dangles: HashMap::new(),
         }
     }
@@ -1825,6 +1828,19 @@ impl Rows {
             && (hy..hy + AVATAR).contains(&y)
     }
 
+    /// Whether `(x, y)` (row coordinates) is on row `i`'s author name.
+    pub fn on_name(&self, i: usize, grouped: bool, x: f32, y: f32) -> bool {
+        let Some(row) = self.row(i) else {
+            return false;
+        };
+        let Some(h) = &row.header else {
+            return false;
+        };
+        let hy = content_top(grouped) + row.header_y;
+        let name_h = gfx::metrics(&h.name).height;
+        x >= BODY_X && x < BODY_X + h.name_w && y >= hy && y < hy + name_h
+    }
+
     /// Row `i`'s "View original" in its quote, relative to the row's
     /// top-left.
     /// Who a point on row `i` names, in row-local DIPs (from the row's left
@@ -2217,6 +2233,7 @@ pub fn draw_row(
         .control_hover
         .and_then(|(row, action)| (row == i).then_some(action));
     let thread_lit = rows.thread_hover == Some(i);
+    let name_lit = rows.name_hover == Some(i);
     let dangles = &mut rows.dangles;
     crate::motion::row(
         dc,
@@ -2237,6 +2254,7 @@ pub fn draw_row(
                 quote_lit,
                 lit,
                 thread_lit,
+                name_lit,
                 Some(dangles),
             )
         },
@@ -2258,6 +2276,7 @@ fn draw_content(
     // The Add reaction or chip under the pointer.
     lit: Option<Action>,
     thread_lit: bool,
+    name_lit: bool,
     // The reply strings by message id; none for a forwarded original, which has no quote.
     dangles: Option<&mut HashMap<String, (Dangle, std::time::Instant)>>,
 ) -> Result<()> {
@@ -2495,7 +2514,19 @@ fn draw_content(
                 f.next = Some(f.next.map_or(next, |n| n.min(next)));
                 f.animated.push(media_row);
             }
+            // As web, the name underlines under the pointer: it opens the
+            // profile. The shared layout is put back after drawing.
+            let whole = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: u32::MAX,
+            };
+            if name_lit {
+                h.name.SetUnderline(true, whole)?;
+            }
             crate::text::draw(dc, &h.name, BODY_X, hy, &g.brushes.text);
+            if name_lit {
+                h.name.SetUnderline(false, whole)?;
+            }
             if let Some((l, w)) = &h.admin {
                 let gold = crate::theme::pin_gold();
                 let bx = BODY_X + h.name_w + BADGE_GAP;
@@ -2846,6 +2877,7 @@ fn draw_content(
                     files.as_deref_mut(),
                     false,
                     None,
+                    false,
                     false,
                     None,
                 );
