@@ -2530,16 +2530,18 @@ mod tests {
     }
 
     #[test]
-    fn activity_sends_prompt_activity_frame_without_waiting_for_heartbeat() {
+    fn activity_after_idle_sends_prompt_activity_frame_without_waiting_for_heartbeat() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (idle_tx, idle_rx) = mpsc::channel::<()>();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
+            idle_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             socket
                 .send(WsMessage::Text(
                     json!({"type":"hello","idleTimeoutSeconds":600,"serverTime":0})
@@ -2571,6 +2573,11 @@ mod tests {
             MediaWatch::default(),
             events,
         );
+        // Idle for a minute before hello, so the next activity is a return from
+        // idle; steady activity waits for the regular heartbeat instead.
+        *control.activity.lock().unwrap() =
+            Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        idle_tx.send(()).unwrap();
         ready_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         control.activity();
         server.join().unwrap();

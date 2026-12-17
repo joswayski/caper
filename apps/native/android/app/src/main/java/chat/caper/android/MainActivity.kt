@@ -4512,6 +4512,8 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     val freshAttachmentUrls: Map<String, AttachmentUrls>,
     val attachmentProgress: Map<String, Int>,
     val localAttachmentPreviews: Map<String, String>,
+    /** The message being edited in the composer, which its row highlights. */
+    val editingMessageId: String?,
 ) {
     val account get() = directory.account
     val chatAuthorId get() = directory.chatAuthorId
@@ -4530,9 +4532,9 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     val canParticipate = state.canParticipate
     val canAddReactions = state.channelAllows(Permission.ADD_REACTIONS)
     return remember(directory, canParticipate, canAddReactions, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
-        state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews) {
+        state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews, state.composerEdit?.message?.id) {
         MessageRowState(directory, canParticipate, canAddReactions, state.focusedMessageId, state.thread?.rootId, blockedIds, reactionErrors,
-            state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews)
+            state.pinSaves, state.freshAttachmentUrls, state.attachmentProgress, state.localAttachmentPreviews, state.composerEdit?.message?.id)
     }
 }
 
@@ -4575,7 +4577,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     // A deleted message keeps its header and place, without its content, quote, forward, pin or reactions.
     val deleted = message.deletedAt != null
     val join = !deleted && isJoin(message)
-    val editingRow = !deleted && !inPins && state.composerEdit?.message?.id == message.id
+    val editingRow = !deleted && !inPins && state.editingMessageId == message.id
     // Pin ownership takes precedence over the mention wash; inline mention pills remain visible.
     val mentioned = message.pin == null && mentionsMe(message.content.mentions, message.author.id, state.account?.id ?: state.chatAuthorId)
     val replyWash = !deleted && message.replyTo != null && message.pin == null && state.threadRootId != message.id

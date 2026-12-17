@@ -98,7 +98,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(painterResource(R.drawable.caper_reply), null, Modifier.size(13.dp), tint = TextMuted)
+                    Icon(painterResource(R.drawable.lucide_reply), null, Modifier.size(13.dp), tint = TextMuted)
                     val raw = (reply.fullText ?: reply.text).trim()
                     val excerpt = when {
                         hidden -> ""
