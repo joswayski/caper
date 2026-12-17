@@ -366,10 +366,11 @@ export function voiceParts(
 ): [number, string][] {
   const parts: [number, string][] = [[stats.voiceCalls, plural(stats.voiceCalls, "call")]];
   if (stats.voiceCallMinutes !== undefined && stats.voiceCalls > 0) {
-    parts.push([averageMinutes(stats.voiceCallMinutes, stats.voiceCalls), "minute average call"]);
+    const average = averageMinutes(stats.voiceCallMinutes, stats.voiceCalls);
+    parts.push([average, `${plural(average, "minute")} per call`]);
   }
   if (stats.voiceCalls > 1 && stats.longestVoiceCallMinutes !== undefined) {
-    parts.push([stats.longestVoiceCallMinutes, "minute longest call"]);
+    parts.push([stats.longestVoiceCallMinutes, `${plural(stats.longestVoiceCallMinutes, "minute")}, longest call`]);
   }
   return parts;
 }
@@ -384,12 +385,16 @@ export function screenParts(
   const shares = stats.screenShares ?? 0;
   const parts: [number, string][] = [[shares, plural(shares, "screen share")]];
   if (shares > 1 && stats.screenShareMinutes !== undefined) {
-    parts.push([averageMinutes(stats.screenShareMinutes, shares), "minute average share"]);
+    const average = averageMinutes(stats.screenShareMinutes, shares);
+    parts.push([average, `${plural(average, "minute")} per share`]);
   }
   const watched = stats.screenWatchMinutes ?? 0;
   parts.push([watched, `${plural(watched, "minute")} watched`]);
   if (shares > 1 && stats.longestScreenShareMinutes !== undefined) {
-    parts.push([stats.longestScreenShareMinutes, "minute longest share"]);
+    parts.push([
+      stats.longestScreenShareMinutes,
+      `${plural(stats.longestScreenShareMinutes, "minute")}, longest share`,
+    ]);
   }
   return parts;
 }

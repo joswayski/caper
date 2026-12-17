@@ -44,8 +44,8 @@ describe("stats formatting", () => {
       }),
     ).toEqual([
       [4, "calls"],
-      [34, "minute average call"],
-      [60, "minute longest call"],
+      [34, "minutes per call"],
+      [60, "minutes, longest call"],
     ]);
 
     // Single call omits redundant longest call and uses singular call.
@@ -57,7 +57,7 @@ describe("stats formatting", () => {
       }),
     ).toEqual([
       [1, "call"],
-      [1, "minute average call"],
+      [1, "minute per call"],
     ]);
 
     // Older API without voiceCallMinutes or longestVoiceCallMinutes still shows call count.
@@ -73,12 +73,12 @@ describe("stats formatting", () => {
       screenParts({ screenShares: 3, screenShareMinutes: 70, screenWatchMinutes: 95, longestScreenShareMinutes: 40 }),
     ).toEqual([
       [3, "screen shares"],
-      [23, "minute average share"],
+      [23, "minutes per share"],
       [95, "minutes watched"],
-      [40, "minute longest share"],
+      [40, "minutes, longest share"],
     ]);
     // Short shares keep a tenth of a minute.
-    expect(screenParts({ screenShares: 4, screenShareMinutes: 13 })[1]).toEqual([3.3, "minute average share"]);
+    expect(screenParts({ screenShares: 4, screenShareMinutes: 13 })[1]).toEqual([3.3, "minutes per share"]);
     // One share: average and longest are that share, so they are left out.
     expect(
       screenParts({ screenShares: 1, screenShareMinutes: 12, screenWatchMinutes: 1, longestScreenShareMinutes: 12 }),
