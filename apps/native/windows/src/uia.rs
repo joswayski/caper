@@ -2536,6 +2536,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | crate::call::VPart::Deafen
                                 | crate::call::VPart::Leave
                                 | crate::call::VPart::Dismiss
+                                | crate::call::VPart::Open
                                 | crate::call::VPart::People
                                 | crate::call::VPart::Person(_)
                                 | crate::call::VPart::Volume
@@ -3200,10 +3201,12 @@ impl IRangeValueProvider_Impl for Node_Impl {
     }
 
     fn SmallChange(&self) -> Result<f64> {
-        Ok(if matches!(self.id, Id::Resize(_)) {
-            10.0
-        } else {
-            1.0
+        Ok(match self.id {
+            Id::Resize(_) => 10.0,
+            // A Fill bar's arrow-key step.
+            Id::Voice(_) => f64::from(crate::fill_bar::value::STEP),
+            Id::Settings(p) if p.is_volume() => f64::from(crate::fill_bar::value::STEP),
+            _ => 1.0,
         })
     }
 }

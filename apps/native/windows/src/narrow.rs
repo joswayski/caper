@@ -786,6 +786,8 @@ impl App {
         if !std::mem::take(&mut self.dirty.narrow) {
             return Ok(());
         }
+        // The strip's room timer steps while it shows.
+        self.arm_room_timer();
         let s = self.scale;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         // Usually none of these shows in the wide layout: then there is no
@@ -876,11 +878,23 @@ impl App {
                         .layout(&gfx::wide(&label), &self.g.formats.channel, room.max(1.0))?;
                 let title_w = gfx::metrics(&title).width.min(room);
                 self.narrow_label(dc, &label, (text_left, HEADER_H + 5.0, room, 24.0), false)?;
-                if let Some(timer) = call
-                    .as_ref()
-                    .filter(|c| c.status != Some("Connecting\u{2026}"))
-                    .and_then(|c| c.timer.clone())
-                {
+                // Your call's time, or the room's shared session time (muted).
+                let timer = match &call {
+                    Some(c) => c
+                        .timer
+                        .clone()
+                        .filter(|_| c.status != Some("Connecting\u{2026}")),
+                    None => self
+                        .live
+                        .as_ref()
+                        .zip(self.ids.channels.get(self.c.channel))
+                        .and_then(|(l, id)| l.voice_started(id))
+                        .map(|started| {
+                            let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                            caper_client::voice::session_duration(started, now)
+                        }),
+                };
+                if let Some(timer) = timer {
                     let l = self
                         .g
                         .layout(&gfx::wide(&timer), &self.g.formats.time, 80.0)?;
@@ -891,13 +905,13 @@ impl App {
                             &l,
                             x,
                             HEADER_H + 5.0 + (24.0 - gfx::metrics(&l).height) / 2.0,
-                            &self.g.solid(
-                                if call.as_ref().is_some_and(|c| c.status.is_some()) {
+                            &self
+                                .g
+                                .solid(if call.as_ref().is_none_or(|c| c.status.is_some()) {
                                     crate::theme::text_muted()
                                 } else {
                                     crate::theme::voice_green()
-                                },
-                            )?,
+                                })?,
                         );
                     }
                 }

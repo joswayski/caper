@@ -108,10 +108,13 @@ final class NativeSpaceTile: UIButton {
     }
 }
 
-/// B1 channel row: keeps the channel title header strictly free of avatars and
-/// live-count shift (ZERO hover slide), and renders a compact, 16pt-indented
-/// nested presence sub-row beneath any live channel.
+/// A channel row, and once anyone is in its voice one card in its place: the
+/// channel and the room's shared session time, then faces, names and Join or
+/// Switch. Your own call's card opens everyone's volume.
 final class NativeChannelView: UIStackView {
+    /// Others' live cards: a 3% wash of the text color.
+    private static let cardWash = CaperTheme.themed(UIColor.white.withAlphaComponent(0.03),
+                                                    UIColor(red: 11 / 255, green: 11 / 255, blue: 12 / 255, alpha: 0.03))
     private let model: AppModel
     private let id: String
     private let show: (WorkspaceSheet) -> Void
@@ -136,7 +139,7 @@ final class NativeChannelView: UIStackView {
         presence = NativeChannelPresenceRow(model: model, channelID: id, present: present, open: open)
         super.init(frame: .zero); axis = .vertical; spacing = 0
         header.spacing = 2; header.alignment = .center
-        for view in [name, muteIcon, quick, options] { header.addArrangedSubview(view) }
+        for view in [name, muteIcon, quick, presence.clock, options] { header.addArrangedSubview(view) }
         addArrangedSubview(header); addArrangedSubview(presence)
         name.titleLabel?.font = UIKitStyle.font(13, .medium); name.contentHorizontalAlignment = .leading
         name.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -197,7 +200,7 @@ final class NativeChannelView: UIStackView {
         configuration.attributedTitle = AttributedString(channelName + (unread ? " •" : ""), attributes: attributes)
         configuration.image = UIKitStyle.icon(directCall ? "phone" : channel?.private == true ? "lock" : "hash")?.resized(to: 14)
         configuration.imagePadding = 6; configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 2)
-        configuration.baseForegroundColor = model.selectedChannelID == id ? UIKitStyle.text : UIKitStyle.muted
+        configuration.baseForegroundColor = model.selectedChannelID == id || live ? UIKitStyle.text : UIKitStyle.muted
         name.configuration = configuration; name.alpha = muted ? 0.55 : 1; muteIcon.isHidden = !muted
         name.accessibilityLabel = channelName + (channel?.private == true && !directCall ? ", private" : "")
         name.accessibilityValue = [model.openingChannelID == id ? "Opening" : model.selectedChannelID == id ? "Selected" : "", unread ? "Unread activity" : "", muted ? "Muted" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
@@ -210,8 +213,23 @@ final class NativeChannelView: UIStackView {
             quick.accessibilityLabel = action.description; quick.accessibilityHint = action.help; quick.accessibilityIdentifier = "join-voice-\(id)"
         }
         presence.isHidden = !live
-        backgroundColor = .clear
-        layer.borderWidth = 0
+        // A live channel is one card: voice green for your call (amber while
+        // it connects), a faint wash for others'.
+        let pending = own ? VoicePresentation.pending(model.voice) : nil
+        isLayoutMarginsRelativeArrangement = live
+        directionalLayoutMargins = live ? NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 0) : .zero
+        layer.cornerRadius = CaperTheme.Radius.control
+        layer.cornerCurve = .continuous
+        if live {
+            backgroundColor = own ? (pending != nil ? UIColor(VoicePresentation.callAmberWash) : CaperTheme.UI.voiceSessionGreen.withAlphaComponent(0.06))
+                : Self.cardWash
+            layer.borderWidth = 1
+            layer.borderColor = (own ? (pending != nil ? UIColor(VoicePresentation.callAmberBorder) : CaperTheme.UI.voiceSessionGreen.withAlphaComponent(0.34))
+                : CaperTheme.UI.borderSubtle).cgColor
+        } else {
+            backgroundColor = .clear
+            layer.borderWidth = 0
+        }
         header.backgroundColor = (model.selectedChannelID == id && !SpaceGlowView.available) ? UIKitStyle.terracotta.withAlphaComponent(0.16) : .clear
         header.layer.cornerRadius = CaperTheme.Radius.control
         accessibilityIdentifier = own ? "own-voice-channel-\(id)" : live ? "live-room-\(id)" : nil
@@ -219,9 +237,9 @@ final class NativeChannelView: UIStackView {
     }
 }
 
-/// B1 compact indented nested presence sub-row directly beneath a live channel
-/// header (16pt left indent, 2pt left accent bar, compact avatars with speaking
-/// rings, names/duration, and a right-aligned Join/Switch pill for other rooms).
+/// A live channel card's second row: faces with speaking rings, the names, and
+/// Join or Switch on others' rooms. It also keeps the card's session time,
+/// which its channel's header shows right-aligned.
 private final class NativeChannelPresenceRow: UIView {
     private let model: AppModel
     private let channelID: String
@@ -229,7 +247,9 @@ private final class NativeChannelPresenceRow: UIView {
     private let open: () -> Void
     private let observer = ModelObserver()
     private let surface = UIView()
-    private let accentBar = UIView()
+    /// The room's shared session time, for everyone: voice green on your
+    /// call's card, muted on others'. NativeChannelView places it.
+    let clock = UIKitStyle.label(size: 11, weight: .medium, color: UIKitStyle.muted)
     private let facesStack = UIStackView()
     private let overflowLabel = UIKitStyle.label(size: 10, weight: .bold)
     private let summary = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
@@ -240,6 +260,7 @@ private final class NativeChannelPresenceRow: UIView {
     private var backgrounded = false
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var own = false
+    private var live = false
     private var people: [CallPerson] = []
     private var occupants: [VoiceSpectator] = []
     private var startedAt: Double?
@@ -258,17 +279,19 @@ private final class NativeChannelPresenceRow: UIView {
         surface.layer.cornerRadius = CaperTheme.Radius.item
         surface.clipsToBounds = true
         addSubview(surface)
-        accentBar.translatesAutoresizingMaskIntoConstraints = false
-        accentBar.layer.cornerRadius = 1
-        surface.addSubview(accentBar)
+        clock.font = UIFontMetrics.default.scaledFont(for: .monospacedDigitSystemFont(ofSize: 11, weight: .medium))
+        clock.accessibilityLabel = "Voice session duration"
+        clock.setContentHuggingPriority(.required, for: .horizontal)
+        clock.setContentCompressionResistancePriority(.required, for: .horizontal)
+        clock.isHidden = true
 
         facesStack.axis = .horizontal
         facesStack.spacing = -5
         facesStack.alignment = .center
         facesStack.isUserInteractionEnabled = false
 
-        overflowLabel.backgroundColor = UIKitStyle.raised
-        overflowLabel.layer.cornerRadius = 9
+        overflowLabel.backgroundColor = UIKitStyle.composer
+        overflowLabel.layer.cornerRadius = CaperTheme.Radius.control - 4
         overflowLabel.clipsToBounds = true
         overflowLabel.textAlignment = .center
         overflowLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -293,19 +316,15 @@ private final class NativeChannelPresenceRow: UIView {
         addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(held)))
 
         NSLayoutConstraint.activate([
-            surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor),
             surface.trailingAnchor.constraint(equalTo: trailingAnchor),
-            surface.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            surface.topAnchor.constraint(equalTo: topAnchor),
+            surface.bottomAnchor.constraint(equalTo: bottomAnchor),
             surface.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
-            accentBar.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
-            accentBar.topAnchor.constraint(equalTo: surface.topAnchor, constant: 6),
-            accentBar.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -6),
-            accentBar.widthAnchor.constraint(equalToConstant: 1.5),
             overflowLabel.heightAnchor.constraint(equalToConstant: 18),
             overflowLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 22),
             join.heightAnchor.constraint(equalToConstant: 30),
-            content.leadingAnchor.constraint(equalTo: accentBar.trailingAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 6),
             content.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -6),
             content.topAnchor.constraint(equalTo: surface.topAnchor, constant: 4),
             content.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -4),
@@ -376,21 +395,15 @@ private final class NativeChannelPresenceRow: UIView {
         own = model.voice.isActive(channelID: channelID)
         people = own ? VoicePresentation.people(model) : []
         occupants = own ? [] : VoicePresentation.occupants(model, channelID: channelID)
+        live = own || !occupants.isEmpty
         startedAt = own ? VoicePresentation.startedAt(model)
             : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
         syncTimer()
-        let pending = own ? VoicePresentation.pending(model.voice) : nil
         let isJoining = own && model.voice.phase == .joining
-
-        if own {
-            // The washes carry their own faint 7% alpha; withAlphaComponent would replace it.
-            surface.backgroundColor = UIColor(pending != nil ? VoicePresentation.callAmberWash : VoicePresentation.callTopWash)
-            accentBar.backgroundColor = pending != nil ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
-        } else {
-            surface.backgroundColor = .clear
-            accentBar.backgroundColor = UIKitStyle.border
-        }
+        // The card (NativeChannelView) carries the wash; this row stays clear.
+        surface.backgroundColor = .clear
+        overflowLabel.backgroundColor = UIKitStyle.composer
 
         let shown: [(id: String, name: String, avatarID: Int?, picture: CaperPicture?, speaking: Bool)]
         let total: Int
@@ -459,7 +472,7 @@ private final class NativeChannelPresenceRow: UIView {
                 summary.text = ring.label
                 summary.textColor = ring == .calling ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
             } else if people.count <= 1 {
-                summary.text = "In voice"
+                summary.text = "Just you"
                 summary.textColor = CaperTheme.UI.voiceSessionGreen
             } else {
                 summary.text = LiveNow.names(people.map { $0.isSelf ? "You" : $0.name })
@@ -469,6 +482,12 @@ private final class NativeChannelPresenceRow: UIView {
             summary.text = LiveNow.roomNames(occupants)
             summary.textColor = UIKitStyle.muted
         }
+        // While your call joins, its summary says Connecting… instead.
+        let time = live && !(own && model.voice.phase == .joining) ? startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } : nil
+        clock.isHidden = time == nil
+        clock.text = time
+        clock.accessibilityValue = time
+        clock.textColor = own ? CaperTheme.UI.voiceSessionGreen : UIKitStyle.muted
     }
 }
 
@@ -480,11 +499,12 @@ extension NativeChannelPresenceRow: UIGestureRecognizerDelegate {
     }
 }
 
-/// A2 attached voice drawer docked inside the top of the bottom account box on iOS:
-/// pure neutral surface, fixed two-line header (`#channel` over flat dot, emerald
-/// timer or amber status, and optional cross-space name), others-only clickable
-/// strip opening `NativeVoiceParticipants`, and borderless Mute + Deafen (+
-/// loudspeaker when built-in) + soft red-wash Disconnect right in the drawer.
+/// Your call, docked above the account row, with Share and Leave beside its
+/// name. When its channel's card is listed above, the name is one slim line
+/// (dot and `#channel`): the card carries the time and the people. Otherwise
+/// (another space, a DM, a visited channel) `#channel` sits over dot · timer
+/// · space, with the others beneath, who open everyone's volume. Mute, Deafen
+/// and the loudspeaker stay in the deck below, as the phone's account row has none.
 final class NativeVoiceDrawer: UIView {
     var onStateChange: ((_ active: Bool, _ pending: Bool) -> Void)? {
         didSet { onStateChange?(active, pending) }
@@ -494,6 +514,8 @@ final class NativeVoiceDrawer: UIView {
     private let observer = ModelObserver()
     private let stack = UIStackView()
     private let dot = UIView()
+    /// The slim line's dot, beside `#channel`.
+    private let titleDot = UIView()
     private let channelButton = UIButton(type: .custom)
     private let titleLabel = UIKitStyle.label(size: 13, weight: .bold)
     private let clockLabel = UIKitStyle.label(size: 11, color: CaperTheme.UI.voiceSessionGreen)
@@ -501,12 +523,13 @@ final class NativeVoiceDrawer: UIView {
     private let timerSepLabel = UIKitStyle.label("·", size: 11, color: UIKitStyle.muted)
     private let spaceSepLabel = UIKitStyle.label("·", size: 11, color: UIKitStyle.muted)
     private let spaceLabel = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
+    private let metaLine = UIStackView()
     private let othersDivider = UIView()
     private let othersButton = UIButton(type: .custom)
     private let otherFacesStack = UIStackView()
     private let othersOverflow = UIKitStyle.label(size: 10, weight: .bold)
     private let othersNames = UIKitStyle.label(size: 12, color: UIKitStyle.muted)
-    private let othersCue = UIKitStyle.label("Volume ⌄", size: 11, color: UIKitStyle.muted)
+    private let othersCue = UIImageView(image: UIImage(systemName: "slider.horizontal.3"))
     private let deckDivider = UIView()
     private let deck = UIStackView()
     private lazy var mute = IconButton(icon: "mic", label: "Mute microphone", side: 44) { [model] in VoicePresentation.toggleMute(model.voice) }
@@ -524,6 +547,8 @@ final class NativeVoiceDrawer: UIView {
         button.layer.cornerRadius = CaperTheme.Radius.control
         return button
     }()
+    /// The call's channel card is listed in the space shown: one slim line.
+    private var slim = false
     private var timer: Timer?
     private var backgrounded = false
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -560,10 +585,16 @@ final class NativeVoiceDrawer: UIView {
         spaceLabel.lineBreakMode = .byTruncatingTail
         spaceLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        // Fixed two-line header: `#channel` on top, flat dot + status/timer + space below.
-        let metaLine = UIStackView(arrangedSubviews: [dot, statusLabel, timerSepLabel, clockLabel, spaceSepLabel, spaceLabel, UIView()])
+        // `#channel` on top, flat dot + status/timer + space below; slim, the dot leads `#channel`.
+        titleDot.layer.cornerRadius = 3
+        titleDot.translatesAutoresizingMaskIntoConstraints = false
+        titleDot.isAccessibilityElement = false
+        let titleLine = UIStackView(arrangedSubviews: [titleDot, titleLabel])
+        titleLine.spacing = 7; titleLine.alignment = .center
+        metaLine.addArrangedSubview(dot)
+        [statusLabel, timerSepLabel, clockLabel, spaceSepLabel, spaceLabel, UIView()].forEach(metaLine.addArrangedSubview)
         metaLine.spacing = 5; metaLine.alignment = .center
-        let headerInner = UIStackView(arrangedSubviews: [titleLabel, metaLine])
+        let headerInner = UIStackView(arrangedSubviews: [titleLine, metaLine])
         headerInner.axis = .vertical; headerInner.spacing = 2
         headerInner.isUserInteractionEnabled = false
         headerInner.translatesAutoresizingMaskIntoConstraints = false
@@ -586,6 +617,9 @@ final class NativeVoiceDrawer: UIView {
         othersOverflow.setContentCompressionResistancePriority(.required, for: .horizontal)
         othersNames.lineBreakMode = .byTruncatingTail
         othersNames.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        othersCue.tintColor = UIKitStyle.muted
+        othersCue.contentMode = .center
+        othersCue.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
         othersCue.setContentCompressionResistancePriority(.required, for: .horizontal)
         let othersInner = UIStackView(arrangedSubviews: [otherFacesStack, othersOverflow, othersNames, othersCue])
         othersInner.spacing = 6; othersInner.alignment = .center
@@ -617,12 +651,18 @@ final class NativeVoiceDrawer: UIView {
         let deckSpacer = UIView()
         deckSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         deckSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        [mute, deafen, speaker, share.view, deckSpacer, leave].forEach(deck.addArrangedSubview)
+        [mute, deafen, speaker, deckSpacer].forEach(deck.addArrangedSubview)
+
+        // Share and Leave: two small icons beside the call's name.
+        let head = UIStackView(arrangedSubviews: [channelButton, share.view, leave])
+        head.spacing = 4; head.alignment = .center
+        head.isLayoutMarginsRelativeArrangement = true
+        head.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8)
 
         stack.axis = .vertical
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
-        [channelButton, othersDivider, othersButton, deckDivider, deck].forEach(stack.addArrangedSubview)
+        [head, othersDivider, othersButton, deckDivider, deck].forEach(stack.addArrangedSubview)
         addSubview(stack)
 
         NSLayoutConstraint.activate([
@@ -632,11 +672,13 @@ final class NativeVoiceDrawer: UIView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             dot.widthAnchor.constraint(equalToConstant: 6),
             dot.heightAnchor.constraint(equalToConstant: 6),
+            titleDot.widthAnchor.constraint(equalToConstant: 6),
+            titleDot.heightAnchor.constraint(equalToConstant: 6),
             headerInner.leadingAnchor.constraint(equalTo: channelButton.leadingAnchor, constant: 12),
             headerInner.trailingAnchor.constraint(equalTo: channelButton.trailingAnchor, constant: -12),
             headerInner.topAnchor.constraint(equalTo: channelButton.topAnchor, constant: 8),
             headerInner.bottomAnchor.constraint(equalTo: channelButton.bottomAnchor, constant: -8),
-            channelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            channelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             othersDivider.heightAnchor.constraint(equalToConstant: 1),
             othersOverflow.heightAnchor.constraint(equalToConstant: 18),
             othersOverflow.widthAnchor.constraint(greaterThanOrEqualToConstant: 22),
@@ -700,6 +742,7 @@ final class NativeVoiceDrawer: UIView {
 
         guard active, let context else {
             dot.layer.removeAnimation(forKey: "pulse")
+            titleDot.layer.removeAnimation(forKey: "pulse")
             if wasActive != active || wasPending != pending { onStateChange?(false, false) }
             return
         }
@@ -708,6 +751,11 @@ final class NativeVoiceDrawer: UIView {
         accessibilityLabel = "Your call in \(place)"
         let elsewhere = !context.direct && !context.spaceID.isEmpty && context.spaceID != model.detail?.space.id
         showSpace = elsewhere && !context.spaceName.isEmpty
+        // Its card is listed in the space shown: the card carries the time and people.
+        slim = !context.direct && !context.spaceID.isEmpty && context.spaceID == model.detail?.space.id
+            && model.detail?.channels.contains(where: { $0.id == context.channelID }) == true
+        metaLine.isHidden = slim
+        titleDot.isHidden = !slim
         titleLabel.text = place
         channelButton.accessibilityLabel = showSpace ? "\(place) · \(context.spaceName)" : place
         spaceLabel.text = showSpace ? context.spaceName : nil
@@ -725,33 +773,37 @@ final class NativeVoiceDrawer: UIView {
 
         dot.backgroundColor = quietStatus ? UIKitStyle.muted
             : pending ? UIColor(VoicePresentation.connecting) : CaperTheme.UI.voiceSessionGreen
+        titleDot.backgroundColor = dot.backgroundColor
         othersDivider.backgroundColor = UIKitStyle.border
         deckDivider.backgroundColor = UIKitStyle.border
         deck.backgroundColor = .clear
 
         // Pulses only while connecting or reconnecting; a connected call's dot holds a steady flat green.
-        if pending, !UIKitStyle.reduceMotion {
-            if dot.layer.animation(forKey: "pulse") == nil {
-                let pulse = CABasicAnimation(keyPath: "opacity")
-                pulse.fromValue = 1.0; pulse.toValue = 0.35; pulse.duration = 0.7
-                pulse.autoreverses = true; pulse.repeatCount = .infinity
-                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                dot.layer.add(pulse, forKey: "pulse")
+        for shown in [dot, titleDot] {
+            if pending, !UIKitStyle.reduceMotion {
+                if shown.layer.animation(forKey: "pulse") == nil {
+                    let pulse = CABasicAnimation(keyPath: "opacity")
+                    pulse.fromValue = 1.0; pulse.toValue = 0.35; pulse.duration = 0.7
+                    pulse.autoreverses = true; pulse.repeatCount = .infinity
+                    pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    shown.layer.add(pulse, forKey: "pulse")
+                }
+            } else {
+                shown.layer.removeAnimation(forKey: "pulse")
+                shown.layer.opacity = 1
             }
-        } else {
-            dot.layer.removeAnimation(forKey: "pulse")
-            dot.layer.opacity = 1
         }
 
         // ZERO duplicate self-profile: filter out self from the drawer strip.
         let others = VoicePresentation.people(model).filter { !$0.isSelf }
-        let showOthers = !isJoining && !others.isEmpty
+        let showOthers = !slim && !isJoining && !others.isEmpty
         othersDivider.isHidden = !showOthers
         othersButton.isHidden = !showOthers
         if showOthers {
             let names = LiveNow.names(others.map(\.name))
             othersNames.text = names
-            othersButton.accessibilityLabel = "Others in \(place): \(names). Open volume controls"
+            othersButton.accessibilityLabel = "Others in \(place): \(names)"
+            othersButton.accessibilityHint = "Opens everyone's volume"
             let shown = Array(others.prefix(4))
             let key = shown.map { "\($0.id)|\($0.name)|\($0.avatarID ?? -1)|\($0.picture?.asset ?? "")" }
             if key != otherKey {
@@ -796,14 +848,15 @@ final class NativeVoiceDrawer: UIView {
         speaker.tintColor = UIKitStyle.text
         speaker.backgroundColor = controlFill
 
-        share.render(joining: isJoining, controlFill: controlFill)
+        // Share stays neutral beside the name; it washes green while sharing.
+        share.render(joining: isJoining, controlFill: .clear)
 
         updateClock()
         if wasActive != active || wasPending != pending { onStateChange?(active, pending) }
     }
 
     private func updateClock() {
-        let hide = !active || model.voice.phase == .joining || model.voice.phase == .leaving || startedAt == nil
+        let hide = !active || slim || model.voice.phase == .joining || model.voice.phase == .leaving || startedAt == nil
         clockLabel.isHidden = hide
         clockLabel.textColor = (active && model.voice.phase == .reconnecting)
             ? UIKitStyle.muted
@@ -863,7 +916,7 @@ private final class NativeCompactAvatar: UIView {
     }
 }
 
-/// Participant sliders are retained while speech/roster observations refresh.
+/// Participant volume bars are retained while speech/roster observations refresh.
 private final class NativeVoiceParticipants: UIViewController {
     private let model: AppModel
     private let channelID: String
@@ -919,15 +972,17 @@ private final class NativeParticipantRow: UIStackView {
     private let avatar = AvatarView(side: 30)
     private let name = UIKitStyle.label(size: 13)
     private let status = UIKitStyle.label(size: 11, color: UIKitStyle.muted)
-    private let volume = UIKitStyle.label(size: 12, weight: .bold)
-    private let slider = UISlider()
+    /// Your input volume on your own row; their volume on anyone else's.
+    private lazy var slider = UIKitVolumeBar(label: "Volume") { [weak self] value in
+        guard let self else { return }
+        if self.own { self.voice.setInputGain(value) } else { self.voice.setParticipantGain(value, participantID: self.id) }
+    }
     private let localMute = UISwitch()
     private let muteRow = UIStackView()
     private let note = UIKitStyle.label("Only changes what you hear.", size: 10, color: UIKitStyle.muted)
-    /// Your own row: the slider is your input volume, with output beneath it.
+    /// Your own row: Input, with Output beneath it.
     private var own = false
-    private let output = UIKitStyle.label(size: 12, weight: .bold)
-    private let outputSlider = UISlider()
+    private lazy var outputSlider = UIKitVolumeBar(label: "Output") { [weak self] value in self?.voice.setOutputGain(value) }
     private let controls = UIStackView()
     private let audio: CaperButton
     init(voice: VoiceClient, id: String, toggle: @escaping () -> Void) {
@@ -937,16 +992,11 @@ private final class NativeParticipantRow: UIStackView {
         let words = UIStackView(arrangedSubviews: [name, status]); words.axis = .vertical; words.spacing = 2
         let header = UIStackView(arrangedSubviews: [avatar, words, audio]); header.spacing = 10; header.alignment = .center; addArrangedSubview(header)
         controls.axis = .vertical; controls.spacing = 6; addArrangedSubview(controls)
-        for gain in [slider, outputSlider] {
-            gain.minimumValue = 0; gain.maximumValue = 200; gain.tintColor = UIKitStyle.terracottaBright
-            gain.addTarget(self, action: #selector(adjusted(_:)), for: .valueChanged)
-            let reset = UITapGestureRecognizer(target: self, action: #selector(resetGain(_:))); reset.numberOfTapsRequired = 2; gain.addGestureRecognizer(reset)
-        }
-        outputSlider.accessibilityLabel = "Output volume"
+        for gain in [slider, outputSlider] { gain.heightAnchor.constraint(equalToConstant: VolumeBar.touchHeight).isActive = true }
         localMute.onTintColor = UIKitStyle.terracotta; localMute.accessibilityLabel = "Mute for me"
         localMute.addTarget(self, action: #selector(muted), for: .valueChanged)
         [UIKitStyle.label("Mute for me", size: 12), localMute].forEach(muteRow.addArrangedSubview); muteRow.alignment = .center
-        [volume, slider, output, outputSlider, muteRow, note].forEach(controls.addArrangedSubview)
+        [slider, outputSlider, muteRow, note].forEach(controls.addArrangedSubview)
         accessibilityIdentifier = "voice-participant-\(id)"; audio.accessibilityIdentifier = "participant-audio-\(id)"; layer.cornerRadius = CaperTheme.Radius.control
     }
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -957,24 +1007,13 @@ private final class NativeParticipantRow: UIStackView {
         own = person.isSelf
         audio.accessibilityLabel = own ? "Your audio settings" : "Audio controls for \(person.name)"; audio.accessibilityValue = expanded ? "Expanded" : "Collapsed"
         controls.isHidden = !expanded; backgroundColor = expanded ? UIKitStyle.raised : .clear
-        [output, outputSlider].forEach { $0.isHidden = !own }
+        outputSlider.isHidden = !own
         [muteRow, note].forEach { $0.isHidden = own }
-        let gain = own ? voice.inputGain : voice.participantGains[id] ?? 100
-        if !slider.isTracking { slider.value = Float(gain) }; volume.text = "\(own ? "Input" : "User") volume · \(gain)%"
-        slider.accessibilityLabel = own ? "Input volume" : "\(person.name) volume"; slider.accessibilityValue = "\(gain)%"
-        let outputGain = voice.outputGain
-        if !outputSlider.isTracking { outputSlider.value = Float(outputGain) }; output.text = "Output volume · \(outputGain)%"; outputSlider.accessibilityValue = "\(outputGain)%"
+        slider.label = own ? "Input" : "Volume"
+        slider.accessibleName = own ? nil : VolumeBar.accessibilityName(label: person.name)
+        slider.value = own ? voice.inputGain : voice.participantGains[id] ?? VolumeBar.neutral
+        outputSlider.value = voice.outputGain
         localMute.isOn = person.locallyMuted
-    }
-    @objc private func adjusted(_ gain: UISlider) {
-        let value = gain.isTracking && abs(gain.value - 100) <= 4 ? 100 : Int(gain.value.rounded())
-        gain.value = Float(value)
-        if gain === outputSlider { voice.setOutputGain(value) }
-        else if own { voice.setInputGain(value) }
-        else { voice.setParticipantGain(value, participantID: id) }
-    }
-    @objc private func resetGain(_ gesture: UITapGestureRecognizer) {
-        guard let gain = gesture.view as? UISlider else { return }; gain.value = 100; adjusted(gain)
     }
     @objc private func muted() { voice.setParticipantMuted(localMute.isOn, participantID: id) }
 }
@@ -1062,6 +1101,8 @@ final class NativeVoiceStripController: UIViewController {
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var availability: Task<Void, Never>?
     private var channelID: String?
+    /// Your call's time, or the shown room's shared session time.
+    private var clockStart: Double?
     private var faceKey: [String] = []
     private var lastWidth: CGFloat = 0
     init(model: AppModel, browse: @escaping () -> Void) {
@@ -1136,7 +1177,7 @@ final class NativeVoiceStripController: UIViewController {
     }
     override func viewDidDisappear(_ animated: Bool) { super.viewDidDisappear(animated); visible = false; observer.stop(); timer?.invalidate(); timer = nil; availability?.cancel(); channelID = nil }
     private func syncTimer() {
-        if visible && VoicePresentation.startedAt(model) != nil && !backgrounded {
+        if visible && clockStart != nil && !backgrounded {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
             }
@@ -1144,9 +1185,11 @@ final class NativeVoiceStripController: UIViewController {
             timer?.invalidate(); timer = nil
         }
     }
-    private func updateClock() { clock.text = VoicePresentation.startedAt(model).map { VoicePresentation.duration(startedAt: $0, now: .now) } }
+    private func updateClock() {
+        clock.text = clockStart.map { VoicePresentation.duration(startedAt: $0, now: .now) }
+        clock.accessibilityValue = clock.text
+    }
     private func render() {
-        syncTimer()
         let channel = Self.channel(model)
         if channelID != channel?.id {
             channelID = channel?.id; availability?.cancel()
@@ -1155,6 +1198,13 @@ final class NativeVoiceStripController: UIViewController {
         let own = VoicePresentation.active(model.voice) && model.voice.context != nil
         let occupants = channel.map { VoicePresentation.occupants(model, channelID: $0.id) } ?? []
         let visible = own || !occupants.isEmpty
+        // Your call's time; else the room's shared session time, muted beside its names.
+        clockStart = own ? VoicePresentation.startedAt(model)
+            : channel.flatMap { channel in
+                model.voicePresence.sessionStartedAt(for: channel.id) ?? model.visitVoicePresence.sessionStartedAt(for: channel.id)
+                    ?? model.directCallPresence.sessionStartedAt(for: channel.id)
+            }
+        syncTimer()
         height.constant = visible ? 60 : 0; view.accessibilityElementsHidden = !visible
         let pending = own ? VoicePresentation.status(model.voice) : nil
         // "Calling…" is connected; only connection progress turns the strip amber.
@@ -1163,7 +1213,8 @@ final class NativeVoiceStripController: UIViewController {
         view.backgroundColor = UIKitStyle.raised
         dot.isHidden = !own
         dot.backgroundColor = connected ? UIColor(CaperTheme.voiceSessionGreen) : UIColor(red: 0.85, green: 0.65, blue: 0.31, alpha: 1)
-        open.isEnabled = own; [mute, deafen, leave].forEach { $0.isHidden = !own }; join.isHidden = own; clock.isHidden = !own
+        open.isEnabled = own; [mute, deafen, leave].forEach { $0.isHidden = !own }; join.isHidden = own; clock.isHidden = !visible || clockStart == nil
+        clock.textColor = own ? UIColor(CaperTheme.voiceSessionGreen) : UIKitStyle.muted
         let people = VoicePresentation.people(model)
         if own, let context = model.voice.context {
             open.setTitle(context.label, for: .normal)

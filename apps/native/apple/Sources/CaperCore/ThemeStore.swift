@@ -457,6 +457,16 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
         doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.10)
                     : NSColor.white.withAlphaComponent(0.09)
     }
+    /// The generated borderSubtle token: live channel cards and the Fill bar's rim.
+    public nonisolated static let borderSubtleColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 15/255, green: 23/255, blue: 42/255, alpha: 0.08)
+                    : NSColor.white.withAlphaComponent(0.08)
+    }
+    /// A live channel card's faint wash (3% of the text color).
+    public nonisolated static let liveCardWashColor = dynamicNSColor { doc in
+        doc.isLight ? NSColor(srgbRed: 11/255, green: 11/255, blue: 12/255, alpha: 0.03)
+                    : NSColor.white.withAlphaComponent(0.03)
+    }
     #endif
 
     public static func decode(_ raw: String) throws -> CaperThemeDocument {

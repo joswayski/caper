@@ -29,6 +29,7 @@ mod drop_overlay;
 mod embeds;
 mod emoji;
 mod files;
+mod fill_bar;
 mod forward;
 mod gifs;
 mod glow;
@@ -4538,6 +4539,8 @@ impl App {
                     }
                     self.need = true;
                 }
+                // Live channels' session timers, once a second while one shows.
+                call::TIMER_ROOMS => self.room_tick(),
                 // Speaking rings, their release and the call's running time;
                 // a minimized or hidden-to-tray window stops the step until restored.
                 call::TIMER_CALL => {
@@ -4799,7 +4802,7 @@ impl App {
                         }
                     } else if let Some(p) = self.voice_at(x, y) {
                         self.voice_activate(p);
-                    } else if self.on_call(x, y) || self.open_call_people_at(x, y) {
+                    } else if self.on_call(x, y) || self.open_call_people_at(x, y, false) {
                     } else if let Some(spot) = self.hover_invite {
                         self.invite_activate(spot);
                     } else if self.space_options_hover {
@@ -4854,7 +4857,7 @@ impl App {
                     && let Some(thread::Part::Row(i)) = self.thread_hit(x, y)
                 {
                     self.open_thread_context_menu(i, x, y);
-                } else if self.open_call_people_at(x, y) {
+                } else if self.open_call_people_at(x, y, true) {
                 } else if let Some(i) = self.hover_space {
                     // Right-click, or press and hold on a touch screen: the
                     // space name's menu, out from the tile.
@@ -6970,7 +6973,7 @@ impl App {
                 .collect();
             let options_hover = self.hover_channel_options;
             // A hovered quiet row's Join headphones; live rows show their
-            // Join/Switch pill inside the nested presence sub-row instead.
+            // Join/Switch pill on their card's second row instead.
             let joins: Vec<Option<(bool, bool)>> = (0..c.channels.len())
                 .map(|i| {
                     self.join_action(i)
@@ -6978,6 +6981,8 @@ impl App {
                 })
                 .collect();
             let voice_hover = self.voice_hover;
+            // Cards' timers step while one shows (a space or Browse just opened).
+            self.arm_room_timer();
             let side_ring = self
                 .side_focus
                 .filter(|_| self.side_ring && !self.is_narrow());
@@ -7058,12 +7063,24 @@ impl App {
                     };
                     let (w, h) = (self.sidebar_w() - 24.0, CHANNEL_H - 2.0);
                     let r = rect(12.0, y, 12.0 + w, y + h);
+                    // A live channel is one card; its row's highlight sits
+                    // inside the card's edge.
+                    let card = self.channel_live(i);
+                    let (fill_r, fill_radius) = if card {
+                        self.draw_channel_card_surface(g, dc, i)?;
+                        (
+                            rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom),
+                            RADIUS - 1.0,
+                        )
+                    } else {
+                        (r, RADIUS)
+                    };
                     if i == c.channel && c.direct.is_none() {
                         if !glow_active {
-                            fill_round(dc, r, RADIUS, &g.brushes.selected);
+                            fill_round(dc, fill_r, fill_radius, &g.brushes.selected);
                         }
                     } else if hover == Some(i) {
-                        fill_round(dc, r, RADIUS, &g.brushes.hover);
+                        fill_round(dc, fill_r, fill_radius, &g.brushes.hover);
                     }
                     let (menu, muted, error, shown) = &channel_menus[i];
                     let cy = y + h / 2.0;
@@ -7083,6 +7100,10 @@ impl App {
                             1.0,
                         );
                         right = b.left - 4.0;
+                    }
+                    // The room's shared session timer, right-aligned.
+                    if card {
+                        right = self.draw_channel_timer(g, dc, i, right, y, h)?;
                     }
                     if let Some((_, enabled)) = joins[i] {
                         let b = rect(r.right - 58.0, cy - 12.0, r.right - 34.0, cy + 12.0);
@@ -7167,7 +7188,11 @@ impl App {
                         l,
                         40.0,
                         y + 6.0,
-                        if i == c.channel { bright } else { quiet },
+                        if i == c.channel || card {
+                            bright
+                        } else {
+                            quiet
+                        },
                     );
                     dc.PopAxisAlignedClip();
                     // A failed notification change, after the name.
@@ -7179,8 +7204,8 @@ impl App {
                             text::draw(dc, &el, nx, y + 7.0, &g.brushes.error);
                         }
                     }
-                    if self.channel_live(i) {
-                        self.draw_channel_presence(g, dc, i)?;
+                    if card {
+                        self.draw_channel_card(g, dc, i)?;
                     }
                 }
                 invites::draw_channel_plus(g, dc, channel_plus, invite_hover, sw);

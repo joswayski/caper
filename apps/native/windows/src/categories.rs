@@ -89,8 +89,8 @@ impl App {
     }
 
     /// Whether channel `i` has people in voice: it stays shown in a
-    /// collapsed category, as web keeps live rows, and allocates a nested
-    /// presence sub-row underneath its main channel row.
+    /// collapsed category, as web keeps live rows, and becomes a card that
+    /// reaches below its row (`App::channel_extra`).
     pub fn channel_live(&self, i: usize) -> bool {
         let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
             return false;
@@ -108,10 +108,7 @@ impl App {
         let mut y = CHANNEL_TOP;
         for (i, row) in rows.iter_mut().enumerate().take(first) {
             *row = Some(y);
-            y += CHANNEL_H;
-            if self.channel_live(i) {
-                y += CHANNEL_PRESENCE_H;
-            }
+            y += CHANNEL_H + self.channel_extra(i);
         }
         let mut headings = Vec::new();
         for k in self.shown_categories() {
@@ -127,10 +124,7 @@ impl App {
                 let open = i == self.c.channel && self.c.direct.is_none();
                 if !collapsed || live || open {
                     *row = Some(y);
-                    y += CHANNEL_H;
-                    if live {
-                        y += CHANNEL_PRESENCE_H;
-                    }
+                    y += CHANNEL_H + self.channel_extra(i);
                 }
             }
         }

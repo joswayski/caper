@@ -1980,7 +1980,8 @@ final class CaperUIKitParityTests: XCTestCase {
             sleep(2)
             capture("\(prefix)-call-card")
             if prefix == "uikit" {
-                app.buttons["voice-drawer-others"].firstMatch.tap()
+                // Your call's card is listed in Browse, so the dock is one slim row; its faces open everyone.
+                app.descendants(matching: .any)["voice-face-fixture-remote"].firstMatch.tap()
             } else {
                 app.descendants(matching: .any)["voice-face-fixture-remote"].firstMatch.press(forDuration: 0.8)
             }

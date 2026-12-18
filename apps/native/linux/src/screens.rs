@@ -105,7 +105,7 @@ impl App {
                 Icon::ScreenShare
             },
             if sharing { "#4cc970" } else { "#f3f4f5" },
-            15,
+            14,
         );
         image.set_halign(gtk::Align::Center);
         image.set_valign(gtk::Align::Center);

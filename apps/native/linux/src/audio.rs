@@ -5,6 +5,7 @@
 //! `audio-preferences-v1`. A child of `app`.
 
 use super::{App, clear};
+use crate::fill_bar::FillBar;
 use crate::images::Icon;
 use crate::ui::label;
 use caper_client::voice::{MicrophoneState, VoiceOperation};
@@ -22,8 +23,8 @@ const WAVE_TICK: Duration = Duration::from_millis(33);
 pub(super) struct AudioDialog {
     window: gtk::Window,
     pickers: [Picker; 2],
-    speaker_gain: gtk::Scale,
-    microphone_gain: gtk::Scale,
+    speaker_gain: FillBar,
+    microphone_gain: FillBar,
     speaker_test: gtk::Button,
     speaker_error: gtk::Label,
     device_error: gtk::Label,
@@ -89,38 +90,25 @@ impl App {
             .collect()
     }
 
-    /// Your Input volume or Output volume, 0–200%, on the saved preferences.
-    pub(super) fn own_volume(self: &Rc<Self>, input: bool) -> gtk::Scale {
-        let title = if input {
+    /// Your Input or Output volume, 0–200%, on the saved preferences, as a
+    /// Fill bar labelled `label`.
+    pub(super) fn own_volume(self: &Rc<Self>, input: bool, label: &str) -> FillBar {
+        let name = if input {
             "Input volume"
         } else {
             "Output volume"
         };
-        let scale: gtk::Scale = crate::app::named("GtkScale", title);
         let preferences = self.voice.borrow().preferences.clone();
         let value = if input {
             preferences.input_percent
         } else {
             preferences.master_percent
         };
-        scale.set_adjustment(&gtk::Adjustment::new(
-            f64::from(value),
-            0.0,
-            200.0,
-            1.0,
-            10.0,
-            0.0,
-        ));
-        scale.set_draw_value(true);
-        scale.set_value_pos(gtk::PositionType::Right);
-        scale.set_digits(0);
-        scale.set_hexpand(true);
         let weak = Rc::downgrade(self);
-        scale.connect_value_changed(move |scale| {
+        FillBar::new(label, name, value, move |percent| {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let percent = scale.value().round() as u16;
             {
                 let mut voice = app.voice.borrow_mut();
                 if input {
@@ -130,9 +118,8 @@ impl App {
                     voice.set_master_gain(percent);
                 }
             }
-            app.save_voice();
-        });
-        scale
+            app.save_voice_soon();
+        })
     }
 
     fn set_audio_button(
@@ -206,21 +193,15 @@ impl App {
             hint.set_wrap(true);
             hint.set_xalign(0.0);
             card.append(&hint);
-            let gain_title = if input {
-                "Input volume"
-            } else {
-                "Output volume"
-            };
-            let gain_label = label(gain_title, &["muted", "small", "strong"]);
-            gain_label.set_xalign(0.0);
-            card.append(&gain_label);
-            let gain = slider(0.0, 200.0);
-            gain.set_value(f64::from(if input {
-                self.voice.borrow().preferences.input_percent
-            } else {
-                self.voice.borrow().preferences.master_percent
-            }));
-            card.append(&gain);
+            let gain = self.own_volume(
+                input,
+                if input {
+                    "Input volume"
+                } else {
+                    "Output volume"
+                },
+            );
+            card.append(&gain.root);
             columns.append(&card);
             let weak = Rc::downgrade(self);
             let guard = syncing.clone();
@@ -249,27 +230,6 @@ impl App {
                 });
                 app.save_voice();
                 app.render_audio();
-            });
-            let weak = Rc::downgrade(self);
-            let guard = syncing.clone();
-            gain.connect_value_changed(move |scale| {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                if guard.get() {
-                    return;
-                }
-                let percent = scale.value().round() as u16;
-                {
-                    let mut voice = app.voice.borrow_mut();
-                    if input {
-                        let strength = voice.preferences.processing_strength;
-                        voice.set_input_processing(percent, strength);
-                    } else {
-                        voice.set_master_gain(percent);
-                    }
-                }
-                app.save_voice_soon();
             });
             pickers.push(Picker {
                 input,
@@ -853,14 +813,11 @@ impl App {
             picker.hint.set_visible(!picker.hint.label().is_empty());
         }
         let preferences = &voice.preferences;
-        for (scale, value) in [
-            (&dialog.microphone_gain, preferences.input_percent),
-            (&dialog.speaker_gain, preferences.master_percent),
-            (&dialog.strength, u16::from(preferences.processing_strength)),
-        ] {
-            if scale.value().round() as u16 != value {
-                scale.set_value(f64::from(value));
-            }
+        dialog.microphone_gain.set_value(preferences.input_percent);
+        dialog.speaker_gain.set_value(preferences.master_percent);
+        let strength = u16::from(preferences.processing_strength);
+        if dialog.strength.value().round() as u16 != strength {
+            dialog.strength.set_value(f64::from(strength));
         }
         dialog
             .strength_value
@@ -1320,40 +1277,32 @@ impl App {
         });
         body.append(&refresh);
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let sliders: &[(&str, u16, f64)] = if input {
-            &[
-                ("Input volume", preferences.input_percent, 200.0),
-                (
-                    "Voice processing",
-                    u16::from(preferences.processing_strength),
-                    100.0,
-                ),
-            ]
-        } else {
-            &[("Output volume", preferences.master_percent, 200.0)]
-        };
-        for (index, (title, value, max)) in sliders.iter().copied().enumerate() {
-            body.append(&label(title, &["small", "strong"]));
-            let scale = slider(0.0, max);
-            scale.set_value(f64::from(value));
+        body.append(
+            &self
+                .own_volume(
+                    input,
+                    if input {
+                        "Input volume"
+                    } else {
+                        "Output volume"
+                    },
+                )
+                .root,
+        );
+        if input {
+            body.append(&label("Voice processing", &["small", "strong"]));
+            let scale = slider(0.0, 100.0);
+            scale.set_value(f64::from(preferences.processing_strength));
             let weak = Rc::downgrade(self);
             scale.connect_value_changed(move |scale| {
                 let Some(app) = weak.upgrade() else {
                     return;
                 };
-                let value = scale.value().round() as u16;
+                let value = scale.value().round() as u8;
                 {
                     let mut voice = app.voice.borrow_mut();
-                    let preferences = voice.preferences.clone();
-                    match (input, index) {
-                        (false, _) => voice.set_master_gain(value),
-                        (true, 0) => {
-                            voice.set_input_processing(value, preferences.processing_strength)
-                        }
-                        (true, _) => {
-                            voice.set_input_processing(preferences.input_percent, value as u8)
-                        }
-                    }
+                    let input_percent = voice.preferences.input_percent;
+                    voice.set_input_processing(input_percent, value);
                 }
                 app.save_voice_soon();
             });

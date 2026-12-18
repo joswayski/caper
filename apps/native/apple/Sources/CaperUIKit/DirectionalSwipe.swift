@@ -146,7 +146,7 @@ final class DirectionalSwipe: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private func reserved(_ touch: UITouch, in view: UIView) -> Bool {
         var current = touch.view
         while let candidate = current, candidate !== view.superview {
-            if candidate is UISlider || candidate is UISwitch { return true }
+            if candidate is UISlider || candidate is UIKitVolumeBar || candidate is UISwitch { return true }
             if let field = candidate as? UITextField, field.isFirstResponder { return true }
             if let text = candidate as? UITextView, text.isEditable || text.selectedRange.length > 0 { return true }
             if let scroll = candidate as? UIScrollView, scroll.isScrollEnabled,
