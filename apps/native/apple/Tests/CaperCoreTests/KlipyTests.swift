@@ -248,14 +248,16 @@ final class KlipyTests: XCTestCase {
             case ("POST", "/api/chat/channels/Aaaaaaaaaaaa/messages"):
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(bodyData(request))) as? [String: Any])
                 XCTAssertEqual(body["text"] as? String, "")
-                XCTAssertNil(body["attachmentIds"])
+                // A GIF can travel alone or alongside files.
+                let clientMessageID = try XCTUnwrap(body["clientMessageId"] as? String)
+                XCTAssertEqual(body["attachmentIds"] as? [String], clientMessageID == "c2" ? ["a"] as [String]? : nil)
                 let sent = try XCTUnwrap(body["gif"] as? [String: Any])
                 XCTAssertEqual(sent["provider"] as? String, "klipy")
                 XCTAssertEqual(sent["slug"] as? String, "hello-hi-662")
                 XCTAssertNil(sent["webp"])
                 let content = try JSONSerialization.data(withJSONObject: ["version": 1, "type": "text", "text": "", "gif": sent])
                 return (200, Data("""
-                {"id":"m1","channelId":"Aaaaaaaaaaaa","seq":"1","author":{"id":"u","name":"U","isGuest":false},"content":\(String(decoding: content, as: UTF8.self)),"createdAt":"now","clientMessageId":"c1"}
+                {"id":"m1","channelId":"Aaaaaaaaaaaa","seq":"1","author":{"id":"u","name":"U","isGuest":false},"content":\(String(decoding: content, as: UTF8.self)),"createdAt":"now","clientMessageId":"\(clientMessageID)"}
                 """.utf8))
             default: throw URLError(.badURL)
             }
@@ -266,10 +268,7 @@ final class KlipyTests: XCTestCase {
         XCTAssertTrue(configuration.isValid)
         let message = try await api.send(channelID: "Aaaaaaaaaaaa", sessionToken: "chat", clientMessageID: "c1", text: "", gif: gif)
         XCTAssertEqual(message.content.gif, gif)
-        // Never alongside files.
-        do {
-            _ = try await api.send(channelID: "Aaaaaaaaaaaa", sessionToken: "chat", clientMessageID: "c2", text: "", attachmentIDs: ["a"], gif: gif)
-            XCTFail("sent a GIF with files")
-        } catch let error as APIError { XCTAssertEqual(error.status, 400) }
+        let withFiles = try await api.send(channelID: "Aaaaaaaaaaaa", sessionToken: "chat", clientMessageID: "c2", text: "", attachmentIDs: ["a"], gif: gif)
+        XCTAssertEqual(withFiles.content.gif, gif)
     }
 }
