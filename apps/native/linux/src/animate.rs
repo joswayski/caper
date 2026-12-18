@@ -381,6 +381,7 @@ fn next_change_with_total<T>(frames: &[(T, Duration)], total: i64, time: i64) ->
 /// The frame of `frames` (never empty) showing at `time` microseconds into
 /// its timeline, which loops. Avatars all share one timeline, as a browser
 /// plays one image: a picture moves in step wherever it shows.
+#[cfg(test)]
 pub fn frame_at<T>(frames: &[(T, Duration)], time: i64) -> usize {
     frame_at_with_total(frames, total_length(frames), time)
 }

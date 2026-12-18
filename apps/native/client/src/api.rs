@@ -2354,7 +2354,10 @@ impl Api {
     /// Stream a media URL into `path` (the viewer’s Save; videos can be large,
     /// so there is no overall deadline, but a stalled response fails).
     fn media_http(&self) -> Option<&Client> {
-        self.media.as_ref().or_else(shared_media_client)
+        match &self.media {
+            Some(client) => Some(client),
+            None => shared_media_client(),
+        }
     }
 
     pub fn download_media(&self, url: &str, path: &std::path::Path) -> Result<(), Option<u16>> {

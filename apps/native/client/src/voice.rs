@@ -266,17 +266,19 @@ impl VoiceSound {
     }
 }
 
+/// A sound's encoded bytes and its volume.
+type Sound = (std::borrow::Cow<'static, [u8]>, f32);
+
 /// One shared sound player thread for voice chimes and Squishy Caper taps so
 /// both reuse a single audio output stream and idle-close timer.
-fn sound_player(sound: Option<(std::borrow::Cow<'static, [u8]>, f32)>) {
-    use std::borrow::Cow;
+fn sound_player(sound: Option<Sound>) {
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
     const IDLE_CLOSE: Duration = Duration::from_secs(30);
-    static PLAYER: OnceLock<Sender<Option<(Cow<'static, [u8]>, f32)>>> = OnceLock::new();
+    static PLAYER: OnceLock<Sender<Option<Sound>>> = OnceLock::new();
     let player = PLAYER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Option<(Cow<'static, [u8]>, f32)>>();
+        let (tx, rx) = mpsc::channel::<Option<Sound>>();
         let _ = std::thread::Builder::new()
             .name("caper-sound-player".into())
             .spawn(move || {
