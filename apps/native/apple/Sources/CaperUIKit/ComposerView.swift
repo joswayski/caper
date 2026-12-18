@@ -760,8 +760,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// can resign the field after the scene is active again, or leave the
     /// field focused with no keyboard at all.
     private var restoreUntil: CFTimeInterval = -.infinity
-    /// When the field last resigned and focused again to get its keyboard back.
-    private var reclaimed: CFTimeInterval = -.infinity
+    /// When `restoreKeyboard` last focused the field, whose keyboard may not have shown yet.
+    private var asked: CFTimeInterval = -.infinity
     /// When editing last ended, and when a screenshot found the field focused.
     /// The screenshot editor can take the keyboard before the scene reports
     /// leaving, so focus that ended just before still counts as editing.
@@ -798,15 +798,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             guard !SoftwareKeyboard.onScreen else { return }
             // The editor's keyboard may still be leaving, with ours about to come
             // back by itself: wait until the keyboard has stayed away a moment.
-            let settled = max(SoftwareKeyboard.changed, reclaimed) + 0.4
+            let settled = max(SoftwareKeyboard.changed, asked) + 0.4
             guard now >= settled else {
                 DispatchQueue.main.asyncAfter(deadline: .now() + (settled - now)) { [weak self] in self?.restoreKeyboard() }
                 return
             }
-            reclaimed = now
             textView.resignFirstResponder()
         }
         if window?.isKeyWindow == false { window?.makeKey() }
+        asked = now
         if !textView.becomeFirstResponder() || !SoftwareKeyboard.onScreen {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.restoreKeyboard() }
         }
