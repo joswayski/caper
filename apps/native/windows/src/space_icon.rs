@@ -316,9 +316,8 @@ impl App {
                 ));
             }
             REMOVE => {
-                if live.change_space_icon(space, None) {
-                    live.space_icon.busy = Some(true);
-                }
+                let sent = live.change_space_icon(space, None);
+                live.space_icon.busy = sent.then_some(true);
             }
             _ => {}
         }
