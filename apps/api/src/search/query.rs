@@ -1,20 +1,20 @@
 //! CaperQL — Caper's search query parser & typo suggestion engine.
 //!
 //! Supports:
-//! - Inline filters: `from:@ron`, `from:"Leslie Knope"`, `in:#general`, `in:dms`,
-//!   `mentions:@alice`, `has:image`, `has:voice`, `is:pinned`, `is:thread`,
-//!   `pinned:true`, `author:bot`, `before:2026-12-01`, `after:2026-11-01`,
-//!   `during:2026-12`.
+//! - Inline filters: `from:@ron`, `from:me`, `from:"Leslie Knope"`, `in:#general`, `in:dms`,
+//!   `with:@alice`, `to:@alice`, `mentions:@alice`, `mentions:me`, `has:image`, `has:voice`,
+//!   `type:pdf`, `is:pinned`, `is:thread`, `pinned:true`, `author:bot`,
+//!   `before:2026-12-01`, `after:yesterday`, `on:today`, `during:january`, `during:2026`.
 //! - Grouped filter values: `from:(ron OR leslie)`, `in:(#general OR #design)`,
 //!   `has:(image OR video)`, `mentions:(alice, bob)`.
 //! - Negation & exclusions: `-from:jerry`, `NOT from:jerry`, `-has:emoji`,
 //!   `-in:#random`, `-from:(jerry OR kramer)`, `-waffles`, `-"exact phrase"`.
 //! - Boolean expressions & parentheses: `(from:ron OR from:leslie) has:voice`,
-//!   `(waffles OR bacon) -from:ben`, `from:ron AND has:voice`.
-//! - Exact phrases (`"marine biologist"`) and preserved URLs (`https://caper.chat`).
+//!   `(waffles OR bacon) -from:ben`, `waffles AND bacon`, `from:ron AND has:voice`.
+//! - Exact phrases (`"marine biologist"`), prefix wildcards (`waffl*`), and preserved URLs.
 //! - Typo detection (`form:ron` -> `from:ron`, `has:vidoe` -> `has:video`).
 
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +56,12 @@ pub(crate) struct DidYouMean {
 pub(crate) struct ParsedQuery {
     /// Positive free-text search terms left after extracting filter tokens.
     pub text: String,
+    /// Positive exact phrases (`"marine biologist"`) enforced as contiguous case-insensitive matches.
+    pub exact_phrases: Vec<String>,
+    /// Explicitly AND-required terms (`waffles AND bacon`) that must all appear in the hit.
+    pub required_terms: Vec<String>,
+    /// Prefix wildcard terms (`waffl*`, `chees*`) matched against word starts.
+    pub prefix_terms: Vec<String>,
     /// Negative free-text terms (`-waffles`, `-"exact phrase"`).
     pub exclude_terms: Vec<String>,
     /// Positive text OR-groups (`(waffles OR bacon)` -> `[["waffles", "bacon"]]`).
@@ -91,6 +97,9 @@ pub(crate) struct ParsedQuery {
 impl ParsedQuery {
     pub(crate) fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
+            && self.exact_phrases.is_empty()
+            && self.required_terms.is_empty()
+            && self.prefix_terms.is_empty()
             && self.exclude_terms.is_empty()
             && self.text_or_groups.is_empty()
             && self.filter_expr.is_none()
@@ -107,6 +116,14 @@ impl ParsedQuery {
             && self.in_thread.is_none()
             && self.after.is_none()
             && self.before.is_none()
+    }
+
+    pub(crate) fn has_text_post_filters(&self) -> bool {
+        !self.exact_phrases.is_empty()
+            || !self.required_terms.is_empty()
+            || !self.prefix_terms.is_empty()
+            || !self.exclude_terms.is_empty()
+            || !self.text_or_groups.is_empty()
     }
 
     /// Collects every `from:` selector (positive or negated) for batch DB user resolution.
@@ -334,11 +351,11 @@ fn tokenize(input: &str) -> Vec<TokenKind> {
 
 #[derive(Clone, Debug)]
 enum AstNode {
-    And(Vec<AstNode>),
+    And { items: Vec<AstNode>, explicit: bool },
     Or(Vec<AstNode>),
     Not(Box<AstNode>),
     Filter(FilterExpr),
-    Text(String),
+    Text { raw: String, quoted: bool },
 }
 
 struct Parser<'a> {
@@ -395,11 +412,13 @@ impl<'a> Parser<'a> {
 
     fn parse_and(&mut self) -> Option<AstNode> {
         let mut items = Vec::new();
+        let mut explicit = false;
         while let Some(tok) = self.peek() {
             if matches!(tok, TokenKind::RParen | TokenKind::Or) {
                 break;
             }
             if matches!(tok, TokenKind::And) {
+                explicit = true;
                 self.next();
                 continue;
             }
@@ -414,7 +433,7 @@ impl<'a> Parser<'a> {
         } else if items.len() == 1 {
             Some(items.pop().unwrap())
         } else {
-            Some(AstNode::And(items))
+            Some(AstNode::And { items, explicit })
         }
     }
 
@@ -468,7 +487,10 @@ impl<'a> Parser<'a> {
                     let to_str = format!("{prefix}{suggested_key}:({values_raw})");
                     self.corrections.push((start, end, from_str, to_str));
                 }
-                Some(AstNode::Text(self.raw[start..end].to_owned()))
+                Some(AstNode::Text {
+                    raw: self.raw[start..end].to_owned(),
+                    quoted: false,
+                })
             }
             TokenKind::Word {
                 raw,
@@ -477,7 +499,7 @@ impl<'a> Parser<'a> {
                 end,
             } => {
                 if quoted {
-                    return Some(AstNode::Text(raw));
+                    return Some(AstNode::Text { raw, quoted: true });
                 }
                 let (negated, body) = match raw.strip_prefix('-') {
                     Some(rest) if !rest.is_empty() => (true, rest),
@@ -508,9 +530,12 @@ impl<'a> Parser<'a> {
                 }
 
                 if negated {
-                    Some(AstNode::Not(Box::new(AstNode::Text(body.to_owned()))))
+                    Some(AstNode::Not(Box::new(AstNode::Text {
+                        raw: body.to_owned(),
+                        quoted: false,
+                    })))
                 } else {
-                    Some(AstNode::Text(raw))
+                    Some(AstNode::Text { raw, quoted: false })
                 }
             }
         }
@@ -595,6 +620,21 @@ impl<'a> Parser<'a> {
                     )))
                 }
             }
+            "with" | "to" => {
+                let target = cleaned.trim_start_matches('@').trim();
+                if target.is_empty() {
+                    return None;
+                }
+                if key_lower == "to" && target.eq_ignore_ascii_case("me") {
+                    Some(FilterExpr::Predicate(FilterPredicate::Mentions(
+                        "me".to_owned(),
+                    )))
+                } else {
+                    Some(FilterExpr::Predicate(FilterPredicate::InChannel(format!(
+                        "@{target}"
+                    ))))
+                }
+            }
             "mentions" | "mention" => {
                 let target = cleaned.trim_start_matches('@').trim();
                 if target.is_empty() {
@@ -604,7 +644,7 @@ impl<'a> Parser<'a> {
                     target.to_owned(),
                 )))
             }
-            "has" => {
+            "has" | "type" | "filetype" => {
                 if let Some(norm) = normalize_has(cleaned) {
                     Some(FilterExpr::Predicate(FilterPredicate::Has(norm.to_owned())))
                 } else {
@@ -614,7 +654,7 @@ impl<'a> Parser<'a> {
                             start,
                             end,
                             self.raw[start..end].to_owned(),
-                            format!("{prefix}has:{suggested}"),
+                            format!("{prefix}{key_lower}:{suggested}"),
                         ));
                     }
                     None
@@ -732,14 +772,21 @@ fn extract_ast(
     free_tokens: &mut Vec<String>,
 ) -> Option<FilterExpr> {
     match node {
-        AstNode::Text(term) => {
+        AstNode::Text { raw, quoted } => {
+            let cleaned = unquote(raw).trim();
+            if cleaned.is_empty() {
+                return None;
+            }
             if negated {
-                let cleaned = unquote(term).trim();
-                if !cleaned.is_empty() {
-                    push_unique(&mut out.exclude_terms, cleaned);
-                }
+                push_unique(&mut out.exclude_terms, cleaned);
+            } else if *quoted {
+                push_unique(&mut out.exact_phrases, cleaned);
+                free_tokens.push(raw.clone());
+            } else if let Some(prefix) = parse_prefix_wildcard(cleaned) {
+                push_unique(&mut out.prefix_terms, prefix);
+                free_tokens.push(prefix.to_owned());
             } else {
-                free_tokens.push(term.clone());
+                free_tokens.push(raw.clone());
             }
             None
         }
@@ -752,9 +799,18 @@ fn extract_ast(
             })
         }
         AstNode::Not(inner) => extract_ast(inner, !negated, out, free_tokens),
-        AstNode::And(children) => {
+        AstNode::And { items, explicit } => {
             let mut filter_children = Vec::new();
-            for child in children {
+            for child in items {
+                if *explicit
+                    && !negated
+                    && let AstNode::Text { raw, quoted } = child
+                {
+                    let cleaned = unquote(raw).trim();
+                    if !cleaned.is_empty() && !quoted && parse_prefix_wildcard(cleaned).is_none() {
+                        push_unique(&mut out.required_terms, cleaned);
+                    }
+                }
                 if let Some(f) = extract_ast(child, negated, out, free_tokens) {
                     filter_children.push(f);
                 }
@@ -763,14 +819,16 @@ fn extract_ast(
         }
         AstNode::Or(children) => {
             // Check if this OR is purely text alternatives like `(waffles OR bacon)`
-            let all_plain_text = !negated && children.iter().all(|c| matches!(c, AstNode::Text(_)));
+            let all_plain_text =
+                !negated && children.iter().all(|c| matches!(c, AstNode::Text { .. }));
             if all_plain_text {
                 let mut group = Vec::new();
                 for child in children {
-                    if let AstNode::Text(t) = child {
-                        free_tokens.push(t.clone());
-                        let cleaned = unquote(t).trim();
+                    if let AstNode::Text { raw, .. } = child {
+                        let cleaned = unquote(raw).trim();
                         if !cleaned.is_empty() {
+                            let bare = parse_prefix_wildcard(cleaned).unwrap_or(cleaned);
+                            free_tokens.push(bare.to_owned());
                             push_unique(&mut group, cleaned);
                         }
                     }
@@ -789,6 +847,20 @@ fn extract_ast(
             }
             combine_exprs(filter_children, negated)
         }
+    }
+}
+
+fn parse_prefix_wildcard(raw: &str) -> Option<&str> {
+    let prefix = raw.strip_suffix('*')?;
+    if prefix.len() >= 2
+        && !prefix.contains('*')
+        && prefix
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
+        Some(prefix)
+    } else {
+        None
     }
 }
 
@@ -901,7 +973,8 @@ fn build_did_you_mean(
 }
 
 const CANONICAL_FILTER_KEYS: &[&str] = &[
-    "from", "in", "mentions", "has", "is", "pinned", "author", "before", "after", "during",
+    "from", "in", "with", "to", "mentions", "has", "type", "is", "pinned", "author", "before",
+    "after", "during", "on",
 ];
 
 fn suggest_filter_key(raw: &str) -> Option<&'static str> {
@@ -990,13 +1063,15 @@ fn is_url_scheme(key: &str) -> bool {
 
 pub(crate) fn normalize_has(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "image" | "images" | "photo" | "photos" | "pic" | "picture" => Some("image"),
-        "video" | "videos" => Some("video"),
-        "audio" | "sound" => Some("audio"),
-        "voice" | "voicenote" | "voice_note" | "voice-note" | "transcript" => Some("voice"),
-        "file" | "files" | "attachment" | "attachments" | "document" | "doc" | "pdf" => {
-            Some("file")
-        }
+        "image" | "images" | "photo" | "photos" | "pic" | "pics" | "picture" | "pictures"
+        | "png" | "jpg" | "jpeg" | "webp" => Some("image"),
+        "video" | "videos" | "clip" | "clips" | "mp4" | "mov" => Some("video"),
+        "audio" | "sound" | "mp3" | "wav" => Some("audio"),
+        "voice" | "voicenote" | "voice_note" | "voice-note" | "voicememo" | "voice_memo"
+        | "transcript" => Some("voice"),
+        "file" | "files" | "attachment" | "attachments" | "document" | "documents" | "doc"
+        | "docs" | "pdf" | "pdfs" | "spreadsheet" | "csv" | "zip" | "slides" | "presentation"
+        | "code" | "text" => Some("file"),
         "gif" | "gifs" => Some("gif"),
         "link" | "links" | "url" | "urls" => Some("link"),
         "embed" | "embeds" => Some("embed"),
@@ -1017,36 +1092,155 @@ pub(crate) fn normalize_author_type(raw: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn parse_date_bound(raw: &str, start_of_period: bool) -> Option<DateTime<Utc>> {
+    parse_date_bound_at(raw, start_of_period, Utc::now())
+}
+
+pub(crate) fn parse_date_bound_at(
+    raw: &str,
+    start_of_period: bool,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
     let s = raw.trim();
     if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
         return Some(dt.with_timezone(&Utc));
     }
     if let Ok(date) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        let naive = if start_of_period {
-            date.and_hms_opt(0, 0, 0)?
-        } else {
-            date.and_hms_milli_opt(23, 59, 59, 999)?
-        };
-        return Some(Utc.from_utc_datetime(&naive));
+        return date_range_edge(date, date, start_of_period);
     }
-    // Support YYYY-MM
-    if let Some((y, m)) = s.split_once('-')
-        && let (Ok(year), Ok(month)) = (y.parse::<i32>(), m.parse::<u32>())
-        && (1..=12).contains(&month)
-    {
-        let first = NaiveDate::from_ymd_opt(year, month, 1)?;
-        if start_of_period {
-            return Some(Utc.from_utc_datetime(&first.and_hms_opt(0, 0, 0)?));
+
+    let lower = s.to_ascii_lowercase().replace([' ', '_'], "-");
+    let today = now.date_naive();
+
+    // Slack-style relative dates (`today`, `yesterday`, `week`, `last-week`, `month`, `last-month`, `year`, `7d`, `24h`)
+    match lower.as_str() {
+        "today" => return date_range_edge(today, today, start_of_period),
+        "yesterday" => {
+            let y = today.pred_opt()?;
+            return date_range_edge(y, y, start_of_period);
         }
-        let next_month = if month == 12 {
-            NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+        "week" | "this-week" => {
+            let days_from_mon = today.weekday().num_days_from_monday() as i64;
+            let start = today - Duration::days(days_from_mon);
+            let end = start + Duration::days(6);
+            return date_range_edge(start, end, start_of_period);
+        }
+        "last-week" => {
+            let days_from_mon = today.weekday().num_days_from_monday() as i64;
+            let start = today - Duration::days(days_from_mon + 7);
+            let end = start + Duration::days(6);
+            return date_range_edge(start, end, start_of_period);
+        }
+        "month" | "this-month" => {
+            return month_range_edge(today.year(), today.month(), start_of_period);
+        }
+        "last-month" => {
+            let (y, m) = if today.month() == 1 {
+                (today.year() - 1, 12)
+            } else {
+                (today.year(), today.month() - 1)
+            };
+            return month_range_edge(y, m, start_of_period);
+        }
+        "year" | "this-year" => return year_range_edge(today.year(), start_of_period),
+        "last-year" => return year_range_edge(today.year() - 1, start_of_period),
+        _ => {}
+    }
+
+    // Relative duration shorthands: `7d`, `30d`, `24h`
+    if let Some(days_str) = lower.strip_suffix('d')
+        && let Ok(days) = days_str.parse::<i64>()
+        && (1..=3650).contains(&days)
+    {
+        return Some(now - Duration::days(days));
+    }
+    if let Some(hours_str) = lower.strip_suffix('h')
+        && let Ok(hours) = hours_str.parse::<i64>()
+        && (1..=8760).contains(&hours)
+    {
+        return Some(now - Duration::hours(hours));
+    }
+
+    // Bare 4-digit year: `during:2026`, `after:2025`
+    if lower.len() == 4
+        && let Ok(year) = lower.parse::<i32>()
+        && (1970..=2100).contains(&year)
+    {
+        return year_range_edge(year, start_of_period);
+    }
+
+    // Named month (`during:january`, `before:dec`) or `jan-2026` / `january-2026`
+    if let Some(month) = parse_month_name(&lower) {
+        let year = if month <= today.month() {
+            today.year()
         } else {
-            NaiveDate::from_ymd_opt(year, month + 1, 1)?
+            today.year() - 1
         };
-        let end = next_month.pred_opt()?.and_hms_milli_opt(23, 59, 59, 999)?;
-        return Some(Utc.from_utc_datetime(&end));
+        return month_range_edge(year, month, start_of_period);
+    }
+    if let Some((a, b)) = lower.split_once('-') {
+        if let (Some(month), Ok(year)) = (parse_month_name(a), b.parse::<i32>())
+            && (1970..=2100).contains(&year)
+        {
+            return month_range_edge(year, month, start_of_period);
+        }
+        if let (Ok(year), Ok(month)) = (a.parse::<i32>(), b.parse::<u32>())
+            && (1..=12).contains(&month)
+        {
+            return month_range_edge(year, month, start_of_period);
+        }
     }
     None
+}
+
+fn date_range_edge(
+    start: NaiveDate,
+    end: NaiveDate,
+    start_of_period: bool,
+) -> Option<DateTime<Utc>> {
+    let naive = if start_of_period {
+        start.and_hms_opt(0, 0, 0)?
+    } else {
+        end.and_hms_milli_opt(23, 59, 59, 999)?
+    };
+    Some(Utc.from_utc_datetime(&naive))
+}
+
+fn month_range_edge(year: i32, month: u32, start_of_period: bool) -> Option<DateTime<Utc>> {
+    let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+    if start_of_period {
+        return date_range_edge(first, first, true);
+    }
+    let next_month = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)?
+    };
+    let last = next_month.pred_opt()?;
+    date_range_edge(first, last, false)
+}
+
+fn year_range_edge(year: i32, start_of_period: bool) -> Option<DateTime<Utc>> {
+    let first = NaiveDate::from_ymd_opt(year, 1, 1)?;
+    let last = NaiveDate::from_ymd_opt(year, 12, 31)?;
+    date_range_edge(first, last, start_of_period)
+}
+
+fn parse_month_name(s: &str) -> Option<u32> {
+    match s {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
 }
 
 fn parse_during(raw: &str) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -1208,5 +1402,66 @@ mod tests {
         let parsed = parse_inline("meet at 10:30 https://caper.chat");
         assert!(parsed.did_you_mean.is_none());
         assert_eq!(parsed.text, "meet at 10:30 https://caper.chat");
+    }
+
+    #[test]
+    fn parses_slack_quotes_explicit_and_wildcards_self_dm_and_type() {
+        let parsed = parse_inline(
+            r#"from:me with:@sarah to:me type:pdf "quarterly budget" waffles AND bacon chees*"#,
+        );
+        assert_eq!(parsed.from, vec!["me"]);
+        assert_eq!(parsed.in_channels, vec!["@sarah"]);
+        assert_eq!(parsed.mentions, vec!["me"]);
+        assert_eq!(parsed.has, vec!["file"]);
+        assert_eq!(parsed.exact_phrases, vec!["quarterly budget"]);
+        assert_eq!(parsed.required_terms, vec!["waffles", "bacon"]);
+        assert_eq!(parsed.prefix_terms, vec!["chees"]);
+    }
+
+    #[test]
+    fn parses_slack_natural_and_relative_dates() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 18, 12, 0, 0).unwrap();
+        assert_eq!(
+            parse_date_bound_at("today", true, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-12-18"
+        );
+        assert_eq!(
+            parse_date_bound_at("yesterday", true, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-12-17"
+        );
+        assert_eq!(
+            parse_date_bound_at("january", true, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-01-01"
+        );
+        assert_eq!(
+            parse_date_bound_at("2025", false, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2025-12-31"
+        );
+        assert_eq!(
+            parse_date_bound_at("last-month", true, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-11-01"
+        );
+        assert_eq!(
+            parse_date_bound_at("7d", true, now)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string(),
+            "2026-12-11"
+        );
     }
 }

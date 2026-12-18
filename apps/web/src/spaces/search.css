@@ -155,8 +155,20 @@
   color: var(--accent-soft-text, #9bc47f);
 }
 
+.search-input-mirror .cql-user {
+  color: #f0be74;
+}
+
+.search-input-mirror .cql-channel {
+  color: #6cd4b8;
+}
+
+.search-input-mirror .cql-media {
+  color: #c4a7f7;
+}
+
 .search-input-mirror .cql-value {
-  color: var(--text);
+  color: #cbd5e1;
 }
 
 .search-input-mirror .cql-operator {

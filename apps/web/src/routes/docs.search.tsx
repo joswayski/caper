@@ -14,8 +14,8 @@ const TOC: TocItem[] = [
 const FILTER_ROWS: ReadonlyArray<{ syntax: string; aliases?: string; desc: string }> = [
   {
     syntax: "from:@user",
-    aliases: 'from:username, from:"Display Name"',
-    desc: "Match messages sent by a person. Supports grouped values like from:(ron OR leslie).",
+    aliases: 'from:me, from:username, from:"Display Name"',
+    desc: "Match messages sent by a person (or yourself with from:me). Supports groups like from:(ron OR leslie).",
   },
   {
     syntax: "in:#channel",
@@ -23,13 +23,18 @@ const FILTER_ROWS: ReadonlyArray<{ syntax: string; aliases?: string; desc: strin
     desc: "Limit results to a channel, all direct messages, a specific DM, or threads.",
   },
   {
+    syntax: "with:@user",
+    aliases: "to:@user, to:me",
+    desc: "Match messages in a direct message with someone, or messages mentioning you (to:me).",
+  },
+  {
     syntax: "mentions:@user",
-    aliases: "mention:@user",
-    desc: "Find messages that mention someone.",
+    aliases: "mentions:me, mention:@user",
+    desc: "Find messages that mention a person or yourself.",
   },
   {
     syntax: "has:type",
-    aliases: "has:(image OR video)",
+    aliases: "type:pdf, has:(image OR video)",
     desc: "Filter by attachment or content kind (see Media & content tags below).",
   },
   {
@@ -43,19 +48,19 @@ const FILTER_ROWS: ReadonlyArray<{ syntax: string; aliases?: string; desc: strin
     desc: "Filter by account type.",
   },
   {
-    syntax: "before:YYYY-MM-DD",
-    aliases: "before:YYYY-MM",
-    desc: "Messages sent on or before a date or month.",
+    syntax: "before:date",
+    aliases: "before:2026-12-15, before:yesterday, before:january",
+    desc: "Messages sent on or before a date, month, year, or relative window.",
   },
   {
-    syntax: "after:YYYY-MM-DD",
-    aliases: "after:YYYY-MM",
-    desc: "Messages sent on or after a date or month.",
+    syntax: "after:date",
+    aliases: "after:2026-11-01, after:7d, after:last-week",
+    desc: "Messages sent on or after a date, month, year, or relative window.",
   },
   {
-    syntax: "during:YYYY-MM",
-    aliases: "during:YYYY-MM-DD, on:YYYY-MM-DD",
-    desc: "Messages sent within a single day or calendar month.",
+    syntax: "during:period",
+    aliases: "during:2026-12, during:january, during:2026, on:today",
+    desc: "Messages sent within a day, week, month, or year.",
   },
 ];
 
@@ -79,6 +84,10 @@ const EXAMPLES: ReadonlyArray<{ label: string; query: string }> = [
     query: "from:(ron OR leslie) has:(image OR video)",
   },
   {
+    label: "Exact phrase plus required words and a wildcard prefix",
+    query: '"quarterly budget" waffles AND bacon chees*',
+  },
+  {
     label: "Find spoken voice notes about waffles, excluding a channel",
     query: "has:voice (waffles OR bacon) -in:#city-hall",
   },
@@ -87,12 +96,12 @@ const EXAMPLES: ReadonlyArray<{ label: string; query: string }> = [
     query: "(from:ron has:voice) OR (from:leslie has:file)",
   },
   {
-    label: "Exact phrase from a specific month, excluding GIFs and bots",
-    query: '"marine biologist" during:2026-12 -has:gif -author:bot',
+    label: "Your own messages with PDFs from the last week",
+    query: "from:me type:pdf after:7d",
   },
   {
-    label: "Search across all direct messages for PDFs",
-    query: "in:dms has:file invoice",
+    label: "Direct messages with someone during January",
+    query: "with:@alice during:january -has:gif",
   },
 ];
 
@@ -137,10 +146,11 @@ function SearchDocs() {
       <section className="docs-section" id="basics">
         <DocsSectionHeading id="basics">What Caper searches</DocsSectionHeading>
         <p className="docs-p">
-          Every query combines keyword matching and semantic search across messages you have permission to read. You can
-          type plain words, wrap an exact phrase in double quotes (
-          <code className="docs-inline-code">"marine biologist"</code>), or describe what appears in a photo, GIF, or
-          video timestamp.
+          Every query combines keyword matching and semantic search across messages you have permission to read. Wrap an
+          exact phrase in double quotes (<code className="docs-inline-code">"marine biologist"</code>) to match those
+          words in exact order, add a trailing <code className="docs-inline-code">*</code> wildcard (
+          <code className="docs-inline-code">waffl*</code>) to match any word starting with that prefix, or describe
+          what appears in a photo, GIF, or video timestamp.
         </p>
       </section>
 
@@ -239,10 +249,15 @@ function SearchDocs() {
       <section className="docs-section" id="dates">
         <DocsSectionHeading id="dates">Date ranges</DocsSectionHeading>
         <p className="docs-p">
-          Date filters accept full days (<code className="docs-inline-code">2026-12-15</code>), whole calendar months (
-          <code className="docs-inline-code">2026-12</code>), or RFC 3339 timestamps. Combine{" "}
+          Date filters accept exact days (<code className="docs-inline-code">2026-12-15</code>), months (
+          <code className="docs-inline-code">2026-12</code> or <code className="docs-inline-code">january</code>), years
+          (<code className="docs-inline-code">2026</code>), RFC 3339 timestamps, and relative names like{" "}
+          <code className="docs-inline-code">today</code>, <code className="docs-inline-code">yesterday</code>,{" "}
+          <code className="docs-inline-code">last-week</code>, <code className="docs-inline-code">last-month</code>,{" "}
+          <code className="docs-inline-code">7d</code>, and <code className="docs-inline-code">24h</code>. Combine{" "}
           <code className="docs-inline-code">after:</code> and <code className="docs-inline-code">before:</code> to
-          bound a window, or use <code className="docs-inline-code">during:2026-12</code> for a single month.
+          bound a window, or use <code className="docs-inline-code">on:today</code> /{" "}
+          <code className="docs-inline-code">during:january</code>.
         </p>
       </section>
 

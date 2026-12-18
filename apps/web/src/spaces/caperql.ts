@@ -41,7 +41,18 @@ export interface ParsedCaperQL {
   highlightTerms: string[];
 }
 
-export type HighlightSpanKind = "plain" | "key" | "value" | "operator" | "paren" | "neg" | "quote" | "typo";
+export type HighlightSpanKind =
+  | "plain"
+  | "key"
+  | "user"
+  | "channel"
+  | "media"
+  | "value"
+  | "operator"
+  | "paren"
+  | "neg"
+  | "quote"
+  | "typo";
 
 export interface HighlightSpan {
   text: string;
@@ -51,21 +62,25 @@ export interface HighlightSpan {
 const CANONICAL_FILTER_KEYS = [
   "from",
   "in",
+  "with",
+  "to",
   "mentions",
   "has",
+  "type",
   "is",
   "pinned",
   "author",
   "before",
   "after",
   "during",
+  "on",
 ] as const;
 
 const KNOWN_FILTER_KEYS = new Set<string>([
   ...CANONICAL_FILTER_KEYS,
-  "on",
   "channel",
   "mention",
+  "filetype",
   "author_type",
   "authortype",
 ]);
@@ -93,18 +108,32 @@ export function normalizeHasValue(raw: string): string | null {
     case "photo":
     case "photos":
     case "pic":
+    case "pics":
     case "picture":
+    case "pictures":
+    case "png":
+    case "jpg":
+    case "jpeg":
+    case "webp":
       return "image";
     case "video":
     case "videos":
+    case "clip":
+    case "clips":
+    case "mp4":
+    case "mov":
       return "video";
     case "audio":
     case "sound":
+    case "mp3":
+    case "wav":
       return "audio";
     case "voice":
     case "voicenote":
     case "voice_note":
     case "voice-note":
+    case "voicememo":
+    case "voice_memo":
     case "transcript":
       return "voice";
     case "file":
@@ -112,8 +141,18 @@ export function normalizeHasValue(raw: string): string | null {
     case "attachment":
     case "attachments":
     case "document":
+    case "documents":
     case "doc":
+    case "docs":
     case "pdf":
+    case "pdfs":
+    case "spreadsheet":
+    case "csv":
+    case "zip":
+    case "slides":
+    case "presentation":
+    case "code":
+    case "text":
       return "file";
     case "gif":
     case "gifs":
@@ -398,16 +437,24 @@ export function parseCaperQL(raw: string): ParsedCaperQL {
       const target = cleaned.replace(/^#/, "").trim();
       return target ? { type: "pred", pred: { kind: "in", value: target } } : null;
     }
+    if (kl === "with" || kl === "to") {
+      const target = cleaned.replace(/^@/, "").trim();
+      if (!target) return null;
+      if (kl === "to" && target.toLowerCase() === "me") {
+        return { type: "pred", pred: { kind: "mentions", value: "me" } };
+      }
+      return { type: "pred", pred: { kind: "in", value: `@${target}` } };
+    }
     if (kl === "mentions" || kl === "mention") {
       const target = cleaned.replace(/^@/, "").trim();
       return target ? { type: "pred", pred: { kind: "mentions", value: target } } : null;
     }
-    if (kl === "has") {
+    if (kl === "has" || kl === "type" || kl === "filetype") {
       const norm = normalizeHasValue(cleaned);
       if (norm) return { type: "pred", pred: { kind: "has", value: norm } };
       const sug = suggestHasValue(cleaned);
       if (sug) {
-        corrections.push({ start, end, from: raw.slice(start, end), to: `${negated ? "-" : ""}has:${sug}` });
+        corrections.push({ start, end, from: raw.slice(start, end), to: `${negated ? "-" : ""}${kl}:${sug}` });
       }
       return null;
     }
@@ -585,6 +632,26 @@ export function detectCaperQLTypos(raw: string): CaperQLDidYouMean | null {
   return parseCaperQL(raw).didYouMean;
 }
 
+function fieldValueKind(keyLower: string): HighlightSpanKind {
+  switch (keyLower) {
+    case "from":
+    case "mentions":
+    case "mention":
+    case "with":
+    case "to":
+      return "user";
+    case "in":
+    case "channel":
+      return "channel";
+    case "has":
+    case "type":
+    case "filetype":
+      return "media";
+    default:
+      return "value";
+  }
+}
+
 /**
  * Clean, text-only syntax colorizer for a native `<input>` backdrop.
  * Preserves 100% identical character widths and native Ctrl/Cmd+A, selection, copy/paste.
@@ -594,6 +661,8 @@ export function tokenizeCaperQLForHighlight(raw: string): HighlightSpan[] {
   const spans: HighlightSpan[] = [];
   let i = 0;
   const len = raw.length;
+  const groupKeyStack: (string | null)[] = [];
+  let pendingGroupKey: string | null = null;
 
   const push = (text: string, kind: HighlightSpanKind) => {
     if (!text) return;
@@ -602,29 +671,78 @@ export function tokenizeCaperQLForHighlight(raw: string): HighlightSpan[] {
     else spans.push({ text, kind });
   };
 
+  const activeGroupKey = () => {
+    for (let k = groupKeyStack.length - 1; k >= 0; k--) {
+      if (groupKeyStack[k] !== null) return groupKeyStack[k];
+    }
+    return null;
+  };
+
+  const classifyFieldVal = (kl: string, val: string): HighlightSpanKind => {
+    if (
+      (kl === "has" || kl === "type" || kl === "filetype") &&
+      val &&
+      !val.startsWith("(") &&
+      !normalizeHasValue(unquote(val)) &&
+      suggestHasValue(unquote(val))
+    ) {
+      return "typo";
+    }
+    if (
+      kl === "is" &&
+      val &&
+      !["pinned", "pin", "unpinned", "thread", "threads"].includes(unquote(val).toLowerCase()) &&
+      suggestFromList(unquote(val), ["pinned", "unpinned", "thread"], 2)
+    ) {
+      return "typo";
+    }
+    return fieldValueKind(kl);
+  };
+
   while (i < len) {
     const ch = raw[i];
     if (/\s/.test(ch)) {
+      pendingGroupKey = null;
       let end = i + 1;
       while (end < len && /\s/.test(raw[end])) end++;
       push(raw.slice(i, end), "plain");
       i = end;
       continue;
     }
-    if (ch === "(" || ch === ")") {
+    if (ch === "(") {
+      groupKeyStack.push(pendingGroupKey);
+      pendingGroupKey = null;
+      push(ch, "paren");
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      pendingGroupKey = null;
+      if (groupKeyStack.length > 0) groupKeyStack.pop();
+      push(ch, "paren");
+      i++;
+      continue;
+    }
+    if (activeGroupKey() && (ch === "," || ch === "|")) {
+      pendingGroupKey = null;
       push(ch, "paren");
       i++;
       continue;
     }
     if (ch === '"') {
+      pendingGroupKey = null;
       let end = i + 1;
       while (end < len && raw[end] !== '"') end++;
       if (end < len) end++;
-      push(raw.slice(i, end), "quote");
+      const seg = raw.slice(i, end);
+      const gk = activeGroupKey();
+      push(seg, gk ? classifyFieldVal(gk, seg) : "quote");
       i = end;
       continue;
     }
 
+    pendingGroupKey = null;
+    const gk = activeGroupKey();
     // Read contiguous non-space/non-paren segment (allowing quoted values like `from:"Leslie Knope"`)
     let end = i;
     let inQuotes = false;
@@ -635,13 +753,22 @@ export function tokenizeCaperQLForHighlight(raw: string): HighlightSpan[] {
         end++;
         continue;
       }
-      if (!inQuotes && (/\s/.test(c) || c === "(" || c === ")")) break;
+      if (!inQuotes && (/\s/.test(c) || c === "(" || c === ")" || (gk && (c === "," || c === "|")))) break;
       end++;
     }
     const seg = raw.slice(i, end);
 
     if (seg === "OR" || seg === "AND" || seg === "NOT" || seg === "||" || seg === "&&") {
       push(seg, "operator");
+      i = end;
+      continue;
+    }
+
+    if (gk) {
+      const neg = seg.startsWith("-") && seg.length > 1;
+      const body = neg ? seg.slice(1) : seg;
+      if (neg) push("-", "neg");
+      push(body, classifyFieldVal(gk, body));
       i = end;
       continue;
     }
@@ -656,32 +783,23 @@ export function tokenizeCaperQLForHighlight(raw: string): HighlightSpan[] {
       if (KNOWN_FILTER_KEYS.has(kl)) {
         if (neg) push("-", "neg");
         push(`${key}:`, "key");
-        // Flag misspelled `has:` / `is:` value cleanly
-        if (
-          kl === "has" &&
-          val &&
-          !val.startsWith("(") &&
-          !normalizeHasValue(unquote(val)) &&
-          suggestHasValue(unquote(val))
-        ) {
-          push(val, "typo");
-        } else if (
-          kl === "is" &&
-          val &&
-          !["pinned", "pin", "unpinned", "thread", "threads"].includes(unquote(val).toLowerCase()) &&
-          suggestFromList(unquote(val), ["pinned", "unpinned", "thread"], 2)
-        ) {
-          push(val, "typo");
+        if (!val && raw[end] === "(") {
+          pendingGroupKey = kl;
         } else if (val) {
-          push(val, "value");
+          push(val, classifyFieldVal(kl, val));
         }
         i = end;
         continue;
       }
-      if (suggestFilterKey(key)) {
+      const suggestedKey = suggestFilterKey(key);
+      if (suggestedKey) {
         if (neg) push("-", "neg");
         push(`${key}:`, "typo");
-        if (val) push(val, "value");
+        if (!val && raw[end] === "(") {
+          pendingGroupKey = suggestedKey;
+        } else if (val) {
+          push(val, classifyFieldVal(suggestedKey, val));
+        }
         i = end;
         continue;
       }
@@ -762,6 +880,96 @@ export interface EvaluableSearchDoc {
   words: readonly string[];
 }
 
+const MONTH_NAMES: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+function utcDayEdge(year: number, monthIdx: number, day: number, start: boolean): number {
+  return start ? Date.UTC(year, monthIdx, day, 0, 0, 0, 0) : Date.UTC(year, monthIdx, day, 23, 59, 59, 999);
+}
+
+function parseLocalDateBound(raw: string, startOfPeriod: boolean, nowMs = Date.now()): number | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const lower = s.toLowerCase().replace(/[\s_]+/g, "-");
+  const now = new Date(nowMs);
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth();
+  const d = now.getUTCDate();
+
+  if (lower === "today") return utcDayEdge(y, m, d, startOfPeriod);
+  if (lower === "yesterday") return utcDayEdge(y, m, d - 1, startOfPeriod);
+  if (lower === "week" || lower === "this-week") {
+    const monOffset = (now.getUTCDay() + 6) % 7;
+    return startOfPeriod ? utcDayEdge(y, m, d - monOffset, true) : utcDayEdge(y, m, d - monOffset + 6, false);
+  }
+  if (lower === "last-week") {
+    const monOffset = (now.getUTCDay() + 6) % 7;
+    return startOfPeriod ? utcDayEdge(y, m, d - monOffset - 7, true) : utcDayEdge(y, m, d - monOffset - 1, false);
+  }
+  if (lower === "month" || lower === "this-month") {
+    return startOfPeriod ? Date.UTC(y, m, 1, 0, 0, 0, 0) : Date.UTC(y, m + 1, 0, 23, 59, 59, 999);
+  }
+  if (lower === "last-month") {
+    return startOfPeriod ? Date.UTC(y, m - 1, 1, 0, 0, 0, 0) : Date.UTC(y, m, 0, 23, 59, 59, 999);
+  }
+  if (lower === "year" || lower === "this-year") {
+    return startOfPeriod ? Date.UTC(y, 0, 1, 0, 0, 0, 0) : Date.UTC(y, 11, 31, 23, 59, 59, 999);
+  }
+  if (lower === "last-year") {
+    return startOfPeriod ? Date.UTC(y - 1, 0, 1, 0, 0, 0, 0) : Date.UTC(y - 1, 11, 31, 23, 59, 59, 999);
+  }
+  const relDays = /^(\d+)d$/.exec(lower);
+  if (relDays) return nowMs - Number(relDays[1]) * 86_400_000;
+  const relHours = /^(\d+)h$/.exec(lower);
+  if (relHours) return nowMs - Number(relHours[1]) * 3_600_000;
+  if (/^\d{4}$/.test(lower)) {
+    const yr = Number(lower);
+    return startOfPeriod ? Date.UTC(yr, 0, 1, 0, 0, 0, 0) : Date.UTC(yr, 11, 31, 23, 59, 59, 999);
+  }
+  if (lower in MONTH_NAMES) {
+    const mo = MONTH_NAMES[lower];
+    const yr = mo <= m ? y : y - 1;
+    return startOfPeriod ? Date.UTC(yr, mo, 1, 0, 0, 0, 0) : Date.UTC(yr, mo + 1, 0, 23, 59, 59, 999);
+  }
+  const ym = /^(\d{4})-(\d{1,2})$/.exec(lower);
+  if (ym) {
+    const yr = Number(ym[1]);
+    const mo = Number(ym[2]) - 1;
+    if (mo >= 0 && mo <= 11) {
+      return startOfPeriod ? Date.UTC(yr, mo, 1, 0, 0, 0, 0) : Date.UTC(yr, mo + 1, 0, 23, 59, 59, 999);
+    }
+  }
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) {
+    return startOfPeriod ? parsed : parsed + 86_399_999;
+  }
+  return null;
+}
+
 export function evaluateCaperQL(ast: CaperQLNode | null, doc: EvaluableSearchDoc): { matched: boolean; score: number } {
   if (!ast) return { matched: true, score: 1 };
 
@@ -828,13 +1036,13 @@ export function evaluateCaperQL(ast: CaperQLNode | null, doc: EvaluableSearchDoc
             return { matched: ok, score: ok ? 1 : 0 };
           }
           case "after": {
-            const ts = Date.parse(p.value);
-            const ok = Number.isNaN(ts) ? true : doc.createdAtMs >= ts;
+            const ts = parseLocalDateBound(p.value, true);
+            const ok = ts === null ? true : doc.createdAtMs >= ts;
             return { matched: ok, score: ok ? 1 : 0 };
           }
           case "before": {
-            const ts = Date.parse(p.value);
-            const ok = Number.isNaN(ts) ? true : doc.createdAtMs <= ts + 86_400_000;
+            const ts = parseLocalDateBound(p.value, false);
+            const ok = ts === null ? true : doc.createdAtMs <= ts;
             return { matched: ok, score: ok ? 1 : 0 };
           }
           case "text": {
@@ -843,6 +1051,11 @@ export function evaluateCaperQL(ast: CaperQLNode | null, doc: EvaluableSearchDoc
               const normFull = doc.fullText.replace(/['’`]/g, "");
               const ok = normFull.includes(needle);
               return { matched: ok, score: ok ? 5 : 0 };
+            }
+            if (p.value.endsWith("*") && p.value.length >= 3 && !p.value.slice(0, -1).includes("*")) {
+              const prefix = p.value.slice(0, -1).toLowerCase();
+              const ok = doc.words.some((w) => w.startsWith(prefix));
+              return { matched: ok, score: ok ? 4 : 0 };
             }
             const ok = fuzzyWordMatches(p.value, doc.fullText, doc.words);
             if (!ok) return { matched: false, score: 0 };

@@ -375,14 +375,14 @@ async fn execute_search(
         if all_from_selectors.is_empty() {
             Ok(Vec::new())
         } else {
-            resolve_users(&search.pool, &all_from_selectors).await
+            resolve_users(&search.pool, &all_from_selectors, &principal.user).await
         }
     };
     let mentions_fut = async {
         if all_mention_selectors.is_empty() {
             Ok(Vec::new())
         } else {
-            resolve_users(&search.pool, &all_mention_selectors).await
+            resolve_users(&search.pool, &all_mention_selectors, &principal.user).await
         }
     };
     let (channels, resolved_from, resolved_mentions) =
@@ -481,7 +481,7 @@ async fn execute_search(
     }
 
     // 3. Execute retrieval (Turbopuffer hybrid when configured, else Postgres fallback).
-    let fetch_target = if parsed.exclude_terms.is_empty() && parsed.text_or_groups.is_empty() {
+    let fetch_target = if !parsed.has_text_post_filters() {
         limit + offset + 1
     } else {
         ((limit + offset + 1) * 3).min(150)
@@ -512,20 +512,40 @@ async fn execute_search(
         .await?
     };
 
-    // Enforce negative text terms (`-waffles`, `-"exact phrase"`) and text OR groups.
-    if !parsed.exclude_terms.is_empty() || !parsed.text_or_groups.is_empty() {
+    // Enforce exact quoted phrases (`"quarterly budget"`), explicit AND terms
+    // (`waffles AND bacon`), prefix wildcards (`chees*`), negative text terms
+    // (`-waffles`, `-"exact phrase"`), and text OR groups (`waffles OR bacon`).
+    if parsed.has_text_post_filters() {
         raw_hits.retain(|hit| {
             let lower = hit.text.to_lowercase();
+            let exact_ok = parsed
+                .exact_phrases
+                .iter()
+                .all(|phrase| lower.contains(&phrase.to_lowercase()));
+            let req_ok = parsed
+                .required_terms
+                .iter()
+                .all(|term| lower.contains(&term.to_lowercase()));
+            let prefix_ok = parsed
+                .prefix_terms
+                .iter()
+                .all(|prefix| text_has_word_prefix(&lower, &prefix.to_lowercase()));
             let exc_ok = !parsed
                 .exclude_terms
                 .iter()
                 .any(|term| lower.contains(&term.to_lowercase()));
             let or_ok = parsed.text_or_groups.iter().all(|group| {
-                group
-                    .iter()
-                    .any(|term| lower.contains(&term.to_lowercase()))
+                group.iter().any(|term| {
+                    if let Some(prefix) = term.strip_suffix('*')
+                        && prefix.len() >= 2
+                    {
+                        text_has_word_prefix(&lower, &prefix.to_lowercase())
+                    } else {
+                        lower.contains(&term.to_lowercase())
+                    }
+                })
             });
-            exc_ok && or_ok
+            exact_ok && req_ok && prefix_ok && exc_ok && or_ok
         });
     }
 
@@ -862,10 +882,39 @@ struct ResolvedUser {
     external_id: String,
     username: String,
     display_name: Option<String>,
+    is_self: bool,
 }
 
-async fn resolve_users(pool: &PgPool, selectors: &[String]) -> Result<Vec<ResolvedUser>, ApiError> {
-    let lowered: Vec<String> = selectors.iter().map(|s| s.to_lowercase()).collect();
+async fn resolve_users(
+    pool: &PgPool,
+    selectors: &[String],
+    viewer: &crate::accounts::User,
+) -> Result<Vec<ResolvedUser>, ApiError> {
+    let mut out = Vec::new();
+    let mut lookup: Vec<String> = Vec::new();
+    let mut need_self = false;
+    for sel in selectors {
+        let trimmed = sel.trim().trim_start_matches('@');
+        if trimmed.eq_ignore_ascii_case("me") {
+            need_self = true;
+        } else if !trimmed.is_empty() {
+            lookup.push(trimmed.to_owned());
+        }
+    }
+    if need_self {
+        out.push(ResolvedUser {
+            id: viewer.id,
+            external_id: viewer.external_id.clone(),
+            username: viewer.username.clone().unwrap_or_default(),
+            display_name: viewer.display_name.clone(),
+            is_self: true,
+        });
+    }
+    if lookup.is_empty() {
+        return Ok(out);
+    }
+
+    let lowered: Vec<String> = lookup.iter().map(|s| s.to_lowercase()).collect();
     let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
         "SELECT id, external_id, username, display_name FROM (
              SELECT id, external_id, username, display_name FROM public.users
@@ -880,29 +929,42 @@ async fn resolve_users(pool: &PgPool, selectors: &[String]) -> Result<Vec<Resolv
          LIMIT 100",
     )
     .bind(&lowered)
-    .bind(selectors)
+    .bind(&lookup)
     .fetch_all(pool)
     .await
     .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, external_id, username, display_name)| ResolvedUser {
+    for (id, external_id, username, display_name) in rows {
+        if out.iter().any(|u| u.id == id) {
+            continue;
+        }
+        out.push(ResolvedUser {
             id,
             external_id,
             username,
             display_name,
-        })
-        .collect())
+            is_self: id == viewer.id,
+        });
+    }
+    Ok(out)
 }
 
 fn user_matches_selector(user: &ResolvedUser, selector: &str) -> bool {
     let needle = selector.trim().trim_start_matches('@');
+    if needle.eq_ignore_ascii_case("me") {
+        return user.is_self;
+    }
     user.username.eq_ignore_ascii_case(needle)
         || user.external_id == needle
         || user
             .display_name
             .as_deref()
             .is_some_and(|d| d.eq_ignore_ascii_case(needle))
+}
+
+fn text_has_word_prefix(haystack_lower: &str, prefix_lower: &str) -> bool {
+    haystack_lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .any(|word| word.starts_with(prefix_lower))
 }
 
 fn match_users_for_selectors(users: &[ResolvedUser], selectors: &[String]) -> Vec<ResolvedUser> {
@@ -1169,12 +1231,22 @@ async fn query_postgres_fallback(
 ) -> Result<Vec<RawHit>, ApiError> {
     let channel_ids: Vec<i64> = channels.iter().map(|c| c.id).collect();
     let needle = parsed.text.trim();
-    let like_pattern = if needle.is_empty() || !parsed.text_or_groups.is_empty() {
+    let like_pattern = if needle.is_empty()
+        || !parsed.text_or_groups.is_empty()
+        || !parsed.required_terms.is_empty()
+        || !parsed.prefix_terms.is_empty()
+        || parsed.exact_phrases.len() > 1
+    {
         None
     } else {
+        let target = parsed
+            .exact_phrases
+            .first()
+            .map(String::as_str)
+            .unwrap_or(needle);
         Some(format!(
             "%{}%",
-            needle
+            target
                 .trim_matches('"')
                 .replace('\\', "\\\\")
                 .replace('%', "\\%")

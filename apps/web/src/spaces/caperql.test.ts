@@ -84,11 +84,30 @@ describe("CaperQL parser, evaluator, and typo hints", () => {
     expect(dym?.query).toBe("from:(ron OR leslie)");
   });
 
-  it("tokenizes syntax spans without losing characters", () => {
-    const input = `from:(ron OR leslie) -has:emoji "marine biologist" form:jerry`;
+  it("supports Slack-style quotes, explicit AND, prefix wildcards, and type: filters", () => {
+    const parsed = parseCaperQL(`type:pdf "quarterly budget" waffl* AND bacon`);
+    const matchDoc = makeDoc({
+      hasTags: ["file"],
+      snippet: "Quarterly budget note: bring waffles and bacon.",
+    });
+    const badPhraseDoc = makeDoc({
+      hasTags: ["file"],
+      snippet: "Budget for quarterly review: waffles and bacon.",
+    });
+    expect(evaluateCaperQL(parsed.ast, matchDoc).matched).toBe(true);
+    expect(evaluateCaperQL(parsed.ast, badPhraseDoc).matched).toBe(false);
+  });
+
+  it("tokenizes syntax spans without losing characters and highlights users, channels, and media values", () => {
+    const input = `from:(ron OR leslie) in:#jjs-diner with:@sarah -type:pdf "marine biologist" form:jerry`;
     const spans = tokenizeCaperQLForHighlight(input);
     expect(spans.map((s) => s.text).join("")).toBe(input);
     expect(spans.some((s) => s.kind === "key" && s.text === "from:")).toBe(true);
+    expect(spans.some((s) => s.kind === "user" && s.text === "ron")).toBe(true);
+    expect(spans.some((s) => s.kind === "user" && s.text === "leslie")).toBe(true);
+    expect(spans.some((s) => s.kind === "user" && s.text === "@sarah")).toBe(true);
+    expect(spans.some((s) => s.kind === "channel" && s.text === "#jjs-diner")).toBe(true);
+    expect(spans.some((s) => s.kind === "media" && s.text === "pdf")).toBe(true);
     expect(spans.some((s) => s.kind === "operator" && s.text === "OR")).toBe(true);
     expect(spans.some((s) => s.kind === "neg" && s.text === "-")).toBe(true);
     expect(spans.some((s) => s.kind === "typo" && s.text === "form:")).toBe(true);
