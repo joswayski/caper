@@ -22,7 +22,11 @@ use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 use uuid::Uuid;
 
 /// Pending messages an account may have at once.
@@ -88,11 +92,25 @@ async fn known_zone(pool: &PgPool, zone: &str) -> Result<bool, ApiError> {
     {
         return Ok(false);
     }
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=$1)")
-        .bind(zone)
-        .fetch_one(pool)
-        .await
-        .map_err(database_error)
+    // pg_timezone_names reads the whole zone database on every query (~15 ms),
+    // and every device reports its zone when it starts. Names it confirmed stay
+    // valid for the process's life; there are only a few hundred of them.
+    static KNOWN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if known.lock().unwrap().contains(zone) {
+        return Ok(true);
+    }
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=$1)",
+    )
+    .bind(zone)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
+    if exists {
+        known.lock().unwrap().insert(zone.to_owned());
+    }
+    Ok(exists)
 }
 
 async fn require_zone(pool: &PgPool, zone: &str) -> Result<(), ApiError> {
