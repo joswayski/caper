@@ -82,17 +82,20 @@ def busy(seconds):
     ]
 
 
-def play(helper, source, fps, first=None, stall=False):
+def play(helper, source, fps, first=None, stall=False, log=None):
     """Decodes for the player as fast as it can: frames, distinct frames (in
     total and in each second of video), and how long a second of video took
-    (under 1.0 keeps up). Saves the first picture to `first`; `stall` takes
-    every core away for a moment partway through."""
+    (under 1.0 keeps up). Saves the first picture to `first` and the helper's
+    messages to `log`; `stall` takes every core away for a moment partway
+    through."""
     size = WIDTH * HEIGHT * 4
     started = time.time()
     process = subprocess.Popen(
         [helper, "video", source, "0", str(WIDTH), str(HEIGHT), str(fps), "0"],
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=open(log, "wb") if log else subprocess.DEVNULL,
+        # caper-codecs.dll says why the graphics card does or does not shrink.
+        env={**os.environ, "CAPER_CODECS_LOG": "1"} if log else None,
     )
     frames = distinct = 0
     per_second = []
@@ -173,7 +176,13 @@ def main(tools, old, new, samples, out):
         for label, helper in (("old", old), ("new", new)):
             output = os.path.join(out, f"{name}.{label}.mp4")
             row[f"{label}_transcode"] = transcode(helper, source, output, width, height, kbps)
-            row[f"{label}_play"] = play(helper, source, fps, os.path.join(out, f"{name}.{label}.bgra"))
+            row[f"{label}_play"] = play(
+                helper,
+                source,
+                fps,
+                os.path.join(out, f"{name}.{label}.bgra"),
+                log=os.path.join(out, f"{name}.{label}.log"),
+            )
             row[f"{label}_decoder"] = decoder(helper, source)
         videos = [os.path.join(out, f"{name}.{label}.mp4") for label in ("old", "new")]
         pictures = [os.path.join(out, f"{name}.{label}.bgra") for label in ("old", "new")]
