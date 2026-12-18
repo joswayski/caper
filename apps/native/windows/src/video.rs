@@ -157,7 +157,7 @@ pub fn draw(
         let stage = rect(r.left, r.top, r.right, bar.top.max(r.top + 1.0));
         unsafe {
             // Letterboxing is black in every theme, like any video player.
-            dc.FillRectangle(&r, &files::alpha(dc, 0x000000, 1.0)?);
+            dc.FillRectangle(&r, &g.solid(0x000000)?);
             let size = frame.GetPixelSize();
             let scale = ((stage.right - stage.left) / size.width as f32)
                 .min((stage.bottom - stage.top) / size.height as f32);
@@ -176,9 +176,9 @@ pub fn draw(
             );
         }
     }
-    let shade = files::alpha(dc, 0x090A0C, 0.88)?;
-    let track = files::alpha(dc, INK, 0.28)?;
-    let ink = files::alpha(dc, INK, 1.0)?;
+    let shade = g.solid_alpha(0x090A0C, 0.88)?;
+    let track = g.solid_alpha(INK, 0.28)?;
+    let ink = g.solid(INK)?;
     unsafe { dc.FillRectangle(&bar, &shade) };
     for (part, (x, y, w, h)) in controls(bounds) {
         let rr = rect(x, y, x + w, y + h);
@@ -781,11 +781,11 @@ impl App {
             .video
             .tick(&self.g.dc, v.attachment.animated && !v.outside);
         let busy = matches!(v.video.state, VideoState::Probing(_));
-        if clock || polled.is_some() {
+        if polled.is_some() {
             self.video_redraw();
-        } else if frame {
-            // A new picture alone changes only the tile, inside its own row,
-            // and no row's accessible content (as GIF frames).
+        } else if clock || frame {
+            // A new frame or 1s clock tick only changes the tile inside its own
+            // row (no need to repaint every visible row or notify UIA).
             let thread = v.target.thread;
             if thread {
                 self.dirty.thread = true;

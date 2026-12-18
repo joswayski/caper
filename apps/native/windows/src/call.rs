@@ -2026,7 +2026,12 @@ impl App {
     pub fn arm_call_timer(&self) {
         let calling = self.live.as_ref().is_some_and(|l| l.in_voice());
         let front = self.in_front();
+        let sidebar_visible = self.navigation_shown()
+            && self.settings.is_none()
+            && self.viewer.is_none()
+            && self.signin.is_none();
         let live_preview = front
+            && sidebar_visible
             && self.live.as_ref().is_some_and(|l| {
                 l.in_voice() && l.voice.share.is_some() && !self.call_ui.preview_hidden
             });
@@ -2064,8 +2069,13 @@ impl App {
                 })
         });
         let mut preview_updated = false;
+        let sidebar_visible = self.navigation_shown()
+            && self.settings.is_none()
+            && self.viewer.is_none()
+            && self.signin.is_none();
         if let Some(live) = &self.live {
             if front
+                && sidebar_visible
                 && live.voice.share.is_some()
                 && !self.call_ui.preview_hidden
                 && let Some(frame) = live.voice.own_screen_frame()
@@ -2105,12 +2115,15 @@ impl App {
                         preview_updated = true;
                     }
                 }
-            } else if live.voice.share.is_none() && self.call_ui.preview_bitmap.is_some() {
+            } else if (live.voice.share.is_none() || self.call_ui.preview_hidden)
+                && self.call_ui.preview_bitmap.is_some()
+            {
                 self.call_ui.preview_bitmap = None;
                 preview_updated = true;
             }
         }
         self.sync_screen_views();
+        self.arm_call_timer();
         let shown = Some((self.voice_card(), speaking));
         if shown != self.call_ui.shown || preview_updated {
             self.call_ui.shown = shown;

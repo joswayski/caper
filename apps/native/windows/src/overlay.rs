@@ -4084,7 +4084,7 @@ impl App {
                             .offset((menu.x * s).round(), (menu.y * s).round())?;
                         self.menu_p.draw(s, |dc| menu.draw(g, dc))?;
                     }
-                    None => self.menu_p.offset(-10_000.0, 0.0)?,
+                    None => self.menu_p.hide()?,
                 }
             }
             return self.draw_viewer();
@@ -4101,7 +4101,7 @@ impl App {
                     .offset((menu.x * s).round(), (menu.y * s).round())?;
                 self.menu_p.draw(s, |dc| menu.draw(g, dc))?;
             }
-            None => self.menu_p.offset(-10_000.0, 0.0)?,
+            None => self.menu_p.hide()?,
         }
         if let Some(e) = &self.attachment_editor {
             self.dialog_card_p.hide()?;

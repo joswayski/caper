@@ -6301,6 +6301,7 @@ impl App {
         // DirectComposition surfaces, so taskbar minimize can free them too.
         self.stop_web_player();
         self.stop_inline_video();
+        self.call_ui.preview_bitmap = None;
         avatars::release_hidden();
         if let Some(live) = &mut self.live {
             live.media.release_hidden();

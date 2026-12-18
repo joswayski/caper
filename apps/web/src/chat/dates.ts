@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 const PARSED_DATES = new Map<string, { date: Date; dayKey: string; midnight: number }>();
 
-function parseTimestamp(value: string) {
+export function parseTimestamp(value: string) {
   const cached = PARSED_DATES.get(value);
   if (cached) return cached;
   const date = new Date(value);

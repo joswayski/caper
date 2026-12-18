@@ -1361,8 +1361,8 @@ impl Composer {
             };
             self.draw_text(g, dc, ox, oy, hint.as_ref().map(|l| (l, &g.brushes.muted)));
             dc.PopAxisAlignedClip();
-            if self.rich.is_some() {
-                let count = String::from_utf16_lossy(&self.text).chars().count();
+            if self.rich.is_some() && self.text.len() >= 3000 {
+                let count = char::decode_utf16(self.text.iter().copied()).count();
                 if count >= 3000 {
                     let s = count.to_string();
                     let formatted = if s.len() > 3 {

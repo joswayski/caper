@@ -1,6 +1,7 @@
 import {
   lazy,
   memo,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -557,13 +558,24 @@ const Composer = memo(function Composer({
     },
   }));
 
-  const chooseEmoji = (emoji: string) => {
+  const chooseEmoji = useCallback((emoji: string) => {
     const input = composerRef.current;
-    const start = input?.selectionStart ?? value.length;
+    const start = input?.selectionStart ?? input?.value.length ?? 0;
     if (!input?.replaceText(start, input.selectionEnd, emoji)) {
       setValidationError("Messages must be 4,000 characters or fewer.");
     }
-  };
+  }, []);
+  const openSchedule = useCallback(() => setScheduleOpen(true), []);
+  const handleSendGif = useCallback(
+    (gif: ChatGif, query: string) => {
+      if (!onSendGif) return;
+      setValidationError(undefined);
+      void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
+        setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
+      );
+    },
+    [onSendGif],
+  );
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = editing
     ? editCanSave
@@ -699,7 +711,7 @@ const Composer = memo(function Composer({
                 onVoiceNote={attachments ? voice.startVoiceNote : undefined}
                 voiceNoteDisabled={!!attachments?.voice?.blockedReason || !!voice.active}
                 voiceNoteReason={attachments?.voice?.blockedReason}
-                onSchedule={showsSchedule ? () => setScheduleOpen(true) : undefined}
+                onSchedule={showsSchedule ? openSchedule : undefined}
                 scheduleDisabled={!schedulable || !!attachments?.sendWaiting}
                 scheduleReason={schedulable ? undefined : "Type a message to schedule"}
               />
@@ -784,18 +796,7 @@ const Composer = memo(function Composer({
                   onSelect={chooseEmoji}
                   returnFocus={composerRef}
                   gifDisabled={editing ? !!activeEdit.saving : !identityReady || sending || !!pendingSend}
-                  onSendGif={
-                    editing
-                      ? activeEdit.onSelectGif
-                      : onSendGif
-                        ? (gif, query) => {
-                            setValidationError(undefined);
-                            void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
-                              setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
-                            );
-                          }
-                        : undefined
-                  }
+                  onSendGif={editing ? activeEdit.onSelectGif : onSendGif ? handleSendGif : undefined}
                 />
                 {voice.button}
                 {editing ? (

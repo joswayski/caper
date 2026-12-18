@@ -57,6 +57,10 @@ struct State {
     /// Tips set with `set` instead of a tooltip, by widget address.
     texts: HashMap<usize, (glib::WeakRef<gtk::Widget>, Rc<str>)>,
     pruned_at: usize,
+    /// Last `(surface_ptr, picked_widget_ptr)` resolved by `target`, avoiding
+    /// repeated ancestor walks and tooltip queries while the pointer moves
+    /// within the same widget.
+    last_picked: Option<(usize, usize, Option<glib::WeakRef<gtk::Widget>>)>,
 }
 
 thread_local! {
@@ -124,7 +128,10 @@ fn watch(window: &gtk::Window) {
     });
     window.add_controller(events);
     let pointer = gtk::EventControllerMotion::new();
-    pointer.connect_leave(|_| hover(None));
+    pointer.connect_leave(|_| {
+        STATE.with_borrow_mut(|state| state.last_picked = None);
+        hover(None);
+    });
     window.add_controller(pointer);
 }
 
@@ -135,6 +142,7 @@ pub fn set(widget: &impl IsA<gtk::Widget>, text: &str) {
     let widget = widget.as_ref();
     let key = widget.as_ptr() as usize;
     STATE.with_borrow_mut(|state| {
+        state.last_picked = None;
         state
             .texts
             .insert(key, (widget.downgrade(), Rc::from(text)));
@@ -203,9 +211,10 @@ fn has_tip(widget: &gtk::Widget) -> bool {
         })
     });
     in_map
-        || widget
-            .tooltip_text()
-            .is_some_and(|text| !text.trim().is_empty())
+        || ((widget.has_tooltip() || widget.has_css_class("caper-tipped"))
+            && widget
+                .tooltip_text()
+                .is_some_and(|text| !text.trim().is_empty()))
 }
 
 /// The control with a tip under the pointer, in whichever window or
@@ -216,7 +225,18 @@ fn target(event: &gdk::Event) -> Option<gtk::Widget> {
     let native = gtk::Native::for_surface(&surface)?;
     let (x, y) = event.position()?;
     let (dx, dy) = native.surface_transform();
-    let mut widget = native.pick(x - dx, y - dy, gtk::PickFlags::INSENSITIVE);
+    let picked = native.pick(x - dx, y - dy, gtk::PickFlags::INSENSITIVE);
+    let surface_key = surface.as_ptr() as usize;
+    let picked_key = picked.as_ref().map_or(0, |w| w.as_ptr() as usize);
+    if let Some(cached) = STATE.with_borrow(|state| {
+        state.last_picked.as_ref().and_then(|(s, p, found)| {
+            (*s == surface_key && *p == picked_key)
+                .then(|| found.as_ref().and_then(glib::WeakRef::upgrade))
+        })
+    }) {
+        return cached;
+    }
+    let mut widget = picked;
     let mut found = None;
     while let Some(current) = widget {
         if found.is_none() && has_tip(&current) {
@@ -230,6 +250,13 @@ fn target(event: &gdk::Event) -> Option<gtk::Widget> {
         }
         widget = current.parent();
     }
+    STATE.with_borrow_mut(|state| {
+        state.last_picked = Some((
+            surface_key,
+            picked_key,
+            found.as_ref().map(|w| w.downgrade()),
+        ));
+    });
     found
 }
 
@@ -319,8 +346,10 @@ fn press() {
 
 /// Hides the tip at once (closing stays instant) and drops a waiting one.
 fn hide() {
-    let (shown, pending) =
-        STATE.with_borrow_mut(|state| (state.shown.take(), state.pending.take()));
+    let (shown, pending) = STATE.with_borrow_mut(|state| {
+        state.last_picked = None;
+        (state.shown.take(), state.pending.take())
+    });
     if let Some((_, source)) = pending {
         source.remove();
     }

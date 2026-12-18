@@ -77,7 +77,7 @@ private fun Char.startsMention(): Boolean = isWhitespace() || this in "([{"
 
 /** The `@name` token ending at a collapsed caret, outside IME composition. */
 internal fun mentionToken(value: TextFieldValue): MentionToken? {
-    if (!value.selection.collapsed || value.composition != null) return null
+    if (!value.selection.collapsed || value.composition != null || '@' !in value.text) return null
     val projection = chat.caper.android.data.formattedMessage(value.text)
     val text = projection.text
     val caret = projection.displayed(value.selection.start)

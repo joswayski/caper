@@ -311,6 +311,7 @@ export class PublicCallClient {
   private microphoneRecovery?: Promise<void>;
   private microphoneRecovered?: { track: MediaStreamTrack; at: number };
   private statsTimer?: number;
+  private statsVisibilityListener?: () => void;
   private diagnostics?: ConnectionDiagnostics;
   // Stats keep sampling (rates need the previous sample) but re-render the
   // call each second only while Connection details shows them.
@@ -2005,8 +2006,7 @@ export class PublicCallClient {
 
   private startPolling() {
     window.clearInterval(this.pollTimer);
-    window.clearInterval(this.statsTimer);
-    this.statsTimer = undefined;
+    this.stopStatsTimer();
     // Gateway snapshots handle discovery; command snapshots still renew the lease and repair missed state.
     const generation = this.generation;
     if (this.pollAgain)
@@ -2021,23 +2021,40 @@ export class PublicCallClient {
       15_000,
     );
     void this.readStats();
-    if (this.diagnosticsWatched) {
-      this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
+    this.syncStatsTimer();
+  }
+
+  private stopStatsTimer() {
+    window.clearInterval(this.statsTimer);
+    this.statsTimer = undefined;
+    if (this.statsVisibilityListener && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.statsVisibilityListener);
+      this.statsVisibilityListener = undefined;
     }
+  }
+
+  private syncStatsTimer() {
+    this.stopStatsTimer();
+    if (!this.diagnosticsWatched || this.phase !== "connected") return;
+    const update = () => {
+      window.clearInterval(this.statsTimer);
+      this.statsTimer = undefined;
+      if (typeof document !== "undefined" && document.hidden) return;
+      void this.readStats();
+      this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
+    };
+    if (typeof document !== "undefined") {
+      this.statsVisibilityListener = update;
+      document.addEventListener("visibilitychange", update);
+    }
+    update();
   }
 
   /** While true, every stats sample (once a second) updates the view. */
   watchDiagnostics(watched: boolean) {
     this.diagnosticsWatched = watched;
-    window.clearInterval(this.statsTimer);
-    this.statsTimer = undefined;
-    if (watched) {
-      if (this.diagnostics) this.emit();
-      if (this.phase === "connected") {
-        void this.readStats();
-        this.statsTimer = window.setInterval(() => void this.readStats(), 1_000);
-      }
-    }
+    if (watched && this.diagnostics) this.emit();
+    this.syncStatsTimer();
   }
 
   private async readStats() {
@@ -2393,8 +2410,7 @@ export class PublicCallClient {
     this.captureController = new AbortController();
     for (const capture of this.captures.values()) capture.stop();
     this.captures.clear();
-    window.clearInterval(this.statsTimer);
-    this.statsTimer = undefined;
+    this.stopStatsTimer();
     this.diagnostics = undefined;
     this.previousStats = undefined;
     this.mediaDetail = undefined;

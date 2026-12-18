@@ -1,4 +1,4 @@
-import { useId, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { memo, useId, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import {
   autoUpdate,
   flip,
@@ -21,14 +21,18 @@ import GifButton, { GifPicker, useKlipy } from "./GifButton.tsx";
 import type { ChatGif } from "./klipy.ts";
 
 const DRAWER_QUERY = "(max-width: 760px), (pointer: coarse)";
+let drawerMediaQuery: MediaQueryList | undefined;
+const getDrawerMediaQuery = () => {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+  return (drawerMediaQuery ??= window.matchMedia(DRAWER_QUERY));
+};
 const subscribeDrawer = (listener: () => void) => {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
-  const query = window.matchMedia(DRAWER_QUERY);
+  const query = getDrawerMediaQuery();
+  if (!query) return () => {};
   query.addEventListener("change", listener);
   return () => query.removeEventListener("change", listener);
 };
-const isDrawerLayout = () =>
-  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(DRAWER_QUERY).matches;
+const isDrawerLayout = () => getDrawerMediaQuery()?.matches ?? false;
 
 /**
  * Mobile composers share one Emojis / GIFs / Stickers drawer. Desktop keeps
@@ -36,7 +40,7 @@ const isDrawerLayout = () =>
  * Inside another floating card, register both in one `FloatingTree` so picking
  * an emoji is not an outside press for the card.
  */
-export default function EmojiButton({
+const EmojiButton = memo(function EmojiButton({
   disabled,
   onSelect,
   onOpenChange,
@@ -173,7 +177,9 @@ export default function EmojiButton({
       </FloatingNode>
     </>
   );
-}
+});
+
+export default EmojiButton;
 
 const tabs = [
   { id: "emoji", label: "Emojis" },

@@ -1048,6 +1048,8 @@
   border-radius: var(--radius);
   border: 1px solid transparent;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
   transition:
     background 100ms ease-out,
     border-color 100ms ease-out;

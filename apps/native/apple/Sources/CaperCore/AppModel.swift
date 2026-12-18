@@ -891,6 +891,7 @@ public final class AppModel {
     /// (docs/media.md, "Scheduled messages"), and the system zone's observer.
     @ObservationIgnored private var reportedTimeZone: String?
     @ObservationIgnored private var timeZoneObserver: NSObjectProtocol?
+    @ObservationIgnored private var memoryTrimObserver: NSObjectProtocol?
     /// The account's gateway notifications feed is live: its events refresh
     /// unread state about a second after they happen, so the shell polls
     /// only as a backstop (`shellPollInterval`).
@@ -987,6 +988,14 @@ public final class AppModel {
                 self?.reportTimeZone()
             }
         }
+        #if os(macOS) || os(iOS)
+        memoryTrimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.visited.removeAll()
+                self?.visitedOrder.removeAll()
+            }
+        }
+        #endif
         // Message link cards ask this account's API and jump like an opened link.
         let cards = MessageLinkCards.shared
         cards.resolve = { [api] target in try await api.messageLink(target) }
@@ -1010,6 +1019,7 @@ public final class AppModel {
 
     isolated deinit {
         if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
+        if let memoryTrimObserver { NotificationCenter.default.removeObserver(memoryTrimObserver) }
     }
 
     #if os(macOS)

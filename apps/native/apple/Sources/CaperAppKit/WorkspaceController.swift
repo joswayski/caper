@@ -2564,7 +2564,7 @@ private final class AppKitTypingDots: NSView {
             x += buttonSize
         }
         setVisibleToAccessibility(false)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
                                        owner: self, userInfo: nil))
         applyTheme()
     }

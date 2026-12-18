@@ -7594,6 +7594,7 @@ impl App {
                         state.thread_prefetch.clear();
                         state.thread_subscriptions.clear();
                         state.thread_subscription_prefetch.clear();
+                        state.reactors.clear();
                         if state
                             .timeline
                             .reset(history.messages, &history.cursor)
@@ -8393,68 +8394,71 @@ impl App {
         if first_space {
             self.render_first_space(&state);
         }
-        ui.steps.set_visible_child_name(step);
-        if arrived {
-            if state.challenge.is_some() {
-                ui.code.grab_focus();
-            } else {
-                ui.email.grab_focus();
+        if page == "signin" {
+            ui.steps.set_visible_child_name(step);
+            if arrived {
+                if state.challenge.is_some() {
+                    ui.code.grab_focus();
+                } else {
+                    ui.email.grab_focus();
+                }
             }
-        }
-        ui.code_hint.set_label(&format!(
-            "We sent a 6-character code to {}. It expires in 10 minutes.",
-            state.email
-        ));
-        ui.signin_actions
-            .set_visible_child_name(if state.challenge.is_some() {
-                "code"
-            } else {
-                "email"
-            });
-        // As desktop: each action waits for something it can send.
-        ui.email_button.set(
-            "Email me a code",
-            state.busy.then_some("Sending…"),
-            !state.busy && ui.email.text().contains('@'),
-        );
-        let exhausted = state.attempts_remaining == Some(0);
-        ui.code.set_sensitive(!exhausted);
-        // `render_resend` shows or hides the button while resends wait.
-        if exhausted {
-            ui.code_button.set(
-                "Email me a new code",
+            ui.code_hint.set_label(&format!(
+                "We sent a 6-character code to {}. It expires in 10 minutes.",
+                state.email
+            ));
+            ui.signin_actions
+                .set_visible_child_name(if state.challenge.is_some() {
+                    "code"
+                } else {
+                    "email"
+                });
+            // As desktop: each action waits for something it can send.
+            ui.email_button.set(
+                "Email me a code",
                 state.busy.then_some("Sending…"),
-                !state.busy,
+                !state.busy && ui.email.text().contains('@'),
             );
-        } else {
-            let mut code = ui.code.text().to_string();
-            caper_client::sign_in::clean_sign_in_code(&mut code);
-            ui.code_button.set(
-                "Continue",
-                (state.busy && !state.resending).then_some("Checking…"),
-                !state.busy && code.len() == 6,
-            );
-        }
-        ui.last_attempt
-            .set_visible(state.challenge.is_some() && state.attempts_remaining == Some(1));
-        self.render_resend(&state);
-        let error = state.error.as_deref().unwrap_or_default();
-        ui.signin_error.set_label(error);
-        ui.signin_error.set_visible(!error.is_empty());
-        // Outdated or awaiting a new result: dimmed in place.
-        ui.signin_error
-            .set_opacity(if state.signin_error_stale || state.busy {
-                0.55
+            let exhausted = state.attempts_remaining == Some(0);
+            ui.code.set_sensitive(!exhausted);
+            // `render_resend` shows or hides the button while resends wait.
+            if exhausted {
+                ui.code_button.set(
+                    "Email me a new code",
+                    state.busy.then_some("Sending…"),
+                    !state.busy,
+                );
             } else {
-                1.0
-            });
-        // Desktop shows one of the two: the error, else the status.
-        let status = state
-            .signin_status
-            .filter(|_| error.is_empty() && state.challenge.is_some())
-            .unwrap_or_default();
-        ui.signin_status.set_label(status);
-        ui.signin_status.set_visible(!status.is_empty());
+                let mut code = ui.code.text().to_string();
+                caper_client::sign_in::clean_sign_in_code(&mut code);
+                ui.code_button.set(
+                    "Continue",
+                    (state.busy && !state.resending).then_some("Checking…"),
+                    !state.busy && code.len() == 6,
+                );
+            }
+            ui.last_attempt
+                .set_visible(state.challenge.is_some() && state.attempts_remaining == Some(1));
+            self.render_resend(&state);
+            let error = state.error.as_deref().unwrap_or_default();
+            ui.signin_error.set_label(error);
+            ui.signin_error.set_visible(!error.is_empty());
+            // Outdated or awaiting a new result: dimmed in place.
+            ui.signin_error
+                .set_opacity(if state.signin_error_stale || state.busy {
+                    0.55
+                } else {
+                    1.0
+                });
+            // Desktop shows one of the two: the error, else the status.
+            let status = state
+                .signin_status
+                .filter(|_| error.is_empty() && state.challenge.is_some())
+                .unwrap_or_default();
+            ui.signin_status.set_label(status);
+            ui.signin_status.set_visible(!status.is_empty());
+        }
+        let error = state.error.as_deref().unwrap_or_default();
         // A missing session shows in the banner when nothing else does. A
         // preview has none by design: its Join bar says so.
         let session = (error.is_empty() && state.retry == Some(Retry::Session) && state.joined())

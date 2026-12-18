@@ -50,6 +50,29 @@ internal object AvatarArtwork {
         }
     }
 
+    /** Reads `characters.json` off the main thread so the first avatar never stalls UI composition. */
+    fun preload(context: Context) {
+        synchronized(this) {
+            if (lines == null) {
+                lines = context.applicationContext.assets.open("characters.json").bufferedReader().use { it.readLines() }
+            }
+        }
+    }
+
+    /** Fast non-blocking cache lookup for UI composition. */
+    fun cachedVector(index: Int, branding: Boolean = false): ImageVector? {
+        if (index !in 0 until COUNT) return null
+        return vectors[if (branding) COUNT + index else index]
+    }
+
+    /** Releases cached mascot vectors and raw JSON lines under memory pressure. */
+    fun trimMemory() {
+        vectors.evictAll()
+        synchronized(this) {
+            lines = null
+        }
+    }
+
     private fun color(layer: Layer, index: Int) = android.graphics.Color.parseColor(layer.fills[index / 100])
 
     /**

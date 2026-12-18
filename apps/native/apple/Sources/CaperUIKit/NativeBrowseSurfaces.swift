@@ -336,19 +336,9 @@ private final class NativeChannelPresenceRow: UIView {
     }
 
     private func syncTimer() {
-        // Your own call's row never displays a duration clock; only run a 1 Hz
-        // timer for other live rooms.
-        if window != nil && startedAt != nil && !backgrounded && !own {
-            if timer == nil {
-                let next = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.updateSummary() }
-                }
-                next.tolerance = 0.2
-                timer = next
-            }
-        } else {
-            timer?.invalidate(); timer = nil
-        }
+        // Neither your own call's row nor other live rooms show an elapsed
+        // duration clock here, so no 1 Hz timer is needed (matching macOS).
+        timer?.invalidate(); timer = nil
     }
 
     /// In your own call a tap on another person's face opens their audio

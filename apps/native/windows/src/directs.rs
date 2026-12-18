@@ -639,16 +639,6 @@ pub fn draw(
             &g.formats.direct_name
         };
         let name = g.layout(&gfx::wide(&row.name), format, (right - x).max(1.0))?;
-        unsafe {
-            name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let sign = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            let ellipsis = g.dwrite.CreateEllipsisTrimmingSign(format)?;
-            name.SetTrimming(&sign, &ellipsis)?;
-        }
         crate::emoji::apply(&name, &row.name, 13.0, 1.0)?;
         let m = gfx::metrics(&name);
         let brush = if row.active || lit || row.unread {

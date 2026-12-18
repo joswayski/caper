@@ -14,7 +14,8 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, IsIconic, KillTimer, SetTimer,
+    ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, IsIconic, IsWindowVisible, KillTimer,
+    SetTimer,
 };
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -540,7 +541,15 @@ impl App {
     fn shine_running(&self) -> bool {
         crate::files::motion()
             && unsafe { GetForegroundWindow() } == self.hwnd
+            && unsafe { IsWindowVisible(self.hwnd) }.as_bool()
             && !unsafe { IsIconic(self.hwnd) }.as_bool()
+    }
+
+    fn shine_visible(&self) -> bool {
+        self.navigation_shown()
+            && self.settings.is_none()
+            && self.viewer.is_none()
+            && self.signin.is_none()
     }
 
     /// The sweep's progress now, while one is passing.
@@ -603,18 +612,17 @@ impl App {
                     radiusX: RADIUS,
                     radiusY: RADIUS,
                 })?;
-            dc.PushLayer(
-                &D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: r,
-                    geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: std::mem::ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                },
-                None,
-            );
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r,
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
             // A 56-DIP band of white (45% at its middle), tilted 18°,
             // crossing from 80 DIPs before the button to 80 after it.
             let h = r.bottom - r.top;
@@ -672,7 +680,7 @@ impl App {
         };
         let running = self.shine_running();
         let phase = start.elapsed().as_secs_f32() % SHINE_EVERY;
-        let sweeping = running && phase < SHINE_SWEEP;
+        let sweeping = running && self.shine_visible() && phase < SHINE_SWEEP;
         if sweeping || self.shine_drawn {
             // Each frame of the sweep, and once after it to clear it.
             self.dirty.sidebar = true;

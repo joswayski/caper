@@ -253,11 +253,23 @@ internal fun copiedFormatText(text: String, start: Int, end: Int): String {
 
 internal data class FormatEdit(val selection: FormatSelection, val pending: Int)
 
+private fun hasMarkdownTrigger(text: String): Boolean {
+    for (i in 0 until text.length) {
+        when (text[i]) {
+            '*', '_', '~', '|', '`', '>', '\\' -> return true
+        }
+    }
+    return false
+}
+
 /**
  * One composer edit as web makes it (shared/messages/composer.rs, through Rust). [continuing] is the
  * previous edit's [FormatEdit.pending] when this one types at the caret it left, otherwise -1.
  */
 internal fun composerEdit(previous: String, next: FormatSelection, continuing: Int): FormatEdit {
+    if (continuing <= 0 && !hasMarkdownTrigger(previous) && !hasMarkdownTrigger(next.text)) {
+        return FormatEdit(next, -1)
+    }
     val result = CaperMobile.composerEdit(previous, next.text, next.start, next.end, continuing)
     val text = String(CharArray(result.size - 3) { result[it + 3].toChar() })
     return FormatEdit(FormatSelection(text, result[0], result[1]), result[2])

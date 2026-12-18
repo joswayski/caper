@@ -98,7 +98,13 @@ struct View {
     name: String,
     is_self: bool,
     has_audio: bool,
-    frame: Option<ScreenFrame>,
+    /// Unuploaded frame waiting to be copied into `bitmap`; dropped immediately
+    /// after upload so 8–33 MiB CPU BGRA buffers are never retained idle.
+    pending_frame: Option<ScreenFrame>,
+    /// Latest received frame dimensions `(width, height)`, retained after upload.
+    frame_size: Option<(u32, u32)>,
+    /// Latest received frame sequence number.
+    last_seq: u64,
     /// Cached GPU bitmap matching the latest frame's dimensions; updated via
     /// `CopyFromMemory` in place to avoid per-frame allocations.
     bitmap: Option<(u32, u32, ID2D1Bitmap1)>,
@@ -430,7 +436,9 @@ impl Viewer {
                         name: name.to_owned(),
                         is_self,
                         has_audio,
-                        frame: None,
+                        pending_frame: None,
+                        frame_size: None,
+                        last_seq: 0,
                         bitmap: None,
                         bitmap_seq: 0,
                         closed: false,
@@ -559,16 +567,20 @@ fn compute_dock(view: &View) -> DockLayout {
     let title_w = measure_single_line(&view.dwrite, &view.fmt_title, &heading, 360.0)
         .map(|(_, w, _)| w)
         .unwrap_or(140.0);
-    let res_text = view
-        .frame
-        .as_ref()
-        .map(|f| format!("{}\u{d7}{}", f.width, f.height));
+    let res_text = view.frame_size.map(|(w, h)| format!("{w}\u{d7}{h}"));
     let res_w = res_text
         .as_deref()
         .and_then(|s| measure_single_line(&view.dwrite, &view.fmt_meta, s, 120.0).ok())
         .map(|(_, w, _)| w)
         .unwrap_or(0.0);
-    dock_layout(cw, ch, view.is_self, view.frame.is_some(), title_w, res_w)
+    dock_layout(
+        cw,
+        ch,
+        view.is_self,
+        view.frame_size.is_some(),
+        title_w,
+        res_w,
+    )
 }
 
 unsafe fn auto_fit_window(hwnd: HWND, frame_w: u32, frame_h: u32, scale: f32) {
@@ -728,10 +740,10 @@ unsafe fn render(hwnd: HWND) {
         if !view.auto_fitted
             && !view.user_resized
             && view.restore.is_none()
-            && let Some(frame) = &view.frame
+            && let Some((fw, fh)) = view.frame_size
         {
             view.auto_fitted = true;
-            should_fit = Some((frame.width, frame.height, view.scale));
+            should_fit = Some((fw, fh, view.scale));
         }
 
         // Ensure DirectComposition surface matches client physical size.
@@ -757,14 +769,11 @@ unsafe fn render(hwnd: HWND) {
         let cw = w_px as f32 / scale;
         let ch = h_px as f32 / scale;
         let full = view.restore.is_some();
-        let show_dock = view.hud_visible || view.frame.is_none() || view.hover.is_some();
+        let show_dock = view.hud_visible || view.frame_size.is_none() || view.hover.is_some();
         let dock_state = show_dock.then(|| {
             let heading = view_heading(view);
             let d = compute_dock(view);
-            let res_text = view
-                .frame
-                .as_ref()
-                .map(|f| format!("{}\u{d7}{}", f.width, f.height));
+            let res_text = view.frame_size.map(|(w, h)| format!("{w}\u{d7}{h}"));
             (heading, d, res_text)
         });
 
@@ -773,8 +782,9 @@ unsafe fn render(hwnd: HWND) {
                 dc.Clear(Some(&gfx::color(STAGE_BG, 1.0)));
             }
 
-            // Upload/update video frame bitmap if a newer sequence arrived.
-            if let Some(frame) = &view.frame
+            // Upload/update video frame bitmap if a newer sequence arrived, then
+            // drop the CPU buffer immediately so it isn't pinned between frames.
+            if let Some(frame) = view.pending_frame.take()
                 && frame.width > 0
                 && frame.height > 0
                 && frame.pixels.len() >= frame.width as usize * frame.height as usize * 4
@@ -1105,7 +1115,7 @@ fn hit_control(hwnd: HWND, x: f32, y: f32) -> Option<Control> {
     VIEWS.with(|views| {
         let views = views.try_borrow().ok()?;
         let view = views.get(&key(hwnd))?;
-        if !(view.hud_visible || view.frame.is_none() || view.hover.is_some()) {
+        if !(view.hud_visible || view.frame_size.is_none() || view.hover.is_some()) {
             return None;
         }
         compute_dock(view).hit(x, y)
@@ -1136,7 +1146,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         match msg {
             WM_TIMER if wp.0 == TIMER_FRAME => {
-                if IsIconic(hwnd).as_bool() {
+                if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
                     return LRESULT(0);
                 }
                 let updated = VIEWS.with(|views| {
@@ -1151,13 +1161,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     } else {
                         view.control.screen_frame(&view.participant)
                     };
-                    let fresh = frame.as_ref().map(|f| f.sequence)
-                        != view.frame.as_ref().map(|f| f.sequence);
-                    if fresh {
-                        view.frame = frame;
-                        true
-                    } else {
-                        false
+                    match frame {
+                        Some(f) if f.sequence != view.last_seq => {
+                            view.last_seq = f.sequence;
+                            view.frame_size = Some((f.width, f.height));
+                            view.pending_frame = Some(f);
+                            true
+                        }
+                        None if view.frame_size.is_some() => {
+                            view.last_seq = 0;
+                            view.frame_size = None;
+                            view.pending_frame = None;
+                            view.bitmap = None;
+                            view.bitmap_seq = 0;
+                            true
+                        }
+                        _ => false,
                     }
                 });
                 if updated {
@@ -1173,7 +1192,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     };
                     views.get_mut(&key(hwnd)).is_some_and(|view| {
                         // Keep dock visible while hovering a button or still connecting.
-                        if view.hover.is_some() || view.frame.is_none() || view.pressed.is_some() {
+                        if view.hover.is_some()
+                            || view.frame_size.is_none()
+                            || view.pressed.is_some()
+                        {
                             return false;
                         }
                         if view.hud_visible {
@@ -1218,11 +1240,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         if wp.0 as u32 == SIZE_MAXIMIZED {
                             view.auto_fitted = true;
                         }
-                        if !minimized && w_px > 0 && h_px > 0 {
+                        if minimized {
+                            // Release VRAM + buffered frame while minimized; restore re-creates
+                            // the surface and re-uploads the latest frame.
+                            view.pending_frame = None;
+                            view.last_seq = 0;
+                            view.bitmap = None;
+                            view.bitmap_seq = 0;
+                            view.surface = None;
+                            view.surface_size = (0, 0);
+                            let _ = view.visual.SetContent(None);
+                            let _ = view.dcomp.Commit();
+                        } else if w_px > 0 && h_px > 0 {
                             view.client_px = (w_px, h_px);
                         }
                         let was = std::mem::replace(&mut view.minimized, minimized);
-                        was && !minimized && !view.closed
+                        let restored = was && !minimized && !view.closed;
+                        if restored {
+                            let frame = if view.is_self {
+                                view.control.own_screen_frame()
+                            } else {
+                                view.control.screen_frame(&view.participant)
+                            };
+                            if let Some(f) = frame {
+                                view.last_seq = f.sequence;
+                                view.frame_size = Some((f.width, f.height));
+                                view.pending_frame = Some(f);
+                            }
+                        }
+                        restored
                     })
                 });
                 if minimized {
@@ -1283,7 +1329,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         return;
                     }
                     let next_hover =
-                        if view.hud_visible || view.frame.is_none() || view.hover.is_some() {
+                        if view.hud_visible || view.frame_size.is_none() || view.hover.is_some() {
                             compute_dock(view).hit(x, y)
                         } else {
                             None

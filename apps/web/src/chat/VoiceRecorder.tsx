@@ -426,13 +426,30 @@ export function useVoiceRecorder({
     if (!drawing) return;
     const still = reducedMotion();
     let frame = 0;
+    let width = canvasRef.current?.clientWidth ?? 0;
+    let height = canvasRef.current?.clientHeight ?? 0;
+    let observer: ResizeObserver | undefined;
+    if (canvasRef.current && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver((entries) => {
+        const rect = entries[entries.length - 1]?.contentRect;
+        if (rect) {
+          width = rect.width;
+          height = rect.height;
+        }
+      });
+      observer.observe(canvasRef.current);
+    }
     const draw = (now: number) => {
+      frame = 0;
+      if (document.hidden) return;
       frame = requestAnimationFrame(draw);
       const canvas = canvasRef.current;
       const context = canvas?.getContext("2d");
       if (!canvas || !context) return;
-      const width = canvas.clientWidth;
-      const height = canvas.clientHeight;
+      if (width <= 0 || height <= 0) {
+        width = canvas.clientWidth;
+        height = canvas.clientHeight;
+      }
       if (width <= 0 || height <= 0) return;
       const ratio = window.devicePixelRatio || 1;
       const targetW = Math.round(width * ratio);
@@ -445,8 +462,21 @@ export function useVoiceRecorder({
       context.clearRect(0, 0, width, height);
       strata.current?.draw(context, width, height, now, still);
     };
-    frame = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(frame);
+    const onVisibility = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (!frame) {
+        frame = requestAnimationFrame(draw);
+      }
+    };
+    if (!document.hidden) frame = requestAnimationFrame(draw);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [drawing]);
 
   // Keyboard shortcuts while dictating or recording/previewing a voice note.
@@ -754,13 +784,18 @@ function VoiceNotePreviewPill({
   const duration = recording.durationMs;
   const peaks = useMemo(() => resampleWaveform(decodeWaveform(recording.waveform), 48), [recording.waveform]);
 
+  const canvasSizeRef = useRef({ w: 0, h: 0 });
   const drawWave = useCallback(
     (ratio: number) => {
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext("2d");
       if (!canvas || !ctx) return;
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      let { w, h } = canvasSizeRef.current;
+      if (w <= 0 || h <= 0) {
+        w = canvas.clientWidth;
+        h = canvas.clientHeight;
+        canvasSizeRef.current = { w, h };
+      }
       if (w <= 0 || h <= 0) return;
       const dpr = window.devicePixelRatio || 1;
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
@@ -785,7 +820,11 @@ function VoiceNotePreviewPill({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const observer = new ResizeObserver(() => drawWave(painted.current));
+    canvasSizeRef.current = { w: canvas.clientWidth, h: canvas.clientHeight };
+    const observer = new ResizeObserver(() => {
+      canvasSizeRef.current = { w: canvas.clientWidth, h: canvas.clientHeight };
+      drawWave(painted.current);
+    });
     observer.observe(canvas);
     return () => observer.disconnect();
   }, [drawWave]);
@@ -795,9 +834,20 @@ function VoiceNotePreviewPill({
     let frame = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let shown = "";
+    const stopLoop = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      clearTimeout(timer);
+      timer = undefined;
+    };
     // About 30 draws a second, as VoiceMessage plays.
     const tick = () => {
-      timer = setTimeout(() => (frame = requestAnimationFrame(tick)), 32);
+      frame = 0;
+      if (document.hidden) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!document.hidden) frame = requestAnimationFrame(tick);
+      }, 32);
       const el = audioRef.current;
       if (!el || !duration) return;
       const ms = Math.min(duration, el.currentTime * 1_000);
@@ -809,10 +859,15 @@ function VoiceNotePreviewPill({
         setProgress(painted.current);
       }
     };
-    frame = requestAnimationFrame(tick);
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else if (!frame && !timer) frame = requestAnimationFrame(tick);
+    };
+    if (!document.hidden) frame = requestAnimationFrame(tick);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
+      stopLoop();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [playing, duration, drawWave]);
 

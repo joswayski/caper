@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -1675,111 +1675,18 @@ export function SearchDialog({
         ) : (
           <>
             <ul id={listId} role="listbox" aria-label="Search results" className="search-results">
-              {hits.map((hit, index) => {
-                const msg = hit.message;
-                const attachments = msg.content.attachments ?? [];
-                const visualAttachments = attachments.filter((a) => a.kind === "image" || a.kind === "video");
-                const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
-                const gif = gifThumbnail(msg.content);
-                const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
-                const emojiThumb =
-                  hit.matchKind === "emoji" && hit.matchedAssetUrl
-                    ? { url: hit.matchedAssetUrl, title: hit.snippet || "Custom emoji" }
-                    : null;
-                const matchLabel = formatMatchBadge(hit);
-                const rawSnippet = (hit.snippet || msg.content.text || "").trim();
-                const isAttachmentFilenameOnly =
-                  !msg.content.text.trim() &&
-                  visualAttachments.some((a) => a.name.trim().toLowerCase() === rawSnippet.toLowerCase());
-                const textToShow = isAttachmentFilenameOnly ? "" : rawSnippet;
-                const subtleFilename = isAttachmentFilenameOnly ? rawSnippet : null;
-
-                const showSpaceName = !!hit.spaceName && (!currentSpace || hit.spaceId !== currentSpace.id);
-                const whereLabel = hit.spaceName
-                  ? showSpaceName
-                    ? `${hit.spaceName} / #${hit.channelName}`
-                    : `#${hit.channelName}`
-                  : `DM · ${hit.channelName}`;
-
-                return (
-                  <li
-                    key={`${hit.channelId}-${msg.id}`}
-                    role="option"
-                    aria-selected={index === currentIndex}
-                    className="search-hit"
-                    onMouseMove={() => index !== currentIndex && setActiveIndex(index)}
-                    onClick={() => chooseHit(hit)}
-                  >
-                    <div className="search-hit-meta">
-                      <span className="search-hit-where">
-                        <span className="search-hit-author">{msg.author.name}</span>
-                        <span>in</span>
-                        <span className="search-hit-channel">{whereLabel}</span>
-                        {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
-                      </span>
-                      <span className="search-hit-meta-right">
-                        <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
-                        <ArrowRight className="search-hit-open" size={14} aria-hidden="true" />
-                      </span>
-                    </div>
-
-                    {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
-
-                    {(visualAttachments.length > 0 ||
-                      fileAttachments.length > 0 ||
-                      gif ||
-                      embedThumb ||
-                      emojiThumb) && (
-                      <div className="search-hit-media">
-                        {emojiThumb && (
-                          <div className="search-hit-thumb search-hit-thumb--emoji" data-matched="true">
-                            <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {visualAttachments.slice(0, 4).map((att) => {
-                          const src = att.previewUrl ?? att.url;
-                          if (!src) return null;
-                          return (
-                            <div
-                              key={att.id}
-                              className="search-hit-thumb"
-                              data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
-                            >
-                              <img src={src} alt={att.name} loading="lazy" decoding="async" />
-                            </div>
-                          );
-                        })}
-                        {gif && (
-                          <div className="search-hit-thumb">
-                            <img src={gif.url} alt={gif.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {embedThumb && (
-                          <div className="search-hit-thumb">
-                            <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {fileAttachments.slice(0, 3).map((att) => (
-                          <span
-                            key={att.id}
-                            className="search-hit-file"
-                            data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
-                          >
-                            {att.voice ? (
-                              <Mic size={13} aria-hidden="true" />
-                            ) : (
-                              <FileText size={13} aria-hidden="true" />
-                            )}
-                            {att.voice ? "Voice message" : att.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {subtleFilename && <span className="search-hit-filename">{subtleFilename}</span>}
-                  </li>
-                );
-              })}
+              {hits.map((hit, index) => (
+                <SearchHitRow
+                  key={`${hit.channelId}-${hit.message.id}`}
+                  hit={hit}
+                  index={index}
+                  selected={index === currentIndex}
+                  query={query}
+                  currentSpaceId={currentSpace?.id}
+                  onHover={setActiveIndex}
+                  onChoose={chooseHit}
+                />
+              ))}
             </ul>
             {hasMore && (
               <div className="search-load-more">
@@ -1808,3 +1715,115 @@ export function SearchDialog({
     </dialog>
   );
 }
+
+const SearchHitRow = memo(function SearchHitRow({
+  hit,
+  index,
+  selected,
+  query,
+  currentSpaceId,
+  onHover,
+  onChoose,
+}: {
+  hit: SearchHit;
+  index: number;
+  selected: boolean;
+  query: string;
+  currentSpaceId?: string;
+  onHover: (index: number) => void;
+  onChoose: (hit: SearchHit) => void;
+}) {
+  const msg = hit.message;
+  const attachments = msg.content.attachments ?? [];
+  const visualAttachments = attachments.filter((a) => a.kind === "image" || a.kind === "video");
+  const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
+  const gif = gifThumbnail(msg.content);
+  const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
+  const emojiThumb =
+    hit.matchKind === "emoji" && hit.matchedAssetUrl
+      ? { url: hit.matchedAssetUrl, title: hit.snippet || "Custom emoji" }
+      : null;
+  const matchLabel = formatMatchBadge(hit);
+  const rawSnippet = (hit.snippet || msg.content.text || "").trim();
+  const isAttachmentFilenameOnly =
+    !msg.content.text.trim() && visualAttachments.some((a) => a.name.trim().toLowerCase() === rawSnippet.toLowerCase());
+  const textToShow = isAttachmentFilenameOnly ? "" : rawSnippet;
+  const subtleFilename = isAttachmentFilenameOnly ? rawSnippet : null;
+
+  const showSpaceName = !!hit.spaceName && (!currentSpaceId || hit.spaceId !== currentSpaceId);
+  const whereLabel = hit.spaceName
+    ? showSpaceName
+      ? `${hit.spaceName} / #${hit.channelName}`
+      : `#${hit.channelName}`
+    : `DM · ${hit.channelName}`;
+
+  return (
+    <li
+      role="option"
+      aria-selected={selected}
+      className="search-hit"
+      onMouseMove={() => !selected && onHover(index)}
+      onClick={() => onChoose(hit)}
+    >
+      <div className="search-hit-meta">
+        <span className="search-hit-where">
+          <span className="search-hit-author">{msg.author.name}</span>
+          <span>in</span>
+          <span className="search-hit-channel">{whereLabel}</span>
+          {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
+        </span>
+        <span className="search-hit-meta-right">
+          <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
+          <ArrowRight className="search-hit-open" size={14} aria-hidden="true" />
+        </span>
+      </div>
+
+      {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
+
+      {(visualAttachments.length > 0 || fileAttachments.length > 0 || gif || embedThumb || emojiThumb) && (
+        <div className="search-hit-media">
+          {emojiThumb && (
+            <div className="search-hit-thumb search-hit-thumb--emoji" data-matched="true">
+              <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {visualAttachments.slice(0, 4).map((att) => {
+            const src = att.previewUrl ?? att.url;
+            if (!src) return null;
+            return (
+              <div
+                key={att.id}
+                className="search-hit-thumb"
+                data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
+              >
+                <img src={src} alt={att.name} loading="lazy" decoding="async" />
+              </div>
+            );
+          })}
+          {gif && (
+            <div className="search-hit-thumb">
+              <img src={gif.url} alt={gif.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {embedThumb && (
+            <div className="search-hit-thumb">
+              <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {fileAttachments.slice(0, 3).map((att) => (
+            <span
+              key={att.id}
+              className="search-hit-file"
+              data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
+            >
+              {att.voice ? <Mic size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
+              {att.voice ? "Voice message" : att.name}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {subtleFilename && <span className="search-hit-filename">{subtleFilename}</span>}
+    </li>
+  );
+});

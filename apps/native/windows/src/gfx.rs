@@ -431,7 +431,12 @@ impl Gfx {
                 },
                 &sign,
             )?;
-            for f in [&f.file_name, &f.file_detail] {
+            for f in [
+                &f.file_name,
+                &f.file_detail,
+                &f.direct_name,
+                &f.direct_unread,
+            ] {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 let sign = dwrite.CreateEllipsisTrimmingSign(f)?;
                 f.SetTrimming(

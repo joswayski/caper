@@ -217,13 +217,21 @@ final class WorkspaceViewController: UIViewController {
             if grab == nil { peek.isHidden = !browsing }
             // Coming from the wide layout; otherwise autoresizing keeps it full size.
             if changed { conversation.view.transform = .identity; conversation.view.frame = view.bounds }
+            if !conversation.view.bounds.isEmpty {
+                conversation.view.layer.shadowPath = UIBezierPath(rect: conversation.view.bounds).cgPath
+            }
             conversation.setLayout(narrow: true, membersTiled: false, membersMaximum: 0)
             // A layout pass must not take the drawer from under a finger.
             if grab == nil {
                 update(progress: browsing ? 1 : 0)
-                if slideAnimator == nil && browse.isViewLoaded { browse.view.isHidden = !browsing }
+                if slideAnimator == nil {
+                    if browse.isViewLoaded { browse.view.isHidden = !browsing }
+                    conversation.view.layer.shadowOpacity = browsing ? 0.45 : 0
+                }
             }
         } else {
+            conversation.view.layer.shadowPath = nil
+            conversation.view.layer.shadowOpacity = 0
             let split = insets.left + next.navigationWidth
             conversation.view.transform = .identity
             browse.view.isHidden = false
@@ -338,6 +346,7 @@ final class WorkspaceViewController: UIViewController {
         if record && model.navigationOpen != browsing { model.navigationOpen = browsing }
         if browsing {
             browse.view.isHidden = false
+            conversation.view.layer.shadowOpacity = 0.45
             conversation.view.endEditing(true)
         }
         _ = catchSlide()
@@ -349,8 +358,9 @@ final class WorkspaceViewController: UIViewController {
             animator.addCompletion { [weak self] _ in
                 guard let self else { return }
                 if self.slideAnimator === animator { self.slideAnimator = nil }
-                if self.narrow && !self.browsing && self.grab == nil && self.browse.isViewLoaded {
-                    self.browse.view.isHidden = true
+                if self.narrow && !self.browsing && self.grab == nil {
+                    if self.browse.isViewLoaded { self.browse.view.isHidden = true }
+                    self.conversation.view.layer.shadowOpacity = 0
                 }
             }
             animator.startAnimation()
@@ -358,6 +368,7 @@ final class WorkspaceViewController: UIViewController {
         } else {
             apply()
             if browse.isViewLoaded { browse.view.isHidden = !browsing }
+            conversation.view.layer.shadowOpacity = browsing ? 0.45 : 0
         }
         browse.view.accessibilityElementsHidden = !browsing
         conversation.view.accessibilityElementsHidden = browsing
@@ -402,6 +413,7 @@ final class WorkspaceViewController: UIViewController {
         if let grab { return grab }
         loadBrowse()
         browse.view.isHidden = false
+        conversation.view.layer.shadowOpacity = 0.45
         let position = catchSlide()
         grab = position
         return position

@@ -295,9 +295,12 @@ class MainActivity : ComponentActivity() {
         // system bars and the keyboard itself, with light bar icons over the dark app.
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        // The emoji catalog (~700 KB of JSON) is decoded off the main thread while the account loads;
-        // the composer's first frame would otherwise decode it there.
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) { EmojiArtwork.catalog(applicationContext) }
+        // The emoji catalog (~700 KB) and mascot vectors (~513 KB) are read off the main thread
+        // while the account loads so the first frame never stalls UI composition.
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            EmojiArtwork.catalog(applicationContext)
+            AvatarArtwork.preload(applicationContext)
+        }
         // A recreated activity or a relaunch from Recents must not reopen an old tap or link.
         if (savedInstanceState == null) openFromIntent(intent)
         setContent { CompositionLocalProvider(LocalBrandAvatar provides brandingAvatar) { CaperTheme { CaperApp(viewModel) } } }
@@ -311,6 +314,7 @@ class MainActivity : ComponentActivity() {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             EmojiArtwork.trimMemory()
+            AvatarArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
             AttachmentImages.trimMemory(this)
             VoiceCallService.releaseIdleSoundsNow()
@@ -4045,7 +4049,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             val revealed = if (row is TimelineRow.Blocked) row.run.revealed else collapsesFor(message, blocked, selfId)
             // The initial date stays outside the group; later dates stay within it.
             if (divider && row is TimelineRow.Blocked) DateDivider(message.createdAt)
-            Column(Modifier.fillMaxWidth().displacement(displacement, listState, row.key).recede(listState, row.key, recedes).drawBehind {
+            Column(Modifier.fillMaxWidth().timelineRowMotion(displacement, listState, row.key, recedes).drawBehind {
                 if (revealed) {
                     drawRect(chat.caper.android.ui.Surface)
                     drawRect(Border, size = Size(2.dp.toPx(), size.height))
@@ -5093,7 +5097,13 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
 ) {
     val context = LocalContext.current
     // Picker order, as on web: smileys and people first, flags last (precomputed off Main during catalog load).
-    val catalog = remember { EmojiArtwork.pickerCatalog(context) }
+    val catalog by produceState(initialValue = remember { EmojiArtwork.pickerCatalogIfLoaded() ?: emptyList() }, context) {
+        if (value.isEmpty()) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                EmojiArtwork.pickerCatalog(context)
+            }
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(emojiPickerCategories.first().first) }
     var adding by remember { mutableStateOf(false) }
@@ -5147,7 +5157,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
             }
         }
         val standard = when {
-            needle.isNotEmpty() -> catalog.filter { it.name.lowercase(Locale.ROOT).contains(needle) || it.keywords.lowercase(Locale.ROOT).contains(needle) || it.category.replace('_', ' ').contains(needle) }
+            needle.isNotEmpty() -> catalog.filter { it.searchName.contains(needle) || it.searchKeywords.contains(needle) || it.searchCategory.contains(needle) }
             current.startsWith("space:") -> emptyList()
             else -> catalog.filter { it.category == current }
         }.map { PickerChoice(it.id, it, null) }
@@ -5261,7 +5271,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    gridItems(shown, key = { it.key }) { choice ->
+                    gridItems(shown, key = { it.key }, contentType = { if (it.custom != null) "custom" else "standard" }) { choice ->
                         val custom = choice.custom
                         if (custom != null) IconButton({ select(choice.key) }, Modifier.sizeIn(minWidth = 46.dp, minHeight = 46.dp).semantics { contentDescription = customEmojiLabel(custom) }) {
                             ReactionEmoji(choice.key, custom, 30.dp)
@@ -6191,7 +6201,15 @@ internal fun counterTone(count: Int): Color {
 
 @Composable private fun mascotVector(index: Int): ImageVector? {
     val context = LocalContext.current
-    return remember(index) { AvatarArtwork.vector(context, index) }
+    val cached = remember(index) { AvatarArtwork.cachedVector(index) }
+    if (cached != null) return cached
+    val loaded by produceState<ImageVector?>(initialValue = null, index) {
+        value = null
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            AvatarArtwork.vector(context, index)
+        }
+    }
+    return loaded
 }
 
 /**

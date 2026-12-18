@@ -8,7 +8,7 @@ internal data class EmojiToken(val start: Int, val end: Int, val query: String)
 
 /** Web's `:` token at the caret (shared/messages/emoji.rs, read in the visible text). */
 internal fun emojiToken(value: TextFieldValue): EmojiToken? {
-    if (!value.selection.collapsed || value.composition != null) return null
+    if (!value.selection.collapsed || value.composition != null || ':' !in value.text) return null
     val token = chat.caper.android.data.CaperMobile.emojiToken(value.text, value.selection.start)
     if (token.size < 2) return null
     return EmojiToken(token[0], token[1], String(CharArray(token.size - 2) { token[it + 2].toChar() }))

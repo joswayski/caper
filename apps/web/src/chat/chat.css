@@ -8642,6 +8642,8 @@ a.chat-draft-preview {
   border-radius: var(--radius-item);
   background: var(--surface-raised);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 104px;
   transition:
     outline-color var(--motion-hover) var(--ease-hover),
     background-color var(--motion-hover) var(--ease-hover),
@@ -8672,6 +8674,9 @@ a.chat-draft-preview {
   display: none;
   position: absolute;
   inset: 0;
+}
+.chat-gif-tile-media[data-paused] .chat-gif-tile-still {
+  display: block;
 }
 @media (hover: hover) {
   .chat-gif-tile:hover:not(:disabled) {

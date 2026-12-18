@@ -18,7 +18,7 @@ import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
-import { fullTimestamp, messageFullTime, messageTime, type Formatter } from "./dates.ts";
+import { fullTimestamp, messageFullTime, messageTime, parseTimestamp, type Formatter } from "./dates.ts";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
@@ -322,18 +322,34 @@ export function AuthorName({
 }
 
 export function timeLabel(value: string, formatter: Formatter) {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "" : formatter.format(date);
+  const parsed = parseTimestamp(value);
+  return Number.isNaN(parsed.midnight) ? "" : formatter.format(parsed.date);
 }
 
+const COMPACT_TIME_CACHE = new WeakMap<Intl.DateTimeFormat, Map<string, string>>();
+
 /** "8:28" for the narrow gutter beside compact rows (no AM/PM). */
-const compactTime = (value: string, formatter: Intl.DateTimeFormat) =>
-  formatter
-    .formatToParts(new Date(value))
-    .filter((part) => part.type !== "dayPeriod")
-    .map((part) => part.value)
-    .join("")
-    .trim();
+const compactTime = (value: string, formatter: Intl.DateTimeFormat) => {
+  let cache = COMPACT_TIME_CACHE.get(formatter);
+  if (!cache) {
+    cache = new Map();
+    COMPACT_TIME_CACHE.set(formatter, cache);
+  }
+  const hit = cache.get(value);
+  if (hit !== undefined) return hit;
+  const parsed = parseTimestamp(value);
+  const label = Number.isNaN(parsed.midnight)
+    ? ""
+    : formatter
+        .formatToParts(parsed.date)
+        .filter((part) => part.type !== "dayPeriod")
+        .map((part) => part.value)
+        .join("")
+        .trim();
+  if (cache.size >= 1024) cache.clear();
+  cache.set(value, label);
+  return label;
+};
 
 /**
  * Everything a row shows arrives as its own props: the conversation derives

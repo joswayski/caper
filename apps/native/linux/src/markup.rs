@@ -552,11 +552,26 @@ struct Shown {
     hovered: Cell<Option<usize>>,
     /// Whether any label currently carries hover Pango attributes.
     hover_painted: Cell<bool>,
+    /// Whether the current body has any unrevealed spoiler (skips Pango hit-testing on motion).
+    has_hidden_spoilers: Cell<bool>,
 }
 
 impl Shown {
     fn render(&self) {
-        let blocks = self.body.borrow().blocks(&self.revealed.borrow());
+        let body = self.body.borrow();
+        let revealed = self.revealed.borrow();
+        let has_hidden = body.0.iter().any(|block| match block {
+            Block::Text { pieces, .. } => pieces.iter().any(|piece| {
+                piece
+                    .spoiler
+                    .is_some_and(|index| !revealed.contains(&index))
+            }),
+            Block::Notice(_) | Block::Code { .. } => false,
+        });
+        self.has_hidden_spoilers.set(has_hidden);
+        let blocks = body.blocks(&revealed);
+        drop(revealed);
+        drop(body);
         for (label, (_, markup)) in self.labels.borrow().iter().zip(blocks) {
             label.set_markup(&markup);
         }
@@ -792,10 +807,13 @@ impl View {
                     let block = labels.len();
                     let shown = Rc::downgrade(&self.shown);
                     motion.connect_motion(move |motion, x, y| {
-                        let (Some(shown), Some(label)) = (
-                            shown.upgrade(),
-                            motion.widget().and_downcast::<gtk::Label>(),
-                        ) else {
+                        let Some(shown) = shown.upgrade() else {
+                            return;
+                        };
+                        if !shown.has_hidden_spoilers.get() && !shown.hover_painted.get() {
+                            return;
+                        }
+                        let Some(label) = motion.widget().and_downcast::<gtk::Label>() else {
                             return;
                         };
                         let (left, top) = label.layout_offsets();
@@ -807,7 +825,9 @@ impl View {
                     });
                     let shown = Rc::downgrade(&self.shown);
                     motion.connect_leave(move |_| {
-                        if let Some(shown) = shown.upgrade() {
+                        if let Some(shown) = shown.upgrade()
+                            && (shown.has_hidden_spoilers.get() || shown.hover_painted.get())
+                        {
                             shown.hover(block, None);
                         }
                     });

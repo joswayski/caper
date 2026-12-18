@@ -432,9 +432,14 @@ func loadAttachmentOriginal(_ attachment: ChatAttachment, chat: ChatModel?, inli
     if let chat { url = await chat.currentURL(for: attachment) } else { url = attachment.url.flatMap { URL(string: $0) } }
     guard let url else { return (nil, true, false) }
     do {
+        #if os(iOS)
+        let inlineLimit = 12 * 1024 * 1024
+        #else
+        let inlineLimit = 24 * 1024 * 1024
+        #endif
         let frames = try await AttachmentImageLoader.shared.loadFrames(
             key: "\(attachment.id):\(inline ? "inline-gif" : "original")", url: url,
-            maxPixelSize: inline ? 720 : 4096, animationByteLimit: inline ? 32 * 1024 * 1024 : nil, file: attachment.id
+            maxPixelSize: inline ? 720 : 4096, animationByteLimit: inline ? inlineLimit : nil, file: attachment.id
         )
         return (frames, false, false)
     } catch AttachmentLoadError.status(let status) where AttachmentURLPolicy.refreshesAfterFailure(status: status) {
