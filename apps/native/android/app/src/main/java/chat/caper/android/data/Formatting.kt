@@ -126,12 +126,12 @@ internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
 }
 
 /**
- * Recent parse results keyed on exact text (LRU up to 64 entries) so visible
- * chat timeline rows and composer keystrokes do not re-cross JNI on recomposition.
+ * Recent parse results keyed on exact text (LRU up to 256 entries) so visible
+ * chat timeline rows do not re-cross JNI on recomposition or scroll-back.
  */
 internal class RecentParses<T : Any>(private val parse: (String) -> T) {
-    private val entries = object : LinkedHashMap<String, T>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 64
+    private val entries = object : LinkedHashMap<String, T>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 256
     }
     operator fun invoke(text: String): T = synchronized(this) {
         entries[text] ?: parse(text).also { entries[text] = it }
@@ -143,7 +143,7 @@ private val recentFormats = RecentParses(::parseFormattedMessage)
 /** Deliberately small Markdown subset, aligned with web and the shared fixtures (shared/messages/formatting.rs, through Rust). */
 internal fun formattedMessage(text: String): FormattedMessage = recentFormats(text)
 
-private fun hasMarkdownTrigger(text: String): Boolean {
+internal fun hasMarkdownTrigger(text: String): Boolean {
     for (i in text.indices) {
         when (text[i]) {
             '*', '_', '~', '|', '`', '>', '\\' -> return true

@@ -287,9 +287,10 @@ enum PendingAction { case retry, edit, dismiss }
                     || self.pendingPins.contains($0) != pendingPins.contains($0)
                     || self.unreadThreads.contains($0) != unreadThreads.contains($0)
             } ?? false
-            // Deleting or inserting a predecessor (or pending send) can change
-            // grouping even when this message itself has not changed.
-            if entries[oldIndex] != entry || oldPredecessor != predecessor
+            // Deleting or inserting a predecessor (or changing its grouping/day
+            // fields) can change this row's header/grouping even when this row
+            // itself has not changed; ignore predecessor reactions/pins/edits.
+            if entries[oldIndex] != entry || !samePredecessorGrouping(oldPredecessor, predecessor)
                 || continues(at: oldIndex, in: entries, pending: oldActivePending, author: oldPendingAuthor)
                     != continues(at: index, in: next, pending: nextActivePending, author: pendingAuthor)
                 || errorsChanged || self.canInteract != canInteract
@@ -522,6 +523,19 @@ enum PendingAction { case retry, edit, dismiss }
 
     /// Stable row identity: clientMessageId keeps a pending send and its
     /// confirmed server message on the exact same cell, with zero layout shift.
+    private func samePredecessorGrouping(_ lhs: TimelineEntry?, _ rhs: TimelineEntry?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case let (.message(a), .message(b)):
+            return a.id == b.id && a.author.id == b.author.id && a.createdAt == b.createdAt
+                && a.isJoin == b.isJoin && (a.call == nil) == (b.call == nil)
+                && a.isDeleted == b.isDeleted && (a.forward == nil) == (b.forward == nil)
+        case let (.blocked(a), .blocked(b)):
+            return a.id == b.id && a.messages.last?.createdAt == b.messages.last?.createdAt
+        default: return false
+        }
+    }
+
     private func key(_ entry: TimelineEntry) -> String {
         switch entry {
         case .message(let message): message.clientMessageId.isEmpty ? message.id : message.clientMessageId

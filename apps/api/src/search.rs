@@ -394,8 +394,32 @@ async fn execute_search(
             resolve_users(&search.pool, &all_mention_selectors, &principal.user).await
         }
     };
-    let (channels, resolved_from, resolved_mentions) =
-        tokio::try_join!(channels_fut, from_fut, mentions_fut)?;
+    // Overlap external query embedding with Postgres channel/user resolution
+    // so Turbopuffer hybrid search doesn't wait serially on both.
+    let embed_fut = async {
+        if search.turbopuffer.is_some()
+            && !parsed.text.trim().is_empty()
+            && let Some(embedder) = &search.embedder
+        {
+            let (vec, calls) = embedder
+                .embed_text(&parsed.text, true, json!({"kind": "search_query"}))
+                .await;
+            if !calls.is_empty() {
+                let pool = search.pool.clone();
+                tokio::spawn(async move {
+                    assets::record_calls(&pool, None, "embed_query", &calls).await;
+                });
+            }
+            vec
+        } else {
+            None
+        }
+    };
+    let (resolved, precomputed_query_vector) = tokio::join!(
+        async { tokio::try_join!(channels_fut, from_fut, mentions_fut) },
+        embed_fut,
+    );
+    let (channels, resolved_from, resolved_mentions) = resolved?;
 
     if channels.is_empty() {
         return Ok(empty_response(
@@ -505,6 +529,7 @@ async fn execute_search(
             &resolved_mentions,
             sort,
             fetch_target,
+            precomputed_query_vector,
         )
         .await?
     } else {
@@ -994,6 +1019,7 @@ async fn query_turbopuffer(
     resolved_mentions: &[ResolvedUser],
     sort: SortMode,
     target_count: usize,
+    query_vector: Option<Vec<f32>>,
 ) -> Result<Vec<RawHit>, ApiError> {
     // Group channels by Turbopuffer namespace (`space_id` -> space namespace, `None` -> DMs).
     let mut by_namespace: HashMap<String, (Option<i64>, Vec<AllowedChannel>)> = HashMap::new();
@@ -1006,16 +1032,14 @@ async fn query_turbopuffer(
             .push(ch.clone());
     }
 
-    // Check active indexed spaces concurrently with embedding the query text.
     let space_ids: Vec<i64> = if by_namespace.len() > 1 {
         by_namespace.values().filter_map(|(sid, _)| *sid).collect()
     } else {
         Vec::new()
     };
-    let active_fut = async {
-        if space_ids.is_empty() {
-            return Vec::new();
-        }
+    let active: Vec<i64> = if space_ids.is_empty() {
+        Vec::new()
+    } else {
         sqlx::query_scalar::<_, i64>(
             "SELECT space_id FROM public.search_space_state
              WHERE space_id = ANY($1) AND doc_count > 0",
@@ -1025,26 +1049,6 @@ async fn query_turbopuffer(
         .await
         .unwrap_or_default()
     };
-    let namespace_count = by_namespace.len();
-    let embed_fut = async {
-        if !parsed.text.trim().is_empty()
-            && let Some(embedder) = &search.embedder
-        {
-            let (vec, calls) = embedder
-                .embed_text(&parsed.text, true, json!({"namespaces": namespace_count}))
-                .await;
-            if !calls.is_empty() {
-                let pool = search.pool.clone();
-                tokio::spawn(async move {
-                    assets::record_calls(&pool, None, "embed_query", &calls).await;
-                });
-            }
-            vec
-        } else {
-            None
-        }
-    };
-    let (active, query_vector) = tokio::join!(active_fut, embed_fut);
 
     if !active.is_empty() {
         let active_set: HashSet<i64> = active.into_iter().collect();
@@ -1937,7 +1941,9 @@ async fn search_custom_emojis(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let candidates: Vec<EmojiCandidateRow> = sqlx::query_as(
+    // Overlap candidate fetch with query embedding (when query length >= 2),
+    // and record telemetry asynchronously so the HTTP response never waits on it.
+    let candidates_fut = sqlx::query_as::<_, EmojiCandidateRow>(
         "SELECT e.external_id, s.external_id, e.name, e.search_embedding
          FROM public.space_emojis e
          JOIN public.spaces s ON s.id = e.space_id AND s.deleted_at IS NULL AND NOT s.demo
@@ -1949,27 +1955,35 @@ async fn search_custom_emojis(
     )
     .bind(principal.user.id)
     .bind(preferred_space)
-    .fetch_all(&search.pool)
-    .await
-    .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    .fetch_all(&search.pool);
+    let embed_fut = async {
+        if q.chars().count() >= 2
+            && let Some(embedder) = &search.embedder
+        {
+            let (vec, calls) = embedder
+                .embed_text(q, true, json!({"kind": "emoji_search"}))
+                .await;
+            if !calls.is_empty() {
+                let pool = search.pool.clone();
+                tokio::spawn(async move {
+                    assets::record_calls(&pool, None, "embed_emoji_query", &calls).await;
+                });
+            }
+            vec
+        } else {
+            None
+        }
+    };
+    let (candidates_res, query_vec) = tokio::join!(candidates_fut, embed_fut);
+    let candidates = candidates_res
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
 
     if candidates.is_empty() {
         return Ok(Json(json!({ "items": [] })));
     }
 
     let has_any_embeddings = candidates.iter().any(|(_, _, _, emb)| emb.is_some());
-    let query_vec = if has_any_embeddings
-        && q.chars().count() >= 2
-        && let Some(embedder) = &search.embedder
-    {
-        let (vec, calls) = embedder
-            .embed_text(q, true, json!({"kind": "emoji_search"}))
-            .await;
-        assets::record_calls(&search.pool, None, "embed_emoji_query", &calls).await;
-        vec
-    } else {
-        None
-    };
+    let query_vec = if has_any_embeddings { query_vec } else { None };
 
     let scored = rank_custom_emojis(q, candidates, query_vec.as_deref(), preferred_space, limit);
 

@@ -253,7 +253,16 @@ internal class MentionVisualTransformation(private val source: MentionSource) : 
     override fun filter(text: AnnotatedString): TransformedText {
         val cached = lastResult
         if (cached != null && text == lastInput) return cached
-        val formatted = chat.caper.android.data.formattedMessage(text.text)
+        val raw = text.text
+        if (text.spanStyles.isEmpty() && !chat.caper.android.data.hasMarkdownTrigger(raw) &&
+            '@' !in raw && !raw.contains("://") && !raw.contains("www.", ignoreCase = true)
+        ) {
+            return TransformedText(text, OffsetMapping.Identity).also {
+                lastInput = text
+                lastResult = it
+            }
+        }
+        val formatted = chat.caper.android.data.formattedMessage(raw)
         val projected = AnnotatedString.Builder(formatted.text)
         for (span in text.spanStyles) {
             projected.addStyle(span.item, formatted.displayed(span.start), formatted.displayed(span.end))

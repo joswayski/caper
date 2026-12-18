@@ -221,6 +221,12 @@ public enum MessageFormatting {
     }
 
     public static func normalizedSelection(_ text: String, selection: NSRange) -> NSRange {
+        if !hasFormatTrigger(text) {
+            let length = text.utf16.count
+            let loc = min(max(selection.location, 0), length)
+            let end = min(max(NSMaxRange(selection), loc), length)
+            return NSRange(location: loc, length: end - loc)
+        }
         let parsed = projection(text)
         return parsed.sourceRange(parsed.visibleRange(selection))
     }

@@ -177,6 +177,38 @@ export interface MentionSegment {
   channel?: MentionedChannel;
 }
 
+type ResolvedMaps = {
+  resolved: Map<string, { user?: MentionedUser; role?: MentionedRole }>;
+  resolvedChannels: Map<string, MentionedChannel>;
+};
+
+const draftMentionCache = new WeakMap<MentionCandidate[], { normal?: ResolvedMaps; specials?: ResolvedMaps }>();
+
+function resolvedForDraft(people: MentionCandidate[], specials: boolean): ResolvedMaps {
+  let entry = draftMentionCache.get(people);
+  if (!entry) {
+    entry = {};
+    draftMentionCache.set(people, entry);
+  }
+  const existing = specials ? entry.specials : entry.normal;
+  if (existing) return existing;
+  const resolved = new Map<string, { user?: MentionedUser; role?: MentionedRole }>();
+  for (const person of people) {
+    if (typeof person.username === "string" && typeof person.id === "string") {
+      resolved.set(person.username.toLowerCase(), { user: { id: person.id, username: person.username } });
+    }
+  }
+  for (const alias of feedbackAliases) resolved.set(alias, {});
+  if (specials) {
+    resolved.set("everyone", {});
+    resolved.set("here", {});
+  }
+  const built: ResolvedMaps = { resolved, resolvedChannels: new Map() };
+  if (specials) entry.specials = built;
+  else entry.normal = built;
+  return built;
+}
+
 /** Preview complete names from this conversation; sending still resolves them on the server. */
 export function draftMentionSegments(
   text: string,
@@ -184,11 +216,8 @@ export function draftMentionSegments(
   specials = false,
 ): MentionSegment[] {
   if (!text.includes("@")) return text ? [{ text, mention: false }] : [];
-  return mentionSegments(text, [
-    ...people.map((person) => ({ type: "user", id: person.id, username: person.username })),
-    { type: "feedback" },
-    ...(specials ? [{ type: "everyone" }, { type: "here" }] : []),
-  ]);
+  const { resolved, resolvedChannels } = resolvedForDraft(people, specials);
+  return splitMentionSegments(text, resolved, resolvedChannels);
 }
 
 const channelNameCharacter = /^[A-Za-z0-9_-]$/;
@@ -222,6 +251,14 @@ export function mentionSegments(text: string, mentions: ChatMention[] | undefine
     } else if (mention.type === "everyone" || mention.type === "here") resolved.set(mention.type, {});
     else if (mention.type === "feedback") for (const alias of feedbackAliases) resolved.set(alias, {});
   }
+  return splitMentionSegments(text, resolved, resolvedChannels);
+}
+
+function splitMentionSegments(
+  text: string,
+  resolved: Map<string, { user?: MentionedUser; role?: MentionedRole }>,
+  resolvedChannels: Map<string, MentionedChannel>,
+): MentionSegment[] {
   if (!resolved.size && !resolvedChannels.size) return [{ text, mention: false }];
   const segments: MentionSegment[] = [];
   let plainStart = 0;

@@ -1085,8 +1085,8 @@ data class AppUiState(
 
     val channelMessages: List<ChatMessage> get() = messages.filter {
         (it.threadRootId == null || it.broadcast) && it.id !in threadOnlyRows &&
-            (contextStart == null || it.seq.toBigInteger() >= contextStart.toBigInteger()) &&
-            (contextEnd == null || it.seq.toBigInteger() <= contextEnd.toBigInteger())
+            (contextStart == null || chat.caper.android.data.compareSeqStrings(it.seq, contextStart) >= 0) &&
+            (contextEnd == null || chat.caper.android.data.compareSeqStrings(it.seq, contextEnd) <= 0)
     }
     val displayedChannelMessages: List<ChatMessage> get() = channelMessages.map(::project)
 

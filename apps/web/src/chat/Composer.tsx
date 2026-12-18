@@ -439,25 +439,26 @@ const Composer = memo(function Composer({
 
   const baseHeightRef = useRef(0);
   const lastMeasuredRef = useRef({ value: "", width: 0 });
-  const resize = () =>
+  const resize = () => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    const height = composer.offsetHeight;
+    const clientHeight = composer.clientHeight;
+    const scrollHeight = composer.scrollHeight;
+    const clientWidth = composer.clientWidth;
+    const border = height - clientHeight;
+    const prev = lastMeasuredRef.current;
+    // Record initial 1-line base height when freshly mounted without an explicit inline height.
+    if (baseHeightRef.current === 0 && composer.style.height === "" && scrollHeight <= clientHeight && height > 0) {
+      baseHeightRef.current = height;
+    }
+    // Single-line typing that does not overflow needs no style writes, no reflow,
+    // and no chat scroller layout read.
+    if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) {
+      lastMeasuredRef.current = { value, width: clientWidth };
+      return;
+    }
     onResize(() => {
-      const composer = composerRef.current;
-      if (!composer) return false;
-      const height = composer.offsetHeight;
-      const clientHeight = composer.clientHeight;
-      const scrollHeight = composer.scrollHeight;
-      const clientWidth = composer.clientWidth;
-      const border = height - clientHeight;
-      const prev = lastMeasuredRef.current;
-      // Record initial 1-line base height when freshly mounted without an explicit inline height.
-      if (baseHeightRef.current === 0 && composer.style.height === "" && scrollHeight <= clientHeight && height > 0) {
-        baseHeightRef.current = height;
-      }
-      // Single-line typing that does not overflow needs no style writes or reflow.
-      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) {
-        lastMeasuredRef.current = { value, width: clientWidth };
-        return false;
-      }
       // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
       if (scrollHeight > clientHeight) {
         const nextHeight = scrollHeight + border;
@@ -505,6 +506,7 @@ const Composer = memo(function Composer({
       lastMeasuredRef.current = { value, width: clientWidth };
       return next !== height;
     });
+  };
   const resizeRef = useRef(resize);
   resizeRef.current = resize;
   useLayoutEffect(resize, [value]);

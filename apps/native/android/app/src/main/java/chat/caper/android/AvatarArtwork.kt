@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.EmptyPath
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.PathParser
@@ -32,13 +33,15 @@ internal object AvatarArtwork {
     /** The file's lines: line 1 + design is that design's layers, parsed on first use. */
     private var lines: List<String>? = null
     private val designs = arrayOfNulls<List<Layer>>(100)
+    private val parsedPaths = arrayOfNulls<List<List<PathNode>>>(100)
+    private val circlePathNodes: List<PathNode> by lazy { addPathNodes(CIRCLE) }
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
      * Built vectors. Compose holds the vectors it builds only weakly, so after each garbage
      * collection (frequent while a list flings) every avatar would rebuild on the main thread.
      */
-    private val vectors = LruCache<Int, ImageVector>(64)
+    private val vectors = LruCache<Int, ImageVector>(192)
 
     private fun design(context: Context, index: Int): List<Layer>? {
         if (index !in 0 until COUNT) return null
@@ -73,6 +76,13 @@ internal object AvatarArtwork {
         }
     }
 
+    private fun pathNodes(designIndex: Int, layers: List<Layer>): List<List<PathNode>> {
+        synchronized(this) {
+            parsedPaths[designIndex]?.let { return it }
+            return layers.map { addPathNodes(it.d) }.also { parsedPaths[designIndex] = it }
+        }
+    }
+
     private fun color(layer: Layer, index: Int) = android.graphics.Color.parseColor(layer.fills[index / 100])
 
     /**
@@ -83,13 +93,16 @@ internal object AvatarArtwork {
         val key = if (branding) COUNT + index else index
         vectors[key]?.let { return it }
         val layers = design(context, index) ?: return null
+        val paths = pathNodes(index % 100, layers)
         val builder = ImageVector.Builder(
             defaultWidth = 256.dp, defaultHeight = 256.dp, viewportWidth = 256f, viewportHeight = 256f,
         )
-        builder.addGroup(clipPathData = if (branding) EmptyPath else addPathNodes(CIRCLE))
-        for (layer in if (branding) layers.drop(1) else layers) {
+        builder.addGroup(clipPathData = if (branding) EmptyPath else circlePathNodes)
+        val start = if (branding) 1 else 0
+        for (i in start until layers.size) {
+            val layer = layers[i]
             builder.addGroup(translationX = layer.x, translationY = layer.y)
-            builder.addPath(addPathNodes(layer.d), fill = SolidColor(Color(color(layer, index))))
+            builder.addPath(paths[i], fill = SolidColor(Color(color(layer, index))))
             builder.clearGroup()
         }
         builder.clearGroup()

@@ -160,12 +160,9 @@ pub fn format_button(
     unsafe {
         let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
         if enabled && pressed {
-            let wash = dc.CreateSolidColorBrush(
-                &gfx::color(
-                    crate::theme::terracotta(),
-                    if hovered { 0.38 } else { 0.28 },
-                ),
-                None,
+            let wash = g.solid_alpha(
+                crate::theme::terracotta(),
+                if hovered { 0.38 } else { 0.28 },
             )?;
             fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
         } else if enabled && hovered {

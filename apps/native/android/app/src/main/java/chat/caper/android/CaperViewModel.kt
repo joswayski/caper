@@ -5132,11 +5132,28 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val authoritative = mergeReaction(current, update)
         authoritativeReactionMessages[update.messageId] = authoritative
         mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeReaction(it, update) },
-            pinnedMessages = mutable.value.pinnedMessages.map { mergeReaction(it, update) },
+            messages = mutable.value.messages.mapRetaining { mergeReaction(it, update) },
+            pinnedMessages = mutable.value.pinnedMessages.mapRetaining { mergeReaction(it, update) },
         )
         val own = mutable.value.chatAuthorId ?: mutable.value.account?.id
         if (own != null) projectPendingReaction(update.messageId, own)
+    }
+
+    private inline fun <T> List<T>.mapRetaining(transform: (T) -> T): List<T> {
+        var copy: ArrayList<T>? = null
+        for (i in indices) {
+            val item = this[i]
+            val next = transform(item)
+            if (copy != null) {
+                copy.add(next)
+            } else if (next !== item) {
+                copy = ArrayList<T>(size).apply {
+                    for (j in 0 until i) add(this@mapRetaining[j])
+                    add(next)
+                }
+            }
+        }
+        return copy ?: this
     }
 
     /** `message.attachments`: sequenced exactly like reactions, replacing the message's files. */
@@ -5146,16 +5163,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         markConversationRead(update.channelId, update.seq)
         // Pinned snapshots can hold messages outside the loaded page; keep their files current too.
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = mergeAttachments(it, update) }
-        val pinned = mutable.value.pinnedMessages.map { mergeAttachments(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { mergeAttachments(it, update) }
         if (mutable.value.messages.none { it.id == update.messageId }) {
-            mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            if (pinned !== mutable.value.pinnedMessages) {
+                mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            }
             if (!cacheUnseenAttachments(unloadedAttachments, update)) mutable.value.selectedChannel?.id?.let(::resyncChannel)
             return
         }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = mergeAttachments(it, update) }
         val settled = update.attachments.filter { it.state != AttachmentState.PROCESSING }.map { it.id }.toSet()
         mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeAttachments(it, update) },
+            messages = mutable.value.messages.mapRetaining { mergeAttachments(it, update) },
             pinnedMessages = pinned,
             attachmentProgress = mutable.value.attachmentProgress - settled,
         )
@@ -5172,10 +5191,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = mergeCall(it, update) }
         editSnapshots[update.messageId]?.let { editSnapshots[update.messageId] = mergeCall(it, update) }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = mergeCall(it, update) }
-        mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeCall(it, update) },
-            pinnedMessages = mutable.value.pinnedMessages.map { mergeCall(it, update) },
-        )
+        val messages = mutable.value.messages.mapRetaining { mergeCall(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { mergeCall(it, update) }
+        if (messages !== mutable.value.messages || pinned !== mutable.value.pinnedMessages) {
+            mutable.value = mutable.value.copy(messages = messages, pinnedMessages = pinned)
+        }
     }
 
     /**
@@ -5187,13 +5207,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = withEmbeds(it, update) }
         editSnapshots[update.messageId]?.let { editSnapshots[update.messageId] = withEmbeds(it, update) }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = withEmbeds(it, update) }
-        val pinned = mutable.value.pinnedMessages.map { withEmbeds(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { withEmbeds(it, update) }
         if (mutable.value.messages.none { it.id == update.messageId }) {
             cacheUnseenEmbeds(unloadedEmbeds, update)
-            mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            if (pinned !== mutable.value.pinnedMessages) {
+                mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            }
             return
         }
-        mutable.value = mutable.value.copy(messages = mutable.value.messages.map { withEmbeds(it, update) }, pinnedMessages = pinned)
+        val messages = mutable.value.messages.mapRetaining { withEmbeds(it, update) }
+        if (messages !== mutable.value.messages || pinned !== mutable.value.pinnedMessages) {
+            mutable.value = mutable.value.copy(messages = messages, pinnedMessages = pinned)
+        }
     }
 
     /** Ephemeral processing percent, like typing: latest value wins and nothing is replayed. */

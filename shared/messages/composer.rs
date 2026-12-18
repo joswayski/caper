@@ -34,11 +34,27 @@ pub struct Edited {
     pub pending: i32,
 }
 
+fn has_syntax(text: &str) -> bool {
+    text.bytes()
+        .any(|b| matches!(b, b'*' | b'_' | b'~' | b'|' | b'`' | b'>' | b'\\'))
+}
+
 /// Repairs `next`, the source after one native edit of `previous` with
 /// selection `start..end`. `continuing` is the `pending` the previous call
 /// returned when this edit types at the caret that call left, and -1
 /// otherwise (the caret was placed, or the host does not track it).
 pub fn edit(previous: &str, next: &str, start: usize, end: usize, continuing: i32) -> Edited {
+    if continuing == -1 && !has_syntax(previous) && !has_syntax(next) {
+        let len = next.chars().count();
+        let start = start.min(len);
+        let end = end.clamp(start, len);
+        return Edited {
+            text: next.to_owned(),
+            start,
+            end,
+            pending: -1,
+        };
+    }
     if let Some(typed) = typed(previous, next, start, end, continuing) {
         return typed;
     }

@@ -2,6 +2,7 @@ package chat.caper.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -182,6 +183,13 @@ private fun syntaxTokenColor(kind: Int, isLight: Boolean): Color? = if (isLight)
     else -> null
 }
 
+private val codeHighlightCache = LruCache<Pair<Int, String>, List<chat.caper.android.data.CodeToken>>(128)
+
+private fun cachedHighlightCode(code: String, languageId: Int): List<chat.caper.android.data.CodeToken> {
+    val key = languageId to code
+    return codeHighlightCache[key] ?: highlightCode(code, languageId).also { codeHighlightCache.put(key, it) }
+}
+
 @Composable internal fun CodeBlockCard(code: String, languageId: Int, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val isLight = CaperThemeStore.active.isLight
@@ -194,7 +202,7 @@ private fun syntaxTokenColor(kind: Int, isLight: Boolean): Color? = if (isLight)
         }
     }
     val highlighted = remember(code, languageId, isLight) {
-        val tokens = highlightCode(code, languageId)
+        val tokens = cachedHighlightCode(code, languageId)
         buildAnnotatedString {
             append(code)
             for (tok in tokens) {

@@ -939,18 +939,31 @@ fn linked(message: &Message) -> Vec<(String, String)> {
     caper_client::link_cards::links_in(&message.content.text)
 }
 
-/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM"), its local day
-/// ("Monday, May 4, 2026"), and its cached `(timestamp_millis, NaiveDate)`
-/// for grouping without re-parsing RFC 3339 on every rebuild.
-fn when(created_at: &str) -> (String, Option<String>, Option<(i64, chrono::NaiveDate)>) {
-    let local = DateTime::parse_from_rfc3339(created_at)
+/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM"), its full hover
+/// label, its local day ("Monday, May 4, 2026"), and its cached
+/// `(timestamp_millis, NaiveDate)` for grouping — from a single RFC 3339 parse.
+fn when(
+    created_at: &str,
+    now: DateTime<Local>,
+    order: dates::DateOrder,
+) -> (
+    String,
+    String,
+    Option<String>,
+    Option<(i64, chrono::NaiveDate)>,
+) {
+    let Some(local) = DateTime::parse_from_rfc3339(created_at)
         .ok()
-        .map(|date| date.with_timezone(&Local));
-    let parsed = local.map(|date| (date.timestamp_millis(), date.date_naive()));
+        .map(|date| date.with_timezone(&Local))
+    else {
+        return (String::new(), String::new(), None, None);
+    };
+    let parsed = (local.timestamp_millis(), local.date_naive());
     (
-        caper_client::grouping::header_time(created_at),
-        local.map(|date| dates::long(date.date_naive(), dates::current())),
-        parsed,
+        caper_client::grouping::header_time_parsed(local, now, order),
+        caper_client::grouping::full_time_parsed(local, order),
+        Some(dates::long(local.date_naive(), order)),
+        Some(parsed),
     )
 }
 
@@ -1023,6 +1036,8 @@ pub fn build<'a>(
     viewer: &Viewer<'_>,
 ) -> Vec<Rc<Row>> {
     const GROUP_WINDOW_MS: i64 = 5 * 60 * 1_000;
+    let now = Local::now();
+    let order = dates::current();
     let mut rows: Vec<Rc<Row>> = Vec::new();
     let mut previous: Option<(&'a str, Option<(i64, chrono::NaiveDate)>)> = None;
     let mut day: Option<String> = None;
@@ -1112,10 +1127,11 @@ pub fn build<'a>(
                 (owned_id, entry.0, entry.1, entry.2, entry.3)
             }
             _ => {
-                let (time, this_day, parsed) = when(&message.created_at);
+                let (time, full_time, this_day, parsed) = when(&message.created_at, now, order);
                 let row = Rc::new(Row {
                     id: message.id.clone(),
                     time,
+                    full_time,
                     ..message_row(message, blocked, markup, viewer)
                 });
                 (message.id.clone(), key.into_owned(), row, this_day, parsed)
@@ -1134,7 +1150,7 @@ pub fn build<'a>(
     }
     if let Some(draft) = draft {
         let avatar = author_avatar(draft.author);
-        let (time, this_day, parsed) = when(draft.created_at);
+        let (time, full_time, this_day, parsed) = when(draft.created_at, now, order);
         let row = Rc::new(Row {
             id: draft.id.to_owned(),
             day: None,
@@ -1145,7 +1161,7 @@ pub fn build<'a>(
             picture_ready: viewer.images.picture_ready(&avatar),
             avatar,
             time,
-            full_time: caper_client::grouping::full_time(draft.created_at),
+            full_time,
             markup: crate::markup::Body::message(draft.text, &[]),
             pending: true,
             edited: false,
@@ -1240,7 +1256,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
         picture_ready: viewer.images.picture_ready(&avatar),
         avatar,
         time: String::new(),
-        full_time: caper_client::grouping::full_time(&message.created_at),
+        full_time: String::new(),
         markup: if is_join {
             crate::markup::Body::default()
         } else {
@@ -3162,15 +3178,19 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets
         .reaction_error
         .set_visible(row.reaction_error.is_some());
-    widgets
-        .reaction_error_label
-        .set_label(row.reaction_error.as_deref().unwrap_or_default());
+    if let Some(error) = row.reaction_error.as_deref() {
+        widgets.reaction_error_label.set_label(error);
+    } else if !widgets.reaction_error_label.text().is_empty() {
+        widgets.reaction_error_label.set_label("");
+    }
     widgets.retry_reaction.set_visible(row.offers.act);
     widgets.replies.set_visible(row.replies.is_some());
     widgets.thread_context.set_visible(row.broadcast);
-    widgets
-        .replies_label
-        .set_markup(row.replies.as_deref().unwrap_or_default());
+    if let Some(replies) = row.replies.as_deref() {
+        widgets.replies_label.set_markup(replies);
+    } else if !widgets.replies_label.text().is_empty() {
+        widgets.replies_label.set_markup("");
+    }
     for (idx, face) in widgets.replies_avatars.iter().enumerate() {
         if let Some(avatar) = row.thread_participants.get(idx) {
             face.root.set_visible(true);

@@ -622,18 +622,8 @@ impl Pane {
             } else {
                 0.09
             };
-            let (fill, ring) = unsafe {
-                (
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(crate::theme::text(), wash * shown),
-                        None,
-                    )?,
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(crate::theme::text(), 0.24 * shown),
-                        None,
-                    )?,
-                )
-            };
+            let fill = g.solid_alpha(crate::theme::text(), wash * shown)?;
+            let ring = g.solid_alpha(crate::theme::text(), 0.24 * shown)?;
             fill_round(dc, r, RADIUS_PILL, &fill);
             stroke_round(dc, r, RADIUS_PILL, &ring);
         }
@@ -674,13 +664,13 @@ impl Pane {
         let s = self.sections();
         let off = HEADER_H - self.scroll;
         let mut rows: Vec<(usize, f32)> = s.root.into_iter().collect();
-        if let Some((first, _)) = s.replies {
+        if let Some((first, base_y)) = s.replies {
+            let first_top = self.rows.top[first];
             for i in first..self.c.messages.len() {
-                if let Some(y) = self.row_y(i) {
-                    rows.push((i, y));
-                }
+                rows.push((i, base_y + (self.rows.top[i] - first_top) as f32));
             }
         }
+        let selection = self.selection();
         let active_row = self.bar.as_ref().map(|(row, _)| *row).or(self.hover_row);
         self.rows.control_hover = match self.hover {
             Some(Part::Add(i)) => Some((i, list::Action::Add)),
@@ -698,7 +688,7 @@ impl Pane {
                     let sel = self
                         .rows
                         .row(i)
-                        .and_then(|r| App::sel_for(self.selection(), i, r.plain16.len() as u32));
+                        .and_then(|r| App::sel_for(selection, i, r.plain16.len() as u32));
                     let t = crate::motion::recede_t(line, (y + off) as f64);
                     let bounds = rect(0.0, y + off, w, y + off + h);
                     crate::motion::recede(dc, bounds, t, || {
@@ -1807,7 +1797,7 @@ impl App {
         }
         let vh = self.thread_vh();
         let watching = self.watching_arrivals() && self.thread_shown();
-        let known: Option<Vec<String>> = self
+        let known: Option<std::collections::HashSet<String>> = self
             .thread
             .as_ref()
             .filter(|p| !opened && !p.loading)

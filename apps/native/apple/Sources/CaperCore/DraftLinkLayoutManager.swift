@@ -30,8 +30,28 @@ extension NSAttributedString.Key {
 public final class DraftLinkLayoutManager: NSLayoutManager {
     static let iconAdvance: CGFloat = 14
 
+    /// Inspects attribute runs once to skip the per-attribute `enumerateAttribute`
+    /// scans completely on plain-text cells (the common case during scrolling).
+    private static func backgroundFlags(in storage: NSTextStorage) -> UInt8 {
+        var flags: UInt8 = 0
+        guard storage.length > 0 else { return 0 }
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, _ in
+            if attrs[.codeBlockFill] != nil { flags |= 1 }
+            if attrs[.quoteBar] != nil { flags |= 2 }
+            if attrs[.inlineCodeFill] != nil { flags |= 4 }
+            if attrs[.spoilerFill] != nil { flags |= 8 }
+            if attrs[.draftLink] != nil { flags |= 16 }
+        }
+        return flags
+    }
+
     public override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         guard let storage = textStorage else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        let flags = Self.backgroundFlags(in: storage)
+        guard flags != 0 else {
             super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
             return
         }
@@ -54,54 +74,64 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         #endif
         if let context {
             context.saveGState()
-            // Full-width recessed cards for fenced code blocks.
-            storage.enumerateAttribute(.codeBlockFill, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
-                guard value != nil else { return }
-                let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
-                guard glyphs.length > 0 else { return }
-                var union: CGRect?
-                self.enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, _, _ in
-                    let full = CGRect(
-                        x: origin.x + line.minX + container.lineFragmentPadding,
-                        y: origin.y + line.minY,
-                        width: max(line.width - container.lineFragmentPadding * 2, 0),
-                        height: line.height
-                    )
-                    union = union.map { $0.union(full) } ?? full
-                }
-                if let rect = union, rect.width > 0, rect.height > 0 {
-                    let card = rect.insetBy(dx: 0, dy: -3)
-                    let path = CGPath(roundedRect: card, cornerWidth: CaperTheme.Radius.item, cornerHeight: CaperTheme.Radius.item, transform: nil)
-                    context.setFillColor(codeBlockBg)
-                    context.addPath(path)
-                    context.fillPath()
-                    context.setStrokeColor(border.cgColor)
-                    context.setLineWidth(1)
-                    context.addPath(path)
-                    context.strokePath()
-                }
-            }
-            context.setFillColor(border.cgColor)
-            storage.enumerateAttribute(.quoteBar, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
-                guard value != nil else { return }
-                let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
-                guard glyphs.length > 0 else { return }
-                // Whole line fragments, so consecutive quoted lines join into one bar.
-                self.enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, _, _ in
-                    context.fill(CGRect(x: origin.x + line.minX + container.lineFragmentPadding, y: origin.y + line.minY,
-                                        width: 3, height: line.height))
+            if (flags & 1) != 0 {
+                // Full-width recessed cards for fenced code blocks.
+                storage.enumerateAttribute(.codeBlockFill, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
+                    guard value != nil else { return }
+                    let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
+                    guard glyphs.length > 0 else { return }
+                    var union: CGRect?
+                    self.enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, _, _ in
+                        let full = CGRect(
+                            x: origin.x + line.minX + container.lineFragmentPadding,
+                            y: origin.y + line.minY,
+                            width: max(line.width - container.lineFragmentPadding * 2, 0),
+                            height: line.height
+                        )
+                        union = union.map { $0.union(full) } ?? full
+                    }
+                    if let rect = union, rect.width > 0, rect.height > 0 {
+                        let card = rect.insetBy(dx: 0, dy: -3)
+                        let path = CGPath(roundedRect: card, cornerWidth: CaperTheme.Radius.item, cornerHeight: CaperTheme.Radius.item, transform: nil)
+                        context.setFillColor(codeBlockBg)
+                        context.addPath(path)
+                        context.fillPath()
+                        context.setStrokeColor(border.cgColor)
+                        context.setLineWidth(1)
+                        context.addPath(path)
+                        context.strokePath()
+                    }
                 }
             }
-            self.fillRoundedRuns(.inlineCodeFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in inlineCodeBg }
-            self.fillRoundedRuns(.spoilerFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { value in
-                #if os(iOS)
-                return (value as? UIColor)?.cgColor
-                #else
-                return (value as? NSColor)?.cgColor
-                #endif
+            if (flags & 2) != 0 {
+                context.setFillColor(border.cgColor)
+                storage.enumerateAttribute(.quoteBar, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
+                    guard value != nil else { return }
+                    let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
+                    guard glyphs.length > 0 else { return }
+                    // Whole line fragments, so consecutive quoted lines join into one bar.
+                    self.enumerateLineFragments(forGlyphRange: glyphs) { line, _, container, _, _ in
+                        context.fill(CGRect(x: origin.x + line.minX + container.lineFragmentPadding, y: origin.y + line.minY,
+                                            width: 3, height: line.height))
+                    }
+                }
             }
-            let linkFill = color.withAlphaComponent(0.10).cgColor
-            self.fillRoundedRuns(.draftLink, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in linkFill }
+            if (flags & 4) != 0 {
+                self.fillRoundedRuns(.inlineCodeFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in inlineCodeBg }
+            }
+            if (flags & 8) != 0 {
+                self.fillRoundedRuns(.spoilerFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { value in
+                    #if os(iOS)
+                    return (value as? UIColor)?.cgColor
+                    #else
+                    return (value as? NSColor)?.cgColor
+                    #endif
+                }
+            }
+            if (flags & 16) != 0 {
+                let linkFill = color.withAlphaComponent(0.10).cgColor
+                self.fillRoundedRuns(.draftLink, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in linkFill }
+            }
             context.restoreGState()
         }
         // Native selection/marked-text and mention backgrounds stay on top.
@@ -203,15 +233,30 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
             return
         }
+        var hasDraftLink = false
+        var hasHiddenSpoiler = false
+        if storage.length > 0 {
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, stop in
+                if attrs[.draftLink] != nil { hasDraftLink = true }
+                if attrs[NativePresentation.hiddenSpoilerAttribute] != nil { hasHiddenSpoiler = true }
+                if hasDraftLink && hasHiddenSpoiler { stop.pointee = true }
+            }
+        }
+        guard hasDraftLink || hasHiddenSpoiler else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
         var starts: [Int] = []
-        storage.enumerateAttribute(.draftLink, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-            // Marked-text input can split a decorated run while highlighting
-            // is deliberately paused. Only the character with reserved width
-            // owns an icon; never shift a suffix's first glyph over its neighbour.
-            guard value != nil,
-                  (storage.attribute(.kern, at: range.location, effectiveRange: nil) as? NSNumber)?.doubleValue == Double(Self.iconAdvance) else { return }
-            let glyph = self.glyphIndexForCharacter(at: range.location)
-            if NSLocationInRange(glyph, glyphsToShow) { starts.append(glyph) }
+        if hasDraftLink {
+            storage.enumerateAttribute(.draftLink, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                // Marked-text input can split a decorated run while highlighting
+                // is deliberately paused. Only the character with reserved width
+                // owns an icon; never shift a suffix's first glyph over its neighbour.
+                guard value != nil,
+                      (storage.attribute(.kern, at: range.location, effectiveRange: nil) as? NSNumber)?.doubleValue == Double(Self.iconAdvance) else { return }
+                let glyph = self.glyphIndexForCharacter(at: range.location)
+                if NSLocationInRange(glyph, glyphsToShow) { starts.append(glyph) }
+            }
         }
         var cursor = glyphsToShow.location
         for glyph in starts {
@@ -232,6 +277,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         if cursor < NSMaxRange(glyphsToShow) {
             super.drawGlyphs(forGlyphRange: NSRange(location: cursor, length: NSMaxRange(glyphsToShow) - cursor), at: origin)
         }
+        guard hasHiddenSpoiler else { return }
         // A hidden spoiler's fill goes over its glyphs too: colour emoji
         // ignore the clear text colour.
         #if os(iOS)

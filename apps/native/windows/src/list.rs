@@ -2688,10 +2688,10 @@ fn draw_content(
                 let bx = BODY_X + h.name_w + BADGE_GAP;
                 let by = hy + (gfx::metrics(&h.name).height - BADGE_H) / 2.0;
                 let pill = rect(bx, by, bx + w, by + BADGE_H);
-                if let Ok(fill) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.10), None) {
+                if let Ok(fill) = g.solid_alpha(gold, 0.10) {
                     fill_round(dc, pill, RADIUS_SMALL, &fill);
                 }
-                if let Ok(edge) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.55), None) {
+                if let Ok(edge) = g.solid_alpha(gold, 0.55) {
                     stroke_round(dc, pill, RADIUS_SMALL, &edge);
                 }
                 let th = gfx::metrics(l).height;

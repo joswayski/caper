@@ -3863,14 +3863,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 val layout = listState.layoutInfo
                 val bottomLimit = layout.viewportEndOffset - layout.afterContentPadding
                 var maxSeq: String? = null
-                var maxVal: java.math.BigInteger? = null
                 for (item in layout.visibleItemsInfo) {
                     val bottom = item.offset + item.size
                     if (bottom > layout.viewportStartOffset && bottom <= bottomLimit) {
                         val reply = repliesById[item.key] ?: continue
-                        val seqVal = reply.seq.toBigInteger()
-                        if (maxVal == null || seqVal > maxVal) {
-                            maxVal = seqVal
+                        if (maxSeq == null || chat.caper.android.data.compareSeqStrings(reply.seq, maxSeq) > 0) {
                             maxSeq = reply.seq
                         }
                     }

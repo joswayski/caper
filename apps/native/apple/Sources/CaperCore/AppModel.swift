@@ -8117,33 +8117,52 @@ public final class ChatModel {
     public func localCopy(for attachmentID: String) -> URL? { localAttachmentCopies[attachmentID] }
     private func applyReactions(_ event: MessageReactionsEvent) {
         guard reactionSnapshots.apply(messageID: event.messageId, seq: event.seq, reactions: event.reactions) else { return }
-        renderReactions()
+        updateReactions(for: event.messageId)
+    }
+
+    private func projectReactions(_ message: ChatMessage, authorID: String?) -> ChatMessage {
+        var result = attachmentSnapshots.overlay(reactionSnapshots.overlay(message))
+        guard let authorID, let pending = pendingReactions[message.id], !pending.isEmpty else { return result }
+        var reactions = result.reactions ?? []
+        for (emoji, intent) in pending {
+            if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
+                var authors = reactions[index].authorIds.filter { $0 != authorID }
+                if intent.active { authors.append(authorID) }
+                // Keep a custom emoji's picture from the snapshot.
+                if authors.isEmpty { reactions.remove(at: index) }
+                else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors, custom: reactions[index].custom) }
+            } else if intent.active {
+                // A group this choice starts takes a custom emoji's picture from the picker's catalog.
+                reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID],
+                                                 custom: CustomEmojiCatalog.shared.custom(forKey: emoji)))
+            }
+        }
+        result.reactions = reactions
+        return result
+    }
+
+    /// Updates only the single affected message (and pinned copy, if any) instead
+    /// of remapping the full timeline and pinned lists on every reaction event.
+    private func updateReactions(for messageID: String) {
+        let authorID = session?.author.id
+        if let index = messageSnapshots.firstIndex(where: { $0.id == messageID }) {
+            let updated = projectReactions(messageSnapshots[index], authorID: authorID)
+            if updated != messageSnapshots[index] {
+                messageSnapshots[index] = updated
+            }
+        }
+        if let index = pinnedMessageSnapshots.firstIndex(where: { $0.id == messageID }) {
+            let updated = projectReactions(pinnedMessageSnapshots[index], authorID: authorID)
+            if updated != pinnedMessageSnapshots[index] {
+                pinnedMessageSnapshots[index] = updated
+            }
+        }
     }
 
     private func renderReactions() {
         let authorID = session?.author.id
-        let project: (ChatMessage) -> ChatMessage = { [self] message in
-            var result = attachmentSnapshots.overlay(reactionSnapshots.overlay(message))
-            guard let authorID, let pending = pendingReactions[message.id], !pending.isEmpty else { return result }
-            var reactions = result.reactions ?? []
-            for (emoji, intent) in pending {
-                if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
-                    var authors = reactions[index].authorIds.filter { $0 != authorID }
-                    if intent.active { authors.append(authorID) }
-                    // Keep a custom emoji's picture from the snapshot.
-                    if authors.isEmpty { reactions.remove(at: index) }
-                    else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors, custom: reactions[index].custom) }
-                } else if intent.active {
-                    // A group this choice starts takes a custom emoji's picture from the picker's catalog.
-                    reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID],
-                                                     custom: CustomEmojiCatalog.shared.custom(forKey: emoji)))
-                }
-            }
-            result.reactions = reactions
-            return result
-        }
-        messages = messages.map(project)
-        pinnedMessages = pinnedMessages.map(project)
+        messages = messages.map { projectReactions($0, authorID: authorID) }
+        pinnedMessages = pinnedMessages.map { projectReactions($0, authorID: authorID) }
     }
 
     private func savePendingReactions(messageID: String, channelID: String, generation requestGeneration: Int) async {

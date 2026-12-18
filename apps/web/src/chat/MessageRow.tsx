@@ -830,15 +830,19 @@ function MessageRowView({
                   grouped && edited && <div className="chat-message-text">{edited}</div>
                 )}
                 {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
-                <MessageAttachments
-                  attachments={attachments}
-                  progress={attachmentProgress}
-                  localPreviews={localPreviews}
-                  onExpired={pending ? undefined : actions.refreshUrls}
-                  onView={messageId ? onViewAttachment : undefined}
-                />
-                <MessageEmbeds embeds={embeds} />
-                {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
+                {attachments.length > 0 && (
+                  <MessageAttachments
+                    attachments={attachments}
+                    progress={attachmentProgress}
+                    localPreviews={localPreviews}
+                    onExpired={pending ? undefined : actions.refreshUrls}
+                    onView={messageId ? onViewAttachment : undefined}
+                  />
+                )}
+                {embeds.length > 0 && <MessageEmbeds embeds={embeds} />}
+                {"content" in message && !deleted && !pending && message.content.text.includes("/m/") && (
+                  <MessageLinkCards text={message.content.text} />
+                )}
                 {"content" in message && reportsFeedback(message) && (
                   <p className="chat-feedback-note">Caper team has been notified 🫡</p>
                 )}

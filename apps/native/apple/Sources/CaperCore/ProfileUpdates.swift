@@ -74,9 +74,11 @@ public enum ProfileFeedEvent: Equatable, Sendable {
         }
     }
 
+    private static let decoder = JSONDecoder()
+
     private static func decode<T: Decodable>(_ raw: Any?) -> T? {
         guard let raw, JSONSerialization.isValidJSONObject(raw), let data = try? JSONSerialization.data(withJSONObject: raw) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        return try? decoder.decode(T.self, from: data)
     }
 }
 

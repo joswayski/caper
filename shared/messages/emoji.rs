@@ -31,6 +31,9 @@ fn space(c: char) -> bool {
 /// The open `:` token with the caret at source offset `caret`, read in the
 /// visible text, so delimiters around or inside the query don't hide it.
 pub fn token(text: &str, caret: usize) -> Option<Token> {
+    if !text.as_bytes().contains(&b':') {
+        return None;
+    }
     let starts: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
     if caret > starts.len() {
         return None;

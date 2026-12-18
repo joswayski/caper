@@ -535,7 +535,10 @@ function Chat({
     // sending session or a pointer hover (which touch clients never provide).
     // Idle time, so ~130 image decodes don't compete with the first chat paint.
     if (!signedIn || readOnly) return;
-    if (typeof requestIdleCallback !== "function") return preloadReactionPicker();
+    if (typeof requestIdleCallback !== "function") {
+      const timer = setTimeout(preloadReactionPicker, 2_000);
+      return () => clearTimeout(timer);
+    }
     const idle = requestIdleCallback(preloadReactionPicker, { timeout: 2_000 });
     return () => cancelIdleCallback(idle);
   }, [signedIn, readOnly]);
@@ -833,7 +836,9 @@ function Chat({
     const client = clientRef.current;
     if (!canReact || !state.author || !client) return;
     haptics.tap();
-    setReactionSaves((current) => ({ ...current, [messageId]: undefined }));
+    setReactionSaves((current) =>
+      current[messageId] === undefined ? current : { ...current, [messageId]: undefined },
+    );
     try {
       await client.setReaction(messageId, emoji, active);
       if (active) refreshQuickReactions();
@@ -1189,6 +1194,8 @@ function Chat({
     };
   }, [accountId, channelId, trackChannelVisit]);
   const atBottomRef = useRef(true);
+  const readCursorRef = useRef(readCursor);
+  readCursorRef.current = readCursor;
   const readNowRef = useRef<() => void>(() => {});
   useEffect(() => {
     const read = () => {
@@ -1208,7 +1215,7 @@ function Chat({
         document.visibilityState === "visible" &&
         document.hasFocus()
       )
-        readCallback.current?.(readCursor);
+        readCallback.current?.(readCursorRef.current);
     };
     readNowRef.current = read;
     // Retry a failed acknowledgement while visible and focused, without ticking in background tabs.
@@ -1256,7 +1263,10 @@ function Chat({
       window.removeEventListener("blur", syncTimer);
       window.removeEventListener("keydown", onEscape);
     };
-  }, [state.phase, state.hasNewer, readCursor, channelId, readActive, visitReady, markedUnread]);
+  }, [state.phase, state.hasNewer, channelId, readActive, visitReady, markedUnread]);
+  useEffect(() => {
+    readNowRef.current();
+  }, [readCursor]);
 
   useEffect(() => {
     let lastAt = 0;
