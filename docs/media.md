@@ -4589,8 +4589,11 @@ state. Desktop keeps the compiled model for a minute after the last capture ends
 so channel switches and the mic test reuse it; Android and Apple compile per
 capture and free it with the capture, and each web worker owns one. Kernels are
 plain Rust that compilers vectorize for SSE, AVX2 (chosen at run time on x86-64)
-and WebAssembly SIMD, with explicit NEON for the matrix products on AArch64;
-32-bit ARM runs them on scalar VFP because Rust has no stable ARM32 NEON yet.
+and WebAssembly SIMD, with explicit NEON for the matrix products on AArch64.
+On 32-bit ARM, where Rust has no stable NEON, the matrix products and the
+sigmoid/tanh activations are NEON assembly, chosen at run time when the CPU
+reports NEON; their reciprocal-based division is the one arithmetic
+difference, as in ONNX Runtime's 32-bit ARM kernels.
 
 Output must stay within half a 16-bit step of ONNX Runtime 1.23.2 (CPU, one
 thread, all graph optimizations) on every sample: capture leaves the device as

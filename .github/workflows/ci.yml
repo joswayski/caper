@@ -219,6 +219,32 @@ jobs:
           env -u RUSTFLAGS cargo build --locked --release -p caper-denoise-wasm --target wasm32-unknown-unknown
           cmp target/wasm32-unknown-unknown/release/caper_denoise_wasm.wasm ../../web/public/audio/dpdfnet-engine-v1/caper_denoise.wasm
 
+  # 32-bit ARM (Android armeabi-v7a) runs NEON assembly that no other job
+  # executes: its tests and the ONNX Runtime parity check, under QEMU.
+  denoise-armv7:
+    name: Denoise engine / armv7 (QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/native/denoise
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: 1.99.1
+          target: armv7-unknown-linux-gnueabihf
+          cache-workspaces: apps/native/denoise
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          rustflags: ''
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gcc-arm-linux-gnueabihf libc6-dev-armhf-cross > /dev/null
+      - name: Tests and ONNX Runtime parity (Thumb-2, as Android)
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER: qemu-arm -L /usr/arm-linux-gnueabihf
+          RUSTFLAGS: -C target-feature=+thumb-mode
+        run: cargo test --locked --release --target armv7-unknown-linux-gnueabihf
+
   # The shared mobile library (apps/native/mobile); the Android and Apple
   # builds compile it again for their own targets.
   mobile:

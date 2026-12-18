@@ -285,18 +285,24 @@ fn map(op: MapOp, dst: &mut [f32], a: &[f32], b: &[f32], iter: &Iter) {
         MapOp::Sqrt => unary(dst, a, iter, f32::sqrt),
         MapOp::Log => unary(dst, a, iter, f32::ln),
         MapOp::Relu => unary(dst, a, iter, |x| if x < 0.0 { 0.0 } else { x }),
-        MapOp::Sigmoid => activation(dst, a, iter, kernels::sigmoid),
-        MapOp::Tanh => activation(dst, a, iter, kernels::tanh),
+        MapOp::Sigmoid => activation(dst, a, iter, kernels::sigmoid, kernels::sigmoid_all),
+        MapOp::Tanh => activation(dst, a, iter, kernels::tanh, kernels::tanh_all),
     }
 }
 
 /// An activation over a contiguous run (the planner gives every activation a
 /// fresh dense destination).
 #[inline(always)]
-fn activation(dst: &mut [f32], a: &[f32], iter: &Iter, f: impl Fn(f32) -> f32) {
+fn activation(
+    dst: &mut [f32],
+    a: &[f32],
+    iter: &Iter,
+    f: impl Fn(f32) -> f32,
+    all: impl Fn(&mut [f32], Option<&[f32]>),
+) {
     walk(iter, |inner, [sd, sa, _], [od, oa, _]| {
         if sd == 1 && sa == 1 {
-            kernels::map(&mut dst[od..od + inner], &a[oa..oa + inner], &f);
+            all(&mut dst[od..od + inner], Some(&a[oa..oa + inner]));
         } else {
             for i in 0..inner {
                 dst[(od as isize + i as isize * sd) as usize] =
