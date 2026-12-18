@@ -50,6 +50,8 @@ pub(super) struct InboxWindow {
     error: gtk::Label,
     retry: gtk::Button,
     empty_caper: gtk::DrawingArea,
+    empty_title: gtk::Label,
+    empty_detail: gtk::Label,
     status: gtk::Label,
     list: gtk::Box,
     more: gtk::Button,
@@ -220,6 +222,14 @@ impl App {
         // keep their height, so nothing above or below them moves.
         let empty_caper = crate::squishy::build_squishy_area(124, self.squish_reporter());
         empty_caper.set_visible(false);
+        let empty_title = label("", &["strong"]);
+        let empty_detail = label("", &["muted"]);
+        for line in [&empty_title, &empty_detail] {
+            line.set_halign(gtk::Align::Center);
+            line.set_justify(gtk::Justification::Center);
+            line.set_wrap(true);
+            line.set_visible(false);
+        }
         let status = label("", &["muted"]);
         status.set_vexpand(true);
         status.set_valign(gtk::Align::Center);
@@ -230,6 +240,8 @@ impl App {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.append(&error_line);
         content.append(&empty_caper);
+        content.append(&empty_title);
+        content.append(&empty_detail);
         content.append(&status);
         content.append(&list);
         content.append(&more);
@@ -399,6 +411,8 @@ impl App {
             error,
             retry,
             empty_caper,
+            empty_title,
+            empty_detail,
             status,
             list,
             more,
@@ -475,9 +489,16 @@ impl App {
         // One row per group of neighbouring notifications.
         let visible = inbox.visible_groups();
         // Loading until this filter first answers; a poll keeps the empty state.
-        let status = inbox.placeholder().unwrap_or_default();
-        open.empty_caper
-            .set_visible(!status.is_empty() && inbox.loaded);
+        let placeholder = inbox.placeholder().unwrap_or_default();
+        let detail = inbox.empty_detail();
+        let empty = detail.is_some();
+        open.empty_caper.set_visible(empty);
+        open.empty_title
+            .set_label(if empty { placeholder } else { "" });
+        open.empty_title.set_visible(empty);
+        open.empty_detail.set_label(detail.unwrap_or_default());
+        open.empty_detail.set_visible(empty);
+        let status = if empty { "" } else { placeholder };
         open.status.set_label(status);
         open.status.set_visible(!status.is_empty());
         open.more.set_visible(inbox.cursor.is_some());

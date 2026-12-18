@@ -152,14 +152,25 @@ public func formatInFilterToken(_ value: String) -> String {
 }
 
 public func isoDateDaysAgo(_ days: Int) -> String {
-    let date = Date().addingTimeInterval(TimeInterval(-days * 86_400))
+    searchDayString(Date().addingTimeInterval(TimeInterval(-days * 86_400)))
+}
+
+/// A search filter's `YYYY-MM-DD` day, in UTC as the date presets: pickers
+/// that show it set their time zone to UTC so the day they show is the day sent.
+public func searchDayString(_ date: Date) -> String { searchDayFormatter().string(from: date) }
+public func searchDay(_ day: String) -> Date? { searchDayFormatter().date(from: day) }
+
+private func searchDayFormatter() -> DateFormatter {
     let f = DateFormatter()
     f.calendar = Calendar(identifier: .gregorian)
     f.locale = Locale(identifier: "en_US_POSIX")
     f.timeZone = TimeZone(secondsFromGMT: 0)
     f.dateFormat = "yyyy-MM-dd"
-    return f.string(from: date)
+    return f
 }
+
+/// "After" or "Before" with its chosen day, as the Date filter's buttons.
+public func searchDateLabel(_ label: String, _ day: String) -> String { day.isEmpty ? label : "\(label) \(day)" }
 
 public func formatSearchHitDate(_ iso: String) -> String {
     let parser = ISO8601DateFormatter()

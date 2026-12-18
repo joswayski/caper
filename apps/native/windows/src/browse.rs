@@ -5,6 +5,7 @@ use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::{CARD_PAD, Dialog, Kind, Part, Rect, contains};
 use crate::theme::{RADIUS, RADIUS_ITEM, RADIUS_PILL, RADIUS_SMALL};
+use caper_client::scheduled::{self, CalendarCell, Date, WEEKDAY_SHORT};
 use caper_client::search::{
     SEARCH_HAS_OPTIONS, SearchFilters, SearchHistoryItem, SearchScope, SearchSort,
     SearchSuggestionChannel, SearchSuggestionDirect, SearchSuggestionGroup, SearchSuggestionMember,
@@ -39,6 +40,12 @@ pub const SEARCH_DATE_30D: u8 = 9;
 pub const SEARCH_DATE_CLEAR: u8 = 10;
 pub const SEARCH_IN_THIS: u8 = 11;
 pub const SEARCH_DISMISS_POPOVER: u8 = 12;
+pub const SEARCH_DATE_AFTER: u8 = 13;
+pub const SEARCH_DATE_BEFORE: u8 = 14;
+pub const SEARCH_CAL_PREV: u8 = 15;
+pub const SEARCH_CAL_NEXT: u8 = 176;
+/// The date calendar's 7×6 day cells.
+pub const SEARCH_CAL_DAY_BASE: u8 = 180;
 
 pub const SEARCH_SORT_BASE: u8 = 16;
 pub const SEARCH_SCOPE_OPT_BASE: u8 = 20;
@@ -130,6 +137,9 @@ pub struct SearchState {
     pub filter_from_items: Vec<(String, String)>,
     pub filter_in_items: Vec<(String, String)>,
     pub filters_section_labels: Vec<(String, f32, f32)>,
+    /// The Date filter's open calendar: whether it picks After (else
+    /// Before), and the month it shows.
+    pub date_picking: Option<(bool, i16, i8)>,
 }
 
 impl SearchState {
@@ -193,7 +203,43 @@ impl SearchState {
             filter_from_items,
             filter_in_items,
             filters_section_labels: Vec::new(),
+            date_picking: None,
         }
+    }
+
+    /// The draft After (`after`) or Before date.
+    fn draft_date(&self, after: bool) -> &str {
+        if after {
+            &self.draft_filters.after
+        } else {
+            &self.draft_filters.before
+        }
+    }
+
+    /// Opens the calendar for After or Before at its date's month (or this
+    /// month), or closes it when it already picks that one.
+    fn toggle_date_picker(&mut self, after: bool) {
+        if self.date_picking.is_some_and(|(a, _, _)| a == after) {
+            self.date_picking = None;
+            return;
+        }
+        let day = self
+            .draft_date(after)
+            .parse::<Date>()
+            .unwrap_or_else(|_| local_today());
+        self.date_picking = Some((after, day.year(), day.month()));
+    }
+
+    /// The open calendar's cells; any day can be picked, as web's date fields.
+    fn date_cells(&self) -> Option<[CalendarCell; 42]> {
+        let (_, year, month) = self.date_picking?;
+        Some(scheduled::calendar_cells(
+            year,
+            month,
+            local_today(),
+            Date::MIN,
+            Date::MAX,
+        ))
     }
 
     pub fn is_anchored(&self) -> bool {
@@ -504,6 +550,22 @@ fn width_of(l: &IDWriteTextLayout) -> f32 {
     gfx::metrics(l).widthIncludingTrailingWhitespace.ceil()
 }
 
+/// "After" or "Before" with its chosen date, as the Date filter's buttons.
+fn date_pill_label(label: &str, value: &str) -> String {
+    if value.is_empty() {
+        label.into()
+    } else {
+        format!("{label} {value}")
+    }
+}
+
+/// Today on this device's calendar.
+fn local_today() -> Date {
+    use chrono::Datelike;
+    let now = chrono::Local::now().date_naive();
+    Date::new(now.year() as i16, now.month() as i8, now.day() as i8).unwrap_or(Date::MIN)
+}
+
 pub(crate) fn is_search_body_part(p: Part) -> bool {
     match p {
         Part::Channel(_) | Part::ManageRow(_) => true,
@@ -640,6 +702,14 @@ impl Dialog {
             SEARCH_DATE_7D => "Last 7 days".into(),
             SEARCH_DATE_30D => "Last 30 days".into(),
             SEARCH_DATE_CLEAR => "Clear dates".into(),
+            SEARCH_DATE_AFTER => date_pill_label("After", &st.draft_filters.after),
+            SEARCH_DATE_BEFORE => date_pill_label("Before", &st.draft_filters.before),
+            SEARCH_CAL_PREV => "Previous month".into(),
+            SEARCH_CAL_NEXT => "Next month".into(),
+            s if (SEARCH_CAL_DAY_BASE..SEARCH_CAL_DAY_BASE + 42).contains(&s) => st
+                .date_cells()
+                .map(|cells| cells[(s - SEARCH_CAL_DAY_BASE) as usize].date.to_string())
+                .unwrap_or_default(),
             SEARCH_IN_THIS => "This conversation".into(),
             s if (SEARCH_SORT_BASE..SEARCH_SORT_BASE + SEARCH_SORTS.len() as u8).contains(&s) => {
                 format!(
@@ -1045,7 +1115,7 @@ impl Dialog {
             let panel_top = y;
             y += 12.0;
 
-            let (from_items, in_items, cur_ch, cur_dm, has_dates) = {
+            let (from_items, in_items, cur_ch, cur_dm, has_dates, date_values, date_picking) = {
                 let st = self.browse.as_ref().unwrap().search_state.as_ref().unwrap();
                 (
                     st.filter_from_items.clone(),
@@ -1053,6 +1123,11 @@ impl Dialog {
                     st.channel_name.clone(),
                     st.direct.as_ref().map(|d| d.label.clone()),
                     !st.draft_filters.after.is_empty() || !st.draft_filters.before.is_empty(),
+                    (
+                        st.draft_filters.after.clone(),
+                        st.draft_filters.before.clone(),
+                    ),
+                    st.date_picking,
                 )
             };
 
@@ -1136,9 +1211,55 @@ impl Dialog {
             }
             y += 32.0;
 
-            // Date presets
+            // Date: After and Before open a calendar for any day, as web's
+            // date fields; the presets follow.
             filters_section_labels.push(("Date".into(), pad_x, y));
             y += 20.0;
+            let mut dx = pad_x;
+            for (slot, label, value) in [
+                (SEARCH_DATE_AFTER, "After", &date_values.0),
+                (SEARCH_DATE_BEFORE, "Before", &date_values.1),
+            ] {
+                let dl = single_line(g, &date_pill_label(label, value), &g.formats.time, 160.0)?;
+                let dw = width_of(&dl) + 18.0;
+                parts.push((Part::SearchControl(slot), (dx, y, dw, 24.0)));
+                dx += dw + 6.0;
+            }
+            y += 32.0;
+            if let Some((_, year, month)) = date_picking {
+                filters_section_labels.push((
+                    scheduled::month_year_label(year, month),
+                    pad_x,
+                    y + 4.0,
+                ));
+                let cell_w = (inner / 7.0).min(36.0).floor();
+                let grid_w = cell_w * 7.0;
+                parts.push((
+                    Part::SearchControl(SEARCH_CAL_PREV),
+                    (pad_x + grid_w - 60.0, y, 28.0, 28.0),
+                ));
+                parts.push((
+                    Part::SearchControl(SEARCH_CAL_NEXT),
+                    (pad_x + grid_w - 28.0, y, 28.0, 28.0),
+                ));
+                y += 34.0;
+                for (i, day) in WEEKDAY_SHORT.iter().enumerate() {
+                    filters_section_labels.push((
+                        (*day).into(),
+                        pad_x + cell_w * i as f32 + 8.0,
+                        y,
+                    ));
+                }
+                y += 22.0;
+                for i in 0..42u8 {
+                    let (col, row) = (f32::from(i % 7), f32::from(i / 7));
+                    parts.push((
+                        Part::SearchControl(SEARCH_CAL_DAY_BASE + i),
+                        (pad_x + col * cell_w, y + row * 30.0, cell_w, 28.0),
+                    ));
+                }
+                y += 6.0 * 30.0 + 8.0;
+            }
             let mut dx = pad_x;
             for (slot, label) in [
                 (SEARCH_DATE_7D, "Last 7 days"),
@@ -2040,6 +2161,70 @@ impl Dialog {
             }
             SEARCH_DATE_CLEAR => {
                 self.draw_filter_pill(g, dc, box_r, "Clear dates", false, hovered)?;
+            }
+            SEARCH_DATE_AFTER | SEARCH_DATE_BEFORE => {
+                let after = slot == SEARCH_DATE_AFTER;
+                let value = st.draft_date(after);
+                let label = date_pill_label(if after { "After" } else { "Before" }, value);
+                let open = st.date_picking.is_some_and(|(a, _, _)| a == after);
+                self.draw_filter_pill(g, dc, box_r, &label, open || !value.is_empty(), hovered)?;
+            }
+            SEARCH_CAL_PREV | SEARCH_CAL_NEXT => {
+                if hovered {
+                    fill_round(dc, box_r, RADIUS_ITEM, &g.brushes.hover);
+                }
+                stroke_round(dc, box_r, RADIUS_ITEM, &g.brushes.border);
+                let icon = if slot == SEARCH_CAL_PREV {
+                    Icon::ChevronLeft
+                } else {
+                    Icon::ChevronRight
+                };
+                let (icx, icy) = (x + w / 2.0, y + h / 2.0);
+                icons::draw(
+                    dc,
+                    icon,
+                    rect(icx - 7.0, icy - 7.0, icx + 7.0, icy + 7.0),
+                    crate::theme::text(),
+                    1.0,
+                );
+            }
+            s if (SEARCH_CAL_DAY_BASE..SEARCH_CAL_DAY_BASE + 42).contains(&s) => {
+                let Some(cells) = st.date_cells() else {
+                    return Ok(());
+                };
+                let cell = cells[(s - SEARCH_CAL_DAY_BASE) as usize];
+                let after = st.date_picking.is_some_and(|(a, _, _)| a);
+                let selected = st.draft_date(after) == cell.date.to_string();
+                let pill = rect(x + 3.0, y + 1.0, x + w - 3.0, y + h - 1.0);
+                if selected {
+                    fill_round(dc, pill, RADIUS_ITEM, &g.brushes.eggshell);
+                } else if hovered {
+                    fill_round(dc, pill, RADIUS_ITEM, &g.brushes.hover);
+                }
+                let fmt = if selected || cell.is_today {
+                    &g.formats.direct_unread
+                } else {
+                    &g.formats.direct_name
+                };
+                let outside;
+                let brush = if selected {
+                    &g.brushes.on_action
+                } else if cell.is_today {
+                    &g.brushes.terracotta_bright
+                } else if cell.outside {
+                    outside = g.solid(crate::theme::text_muted())?;
+                    &outside
+                } else {
+                    &g.brushes.text
+                };
+                let l = single_line(g, &cell.date.day().to_string(), fmt, w)?;
+                crate::text::draw(
+                    dc,
+                    &l,
+                    x + (w - width_of(&l)) / 2.0,
+                    y + (h - height(&l)) / 2.0,
+                    brush,
+                );
             }
             s if (SEARCH_HAS_BASE..SEARCH_HAS_BASE + SEARCH_HAS_OPTIONS.len() as u8)
                 .contains(&s) =>
@@ -3003,6 +3188,7 @@ impl App {
                             st.draft_filters = st.filters.clone();
                         }
                         st.filters_open = !st.filters_open;
+                        st.date_picking = None;
                         st.scope_menu_open = false;
                         st.typeahead = None;
                     }
@@ -3046,14 +3232,38 @@ impl App {
                     SEARCH_DATE_7D => {
                         st.draft_filters.after = iso_date_days_ago(7);
                         st.draft_filters.before.clear();
+                        st.date_picking = None;
                     }
                     SEARCH_DATE_30D => {
                         st.draft_filters.after = iso_date_days_ago(30);
                         st.draft_filters.before.clear();
+                        st.date_picking = None;
                     }
                     SEARCH_DATE_CLEAR => {
                         st.draft_filters.after.clear();
                         st.draft_filters.before.clear();
+                        st.date_picking = None;
+                    }
+                    SEARCH_DATE_AFTER => st.toggle_date_picker(true),
+                    SEARCH_DATE_BEFORE => st.toggle_date_picker(false),
+                    SEARCH_CAL_PREV | SEARCH_CAL_NEXT => {
+                        if let Some((_, year, month)) = st.date_picking.as_mut() {
+                            let delta = if slot == SEARCH_CAL_PREV { -1 } else { 1 };
+                            (*year, *month) = scheduled::shift_month(*year, *month, delta);
+                        }
+                    }
+                    s if (SEARCH_CAL_DAY_BASE..SEARCH_CAL_DAY_BASE + 42).contains(&s) => {
+                        if let (Some(cells), Some((after, _, _))) =
+                            (st.date_cells(), st.date_picking)
+                        {
+                            let day = cells[(s - SEARCH_CAL_DAY_BASE) as usize].date.to_string();
+                            if after {
+                                st.draft_filters.after = day;
+                            } else {
+                                st.draft_filters.before = day;
+                            }
+                            st.date_picking = None;
+                        }
                     }
                     SEARCH_HISTORY_CLEAR => {
                         st.history.clear();

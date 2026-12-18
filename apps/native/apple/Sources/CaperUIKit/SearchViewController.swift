@@ -48,7 +48,11 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     private var hasButtons: [String: UIButton] = [:]
     private var authorButtons: [String: UIButton] = [:]
     private var pinnedButtons: [String: UIButton] = [:]
-    private let dateStatusLabel = UILabel()
+    private let afterButton = UIButton(type: .system)
+    private let beforeButton = UIButton(type: .system)
+    private let datePicker = UIDatePicker()
+    /// Which date the calendar picks while it shows: After (`true`) or Before.
+    private var datePicking: Bool?
 
     private let typeaheadBox = UIView()
     private let typeaheadStack = UIStackView()
@@ -436,9 +440,18 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         let dClr = UIButton(type: .system)
         configurePillButton(dClr, title: "Clear dates", active: false)
         dClr.addTarget(self, action: #selector(clearDates), for: .touchUpInside)
-        dateStatusLabel.font = .systemFont(ofSize: 12)
-        dateStatusLabel.textColor = UIKitStyle.muted
-        filtersStack.addArrangedSubview(horizontalScroll(views: [d7, d30, dClr, dateStatusLabel]))
+        // After and Before pick any day, as web's date fields.
+        afterButton.addTarget(self, action: #selector(pickAfterDate), for: .touchUpInside)
+        beforeButton.addTarget(self, action: #selector(pickBeforeDate), for: .touchUpInside)
+        filtersStack.addArrangedSubview(horizontalScroll(views: [afterButton, beforeButton]))
+        datePicker.datePickerMode = .date
+        datePicker.preferredDatePickerStyle = .inline
+        datePicker.timeZone = TimeZone(secondsFromGMT: 0)
+        datePicker.tintColor = UIKitStyle.terracotta
+        datePicker.isHidden = true
+        datePicker.addTarget(self, action: #selector(datePicked), for: .valueChanged)
+        filtersStack.addArrangedSubview(datePicker)
+        filtersStack.addArrangedSubview(horizontalScroll(views: [d7, d30, dClr]))
 
         filtersStack.addArrangedSubview(sectionTitle("Author Type"))
         let aBtns: [UIButton] = [("", "Any"), ("user", "Member"), ("guest", "Guest"), ("bot", "Bot")].map { val, title in
@@ -694,7 +707,11 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             let lbl = p.isEmpty ? "Any" : (p == "true" ? "Pinned" : "Not pinned")
             configurePillButton(b, title: lbl, active: draftFilters.pinned == p)
         }
-        dateStatusLabel.text = draftFilters.after.isEmpty ? "" : "After \(draftFilters.after)"
+        configurePillButton(afterButton, title: searchDateLabel("After", draftFilters.after),
+            active: datePicking == true || !draftFilters.after.isEmpty)
+        configurePillButton(beforeButton, title: searchDateLabel("Before", draftFilters.before),
+            active: datePicking == false || !draftFilters.before.isEmpty)
+        datePicker.isHidden = datePicking == nil
     }
 
     private func renderHistory() {
@@ -850,6 +867,28 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     @objc private func clearDates() {
         draftFilters.after = ""
         draftFilters.before = ""
+        datePicking = nil
+        syncDrawer()
+    }
+
+    @objc private func pickAfterDate() { toggleDatePicker(after: true) }
+    @objc private func pickBeforeDate() { toggleDatePicker(after: false) }
+
+    /// Shows the calendar at After's or Before's day (or today), or hides it
+    /// when it already picks that one.
+    private func toggleDatePicker(after: Bool) {
+        datePicking = datePicking == after ? nil : after
+        if datePicking != nil {
+            datePicker.date = searchDay(after ? draftFilters.after : draftFilters.before) ?? Date()
+        }
+        syncDrawer()
+    }
+
+    @objc private func datePicked() {
+        guard let after = datePicking else { return }
+        let day = searchDayString(datePicker.date)
+        if after { draftFilters.after = day } else { draftFilters.before = day }
+        datePicking = nil
         syncDrawer()
     }
 

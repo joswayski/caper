@@ -31,12 +31,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +83,7 @@ import chat.caper.android.data.isoDateDaysAgo
 import chat.caper.android.model.AppUiState
 import chat.caper.android.ui.Action
 import chat.caper.android.ui.Border
+import chat.caper.android.ui.CaperThemeStore
 import chat.caper.android.ui.ControlShape
 import chat.caper.android.ui.ErrorText
 import chat.caper.android.ui.ItemShape
@@ -97,9 +103,13 @@ import chat.caper.android.ui.TerracottaLight
 import chat.caper.android.ui.TerracottaWash
 import chat.caper.android.ui.Text
 import chat.caper.android.ui.TextMuted
+import chat.caper.android.ui.neutralTextButtonColors
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 private enum class ScopePreset { ALL, SPACE, CHANNEL, CURRENT_DM, DIRECT }
 
@@ -644,6 +654,10 @@ internal fun SearchDialog(
                     }
 
                     Text("Date", color = Text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SearchDatePill("After", draftFilters.after) { draftFilters = draftFilters.copy(after = it) }
+                        SearchDatePill("Before", draftFilters.before) { draftFilters = draftFilters.copy(before = it) }
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -990,6 +1004,27 @@ private fun removeTokenFromFilters(filters: SearchFilters, token: String): Searc
     token.startsWith("author:") -> filters.copy(authorType = "")
     token == "is:pinned" || token == "pinned:false" -> filters.copy(pinned = "")
     else -> filters
+}
+
+/** "After" or "Before" and its date, as web's date fields: opens a calendar for any day. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchDatePill(label: String, value: String, pick: (String) -> Unit) {
+    var picking by remember { mutableStateOf(false) }
+    SearchPill(label = if (value.isEmpty()) label else "$label $value", active = value.isNotEmpty()) { picking = true }
+    if (!picking) return
+    val chosen = runCatching { LocalDate.parse(value) }.getOrNull()
+    val state = rememberDatePickerState(initialSelectedDateMillis = chosen?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli())
+    val accent = CaperThemeStore.active.accentBright
+    val colors = DatePickerDefaults.colors(todayContentColor = accent, todayDateBorderColor = accent)
+    DatePickerDialog({ picking = false }, colors = colors, confirmButton = {
+        TextButton({
+            state.selectedDateMillis?.let { pick(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) }
+            picking = false
+        }, colors = neutralTextButtonColors()) { Text("OK") }
+    }, dismissButton = { TextButton({ picking = false }, colors = neutralTextButtonColors()) { Text("Cancel") } }) {
+        DatePicker(state, colors = colors)
+    }
 }
 
 @Composable

@@ -1887,7 +1887,9 @@ impl App {
             return;
         };
         let Some(t) = &mut self.thread else { return };
-        if !live.can_react() || (m.id != t.root && m.thread_root_id.as_deref() != Some(&t.root)) {
+        if live.reply_notice().is_some()
+            || (m.id != t.root && m.thread_root_id.as_deref() != Some(&t.root))
+        {
             return;
         }
         match ReplyBar::new(
@@ -2190,7 +2192,11 @@ impl App {
     /// Sends the reply box's text into the thread (and to the channel when
     /// "Also send to" is checked, which then resets, as in egui).
     pub fn send_thread_reply(&mut self) {
-        if !self.live.as_ref().is_some_and(|l| l.can_react()) {
+        if self
+            .live
+            .as_ref()
+            .is_none_or(|l| l.reply_notice().is_some())
+        {
             return;
         }
         let Some(t) = &mut self.thread else {
@@ -2924,12 +2930,14 @@ impl App {
             .offset((bx * s).round(), (by * s).round())?;
         if fresh || std::mem::take(&mut self.dirty.thread_box) {
             let (drafts, tiles, top, notice) = self.thread_uploads();
-            // Without Send messages the box says why it takes nothing.
-            let placeholder = if self.live.as_ref().is_some_and(|l| l.can_react()) {
-                "Reply to thread\u{2026}"
-            } else {
-                caper_client::permissions::SEND_DENIED
-            };
+            // A box that takes no reply says why, as web.
+            let placeholder = self
+                .live
+                .as_ref()
+                .map_or(Some(caper_client::permissions::SEND_DENIED), |l| {
+                    l.reply_notice()
+                })
+                .unwrap_or("Reply to thread\u{2026}");
             // Lit while its picker is open, as the channel's.
             let open = self
                 .gifs

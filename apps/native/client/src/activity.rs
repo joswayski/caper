@@ -411,18 +411,35 @@ impl Inbox {
         true
     }
     /// What the list shows in place of rows: loading until the current
-    /// filter has answered once, then (without an error) that nothing
-    /// matches. A poll keeps whichever shows.
+    /// filter has answered once, then (without an error or older pages)
+    /// the empty state's title. A poll keeps whichever shows.
     pub fn placeholder(&self) -> Option<&'static str> {
         if !self.items.is_empty() || !self.expanded.is_empty() {
             None
         } else if !self.loaded {
             Some("Loading notifications\u{2026}")
-        } else if self.error.is_none() {
-            Some("No notifications match these filters.")
         } else {
-            None
+            self.empty_detail().map(|_| {
+                if self.unread_only {
+                    "You\u{2019}re all caught up"
+                } else {
+                    "No notifications here yet"
+                }
+            })
         }
+    }
+    /// The line under the empty state's title, while it shows.
+    pub fn empty_detail(&self) -> Option<&'static str> {
+        let empty = self.loaded
+            && self.items.is_empty()
+            && self.expanded.is_empty()
+            && self.error.is_none()
+            && self.cursor.is_none();
+        empty.then_some(if self.unread_only {
+            "No unread notifications in this view."
+        } else {
+            "Messages, mentions, replies, reactions, and invitations will appear here."
+        })
     }
     /// Unread notifications, as the inbox and its badge show them.
     pub fn unread_count(&self) -> u64 {
@@ -793,7 +810,7 @@ mod tests {
     }
 
     const LOADING: &str = "Loading notifications\u{2026}";
-    const EMPTY: &str = "No notifications match these filters.";
+    const EMPTY: &str = "You\u{2019}re all caught up";
 
     #[test]
     fn polling_an_empty_inbox_keeps_its_empty_state() {
@@ -829,6 +846,23 @@ mod tests {
         assert_eq!(inbox.placeholder(), Some(LOADING));
         inbox.finish(inbox.request, false, page(&[], 0));
         assert_eq!(inbox.placeholder(), Some(EMPTY));
+        assert_eq!(
+            inbox.empty_detail(),
+            Some("No unread notifications in this view.")
+        );
+
+        // With read notifications shown too, nothing has arrived yet.
+        inbox.unread_only = false;
+        assert!(inbox.switched());
+        assert!(inbox.begin(false, false));
+        inbox.finish(inbox.request, false, page(&[], 0));
+        assert_eq!(inbox.placeholder(), Some("No notifications here yet"));
+        assert!(inbox.empty_detail().is_some());
+
+        // An empty page with older pages behind it offers Load more instead.
+        inbox.cursor = Some("older".into());
+        assert_eq!(inbox.placeholder(), None);
+        assert_eq!(inbox.empty_detail(), None);
     }
 
     fn page(ids: &[&str], unread: u64) -> Result<Page, String> {

@@ -4748,6 +4748,22 @@ impl Live {
             && self.can_here(permissions::SEND_MESSAGES)
     }
 
+    /// Why the open conversation's threads take no reply, as web says it:
+    /// a previewed channel must be joined first, a DM request or block
+    /// takes none, and without Send messages it says so. None while you
+    /// can reply.
+    pub fn reply_notice(&self) -> Option<&'static str> {
+        use crate::directs::BarKind;
+        match self.dm_bar().map(|bar| bar.kind) {
+            Some(BarKind::Preview) => Some("Join the channel to reply."),
+            Some(BarKind::Request | BarKind::Blocked) => {
+                Some("You can\u{2019}t reply in this conversation.")
+            }
+            _ if !self.can_react() => Some(permissions::SEND_DENIED),
+            _ => None,
+        }
+    }
+
     /// You can add reactions in the open channel; removing your own needs
     /// no bit.
     pub fn can_add_reactions(&self) -> bool {
@@ -8006,6 +8022,7 @@ impl Live {
                 .collect(),
             loading: a.loading,
             placeholder: a.placeholder(),
+            empty_detail: a.empty_detail(),
             stale: a.stale,
             error: a.error.clone(),
             more: a.cursor.is_some(),
