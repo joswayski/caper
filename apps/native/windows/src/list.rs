@@ -2040,12 +2040,33 @@ impl Rows {
         {
             return Some(Hover::Embed(k));
         }
-        row.forward_parts(grouped)
+        // The forward's buttons, and inside its original the links, hidden
+        // spoilers, files and Hide spoiler (a voice card only by its play
+        // button), as in the row itself.
+        let (p, r, _) = row
+            .forward_parts(grouped)
             .into_iter()
-            .find_map(|(p, r, _)| {
-                (matches!(p, ForwardPart::Conversation | ForwardPart::Jump(_)) && inside(&r))
-                    .then_some(Hover::Forward(p))
-            })
+            .find(|(p, r, _)| *p != ForwardPart::Body && inside(r))?;
+        match p {
+            ForwardPart::Transcript(_) | ForwardPart::Body => None,
+            ForwardPart::File(k) => {
+                let voice = row
+                    .forward
+                    .as_ref()
+                    .and_then(|card| card.original.as_ref())
+                    .and_then(|(_, nested)| nested.files.list.iter().find(|f| f.index == k))
+                    .filter(|f| f.voice);
+                match voice {
+                    Some(f) => matches!(
+                        crate::playback::part_at(f, r, x, y),
+                        Some(crate::playback::Part::Play)
+                    )
+                    .then_some(Hover::Forward(p)),
+                    None => Some(Hover::Forward(p)),
+                }
+            }
+            _ => Some(Hover::Forward(p)),
+        }
     }
 
     /// Row `i`'s hidden spoiler under (x, y), in row-local DIPs as
@@ -3022,6 +3043,25 @@ fn draw_content(
             );
             let mut sy = fy + FORWARD_PAD + FORWARD_HEAD;
             if let Some((c, nested)) = &card.original {
+                // The forward's part under the pointer, as the original's
+                // own (only the forward's original has such parts).
+                let nested_part = match part {
+                    Some(Hover::Forward(p)) if button_part == ForwardPart::Conversation => {
+                        match p {
+                            ForwardPart::Link(k) => Some(Hover::Link(k)),
+                            ForwardPart::Spoiler(k) => Some(Hover::Spoiler(k)),
+                            ForwardPart::Hide(k) => Some(Hover::Hide(k)),
+                            ForwardPart::File(k)
+                                if nested.files.list.iter().any(|f| f.index == k && f.voice) =>
+                            {
+                                Some(Hover::Play(k))
+                            }
+                            ForwardPart::File(k) => Some(Hover::File(k)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 let mut transform = windows_numerics::Matrix3x2::default();
                 dc.GetTransform(&mut transform);
                 let mut inset = transform;
@@ -3043,7 +3083,7 @@ fn draw_content(
                     None,
                     false,
                     false,
-                    None,
+                    nested_part,
                     None,
                 );
                 dc.SetTransform(&transform);
