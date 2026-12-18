@@ -1,0 +1,36 @@
+[package]
+name = "caper-rtc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+description = "Caper's own real-time media stack: ICE/TURN, DTLS-SRTP, RTP, Opus, jitter buffer and voice processing, without libwebrtc"
+publish = false
+# A member of the desktop workspace (../desktop/Cargo.toml), like ../client.
+workspace = "../desktop"
+
+[dependencies]
+# Sans-IO WebRTC transport: ICE agent, DTLS (dimpl), SRTP, RTP/RTCP, TWCC
+# bandwidth estimation, NACK and packetizers. Crypto comes from the platform.
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+# libopus 1.5, compiled from source.
+opus = "0.4"
+# Pure-Rust port of libwebrtc's audio processing: AEC3, AGC2, noise suppression.
+sonora = "0.3"
+# TURN long-term credentials: HMAC-SHA1 message integrity keyed by MD5.
+hmac = "0.12"
+sha1 = "0.10"
+md-5 = "0.10"
+crc32fast = "1.5"
+fastrand = "2"
+tokio = { version = "1.47", features = ["rt", "net", "time", "sync", "macros"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "deny"
