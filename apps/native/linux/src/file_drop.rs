@@ -5,7 +5,7 @@
 //! motion from a seed (`shared/messages/drop-motion-cases.json`); change
 //! them together. It never takes input: dropping stays with the pane.
 
-use caper_client::avatar_images::BRANDING;
+use caper_client::avatar_images;
 use gtk::{cairo, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -340,8 +340,10 @@ impl Overlay {
         self.card.set_width_request(width);
         if self.open.borrow().is_none() {
             let random = uuid::Uuid::new_v4().as_u128();
-            let index = (random % BRANDING.len() as u128) as usize;
-            let Some(character) = surface(BRANDING[index], CHARACTER, CHARACTER) else {
+            let index = (random % avatar_images::COUNT as u128) as usize;
+            let Some(character) = avatar_images::branding(index)
+                .and_then(|art| surface(art.as_bytes(), CHARACTER, CHARACTER))
+            else {
                 return;
             };
             *self.open.borrow_mut() = Some(Open {

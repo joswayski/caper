@@ -1,0 +1,90 @@
+package chat.caper.android
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.util.LruCache
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.EmptyPath
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.PathParser
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * The 800 bundled mascots: 100 designs in eight hues (`shared/avatars/characters.json`, exported by
+ * scripts/generate-avatar-vectors.mjs), drawn from the same paths and colors as web's SVGs. An
+ * avatar ID is `hue * 100 + design`; never reorder them.
+ */
+internal object AvatarArtwork {
+    const val COUNT = 800
+    private const val CIRCLE = "M128 0A128 128 0 1 1 128 256A128 128 0 1 1 128 0Z"
+
+    /** One path in a design's own 256 × 256 space; [fills] is its color in each hue. */
+    @Serializable private class Layer(val d: String, val x: Float, val y: Float, val fills: List<String>)
+
+    /** The file's lines: line 1 + design is that design's layers, parsed on first use. */
+    private var lines: List<String>? = null
+    private val designs = arrayOfNulls<List<Layer>>(100)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /**
+     * Built vectors. Compose holds the vectors it builds only weakly, so after each garbage
+     * collection (frequent while a list flings) every avatar would rebuild on the main thread.
+     */
+    private val vectors = LruCache<Int, ImageVector>(64)
+
+    private fun design(context: Context, index: Int): List<Layer>? {
+        if (index !in 0 until COUNT) return null
+        synchronized(this) {
+            designs[index % 100]?.let { return it }
+            val all = lines ?: context.applicationContext.assets.open("characters.json").bufferedReader().use { it.readLines() }
+                .also { lines = it }
+            return json.decodeFromString<List<Layer>>(all[1 + index % 100].removeSuffix(",")).also { designs[index % 100] = it }
+        }
+    }
+
+    private fun color(layer: Layer, index: Int) = android.graphics.Color.parseColor(layer.fills[index / 100])
+
+    /**
+     * Avatar [index] as a vector: its tile and character in a circle, or with [branding] the
+     * character alone, for in-app wordmarks. The same groups the generated VectorDrawables had.
+     */
+    fun vector(context: Context, index: Int, branding: Boolean = false): ImageVector? {
+        val key = if (branding) COUNT + index else index
+        vectors[key]?.let { return it }
+        val layers = design(context, index) ?: return null
+        val builder = ImageVector.Builder(
+            defaultWidth = 256.dp, defaultHeight = 256.dp, viewportWidth = 256f, viewportHeight = 256f,
+        )
+        builder.addGroup(clipPathData = if (branding) EmptyPath else addPathNodes(CIRCLE))
+        for (layer in if (branding) layers.drop(1) else layers) {
+            builder.addGroup(translationX = layer.x, translationY = layer.y)
+            builder.addPath(addPathNodes(layer.d), fill = SolidColor(Color(color(layer, index))))
+            builder.clearGroup()
+        }
+        builder.clearGroup()
+        return builder.build().also { vectors.put(key, it) }
+    }
+
+    /** Avatar [index] drawn into a [size]-pixel square, as notifications and shortcuts show it. */
+    fun bitmap(context: Context, index: Int, size: Int): Bitmap? {
+        val layers = design(context, index) ?: return null
+        val bitmap = createBitmap(size, size)
+        val canvas = Canvas(bitmap)
+        canvas.scale(size / 256f, size / 256f)
+        canvas.clipPath(PathParser.createPathFromPathData(CIRCLE))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        for (layer in layers) {
+            paint.color = color(layer, index)
+            canvas.withTranslation(layer.x, layer.y) { drawPath(PathParser.createPathFromPathData(layer.d), paint) }
+        }
+        return bitmap
+    }
+}

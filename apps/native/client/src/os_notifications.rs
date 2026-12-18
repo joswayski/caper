@@ -478,7 +478,7 @@ pub fn watch(
 fn avatar(index: Option<i32>, directory: &std::path::Path) -> Option<std::path::PathBuf> {
     let index = crate::caper_avatar_index(index)? as usize;
     let tree = resvg::usvg::Tree::from_data(
-        crate::avatar_images::SVG[index],
+        crate::avatar_images::svg(index)?.as_bytes(),
         &resvg::usvg::Options::default(),
     )
     .ok()?;

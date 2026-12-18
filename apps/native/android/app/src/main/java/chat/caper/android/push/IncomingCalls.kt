@@ -13,10 +13,9 @@ import android.os.Build
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toBitmap
 import chat.caper.android.MainActivity
 import chat.caper.android.R
-import chat.caper.android.caperAvatarResources
+import chat.caper.android.AvatarArtwork
 import chat.caper.android.inVoice
 import chat.caper.android.ui.Terracotta
 import chat.caper.android.voice.VoiceCallService
@@ -76,7 +75,7 @@ internal object IncomingCalls {
         val accept = Intent(open).setData(Uri.fromParts("caper-call-accept", id, null)).putExtra(EXTRA_ACCEPT_CALL, true)
         val decline = Intent(context, IncomingCallReceiver::class.java).setAction(ACTION_DECLINE).setData(Uri.fromParts("caper-call", id, null))
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val avatar = call.senderAvatarId?.let { index -> ContextCompat.getDrawable(context, caperAvatarResources[index])?.toBitmap(128, 128) }
+        val avatar = call.senderAvatarId?.let { index -> AvatarArtwork.bitmap(context, index, 128) }
         val notification = NotificationCompat.Builder(context, CALLS_CHANNEL)
             .setSmallIcon(R.drawable.ic_caper_notification).setColor(Terracotta.toArgb())
             .setLargeIcon(avatar)

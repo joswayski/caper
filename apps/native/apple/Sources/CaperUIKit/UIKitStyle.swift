@@ -260,12 +260,8 @@ extension UIImage {
 
 /// The saved mascot for an account, or its initial (SwiftUI's Avatar).
 enum AvatarImages {
-    private static let bundle = Bundle(for: AppModel.self)
-
-    static func image(avatarID: Int?) -> UIImage? {
-        guard let index = CaperAvatar.index(for: avatarID) else { return nil }
-        // UIImage(named:in:compatibleWith:) uses UIKit's purgeable asset cache.
-        return UIImage(named: "caper-avatar-\(index)", in: bundle, compatibleWith: nil)
+    @MainActor static func image(avatarID: Int?) -> UIImage? {
+        CaperAvatar.image(for: avatarID)
     }
 
     /// Decoded picture frames as a UIImage: GIFs play unless Reduce Motion is on.

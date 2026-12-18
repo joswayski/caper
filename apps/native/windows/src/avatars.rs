@@ -436,8 +436,8 @@ fn svg_bitmap(dc: &ID2D1DeviceContext, svg: &[u8], edge: u32) -> Option<ID2D1Bit
 }
 
 fn mascot(dc: &ID2D1DeviceContext, index: u16) -> Option<ID2D1Bitmap1> {
-    let svg = caper_client::avatar_images::SVG.get(usize::from(index))?;
-    svg_bitmap(dc, svg, MASCOT_EDGE)
+    let svg = caper_client::avatar_images::svg(usize::from(index))?;
+    svg_bitmap(dc, svg.as_bytes(), MASCOT_EDGE)
 }
 
 /// The bitmap `avatar` shows now and whether it is an uploaded picture

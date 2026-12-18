@@ -2265,6 +2265,14 @@ struct FileDropOverlay: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var brandingImage: Image? {
+        #if os(iOS)
+        AvatarArtwork.core.image(character, branding: true, side: 76).map { Image(uiImage: $0) }
+        #else
+        AvatarArtwork.core.image(character, branding: true).map { Image(nsImage: $0) }
+        #endif
+    }
+
     /// A 176×128 stage: the middle card first, behind the other two, then the character in front.
     private func art(_ pose: FileDropMotion.Pose) -> some View {
         ZStack {
@@ -2277,13 +2285,15 @@ struct FileDropOverlay: View {
                     .position(x: 88 + card.x, y: 98 + card.y - 33)
             }
             let character = pose.character
-            Image("caper-branding-\(self.character)", bundle: caperResourceBundle)
-                .renderingMode(.original).resizable().scaledToFit()
-                .frame(width: 76, height: 76)
-                .scaleEffect(x: character.scaleX, y: character.scaleY, anchor: .bottom)
-                .rotationEffect(.degrees(character.turn), anchor: .bottom)
-                .opacity(character.opacity)
-                .position(x: 88, y: 128 + 4 + character.y - 38)
+            if let brandingImage {
+                brandingImage
+                    .renderingMode(.original).resizable().scaledToFit()
+                    .frame(width: 76, height: 76)
+                    .scaleEffect(x: character.scaleX, y: character.scaleY, anchor: .bottom)
+                    .rotationEffect(.degrees(character.turn), anchor: .bottom)
+                    .opacity(character.opacity)
+                    .position(x: 88, y: 128 + 4 + character.y - 38)
+            }
         }
         .frame(width: 176, height: 128)
         .accessibilityHidden(true)

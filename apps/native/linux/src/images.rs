@@ -450,10 +450,15 @@ impl Images {
                 if decoded.len() >= MAX_DECODED_SHEETS {
                     decoded.remove(0);
                 }
-                let sheet = gdk::Texture::from_bytes(&glib::Bytes::from_static(
-                    caper_client::emoji::sheet(entry.sheet),
-                ))
-                .ok()?;
+                // Straight RGBA, the format GTK's own PNG loader produced for
+                // the sheets, so `download` premultiplies exactly as before.
+                let sheet = gdk::MemoryTexture::new(
+                    SHEET_EDGE as i32,
+                    SHEET_EDGE as i32,
+                    gdk::MemoryFormat::R8g8b8a8,
+                    &glib::Bytes::from_owned(caper_client::emoji::sheet_rgba(entry.sheet)?),
+                    SHEET_EDGE * 4,
+                );
                 let mut pixels = vec![0; SHEET_EDGE * SHEET_EDGE * 4];
                 sheet.download(&mut pixels, SHEET_EDGE * 4);
                 decoded.push((entry.sheet, pixels));
@@ -578,7 +583,7 @@ impl Images {
             return Some(texture.clone());
         }
         let texture = render_svg(
-            caper_client::avatar_images::SVG[usize::from(index)],
+            caper_client::avatar_images::svg(usize::from(index))?.as_bytes(),
             AVATAR_EDGE,
         )?;
         let mut mascots = self.mascots.borrow_mut();

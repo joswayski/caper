@@ -21,10 +21,9 @@ import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.IconCompat
-import androidx.core.graphics.drawable.toBitmap
 import chat.caper.android.MainActivity
 import chat.caper.android.R
-import chat.caper.android.caperAvatarResources
+import chat.caper.android.AvatarArtwork
 import chat.caper.android.data.ApiException
 import chat.caper.android.data.CaperApi
 import chat.caper.android.data.TokenStore
@@ -170,9 +169,7 @@ internal object CaperNotifications {
         // New messages join the conversation's notification.
         val style = current?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?: NotificationCompat.MessagingStyle(Person.Builder().setName("You").build())
-        val avatar = payload.senderAvatarId?.let { index ->
-            ContextCompat.getDrawable(context, caperAvatarResources[index])?.toBitmap(128, 128)
-        }
+        val avatar = payload.senderAvatarId?.let { index -> AvatarArtwork.bitmap(context, index, 128) }
         val sender = Person.Builder().setName(payload.sender).setKey(payload.senderId)
             .setIcon(avatar?.let(IconCompat::createWithBitmap)).build()
         val message = NotificationCompat.MessagingStyle.Message(payload.body, System.currentTimeMillis(), sender)

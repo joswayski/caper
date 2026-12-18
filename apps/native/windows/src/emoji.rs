@@ -129,18 +129,21 @@ pub fn release() {
 
 /// The converter for a whole sheet in premultiplied BGRA.
 fn sheet_source(wic: &IWICImagingFactory, sheet: usize) -> Option<IWICFormatConverter> {
+    // Straight BGRA, the format WIC's PNG decoder produced for the sheets, so
+    // the converter premultiplies exactly as before.
+    let mut px = caper_client::emoji::sheet_rgba(sheet)?;
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
+    let edge = caper_client::emoji::SHEET_EDGE;
     unsafe {
-        let stream = wic.CreateStream().ok()?;
-        stream
-            .InitializeFromMemory(caper_client::emoji::sheet(sheet))
-            .ok()?;
-        let decoder = wic
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+        let bitmap = wic
+            .CreateBitmapFromMemory(edge, edge, &GUID_WICPixelFormat32bppBGRA, edge * 4, &px)
             .ok()?;
         let converter = wic.CreateFormatConverter().ok()?;
         converter
             .Initialize(
-                &decoder.GetFrame(0).ok()?,
+                &bitmap,
                 &GUID_WICPixelFormat32bppPBGRA,
                 WICBitmapDitherTypeNone,
                 None,
@@ -244,7 +247,7 @@ fn decode_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
     sheet_cell(wic, entry)
 }
 
-/// `entry`'s cell, decoded from its sheet's rows down to it.
+/// `entry`'s cell, decoded from its sheet.
 fn sheet_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
     unsafe {
         let converter = sheet_source(wic, entry.sheet)?;

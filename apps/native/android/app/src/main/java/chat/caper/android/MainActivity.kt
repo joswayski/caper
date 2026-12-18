@@ -137,7 +137,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.autofill.ContentType
@@ -6181,18 +6180,9 @@ internal fun counterTone(count: Int): Color {
     return ramp.last().second
 }
 
-/**
- * Parsed mascot vectors. Compose's own cache holds the vectors it parses only weakly, so after
- * each garbage collection (frequent while a list flings) every avatar it composed parsed its
- * mascot's XML again on the main thread.
- */
-private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
-
-@Composable private fun mascotVector(id: Int): ImageVector {
-    val resources = LocalContext.current.resources
-    return remember(id) {
-        mascotVectors[id] ?: ImageVector.vectorResource(res = resources, resId = id).also { mascotVectors.put(id, it) }
-    }
+@Composable private fun mascotVector(index: Int): ImageVector? {
+    val context = LocalContext.current
+    return remember(index) { AvatarArtwork.vector(context, index) }
 }
 
 /**
@@ -6237,12 +6227,8 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     ) {
         if (!pictureShown) {
             if (index == null) Text(initialOf(name), fontWeight = FontWeight.Black, fontSize = (size.value * .38f).sp)
-            else {
-                Image(
-                    painter = rememberVectorPainter(mascotVector(caperAvatarResources[index])),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            else mascotVector(index)?.let {
+                Image(painter = rememberVectorPainter(it), contentDescription = null, modifier = Modifier.fillMaxSize())
             }
         }
         if (picture != null) PictureImage(picture, size, Modifier.fillMaxSize()) { pictureShown = it }

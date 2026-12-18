@@ -178,8 +178,10 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked python -m unittest discover -s tests -p 'test_*.py' -v
-      - name: Verify bundled Apple emoji match the shared artwork and licenses
-        run: diff -qr shared/emoji apps/native/apple/Sources/CaperCore/EmojiAssets
+      - name: Verify bundled Apple emoji and avatars match the shared artwork and licenses
+        run: |
+          diff -qr shared/emoji apps/native/apple/Sources/CaperCore/EmojiAssets
+          diff -qr shared/avatars apps/native/apple/Sources/CaperCore/AvatarAssets
 
   # The shared mobile library (apps/native/mobile); the Android and Apple
   # builds compile it again for their own targets.

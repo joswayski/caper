@@ -347,13 +347,16 @@ test("bundled native emoji names and aliases match on Android, Apple and desktop
     readFileSync(new URL("NOTICE.txt", sharedDir), "utf8"),
   );
   for (let sheet = 0; sheet < 15; sheet++) {
-    const sharedPng = readFileSync(new URL(`sheet-${sheet}.png`, sharedDir));
-    const applePng = readFileSync(new URL(`sheet-${sheet}.png`, appleDir));
-    assert.ok(sharedPng.equals(applePng), `sheet-${sheet}.png must match Apple bundle`);
-    assert.equal(sharedPng.readUInt32BE(16), 2048, `sheet-${sheet}.png width`);
-    assert.equal(sharedPng.readUInt32BE(20), 2048, `sheet-${sheet}.png height`);
-    assert.equal(sharedPng[24], 8, `sheet-${sheet}.png 8-bit depth`);
-    assert.equal(sharedPng[25], 6, `sheet-${sheet}.png RGBA`);
+    const sharedSheet = readFileSync(new URL(`sheet-${sheet}.webp`, sharedDir));
+    const appleSheet = readFileSync(new URL(`sheet-${sheet}.webp`, appleDir));
+    assert.ok(sharedSheet.equals(appleSheet), `sheet-${sheet}.webp must match Apple bundle`);
+    // Lossless (VP8L): 14-bit width and height minus one, after the 0x2f signature.
+    assert.equal(sharedSheet.toString("ascii", 8, 16), "WEBPVP8L", `sheet-${sheet}.webp lossless`);
+    assert.equal(sharedSheet[20], 0x2f, `sheet-${sheet}.webp VP8L signature`);
+    const size = sharedSheet.readUInt32LE(21);
+    assert.equal((size & 0x3fff) + 1, 2048, `sheet-${sheet}.webp width`);
+    assert.equal(((size >>> 14) & 0x3fff) + 1, 2048, `sheet-${sheet}.webp height`);
+    assert.equal((size >>> 28) & 1, 1, `sheet-${sheet}.webp alpha`);
   }
   const entries: {
     id: string;

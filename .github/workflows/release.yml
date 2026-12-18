@@ -32,6 +32,7 @@ on:
       - apps/native/**
       - '!apps/native/**/*.md'
       - apps/web/public/caper-face.svg
+      - shared/avatars/**
       - shared/design.css
       - shared/emoji/**
       - shared/fonts/**

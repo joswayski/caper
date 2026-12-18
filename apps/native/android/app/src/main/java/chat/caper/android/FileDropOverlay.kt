@@ -1,6 +1,5 @@
 package chat.caper.android
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +30,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -61,7 +63,8 @@ private val cardShape = ControlShape
 @Composable internal fun FileDropOverlay(title: String, detail: String, modifier: Modifier = Modifier) {
     // System "Remove animations" shows the resting pose, without the hops or drift.
     val still = reducedMotion()
-    val character = remember { caperBrandingResources.random() }
+    val context = LocalContext.current
+    val character = remember { AvatarArtwork.vector(context, Random.nextInt(AvatarArtwork.COUNT), branding = true) }
     val plan = remember { FileDrop.plan(Random.nextInt()) }
     var elapsed by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(still) {
@@ -109,7 +112,7 @@ private val cardShape = ControlShape
 }
 
 /** A 176×128dp stage: the middle card first, behind the other two, then the character in front. */
-@Composable private fun DropArt(pose: () -> FileDrop.Pose, @DrawableRes character: Int) {
+@Composable private fun DropArt(pose: () -> FileDrop.Pose, character: ImageVector?) {
     Box(Modifier.size(176.dp, 128.dp).clearAndSetSemantics {}) {
         listOf(1 to R.drawable.lucide_file_text, 0 to R.drawable.lucide_image, 2 to R.drawable.lucide_film).forEach { (index, icon) ->
             Box(
@@ -129,8 +132,8 @@ private val cardShape = ControlShape
                 contentAlignment = Alignment.Center,
             ) { Icon(painterResource(icon), null, Modifier.size(20.dp), tint = TextMuted) }
         }
-        Image(
-            painterResource(character), null,
+        if (character != null) Image(
+            rememberVectorPainter(character), null,
             Modifier
                 .graphicsLayer {
                     val caper = pose().character

@@ -121,7 +121,7 @@ internal object EmojiArtwork {
     /** Fast non-blocking lookup of an already-cropped emoji bitmap in memory. */
     fun cached(emoji: String): Bitmap? = crops.get(id(emoji))
 
-    /** Releases full decoded 2048² PNG sheets under memory pressure while keeping a small crop cache. */
+    /** Releases full decoded 2048² sheets under memory pressure while keeping a small crop cache. */
     fun trimMemory() {
         pages.evictAll()
         crops.trimToSize(64)
@@ -134,7 +134,7 @@ internal object EmojiArtwork {
         val entry = index[id] ?: return null
         val sheetLock = sheetLocks.computeIfAbsent(entry.sheet) { Any() }
         val sheet = pages.get(entry.sheet) ?: synchronized(sheetLock) {
-            pages.get(entry.sheet) ?: context.applicationContext.assets.open("sheet-${entry.sheet}.png").use {
+            pages.get(entry.sheet) ?: context.applicationContext.assets.open("sheet-${entry.sheet}.webp").use {
                 BitmapFactory.decodeStream(it)
             }?.also { pages.put(entry.sheet, it) }
         } ?: return null

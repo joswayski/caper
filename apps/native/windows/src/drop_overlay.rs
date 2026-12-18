@@ -133,19 +133,17 @@ impl App {
         };
         if self.drop_overlay.as_ref().is_none_or(|o| o.root != root) {
             let random = uuid::Uuid::new_v4().as_u128();
-            let art = caper_client::avatar_images::BRANDING;
+            let art = caper_client::avatar_images::branding(
+                (random % caper_client::avatar_images::COUNT as u128) as usize,
+            )
+            .unwrap_or_default();
             self.drop_overlay = Some(Open {
                 point,
                 root: root.clone(),
                 since: Instant::now(),
                 plan: Plan::new((random >> 64) as u32),
                 cards: CARDS.map(|svg| bitmap(&self.g.dc, svg.as_bytes(), 54, 66)),
-                character: bitmap(
-                    &self.g.dc,
-                    art[(random % art.len() as u128) as usize],
-                    76,
-                    76,
-                ),
+                character: bitmap(&self.g.dc, art.as_bytes(), 76, 76),
             });
         } else if let Some(open) = &mut self.drop_overlay {
             open.point = point;

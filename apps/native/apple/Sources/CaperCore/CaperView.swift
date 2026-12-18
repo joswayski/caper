@@ -3808,7 +3808,7 @@ struct Avatar: View {
     /// The saved mascot, or initials when it is missing.
     private var saved: some View {
         Group {
-            if let image = CaperAvatar.image(for: avatarID) {
+            if let image = CaperAvatar.image(for: avatarID, side: size) {
                 #if os(iOS)
                 Image(uiImage: image).renderingMode(.original)
                     .resizable()
@@ -3837,18 +3837,24 @@ var caperResourceBundle: Bundle {
     #endif
 }
 
+extension AvatarArtwork {
+    /// The mascots in the framework/package's own resources.
+    static let core = AvatarArtwork(bundle: caperResourceBundle)
+}
+
 extension CaperAvatar {
-    /// Resolve the framework/package asset explicitly. A missing catalog must
+    /// The saved mascot, drawn from the bundled designs. Missing designs must
     /// show initials rather than a blank frame that still takes up avatar space.
+    /// `side` is the size, in points, it is shown at.
     #if os(iOS)
-    @MainActor static func image(for avatarID: Int?) -> UIImage? {
+    @MainActor public static func image(for avatarID: Int?, side: CGFloat = 256) -> UIImage? {
         guard let index = index(for: avatarID) else { return nil }
-        return UIImage(named: "caper-avatar-\(index)", in: caperResourceBundle, compatibleWith: nil)
+        return AvatarArtwork.core.image(index, side: side)
     }
     #else
-    @MainActor public static func image(for avatarID: Int?) -> NSImage? {
+    @MainActor public static func image(for avatarID: Int?, side: CGFloat = 256) -> NSImage? {
         guard let index = index(for: avatarID) else { return nil }
-        return caperResourceBundle.image(forResource: NSImage.Name("caper-avatar-\(index)"))
+        return AvatarArtwork.core.image(index, side: side)
     }
     #endif
 }
@@ -3857,12 +3863,12 @@ extension CaperDailyIcon {
     #if os(iOS)
     @MainActor public static func brandingImage(for index: Int) -> UIImage? {
         guard (0..<count).contains(index) else { return nil }
-        return UIImage(named: "caper-branding-\(index)", in: caperResourceBundle, compatibleWith: nil)
+        return AvatarArtwork.core.image(index, branding: true)
     }
     #else
     @MainActor public static func brandingImage(for index: Int) -> NSImage? {
         guard (0..<count).contains(index) else { return nil }
-        return caperResourceBundle.image(forResource: NSImage.Name("caper-branding-\(index)"))
+        return AvatarArtwork.core.image(index, branding: true)
     }
     #endif
 }

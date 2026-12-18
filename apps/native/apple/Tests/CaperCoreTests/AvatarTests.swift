@@ -65,12 +65,9 @@ final class AvatarTests: XCTestCase {
     @MainActor
     func testBrandingAssetsResolveWithoutPaintingTheAvatarTile() throws {
         for index in 0..<800 {
-            let name = "caper-branding-\(index)"
+            let image = try XCTUnwrap(CaperDailyIcon.brandingImage(for: index))
             #if os(macOS)
-            let image = try XCTUnwrap(caperResourceBundle.image(forResource: NSImage.Name(name)))
             XCTAssertFalse(image.isTemplate)
-            #else
-            let image = try XCTUnwrap(UIImage(named: name, in: caperResourceBundle, compatibleWith: nil))
             #endif
             guard [0, 46, 80, 537, 799].contains(index) else { continue }
             var pixels = [UInt8](repeating: 0, count: 256 * 256 * 4)

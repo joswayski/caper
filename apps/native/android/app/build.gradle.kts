@@ -123,6 +123,8 @@ android {
         assets.directories += listOf(
             "../third_party",
             rootProject.file("../../../shared/emoji").path,
+            // The mascots' 100 designs (AvatarArtwork.kt).
+            rootProject.file("../../../shared/avatars").path,
             rootProject.file("../../../shared/sounds").path,
             // Permission labels, descriptions and role templates (model/Permissions.kt).
             rootProject.file("../../../shared/permissions").path,

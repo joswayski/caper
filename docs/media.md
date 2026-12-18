@@ -2863,8 +2863,9 @@ selected one.
 
 Native clients have the same eight categories and search behavior, using bundled
 raster sprite sheets generated from the same artwork with
-`node scripts/native-emoji.mjs` (needs npm dependencies and librsvg/`rsvg-convert`,
-producing 2048×2048 sheets of 128×128 vector-rasterized cells). Android
+`node scripts/native-emoji.mjs` (needs npm dependencies, librsvg/`rsvg-convert` and
+libwebp's `cwebp`/`dwebp`, producing 2048×2048 lossless WebP sheets of 128×128
+vector-rasterized cells; the script checks each sheet decodes to its exact pixels). Android
 and Rust read `shared/emoji`; SwiftPM needs a generated copy inside its target,
 checked byte-for-byte by CI, including licenses. Rust desktop's fixed 40px cells
 fill the picker width and match the virtual scroller's row height.
@@ -5181,9 +5182,14 @@ back to `assets/avatars/vector-v2`; hand-authored details use filled paths so
 every client gets the same geometry. Do not rerun the original tracing
 (`uv run scripts/vectorize-avatars.py`) against a published version. Regenerate
 client exports with `node scripts/generate-avatar-vectors.mjs` (`--check` runs in
-web tests). Web and Rust desktop use `public/images/avatars/v3/{id}.svg`, Apple a
-preserved-vector asset catalog (resolved explicitly from the framework/package
-bundle) and Android VectorDrawables, all bundled offline. Versioned v2/v3 paths get
+web tests). Web serves `public/images/avatars/v3/{id}.svg`. Native clients bundle
+the 100 designs once, as `shared/avatars/characters.json` (each layer's path,
+offset and its color in all eight hues; one design per line), and draw each ID at
+runtime from those paths: Rust desktop rebuilds the web SVG text exactly, Apple
+fills the paths with Core Graphics (iOS at the size each view shows them, macOS as
+the 1x and 2x bitmaps the old asset catalog held; SwiftPM and the notification
+extension use a generated copy in `CaperCore/AvatarAssets`, checked by CI), and
+Android builds the same Compose vector groups. Versioned v2/v3 paths get
 `Cache-Control: public, max-age=31536000, immutable`; publish changed artwork at a
 new versioned path and never reroll IDs.
 

@@ -72,7 +72,7 @@ final class ReactorSummaryTests: XCTestCase {
         while let entry = EmojiArtwork.entry(at: index) { bySheet[entry.sheet, default: []].append(entry); index += 1 }
         XCTAssertGreaterThan(bySheet.count, 1)
         for (sheet, entries) in bySheet {
-            let url = try XCTUnwrap(EmojiArtwork.resourceURL(name: "sheet-\(sheet)", extension: "png"))
+            let url = try XCTUnwrap(EmojiArtwork.resourceURL(name: "sheet-\(sheet)", extension: "webp"))
             let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
             let reference = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
             let pixels = try XCTUnwrap(reference.dataProvider?.data as Data?)

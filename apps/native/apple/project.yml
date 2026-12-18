@@ -107,8 +107,10 @@ targets:
     platform: macOS
     sources:
       - path: Sources/CaperCore
-        excludes: [EmojiAssets, InvitationAssets]
+        excludes: [EmojiAssets, AvatarAssets, InvitationAssets]
       - path: Sources/CaperCore/EmojiAssets
+        buildPhase: resources
+      - path: Sources/CaperCore/AvatarAssets
         buildPhase: resources
       - path: Sources/CaperCore/InvitationAssets
         buildPhase: resources
@@ -151,8 +153,10 @@ targets:
     platform: iOS
     sources:
       - path: Sources/CaperCore
-        excludes: [EmojiAssets, InvitationAssets]
+        excludes: [EmojiAssets, AvatarAssets, InvitationAssets]
       - path: Sources/CaperCore/EmojiAssets
+        buildPhase: resources
+      - path: Sources/CaperCore/AvatarAssets
         buildPhase: resources
       - path: Sources/CaperCore/InvitationAssets
         buildPhase: resources
@@ -362,7 +366,8 @@ targets:
     sources:
       - Sources/CaperNotificationService
       - Sources/CaperCore/NotificationAttachment.swift
-      - path: Sources/CaperCore/CaperAvatars.xcassets
+      - Sources/CaperCore/AvatarArtwork.swift
+      - path: Sources/CaperCore/AvatarAssets
         buildPhase: resources
     info:
       path: Configuration/NotificationService-Info.plist

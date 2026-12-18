@@ -94,10 +94,10 @@ private typealias DropColor = UIColor
         character.anchorPoint = CGPoint(x: 0.5, y: 1)
         character.contentsGravity = .resizeAspect
         #if os(macOS)
-        character.contents = caperResourceBundle.image(forResource: "caper-branding-\(avatar)")?
+        character.contents = AvatarArtwork.core.image(avatar, branding: true)?
             .cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else
-        character.contents = UIImage(named: "caper-branding-\(avatar)", in: caperResourceBundle, compatibleWith: nil)?.cgImage
+        character.contents = AvatarArtwork.core.image(avatar, branding: true, side: 76)?.cgImage
         #endif
         stage.addSublayer(character)
         for text in [titleLayer, detailLayer] { panel.addSublayer(text) }

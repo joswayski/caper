@@ -5,12 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
-import androidx.core.graphics.drawable.toBitmap
 import chat.caper.android.data.ShareTarget
 import chat.caper.android.model.ForwardDestination
 import chat.caper.android.push.CaperNotifications
@@ -69,7 +67,7 @@ internal object ShareShortcuts {
     /** A DM's bundled avatar, or the channel `#` / the person's initial on a raised disc. */
     private fun icon(context: Context, avatarId: Int?, glyph: String): Bitmap {
         val size = 192
-        avatarId?.let { caperAvatarResources.getOrNull(it) }?.let { ContextCompat.getDrawable(context, it) }?.let { return it.toBitmap(size, size) }
+        avatarId?.let { AvatarArtwork.bitmap(context, it, size) }?.let { return it }
         val bitmap = createBitmap(size, size)
         val canvas = Canvas(bitmap)
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SurfaceRaised.toArgb() })
