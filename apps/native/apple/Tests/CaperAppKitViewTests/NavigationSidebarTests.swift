@@ -253,7 +253,7 @@ import XCTest
         }
         try XCTUnwrap(button("channels-toggle")).performClick(nil)
         layoutSidebar()
-        XCTAssertNil(button("channel-text"))
+        XCTAssertNotNil(button("channel-text"), "Collapsing Channels keeps the open channel listed")
         XCTAssertNotNil(button("channel-call"), "Collapsing Channels must not hide its live call")
         XCTAssertNotNil(button("voice-call-leave"), "Attached voice drawer stays visible when Channels collapses")
         try XCTUnwrap(button("voice-call-leave")).performClick(nil)

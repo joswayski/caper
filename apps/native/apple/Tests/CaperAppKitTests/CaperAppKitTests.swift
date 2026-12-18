@@ -14,12 +14,21 @@ import XCTest
             app.launchEnvironment["CAPER_TEST_SPACE_ID"] = "space0000001"
         }
         app.launchArguments = ["-ApplePersistenceIgnoreState", "YES", "-caper.space-landing.owner0000001", ""]
+        // Every launch starts without the drafts earlier tests and runs left saved.
+        app.launchArguments += ["-caper.drafts.owner0000001", "", "-caper.drafts.member000002", ""]
         // Normal flows start at the shipping defaults. Persistence flows omit
         // these argument-domain overrides on their second real app launch.
         if !preservePanelWidths { app.launchArguments += ["-caper.membersWidth", "220", "-caper.channelSidebarWidth", "280", "-caper.threadPanelWidth", "400"] }
         app.launchArguments += arguments
         app.launch()
         return app
+    }
+
+    /// The channel composer has no Send button: Return sends, as on web,
+    /// Windows and Linux. Threads and edits keep theirs.
+    private func sendChannelDraft(_ app: XCUIApplication) {
+        let composer = app.textViews["message-composer"]
+        composer.click(); composer.typeKey(.return, modifierFlags: [])
     }
 
     /// The pointer's path to a control may cross a pinned-by line, which opens
@@ -143,22 +152,26 @@ import XCTest
         XCTAssertTrue(settings.descendants(matching: .any)["desktop-settings"].firstMatch.exists)
         let scroll = settings.scrollViews.firstMatch
         XCTAssertTrue(scroll.exists)
-        scroll.scroll(byDeltaX: 0, deltaY: 10000)
+        // Each preference lives under its section in Settings' sidebar.
+        func open(_ section: String) {
+            let tab = settings.buttons["settings-tab-\(section)"]
+            XCTAssertTrue(tab.waitForExistence(timeout: 5)); tab.click()
+        }
+        open("system")
         let startup = settings.descendants(matching: .any)["launch-at-login"].firstMatch
-        let voice = settings.descendants(matching: .any)["voice-messages-send-on-stop"].firstMatch
-        XCTAssertTrue(startup.exists); XCTAssertFalse(startup.isEnabled, "Development fixtures must never change OS Login Items")
-        // Startup follows Voice & audio, mid-page.
-        for _ in 0..<12 where !startup.isHittable { scroll.scroll(byDeltaX: 0, deltaY: -120) }
+        XCTAssertTrue(startup.waitForExistence(timeout: 5)); XCTAssertFalse(startup.isEnabled, "Development fixtures must never change OS Login Items")
         startup.hover()
         capture("\(captureName) startup", window: settings)
-        scroll.scroll(byDeltaX: 0, deltaY: 10000)
-        for _ in 0..<12 where !voice.isHittable { scroll.scroll(byDeltaX: 0, deltaY: -120) }
-        XCTAssertTrue(voice.exists); XCTAssertTrue(voice.isEnabled); XCTAssertTrue(voice.isHittable)
+        open("voice-&-audio")
+        let voice = settings.descendants(matching: .any)["voice-messages-send-on-stop"].firstMatch
+        XCTAssertTrue(voice.waitForExistence(timeout: 5))
+        for _ in 0..<40 where !voice.isHittable { scroll.scroll(byDeltaX: 0, deltaY: -120) }
+        XCTAssertTrue(voice.isEnabled); XCTAssertTrue(voice.isHittable)
         voice.hover()
         capture("\(captureName) voice send-on-stop", window: settings)
         // Inspect preferences without changing them: no defaults overrides,
         // recording, OS registration or updater actions.
-        scroll.scroll(byDeltaX: 0, deltaY: -10000)
+        open("about")
         let updates = settings.buttons["check-for-updates"]
         let notes = settings.buttons["open-whats-new"]
         XCTAssertTrue(updates.exists); XCTAssertFalse(updates.isEnabled)
@@ -258,7 +271,8 @@ import XCTest
         let account = app.buttons["account-settings-menu"]
         let close = app.buttons["whats-new-done"]
         let done = app.buttons["Done"]
-        let preview = app.staticTexts["TEST FIXTURE — Message editing"]
+        // The highlights share one selectable text view.
+        let preview = app.textViews.matching(NSPredicate(format: "value CONTAINS %@", "TEST FIXTURE — Message editing")).firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["whats-new"].firstMatch.exists)
         XCTAssertEqual(app.buttons.matching(identifier: "whats-new-done").count, 1)
@@ -308,9 +322,10 @@ import XCTest
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
             XCTAssertEqual(app.windows.matching(identifier: "caper-appkit-settings").count, 1)
             if width == 1280 {
-                settings.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -10000)
+                // What's new lives in Settings' About section.
+                settings.buttons["settings-tab-about"].click()
                 let notes = settings.buttons["open-whats-new"]
-                XCTAssertTrue(notes.isHittable)
+                XCTAssertTrue(notes.waitForExistence(timeout: 5)); XCTAssertTrue(notes.isHittable)
                 settings.buttons["check-for-updates"].hover(); notes.hover(); notes.click()
             } else {
                 // The global menu must also respect the open Settings owner.
@@ -1572,7 +1587,7 @@ import XCTest
         for index in 1...55 {
             try await Self.control(["incomingMessage": ["channelId": "chan00000001", "text": "Reply context distance \(index)"]])
         }
-        app.buttons["send-message"].click()
+        sendChannelDraft(app)
         timeline.scroll(byDeltaX: 0, deltaY: -10000)
         let delivered = timeline.textViews.matching(NSPredicate(format: "value == %@", draft)).firstMatch
         XCTAssertTrue(delivered.waitForExistence(timeout: 20), "The quoted image message must reach the HTTP fixture and gateway")
@@ -1607,7 +1622,7 @@ import XCTest
         XCTAssertTrue(cancel.waitForExistence(timeout: 5)); cancel.click()
         XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         let unquoted = "TEST FIXTURE — cancelled quote sends normally"
-        composer.click(); composer.typeText(unquoted); app.buttons["send-message"].click()
+        composer.click(); composer.typeText(unquoted); composer.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(timeline.textViews.matching(NSPredicate(format: "value == %@", unquoted)).firstMatch.waitForExistence(timeout: 15))
         let afterCancel = try await Self.fixtureGET(path)
         let plain = try XCTUnwrap((afterCancel["messages"] as? [[String: Any]])?.first {
@@ -1661,7 +1676,9 @@ import XCTest
             XCTAssertTrue(link.waitForExistence(timeout: 5)); link.click()
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
         }
-        try await Self.control(["failure": ["path": threadPath, "method": "GET", "status": 503,
+        // Persistent: opening the message menu preloads the thread and would
+        // consume a one-shot failure silently.
+        try await Self.control(["failure": ["path": threadPath, "method": "GET", "status": 503, "persistent": true,
             "error": "TEST FIXTURE: thread history unavailable."]])
         let root = channel.textViews["message-\(rootID)"]
         XCTAssertTrue(members.waitForExistence(timeout: 5), "1280 docks the member list before a thread opens")
@@ -1676,6 +1693,7 @@ import XCTest
         XCTAssertTrue(retryLoad.exists)
         XCTAssertEqual(composer.value as? String, channelDraft)
         capture("thread history failure wide", app: app)
+        try await Self.control(["clearFailures": true])
         retryLoad.click()
         let seedBody = timeline.textViews["message-\(seedID)"]
         XCTAssertTrue(seedBody.waitForExistence(timeout: 10))
@@ -1774,8 +1792,8 @@ import XCTest
         // Inspect the native entrypoints without requesting microphone access
         // or recording the Mac's surroundings during fixture UI flows.
         try channelAccessory("composer-emoji").hover(); channelMicrophone.hover()
-        app.buttons["send-message"].hover(); threadMicrophone.hover()
-        XCTAssertLessThanOrEqual(channelMicrophone.frame.maxX, app.buttons["send-message"].frame.minX)
+        threadMicrophone.hover()
+        XCTAssertFalse(app.buttons["send-message"].exists, "Return sends; the channel composer has no Send button")
         XCTAssertFalse(send.exists, "Send reply is hidden, not disabled, with nothing to send")
         XCTAssertEqual(composer.value as? String, channelDraft)
         capture("dictation entrypoints and independent composers wide", app: app)
@@ -2122,7 +2140,7 @@ import XCTest
         let link = "https://example.test/left?q=one#tail"
         let original = "TEST FIXTURE — α-left 👩🏽‍💻 café e\u{301}\n東京 → \(link)\nيمين — END-7"
         replace(composer, with: original)
-        app.buttons["send-message"].click()
+        composer.typeKey(.return, modifierFlags: [])
         let delivered = app.textViews.matching(NSPredicate(format: "value == %@ AND identifier != %@", original, "message-composer")).firstMatch
         XCTAssertTrue(delivered.waitForExistence(timeout: 10), "Send must reach the fixture API and gateway")
         XCTAssertTrue(delivered.identifier.hasPrefix("message-"))
@@ -2452,7 +2470,7 @@ import XCTest
         let microphone = app.buttons["composer-voice-record"]
         XCTAssertTrue(microphone.waitForExistence(timeout: 5)); XCTAssertTrue(microphone.isHittable)
         XCTAssertLessThanOrEqual(emoji.frame.maxX, microphone.frame.minX)
-        XCTAssertLessThanOrEqual(microphone.frame.maxX, app.buttons["send-message"].frame.minX)
+        XCTAssertFalse(app.buttons["send-message"].exists, "Return sends; the channel composer has no Send button")
         capture("composer accessories", app: app)
         func replaceDraft(_ text: String) {
             // A VM's clipboard-sharing agent can hand ⌘V the previous contents;
@@ -2508,7 +2526,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts["3,000 / 4,000"].waitForExistence(timeout: 5))
         let full = String(repeating: "x", count: 3999) + "🚀"
         replaceDraft(full)
-        XCTAssertTrue(app.buttons["send-message"].isEnabled)
+        XCTAssertFalse(app.staticTexts["4,001 / 4,000"].exists, "4,000 scalars are within the limit")
         emoji.click()
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.click(); search.typeText("tomato"); app.buttons["tomato"].click()
@@ -2516,7 +2534,6 @@ import XCTest
         XCTAssertEqual(composer.value as? String, full, "A picker must not insert a 4,001st scalar")
         app.typeText("x")
         XCTAssertTrue(app.staticTexts["4,001 / 4,000"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["send-message"].isEnabled)
         resize(app, width: 900)
         capture("composer counter over limit narrow", app: app)
         let viewports = app.scrollViews.containing(.textView, identifier: "message-composer")
@@ -2527,13 +2544,13 @@ import XCTest
         XCTAssertTrue(window.contains(viewport))
         // Compact composers place accessories below the editor, not beside it.
         // Measure its viewport, not the long NSTextView document scrolled inside.
-        for button in [app.buttons["composer-gif"], emoji, app.buttons["send-message"]] {
+        for button in [app.buttons["composer-gif"], emoji, app.buttons["composer-voice-record"]] {
             XCTAssertTrue(window.contains(button.frame))
             XCTAssertTrue(viewport.maxX <= button.frame.minX || viewport.maxY <= button.frame.minY,
                 "Composer accessories must sit beside or below the editor without overlap")
         }
         XCTAssertLessThanOrEqual(app.buttons["composer-gif"].frame.maxX, emoji.frame.minX)
-        XCTAssertLessThanOrEqual(emoji.frame.maxX, app.buttons["send-message"].frame.minX)
+        XCTAssertLessThanOrEqual(emoji.frame.maxX, app.buttons["composer-voice-record"].frame.minX)
     }
 
     func testGifPickerRecoverySendViewerAndDraftRetention() async throws {
@@ -2764,7 +2781,7 @@ import XCTest
         resize(app, width: 900)
         capture("staged spoiler narrow", app: app)
         try await Self.control(["holdSends": true])
-        app.buttons["send-message"].click()
+        sendChannelDraft(app)
         let pending = app.groups.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pending-message-")).firstMatch
         XCTAssertTrue(pending.waitForExistence(timeout: 10), "The local preview must remain visible while confirmation is held")
         XCTAssertTrue(pending.buttons["Reveal spoiler attachment"].exists)
@@ -2822,7 +2839,7 @@ import XCTest
         XCTAssertEqual(XCTWaiter.wait(for: [otherComposer], timeout: 5), .completed, "Staged files belong to their original conversation")
         app.buttons["channel-chan00000001"].click()
         XCTAssertTrue(app.buttons["staged-file-remove"].waitForExistence(timeout: 10))
-        app.buttons["send-message"].click()
+        sendChannelDraft(app)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "attachment-")).firstMatch.waitForExistence(timeout: 15), "Attachment-only send must be accepted")
         XCTAssertFalse(app.buttons["staged-file-remove"].exists)
         let composer = app.textViews["message-composer"]
@@ -2833,7 +2850,10 @@ import XCTest
         XCTAssertTrue(remove.waitForExistence(timeout: 10)); remove.click()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !remove.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
-        XCTAssertFalse(app.buttons["send-message"].isEnabled, "Removing the last file leaves no sendable draft")
+        let unsent = app.groups.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pending-message-")).count
+        composer.typeKey(.return, modifierFlags: [])
+        XCTAssertEqual(app.groups.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pending-message-")).count, unsent,
+                       "Removing the last file leaves no sendable draft")
     }
 
     func testIncomingRequestRetryAcceptAndBlockedConversation() async throws {
@@ -2900,7 +2920,7 @@ import XCTest
         unblock.click()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         XCTAssertTrue(app.textViews["message-dm0000000003m01"].waitForExistence(timeout: 5))
-        composer.click(); composer.typeText("TEST FIXTURE — Accepted reply"); app.buttons["send-message"].click()
+        composer.click(); composer.typeText("TEST FIXTURE — Accepted reply"); composer.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == %@", "TEST FIXTURE — Accepted reply")).firstMatch.waitForExistence(timeout: 10))
     }
 
@@ -3018,7 +3038,7 @@ import XCTest
         XCTAssertTrue((notes.value as? String ?? "").contains("Selected"))
         XCTAssertEqual(composer.value as? String, "")
         let note = "TEST FIXTURE — a private note, not a channel post"
-        composer.click(); composer.typeText(note); app.buttons["send-message"].click()
+        composer.click(); composer.typeText(note); composer.typeKey(.return, modifierFlags: [])
         let noteHistory = try await Self.fixtureEventually("/api/chat/channels/dm0000000002/messages") {
             ($0["messages"] as? [[String: Any]])?.contains { ($0["content"] as? [String: Any])?["text"] as? String == note } == true
         }
@@ -3218,7 +3238,8 @@ import XCTest
         previewMessage.rightClick()
         let details = messageMenuItem("View reactions", app: app, body: previewMessage)
         XCTAssertTrue(details.waitForExistence(timeout: 5)); XCTAssertTrue(details.isEnabled)
-        XCTAssertFalse(messageMenuItem("Add reaction…", app: app, body: previewMessage).isEnabled)
+        // Without permission to react, the menu leaves the action out.
+        XCTAssertFalse(app.menuItems["Add reaction…"].exists)
         details.click()
         let people = app.descendants(matching: .any)["reactor-row-member000001"]
         XCTAssertTrue(people.waitForExistence(timeout: 10), "Reading names does not require joining or a chat session")
@@ -3434,7 +3455,7 @@ import XCTest
         let before = anchor.frame.minY
         capture("history error", app: app)
         retry.hover()
-        app.buttons["send-message"].hover()
+        app.textViews["message-composer"].hover()
         retry.click()
         XCTAssertTrue(retry.waitForNonExistence(timeout: 10))
         XCTAssertTrue(anchor.exists)
@@ -3475,7 +3496,7 @@ import XCTest
         composer.typeText("!")
         let edited = String(message.dropLast()) + "!"
         XCTAssertEqual(composer.value as? String, edited)
-        app.buttons["send-message"].click()
+        composer.typeKey(.return, modifierFlags: [])
         let sent = app.textViews.matching(NSPredicate(format: "value == %@", edited)).firstMatch
         XCTAssertTrue(sent.waitForExistence(timeout: 10), "The API/gateway confirms the native composer send")
         let sentDay = app.staticTexts["date-\(sent.identifier.dropFirst("message-".count))"]
@@ -3556,7 +3577,7 @@ import XCTest
         composer.typeText(" tail")
         XCTAssertEqual(composer.value as? String, "**_menu style_** **_tail_**", "Both styles continue across whitespace, as in web")
         capture("draft formatting menus", app: app)
-        app.buttons["send-message"].click()
+        composer.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == %@", "menu style tail")).firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(composer.value as? String, "")
         composer.click(); composer.typeText("**bold** ")
@@ -3604,7 +3625,6 @@ import XCTest
         XCTAssertEqual(finalSource, source)
         XCTAssertTrue(finalSource.hasSuffix("**Done** when"), "The tail after the explicitly closed bold span stays literal")
         XCTAssertFalse(finalSource.hasSuffix("**when**"))
-        XCTAssertTrue(app.buttons["send-message"].isEnabled)
         capture("key-by-key markdown closures unsent 1280", app: app)
         resize(app, width: 900)
         XCTAssertTrue(composer.isHittable)
@@ -3658,7 +3678,7 @@ import XCTest
         for _ in 0..<5 { composer.typeKey(.leftArrow, modifierFlags: []) }
         let maya = app.buttons["mention-suggestion-maya"]
         XCTAssertTrue(maya.waitForExistence(timeout: 5))
-        app.buttons["send-message"].hover(); maya.hover(); maya.click()
+        app.buttons["composer-emoji"].hover(); maya.hover(); maya.click()
         XCTAssertEqual(composer.value as? String, "👩‍💻 @maya  tail", "UTF-16 replacement preserves the Unicode prefix and suffix")
         composer.typeText("next")
         XCTAssertEqual(composer.value as? String, "👩‍💻 @maya next tail", "The caret remains just after the inserted separator")
@@ -3849,8 +3869,12 @@ import XCTest
         XCTAssertTrue(channels.waitForExistence(timeout: 5)); XCTAssertTrue(directs.exists)
         XCTAssertTrue(divider.exists); XCTAssertEqual(divider.label, "Channels and direct messages divider")
         XCTAssertEqual(divider.value as? String, "50 percent channels")
-        XCTAssertEqual(channels.frame.height, directs.frame.height, accuracy: 1)
         XCTAssertTrue(heading.exists); XCTAssertTrue(leave.waitForExistence(timeout: 10))
+        // Channels and Direct messages split the sidebar as though no call
+        // were open, so the open call's drawer covers the bottom of Direct
+        // messages instead of moving both lists.
+        let covered = channels.frame.height - directs.frame.height
+        XCTAssertGreaterThan(covered, 20, "The call drawer covers the bottom of Direct messages")
         XCTAssertTrue(directs.staticTexts["Direct messages"].exists)
         XCTAssertTrue(directs.buttons["dm-self"].exists)
         XCTAssertTrue(directs.buttons["dm-dm0000000004"].waitForExistence(timeout: 10))
@@ -3884,7 +3908,9 @@ import XCTest
         for width in [CGFloat(1280), CGFloat(900)] {
             resize(app, width: width)
             let available = channels.frame.height + directs.frame.height
-            let lower = min(CGFloat(96), available / 3)
+            // The divider splits the sidebar as though no call were open.
+            let split = available + covered
+            let lower = min(CGFloat(96), split / 3)
             let headerFrame = space.frame, accountFrame = account.frame, timelineFrame = timeline.frame
             let channelsTop = channels.frame.minY, directsBottom = directs.frame.maxY
             func assertGeometry(_ height: CGFloat) {
@@ -3903,7 +3929,7 @@ import XCTest
             }
             divider.doubleClick()
             XCTAssertEqual(divider.value as? String, "50 percent channels")
-            assertGeometry(available / 2)
+            assertGeometry(split / 2)
             channels.scroll(byDeltaX: 0, deltaY: 10000); directs.scroll(byDeltaX: 0, deltaY: 10000)
             heading.hover(); channels.buttons["channel-options"].hover(); activity.hover(); divider.hover()
             assertState()
@@ -3912,7 +3938,7 @@ import XCTest
             // Both documents genuinely overflow at End. Wheel input in one
             // scrollport must leave a concrete row in the other unmoved.
             divider.click(); divider.typeKey(.end, modifierFlags: [])
-            assertGeometry(available - lower)
+            assertGeometry(split - lower)
             channels.scroll(byDeltaX: 0, deltaY: 10000); directs.scroll(byDeltaX: 0, deltaY: 10000)
             let generalY = general.frame.minY, notesFrame = notes.frame, activityFrame = activity.frame
             XCTAssertFalse(channels.frame.contains(lastRow.frame), "The fixture must really overflow channels")
@@ -3921,7 +3947,7 @@ import XCTest
             XCTAssertLessThan(general.frame.minY, generalY - 20)
             XCTAssertEqual(notes.frame, notesFrame, "Scrolling channels must not scroll direct messages")
             lastRow.hover(); channels.buttons["channel-options-\(lastID)"].hover(); lastRow.hover()
-            assertGeometry(available - lower); assertState()
+            assertGeometry(split - lower); assertState()
             capture("sidebar channels independently scrolled to the last channel \(Int(width))", app: app)
             let resultFrame = lastRow.frame
             XCTAssertFalse(directs.frame.contains(newMessage.frame), "The supported DM rows must really overflow the minimum pane")
@@ -3944,14 +3970,14 @@ import XCTest
             XCTAssertTrue(channels.buttons["room-face-\(refreshedPeer)"].waitForExistence(timeout: 10))
             XCTAssertEqual(lastRow.frame, resultFrame, "A live roster refresh keeps the channel scroll origin")
             XCTAssertEqual(newMessage.frame, directBottomFrame, "A live roster refresh cannot reset the independent DM scroll origin")
-            assertGeometry(available - lower); assertState()
+            assertGeometry(split - lower); assertState()
             capture("sidebar direct messages independently scrolled with live fixture refresh and fixed account \(Int(width))", app: app)
 
-            divider.doubleClick(); assertGeometry(available / 2)
+            divider.doubleClick(); assertGeometry(split / 2)
             let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             let delta: CGFloat = width == 1280 ? 67 : -67
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)))
-            assertGeometry(available / 2 + delta)
+            assertGeometry(split / 2 + delta)
             let draggedHeight = channels.frame.height
             divider.click(); divider.typeKey(.upArrow, modifierFlags: [])
             assertGeometry(draggedHeight - 10)
@@ -3967,15 +3993,15 @@ import XCTest
             assertState()
             capture("sidebar minimum channels with reachable neighboring actions \(Int(width))", app: app)
             divider.click(); divider.typeKey(.end, modifierFlags: [])
-            assertGeometry(available - lower)
-            divider.typeKey(.downArrow, modifierFlags: []); assertGeometry(available - lower)
-            divider.doubleClick(); assertGeometry(available / 2)
+            assertGeometry(split - lower)
+            divider.typeKey(.downArrow, modifierFlags: []); assertGeometry(split - lower)
+            divider.doubleClick(); assertGeometry(split / 2)
             XCTAssertEqual(divider.value as? String, "50 percent channels")
             revealSidebar(heading, in: channels); heading.click()
             XCTAssertEqual(heading.value as? String, "Collapsed")
             XCTAssertTrue(mute.exists); XCTAssertTrue(design.exists, "Both live rooms survive collapsing quiet channels")
             XCTAssertFalse(channels.buttons["channel-\(lastID)"].exists)
-            assertState(); assertGeometry(available / 2)
+            assertState(); assertGeometry(split / 2)
             capture("sidebar reset and collapsed channels retain live call requests and draft \(Int(width))", app: app)
             heading.click()
             XCTAssertEqual(heading.value as? String, "Expanded")
@@ -4006,6 +4032,8 @@ import XCTest
         defer { relaunched.terminate() }
         let restored = relaunched.sliders["sidebar-sections-resize"]
         XCTAssertTrue(restored.waitForExistence(timeout: 15))
+        // Compare like with like: the saved split was measured with the call's drawer open.
+        XCTAssertTrue(relaunched.buttons["voice-call-leave"].waitForExistence(timeout: 10))
         for width in [CGFloat(900), CGFloat(1280)] {
             resize(relaunched, width: width)
             let restoredChannels = relaunched.scrollViews["sidebar-channels-scroll"]
@@ -4019,7 +4047,7 @@ import XCTest
         restored.doubleClick()
         XCTAssertEqual(restored.value as? String, "50 percent channels")
         XCTAssertEqual(relaunched.scrollViews["sidebar-channels-scroll"].frame.height,
-            relaunched.scrollViews["sidebar-direct-scroll"].frame.height, accuracy: 1)
+            relaunched.scrollViews["sidebar-direct-scroll"].frame.height + covered, accuracy: 1)
         // The sandboxed runner cannot read the host's defaults, so a third
         // process proves the reset was saved, not merely shown.
         relaunched.terminate()
@@ -4352,12 +4380,18 @@ import XCTest
         XCTAssertTrue(app.buttons["toggle-members"].waitForExistence(timeout: 10), "Close returns to the channel shown before")
         app.buttons["feedback-archive-chan00000009m02"].click()
         XCTAssertTrue(report.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["No feedback yet."].waitForExistence(timeout: 10))
+        // Each empty state's heading sits above a line of explanation.
+        func assertEmpty(_ heading: String) {
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", heading + "\n"),
+                                                  object: app.staticTexts["feedback-empty"])
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 10), .completed, heading)
+        }
+        assertEmpty("No feedback yet.")
         app.buttons["feedback-show-archived"].click()
         XCTAssertTrue(report.waitForExistence(timeout: 10), "Show archived lists it")
         XCTAssertEqual(app.buttons["feedback-archive-chan00000009m02"].label, "Restore to the inbox")
         app.buttons["feedback-archive-chan00000009m02"].click()
-        XCTAssertTrue(app.staticTexts["Nothing archived."].waitForExistence(timeout: 10))
+        assertEmpty("Nothing archived.")
         app.buttons["feedback-show-archived"].click()
         XCTAssertTrue(report.waitForExistence(timeout: 10), "Restored to the inbox")
     }

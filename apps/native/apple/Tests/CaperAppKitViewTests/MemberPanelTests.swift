@@ -74,7 +74,7 @@ import XCTest
         for width in [CGFloat(370), 440, 220] {
             panel.frame.size.width = width
             panel.layoutSubtreeIfNeeded()
-            XCTAssertEqual(scroll.frame.width, width)
+            XCTAssertEqual(scroll.frame.width, width - 1, "The list sits right of the panel's 1-point divider")
             XCTAssertLessThan(rows().count, 12, "Resizing must not realize the full roster")
             XCTAssertEqual(rows().first?.accessibilityLabel(), "Member 0, Online")
             XCTAssertTrue(rows().allSatisfy { $0.frame.minX >= 0 && $0.frame.maxX <= document.bounds.width })
@@ -109,7 +109,9 @@ import XCTest
         panel.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(panel.subviews.compactMap { $0 as? NSScrollView }.first)
         let children = try XCTUnwrap(scroll.documentView).subviews.sorted { $0.frame.minY < $1.frame.minY }
-        XCTAssertEqual(children.map { ($0 as? NSTextField)?.stringValue ?? $0.accessibilityLabel() ?? "" }, [
+        // A heading is a view holding its text field; a member row is one accessibility element.
+        let heading = { (view: NSView) in view.subviews.compactMap { $0 as? NSTextField }.first?.stringValue }
+        XCTAssertEqual(children.map { $0.isAccessibilityElement() ? $0.accessibilityLabel() ?? "" : heading($0) ?? "" }, [
             "Online  2", "Member 1, Idle", "Member 2, Online", "Offline  1", "Member 0, Offline",
             "Status unavailable  1", "Member 3, Status unavailable"])
         await model.presence.stop()

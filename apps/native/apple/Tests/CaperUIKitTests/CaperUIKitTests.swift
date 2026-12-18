@@ -423,7 +423,8 @@ final class CaperUIKitTests: XCTestCase {
         editProfile.tap()
         XCTAssertTrue(app.staticTexts["Edit profile"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["Close profile"].firstMatch.tap()
-        app.buttons["Close navigation"].tap()
+        // The peeking conversation is a "Close navigation" button too; tap the X.
+        app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Close navigation", "navigation-return")).firstMatch.tap()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 10))
         XCTAssertTrue(row(Self.latest).isHittable, "X returns to the conversation")
     }
@@ -459,7 +460,7 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertFalse(list.exists)
     }
 
-    /// Emojis, GIFs and stickers insert at the caret; the microphone is there.
+    /// Emojis, GIFs and stickers insert at the caret, and Send replaces the microphone.
     func testComposerEmojiPicker() {
         let app = launch()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
@@ -476,7 +477,8 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(grid.waitForNonExistence(timeout: 5))
         let value = composer.value as? String ?? ""
         XCTAssertTrue(value.hasPrefix("hi ") && value.count > 3, value)
-        XCTAssertTrue(app.descendants(matching: .any)["composer-voice-record"].exists)
+        // With something to send, Send takes the microphone's slot.
+        XCTAssertFalse(app.descendants(matching: .any)["composer-voice-record"].exists)
         XCTAssertTrue(app.buttons["send-message"].isEnabled)
     }
 
@@ -950,8 +952,10 @@ final class CaperUIKitTests: XCTestCase {
     func testThreadLoadErrorRetries() {
         let app = launch()
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
+        // Persistent: message actions preload the thread and would consume a
+        // one-shot failure silently.
         control(["failure": ["path": "/api/chat/channels/chan00000001/messages/b00000000003000/thread", "method": "GET",
-                             "status": 503, "error": "TEST FIXTURE: thread unavailable."]])
+                             "status": 503, "persistent": true, "error": "TEST FIXTURE: thread unavailable."]])
         app.textViews["message-text-\(Self.latest)"].press(forDuration: 0.8)
         XCTAssertTrue(app.descendants(matching: .any)["message-actions-sheet"].waitForExistence(timeout: 10))
         app.buttons["Reply in thread"].tap()
@@ -959,6 +963,7 @@ final class CaperUIKitTests: XCTestCase {
         let error = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "thread unavailable")).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 10), "The thread shows its load error")
         screenshot("uikit-thread-error")
+        control(["clearFailures": true])
         app.descendants(matching: .any)["timeline-edge"].buttons["Retry"].tap()
         XCTAssertTrue(error.waitForNonExistence(timeout: 10), "Retry loads the thread")
     }
@@ -1242,6 +1247,10 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
         app.buttons["back-to-browse"].tap()
         app.buttons["account-settings"].tap()
+        // Settings opens on its list of sections; What's new is under About.
+        let about = app.buttons["settings-tab-about"]
+        XCTAssertTrue(about.waitForExistence(timeout: 5))
+        about.tap()
         let item = app.buttons["open-whats-new"].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5))
         item.tap()
@@ -1433,8 +1442,10 @@ final class CaperUIKitTests: XCTestCase {
         XCTAssertTrue(row(Self.latest).waitForExistence(timeout: 30))
         XCTAssertFalse(app.descendants(matching: .any)["voice-strip"].exists, "Nobody is in #general's voice")
         app.buttons["back-to-browse"].tap()
-        let count = app.descendants(matching: .any)["voice-count-chan00000002"]
-        XCTAssertTrue(count.waitForExistence(timeout: 10), "#design's row shows who is in voice")
+        // A live channel is a card with the faces of who is in its voice.
+        let card = app.descendants(matching: .any)["live-room-chan00000002"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "#design's row shows who is in voice")
+        XCTAssertTrue(card.descendants(matching: .any)["room-face-fixture-voice-maya"].exists, "#design's card shows who is in voice")
         screenshot("uikit-browse-live")
         app.buttons["channel-chan00000002"].tap()
         let strip = app.descendants(matching: .any)["voice-strip"]

@@ -25,6 +25,8 @@ final class CaperParityUITests: XCTestCase {
             // one test's channel into the next. A string here hides the saved
             // landing data, so every launch starts where the fixture expects.
             "-caper.space-landing.owner0000001", "",
+            // Saved drafts would carry one test's composer text into the next.
+            "-caper.drafts.owner0000001", "",
         ]
         #if os(macOS)
         // A persistent runner can restore closed or Settings-only windows from

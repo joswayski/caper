@@ -137,6 +137,8 @@ import XCTest
         timeline.layoutSubtreeIfNeeded()
         let target = try XCTUnwrap(bodies(in: timeline).first { $0.string == history[147].content.text })
         let row = try XCTUnwrap(target.superview)
+        // Rows are recycled once they leave the viewport, so keep the frame, not the view.
+        let targetFrame = target.frame
         XCTAssertTrue(timeline.contentView.bounds.intersects(row.frame))
         XCTAssertTrue(visible.contains("message-147"))
         XCTAssertLessThan(timeline.documentView?.accessibilityChildren()?.count ?? 3000, 40)
@@ -153,7 +155,7 @@ import XCTest
             XCTAssertTrue(timeline.focusMessage("message-147"))
             timeline.layoutSubtreeIfNeeded()
             let before = try XCTUnwrap(bodies(in: timeline).first { $0.string == history[147].content.text })
-            if width == 420 { XCTAssertEqual(before.frame, target.frame, "A cached return must match the initial wide render") }
+            if width == 420 { XCTAssertEqual(before.frame, targetFrame, "A cached return must match the initial wide render") }
             let frame = before.frame
             let height = try XCTUnwrap(before.superview).frame.height
             timeline.showLatest()
