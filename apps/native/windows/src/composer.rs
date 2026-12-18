@@ -71,7 +71,7 @@ pub struct Composer {
     /// Cached formatted projection of `self.text` so repeated calls during
     /// layout, mention tinting, caret blinks, scrolling, and hit-testing do not
     /// re-parse Markdown or round-trip UTF-16 <-> UTF-8.
-    shown_cache: std::cell::RefCell<Option<(Vec<u16>, Shown)>>,
+    pub(crate) shown_cache: std::cell::RefCell<Option<(Vec<u16>, Shown)>>,
 }
 
 pub(crate) struct Snapshot {
@@ -262,7 +262,7 @@ impl Typing {
 /// visible offset, each visible offset's source caret (just before the next
 /// visible character, or the source's end), and the styled runs with their
 /// style bits. Offsets are UTF-16.
-struct Shown {
+pub(crate) struct Shown {
     visible: Vec<u16>,
     to_visible: Vec<usize>,
     to_source: Vec<usize>,
