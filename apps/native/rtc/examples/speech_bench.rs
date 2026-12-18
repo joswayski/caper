@@ -104,10 +104,14 @@ fn main() {
             rtp += caper_rtc::audio::packet_samples(&packet).unwrap_or(960) as u64;
         }
         // The receiver's reports tell the encoder how much loss to protect against.
-        if step % 100 == 0
-            && let Some(loss) = sender.stats().egress_loss
-        {
-            encoder.report_loss(loss);
+        if step % 100 == 0 {
+            let stats = sender.stats();
+            if let Some(loss) = stats.egress_loss {
+                encoder.report_loss(loss);
+            }
+            if let Some(rtt) = stats.report_rtt {
+                encoder.report_rtt(rtt);
+            }
         }
         while let Ok(event) = sender_events.try_recv() {
             if let PeerEvent::Bitrate(estimate) = event {

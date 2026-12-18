@@ -23,9 +23,16 @@ use str0m::media::{Direction, KeyframeRequestKind, MediaKind, MediaTime, Mid, Pt
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
-/// The longest the driver sleeps without a reason: bounds how late a timer
-/// moved earlier by an app call can fire.
-const MAX_SLEEP: Duration = Duration::from_millis(10);
+/// The longest the driver sleeps without a reason. Only a backstop: every
+/// timer str0m or a relay asks for wakes it, and an app call that moves the
+/// next timer earlier wakes it with an empty datagram.
+const MAX_SLEEP: Duration = Duration::from_secs(1);
+/// Timers due within `INLINE_SLACK` that one `drive` handles in place
+/// instead of leaving them to the driver thread. str0m packetizes a written
+/// frame on its next timeout, and its pacer asks for one a microsecond after
+/// each send; without this every packet waited for the driver's next wake.
+const INLINE_TIMEOUTS: usize = 8;
+const INLINE_SLACK: Duration = Duration::from_micros(250);
 
 /// An ICE server as the Caper API returns it (`iceServers` in join and turn).
 #[derive(Clone, Debug)]
@@ -93,6 +100,10 @@ pub struct PeerStats {
     /// Loss the remote reports for what we send (RTCP receiver reports,
     /// over the last report interval, the worst of our streams).
     pub egress_loss: Option<f32>,
+    /// Round trip from our sender reports to the remote's receiver reports.
+    /// `rtt` comes from TWCC feedback and carries the remote's feedback
+    /// interval; this one follows the path, so a queue building shows here.
+    pub report_rtt: Option<Duration>,
     pub bwe: Option<Bitrate>,
 }
 
@@ -170,12 +181,16 @@ struct Inner {
     pending: Option<SdpPendingOffer>,
     events: Sender<PeerEvent>,
     stats: PeerStats,
-    /// Per sending stream: the remote's last cumulative loss and highest
-    /// sequence number, and the loss fraction since the report before.
-    reports: HashMap<Mid, (u64, u64, f32)>,
+    /// Per sending stream: the loss fraction the remote's last receiver
+    /// report gave.
+    reports: HashMap<Mid, f32>,
     closed: bool,
     generation: u64,
     next_relay: u64,
+    /// Our own socket on loopback: an empty datagram here wakes the driver.
+    wake: Option<SocketAddr>,
+    /// When the driver will wake by itself; `None` while it is awake.
+    asleep_until: Option<Instant>,
 }
 
 pub struct Peer {
@@ -228,7 +243,10 @@ impl Peer {
             // Release audio as it arrives. The jitter buffer orders packets
             // by timestamp itself; holding packets behind a lost one (str0m's
             // default) delays them past their playout time.
-            .set_reordering_size_audio(0);
+            .set_reordering_size_audio(0)
+            // Receiver reports every second, not every five: the sender
+            // tunes FEC and its bitrate to the loss they carry.
+            .set_rtcp_report_interval_audio(Duration::from_secs(1));
         if let Some(start) = config.bwe_start {
             builder = builder.enable_bwe(Some(start));
         }
@@ -236,6 +254,7 @@ impl Peer {
 
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         let port = socket.local_addr()?.port();
+        let wake = Some(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port));
         let host = config
             .host_ip
             .or_else(default_ip)
@@ -265,6 +284,8 @@ impl Peer {
                 closed: false,
                 generation: 0,
                 next_relay,
+                wake,
+                asleep_until: None,
             }),
             Condvar::new(),
         ));
@@ -321,6 +342,7 @@ impl Peer {
             .collect();
         let (offer, pending) = change.apply().ok_or("nothing to offer")?;
         guard.pending = Some(pending);
+        guard.drive(Instant::now());
         Ok((offer.to_sdp_string(), mids))
     }
 
@@ -468,6 +490,7 @@ impl Peer {
                 }
                 guard.drive(now);
                 guard.closed = true;
+                guard.wake_driver();
             }
         }
         if let Some(driver) = self.driver.take() {
@@ -487,12 +510,19 @@ impl Inner {
     /// and returns when the next timer is due.
     fn drive(&mut self, now: Instant) -> Instant {
         let mut next = now + MAX_SLEEP;
+        let mut inline = 0;
         loop {
             self.flush_relays(now);
             if self.closed {
                 return next;
             }
             match self.rtc.poll_output() {
+                Ok(Output::Timeout(at)) if at <= now + INLINE_SLACK && inline < INLINE_TIMEOUTS => {
+                    inline += 1;
+                    let _ = self
+                        .rtc
+                        .handle_input(Input::Timeout(Instant::now().max(at)));
+                }
                 Ok(Output::Timeout(at)) => {
                     next = next.min(at);
                     break;
@@ -511,7 +541,18 @@ impl Inner {
                 next = next.min(at);
             }
         }
+        if self.asleep_until.is_some_and(|until| next < until) {
+            self.wake_driver();
+        }
         next
+    }
+
+    /// Wakes the driver thread from its sleep in `recv_from`.
+    fn wake_driver(&mut self) {
+        if let Some(wake) = self.wake {
+            let _ = self.socket.send_to(&[], wake);
+            self.asleep_until = None;
+        }
     }
 
     fn transmit(&mut self, source: SocketAddr, destination: SocketAddr, data: &[u8], now: Instant) {
@@ -628,17 +669,15 @@ impl Inner {
                 send(PeerEvent::Bitrate(estimate));
             }
             Event::MediaEgressStats(stats) => {
+                if stats.rtt.is_some() {
+                    self.stats.report_rtt = stats.rtt;
+                }
                 // str0m's own egress loss comes from TWCC over one second and
-                // reads far below the real loss; the receiver reports count it.
-                if let Some(remote) = stats.remote {
-                    let (lost, seq) = (remote.packets_lost, *remote.maximum_sequence_number);
-                    let entry = self.reports.entry(stats.mid).or_insert((lost, seq, 0.0));
-                    let expected = seq.saturating_sub(entry.1);
-                    if expected > 0 {
-                        let missing = lost.saturating_sub(entry.0);
-                        *entry = (lost, seq, (missing as f32 / expected as f32).min(1.0));
-                    }
-                    self.stats.egress_loss = self.reports.values().map(|r| r.2).reduce(f32::max);
+                // reads far below the real loss; the receiver reports count it,
+                // each since the one before.
+                if let Some(loss) = stats.loss {
+                    self.reports.insert(stats.mid, loss);
+                    self.stats.egress_loss = self.reports.values().copied().reduce(f32::max);
                 }
             }
             Event::PeerStats(stats) => {
@@ -674,8 +713,11 @@ fn drive_loop(inner: Arc<(Mutex<Inner>, Condvar)>, socket: UdpSocket) {
         if guard.closed {
             return;
         }
+        guard.asleep_until = None;
         let gathering = guard.gathering;
         match received {
+            // A wake-up from `wake_driver`.
+            Ok((0, _)) => {}
             Ok((n, source)) => guard.on_datagram(source, &buf[..n], now),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             // ICMP unreachable on a dead candidate; keep going.
@@ -689,6 +731,7 @@ fn drive_loop(inner: Arc<(Mutex<Inner>, Condvar)>, socket: UdpSocket) {
             }
         }
         deadline = guard.drive(now);
+        guard.asleep_until = Some(deadline);
         if guard.gathering != gathering {
             inner.1.notify_all();
         }

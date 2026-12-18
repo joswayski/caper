@@ -22,8 +22,13 @@ pub const PACKET: usize = 960;
 /// decoder only, so any Opus sender's packets benefit. Against complexity 0
 /// it scored +0.1–0.2 PESQ-WB across loss rates for about 0.16% of a core
 /// per stream; complexity 7 (NoLACE) cost ViSQOL and twice the CPU.
+const DECODER_COMPLEXITY: u8 = 6;
+/// Below 5, libopus conceals without its neural PLC.
+const DTX_DECODER_COMPLEXITY: u8 = 4;
+
 pub struct OpusDecoder {
     decoder: opusic_c::Decoder,
+    complexity: u8,
     channels: usize,
     /// libopus works in `u16` here; samples are bit-for-bit `i16`.
     buffer: Vec<u16>,
@@ -38,9 +43,12 @@ impl OpusDecoder {
         };
         let mut decoder = opusic_c::Decoder::new(layout, opusic_c::SampleRate::Hz48000)
             .map_err(|e| format!("{e:?}"))?;
-        decoder.set_complexity(6).map_err(|e| format!("{e:?}"))?;
+        decoder
+            .set_complexity(DECODER_COMPLEXITY)
+            .map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             decoder,
+            complexity: DECODER_COMPLEXITY,
             channels: channels.clamp(1, 2),
             buffer: vec![0; 5_760 * 2],
         })
@@ -50,6 +58,18 @@ impl OpusDecoder {
     /// empty) into `out`, which sets how many samples per channel to make.
     /// Returns samples per channel, 0 on error.
     pub fn decode(&mut self, packet: &[u8], out: &mut [i16], fec: bool) -> usize {
+        // A sender in DTX sends 1–2 byte packets through silence, which
+        // libopus decodes as lost frames. Deep PLC there tripled the cost
+        // of decoding silence for the same comfort noise classic PLC makes,
+        // so it stays for real losses (an empty `packet`) only.
+        let complexity = if (1..=2).contains(&packet.len()) {
+            DTX_DECODER_COMPLEXITY
+        } else {
+            DECODER_COMPLEXITY
+        };
+        if complexity != self.complexity && self.decoder.set_complexity(complexity).is_ok() {
+            self.complexity = complexity;
+        }
         let buffer = &mut self.buffer[..out.len()];
         let n = self
             .decoder
@@ -85,13 +105,30 @@ const LONG_PACKETS_BELOW_BPS: i64 = 12_000;
 const SHORT_PACKETS_ABOVE_BPS: i64 = 20_000;
 /// A 60 ms packet.
 const LONG_PACKET: usize = 3 * PACKET;
+/// From this much reported loss up, with no queue building, the bandwidth
+/// estimate has been cut by loss rather than a thin link, and sending less
+/// would not bring the loss down: Opus keeps its full bitrate in 20 ms
+/// packets, as libwebrtc's fixed-rate Opus does. (A lost 60 ms packet takes
+/// three times the audio with it.)
+const LOSSY: f32 = 0.05;
+/// Round-trip time this far above the call's lowest means a queue is
+/// building: the link is congested, so Opus follows the estimate down.
+const QUEUEING: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Opus for speech: 20 ms packets (60 ms on thin links), in-band FEC,
 /// optional DTX.
 pub struct VoiceEncoder {
     encoder: opusic_c::Encoder,
-    /// Smoothed reported loss, 0–1.
+    /// Smoothed reported loss, 0–1, for FEC: starts at 10% and falls slowly.
     loss: f32,
+    /// Reported loss smoothed evenly: what the link actually loses, for
+    /// `link_bitrate`. `None` until the first receiver report.
+    link_loss: Option<f32>,
+    /// The last bandwidth estimate, applied again when a report changes
+    /// what it means.
+    estimate: Option<u64>,
+    /// The lowest and the latest round-trip time.
+    rtt: Option<(std::time::Duration, std::time::Duration)>,
     /// The bitrate asked for at creation: the most `link_bitrate` gives.
     max_bps: i32,
     /// Samples per packet: `PACKET`, or `LONG_PACKET` on a thin link.
@@ -121,6 +158,9 @@ impl VoiceEncoder {
         Ok(Self {
             encoder,
             loss: 0.10,
+            link_loss: None,
+            estimate: None,
+            rtt: None,
             max_bps: bitrate_bps,
             packet: PACKET,
             pending: Vec::with_capacity(LONG_PACKET),
@@ -149,29 +189,56 @@ impl VoiceEncoder {
     /// FEC Opus spends. One report covers a few dozen packets, so a clean
     /// second on a lossy link is common: rise at once, fall slowly.
     pub fn report_loss(&mut self, fraction: f32) {
+        let link_loss = self.link_loss.unwrap_or(fraction);
+        self.link_loss = Some(link_loss + (fraction.clamp(0.0, 1.0) - link_loss) * 0.5);
         let weight = if fraction > self.loss { 0.5 } else { 0.1 };
         self.loss += (fraction.clamp(0.0, 1.0) - self.loss) * weight;
         let percent = (self.loss * 100.0).ceil() as i32;
         let _ = self.encoder.set_packet_loss(percent.clamp(0, 30) as u8);
+        if let Some(bps) = self.estimate {
+            self.link_bitrate(bps);
+        }
+    }
+
+    /// The path's round-trip time (`PeerStats::report_rtt`), as often as
+    /// it is measured.
+    pub fn report_rtt(&mut self, rtt: std::time::Duration) {
+        let lowest = self.rtt.map_or(rtt, |(lowest, _)| lowest.min(rtt));
+        self.rtt = Some((lowest, rtt));
+        if let Some(bps) = self.estimate {
+            self.link_bitrate(bps);
+        }
     }
 
     /// The bandwidth estimate for everything this connection sends, as
     /// libwebrtc's bitrate allocator lowers Opus when the estimate drops:
     /// Opus gets its share less the packets' headers, and switches to 60 ms
-    /// packets when 20 ms ones would leave it too little.
+    /// packets when 20 ms ones would leave it too little. Packets lengthen
+    /// only once a receiver report shows the link loses little: an estimate
+    /// that falls before the first report may have fallen to loss.
     pub fn link_bitrate(&mut self, bps: u64) {
+        self.estimate = Some(bps);
         let budget = (bps * ESTIMATE_SHARE_PERCENT / 100) as i64;
         let opus_bps = |samples: usize| {
             let packets_per_second = (RATE as usize / samples) as i64;
             budget - (PACKET_OVERHEAD_BYTES * 8) as i64 * packets_per_second
         };
         let short = opus_bps(PACKET);
-        if self.packet == PACKET && short < LONG_PACKETS_BELOW_BPS {
+        let queueing = self
+            .rtt
+            .is_some_and(|(lowest, latest)| latest > lowest + QUEUEING);
+        let lossy = self.link_loss.is_some_and(|loss| loss >= LOSSY) && !queueing;
+        let may_lengthen = self.link_loss.is_some() && !lossy;
+        if self.packet == PACKET && short < LONG_PACKETS_BELOW_BPS && may_lengthen {
             self.packet = LONG_PACKET;
-        } else if self.packet == LONG_PACKET && short > SHORT_PACKETS_ABOVE_BPS {
+        } else if self.packet == LONG_PACKET && (short > SHORT_PACKETS_ABOVE_BPS || lossy) {
             self.packet = PACKET;
         }
-        let bps = opus_bps(self.packet).clamp(0, i64::from(self.max_bps));
+        let bps = if lossy {
+            i64::from(self.max_bps)
+        } else {
+            opus_bps(self.packet).clamp(0, i64::from(self.max_bps))
+        };
         self.set_bitrate(bps as i32);
     }
 
@@ -342,6 +409,51 @@ mod tests {
         let packet = encoder.push(&frame).unwrap().unwrap();
         assert!(packet.len() > 20, "a voiced packet, not DTX");
         assert_eq!(packet_samples(&packet), Some(PACKET));
+    }
+
+    #[test]
+    fn a_thin_link_lengthens_packets_unless_random_loss_cut_the_estimate() {
+        let next_packet = |encoder: &mut VoiceEncoder| {
+            let frame = tone(FRAME, 220.0, 0.3, 0);
+            (0..6).find_map(|_| encoder.push(&frame).unwrap()).unwrap()
+        };
+        let rtt = std::time::Duration::from_millis;
+        // 40 kbps leaves 20 ms packets too little after headers.
+        let mut congested = VoiceEncoder::new(32_000, false).unwrap();
+        congested.link_bitrate(40_000);
+        // Not before a receiver report says the link is not losing packets.
+        assert_eq!(packet_samples(&next_packet(&mut congested)), Some(PACKET));
+        congested.report_loss(0.0);
+        assert_eq!(
+            packet_samples(&next_packet(&mut congested)),
+            Some(LONG_PACKET)
+        );
+
+        // Receivers report 30% loss and the round trip stays flat: random
+        // loss, so Opus keeps 20 ms packets at its full bitrate.
+        let mut lossy = VoiceEncoder::new(32_000, false).unwrap();
+        lossy.report_loss(0.0);
+        lossy.report_rtt(rtt(40));
+        lossy.link_bitrate(40_000);
+        assert_eq!(packet_samples(&next_packet(&mut lossy)), Some(LONG_PACKET));
+        // The next reports take it back, without waiting for an estimate.
+        for _ in 0..3 {
+            lossy.report_loss(0.3);
+            lossy.report_rtt(rtt(40));
+        }
+        assert_eq!(packet_samples(&next_packet(&mut lossy)), Some(PACKET));
+        // The first packet after a frame-size change is a short transition.
+        let packet = next_packet(&mut lossy);
+        assert!(packet.len() > 60, "{} bytes is not 32 kbps", packet.len());
+
+        // The same loss with a queue building is congestion: follow the estimate.
+        let mut queued = VoiceEncoder::new(32_000, false).unwrap();
+        queued.report_loss(0.3);
+        queued.report_rtt(rtt(40));
+        queued.report_loss(0.3);
+        queued.report_rtt(rtt(300));
+        queued.link_bitrate(40_000);
+        assert_eq!(packet_samples(&next_packet(&mut queued)), Some(LONG_PACKET));
     }
 
     #[test]

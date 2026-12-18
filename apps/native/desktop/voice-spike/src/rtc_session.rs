@@ -21,7 +21,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 use str0m::format::Codec;
@@ -31,6 +31,8 @@ use str0m::media::{Direction, Frequency, MediaKind, MediaTime, Mid};
 const DISCONNECTED_GRACE: Duration = Duration::from_secs(10);
 /// Decoded audio kept ahead of the speakers.
 const PLAYOUT_AHEAD: usize = 3 * FRAME;
+/// The longest the media thread waits for its devices.
+const DEVICE_WAIT: Duration = Duration::from_millis(10);
 /// Rough speaker-to-microphone delay for echo cancellation: what we keep
 /// ahead plus typical device buffers. AEC3 searches around it.
 const ECHO_DELAY_MS: i32 = 70;
@@ -516,9 +518,12 @@ impl Drop for RtcSession {
 
 /// Opens the default input and output at 48 kHz. Their callbacks only move
 /// samples through the rings; everything else runs on the media thread.
+/// The devices' callbacks ring `doorbell` when the media thread has work:
+/// a whole frame of microphone audio, or the speakers about to run dry.
 fn open_devices(
     capture: Arc<Mutex<VecDeque<i16>>>,
     playout: Arc<Mutex<VecDeque<i16>>>,
+    doorbell: &SyncSender<()>,
 ) -> (Option<cpal::Stream>, Option<cpal::Stream>) {
     let host = cpal::default_host();
     let config = |device: &cpal::Device, input: bool| {
@@ -533,6 +538,7 @@ fn open_devices(
             buffer_size: cpal::BufferSize::Default,
         }
     };
+    let bell = doorbell.clone();
     let input = host.default_input_device().and_then(|device| {
         let config = config(&device, true);
         let channels = usize::from(config.channels);
@@ -545,6 +551,9 @@ fn open_devices(
                         ring.extend(data.iter().step_by(channels).map(|s| (s * 32_767.0) as i16));
                         let excess = ring.len().saturating_sub(48_000 / 5);
                         ring.drain(..excess);
+                        if ring.len() >= FRAME {
+                            let _ = bell.try_send(());
+                        }
                     }
                 },
                 |_| {},
@@ -554,6 +563,7 @@ fn open_devices(
         stream.play().ok()?;
         Some(stream)
     });
+    let bell = doorbell.clone();
     let output = host.default_output_device().and_then(|device| {
         let config = config(&device, false);
         let channels = usize::from(config.channels);
@@ -565,6 +575,9 @@ fn open_devices(
                     for frame in data.chunks_mut(channels) {
                         let sample = ring.as_mut().and_then(|r| r.pop_front()).unwrap_or(0);
                         frame.fill(f32::from(sample) / 32_768.0);
+                    }
+                    if ring.is_some_and(|r| r.len() < FRAME) {
+                        let _ = bell.try_send(());
                     }
                 },
                 |_| {},
@@ -581,7 +594,8 @@ fn open_devices(
 fn run_media(shared: &Shared, control: &JoinControl, events: &Receiver<PeerEvent>) {
     let capture = Arc::new(Mutex::new(VecDeque::<i16>::new()));
     let playout = Arc::new(Mutex::new(VecDeque::<i16>::new()));
-    let (input, _output) = open_devices(capture.clone(), playout.clone());
+    let (doorbell, rung) = sync_channel(1);
+    let (input, _output) = open_devices(capture.clone(), playout.clone(), &doorbell);
     if input.is_none() {
         control.capture_failed.store(true, Ordering::Release);
     }
@@ -613,11 +627,16 @@ fn run_media(shared: &Shared, control: &JoinControl, events: &Receiver<PeerEvent
     let mut processed = vec![0i16; FRAME];
     let mut last_loss_report = Instant::now();
     while !control.is_cancelled() {
-        // The receivers' reports tell the encoder how much loss to protect against.
+        // The receivers' reports tell the encoder how much loss to protect
+        // against, and the round-trip time whether a queue is building.
         if last_loss_report.elapsed() >= Duration::from_secs(1) {
             last_loss_report = Instant::now();
-            if let Some(loss) = shared.peer.stats().egress_loss {
+            let stats = shared.peer.stats();
+            if let Some(loss) = stats.egress_loss {
                 encoder.report_loss(loss);
+            }
+            if let Some(rtt) = stats.report_rtt {
+                encoder.report_rtt(rtt);
             }
         }
         while let Ok(event) = events.try_recv() {
@@ -741,7 +760,9 @@ fn run_media(shared: &Shared, control: &JoinControl, events: &Receiver<PeerEvent
                 ring.extend(out);
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
+        // Woken by the devices; the timeout keeps playout and the network
+        // going without a microphone.
+        let _ = rung.recv_timeout(DEVICE_WAIT);
     }
     drop(input);
 }

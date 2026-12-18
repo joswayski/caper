@@ -15,9 +15,9 @@ it yet.
 
 | Piece | Module | Source |
 |---|---|---|
-| ICE, DTLS-SRTP, RTP/RTCP, NACK, TWCC bandwidth estimate, packetizers | `peer` | [str0m](https://crates.io/crates/str0m) (sans-IO) with aws-lc-rs crypto; the socket loop, per-MID loss from receiver reports, and offer/answer around Caper's contract are ours |
+| ICE, DTLS-SRTP, RTP/RTCP, NACK, TWCC bandwidth estimate, packetizers | `peer` | [str0m](https://crates.io/crates/str0m) (sans-IO) with aws-lc-rs crypto; the socket loop (app calls send at once; the thread wakes only for timers), per-MID loss and round-trip time from receiver reports, and offer/answer around Caper's contract are ours |
 | STUN binding, TURN allocation over UDP and TCP | `stun`, `turn` | ours |
-| Opus encode and decode, deep PLC, OSCE (LACE) | `audio` | libopus 1.6 through [opusic-c](https://crates.io/crates/opusic-c); bitrate, packet time and in-band FEC follow the link (`link_bitrate`, `report_loss`), ours |
+| Opus encode and decode, deep PLC, OSCE (LACE) | `audio` | libopus 1.6 through [opusic-c](https://crates.io/crates/opusic-c); bitrate, packet time and in-band FEC follow the link (`link_bitrate`, `report_loss`, `report_rtt`): Opus follows the bandwidth estimate down when a queue builds, and keeps its full rate in 20 ms packets under loss without one. DTX packets decode without the neural PLC. Ours |
 | Jitter buffer, loss concealment, time stretching | `jitter`, `stretch` | ours; Opus PLC/FEC/DRED decode the missing audio |
 | Echo cancellation (AEC3), noise suppression, gain control (AGC2) | `audio::VoiceProcessing` | [sonora](https://crates.io/crates/sonora), a Rust port of libwebrtc's audio processing |
 | Screen-share codec (H.264) | `video` | Cisco OpenH264 through [openh264](https://crates.io/crates/openh264), in its screen-content mode |
