@@ -685,7 +685,7 @@ jobs:
       CAPER_VERSION: ${{ needs.resolve.outputs.version }}
       # build.sh and build.ps1 run only this half.
       CAPER_DESKTOP_STAGE: ${{ matrix.stage }}
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.stage == 'checks' && '0' || '' }}
+      CARGO_PROFILE_DEV_DEBUG: 0
     permissions:
       contents: read
       id-token: write

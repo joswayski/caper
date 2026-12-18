@@ -4455,11 +4455,11 @@ mod tests {
             .unwrap()
             .track_owners
             .insert("remote-microphone".into(), "remote-person".into());
-        tokio::spawn(
-            control
-                .clone()
-                .meter_remote_track("remote-microphone".into(), audio.clone()),
-        );
+        tokio::spawn(control.clone().meter_remote_track(
+            "remote-microphone".into(),
+            audio.clone(),
+            Arc::new(AtomicBool::new(true)),
+        ));
         // Locally muting someone only changes what you hear, as on web.
         control.set_remote_muted("remote-microphone", true).unwrap();
         let speech = AudioFrame {
