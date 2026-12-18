@@ -336,6 +336,10 @@ private final class AppKitKitButtonCell: NSButtonCell {
         set { tip = newValue; if hovered { AppKitTooltip.update(self, text: newValue) } }
     }
     var minimumHeight: CGFloat = 0 { didSet { invalidateIntrinsicContentSize() } }
+    /// Titles the button takes in place, such as "Create space" and
+    /// "Creating…": it keeps the widest one's width so the buttons beside it
+    /// don't move.
+    var steadyTitles: [String] = [] { didSet { invalidateIntrinsicContentSize() } }
     var fillsWidth = false
     /// Primary buttons default to pill shape; set false for compact inline controls (e.g. Save).
     var pill = true { didSet { if oldValue != pill { refresh() } } }
@@ -418,7 +422,11 @@ private final class AppKitKitButtonCell: NSButtonCell {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     override var intrinsicContentSize: NSSize {
-        let text = attributedTitle.size()
+        var text = attributedTitle.size()
+        if !steadyTitles.isEmpty, attributedTitle.length > 0 {
+            let attributes = attributedTitle.attributes(at: 0, effectiveRange: nil)
+            text.width = steadyTitles.reduce(text.width) { max($0, NSAttributedString(string: $1, attributes: attributes).size().width) }
+        }
         let bare = kind == .plain || kind == .text || kind == .nav
         // A worded plain button ("Dismiss", "Show more") pads its title 6
         // points inside its hover wash, as web's text buttons; a glyph (✕, ●)

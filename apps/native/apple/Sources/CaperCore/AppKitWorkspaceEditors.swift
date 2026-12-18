@@ -22,6 +22,7 @@ import AppKit
         name.stringValue = state.name; name.placeholderString = "Gaming nights"; name.delegate = self
         name.setAccessibilityLabel("Space name")
         save = AppKitKitButton(managing ? "Save name" : "Create space", kind: managing ? .secondary : .primary) { [state] in state.save() }
+        save.steadyTitles = managing ? ["Save name", "Saving…"] : ["Create space", "Creating…"]
         invite = AppKitKitButton("Invite") { [state] in state.invite() }
         people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }
         var rows: [NSView] = []
@@ -159,6 +160,7 @@ import AppKit
         invite = AppKitKitButton("Invite") { [state] in state.invite() }; people.changed = { [state] in state.username = $0 }; people.submit = { [state] in state.invite() }
         retry = AppKitKitButton("Retry loading members") { [state] in Task { await state.loadMembers() } }
         save = AppKitKitButton("Create channel", kind: .primary) { [state] in state.save() }
+        save.steadyTitles = ["Create channel", "Creating…", "Save changes", "Saving…"]
         reset = AppKitKitButton("Reset") { [state] in state.reset() }
         delete = AppKitKitButton("Delete channel", kind: .destructive, icon: "trash") { [weak self] in
             guard let self, let channel = self.state.channel else { return }

@@ -4317,3 +4317,13 @@ html[data-resizing-sections] * {
   display: grid;
   gap: 2px;
 }
+/* Both words share one cell; the hidden one holds the button's width. */
+.pending-label {
+  display: inline-grid;
+}
+.pending-label > span {
+  grid-area: 1 / 1;
+}
+.pending-label > [aria-hidden] {
+  visibility: hidden;
+}

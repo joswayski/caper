@@ -64,14 +64,15 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
     const { account } = state;
     if (!account) return void navigate({ href: `/login?invite=${code}` });
     if (!account.username || !account.displayName) return void navigate({ href: `/profile?invite=${code}` });
+    // The last error stays until this answer replaces it, so Join doesn't jump.
     setPending(true);
-    setError(undefined);
     try {
       const joined = await joinInvite(code);
       const path = invitedSpacePath(joined.space.id, joined.channelId);
       // Members open the space in the app when it's installed, else here.
       if (state.preview.alreadyMember && !appleMobile() && (await openInApp(code, new URL(path, location.href).href))) {
         setOpenedInApp(path);
+        setError(undefined);
         setPending(false);
         return;
       }

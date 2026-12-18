@@ -86,7 +86,7 @@ import SpaceIcon from "../components/SpaceIcon";
 import { pictureSource, pictureUrl, withSpaceIcon } from "../account/pictures";
 import { useAddEmojiRequest } from "../chat/custom-emoji";
 import { usePeopleSuggestions } from "../components/PeopleSuggestions";
-import { Dialog } from "./Dialog";
+import { Dialog, PendingLabel } from "./Dialog";
 import Call, { type VoiceSlot } from "../pages/Call";
 import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
@@ -535,7 +535,6 @@ function DeleteConfirmation({
               if (event.detail > 1 || submitting.current) return;
               submitting.current = true;
               setPending(true);
-              setError(undefined);
               void onDelete().catch((reason) => {
                 setError(errorMessage(reason));
                 submitting.current = false;
@@ -543,7 +542,7 @@ function DeleteConfirmation({
               });
             }}
           >
-            {pending ? "Deleting…" : `Delete ${kind}`}
+            <PendingLabel pending={pending} label={`Delete ${kind}`} pendingLabel="Deleting…" />
           </button>
         </div>
       </div>
@@ -676,7 +675,7 @@ function SubmitRow({
         Cancel
       </button>
       <button type="submit" className={destructive ? "danger" : "primary"} disabled={pending || disabled}>
-        {pending ? pendingLabel : label}
+        <PendingLabel pending={pending} label={label} pendingLabel={pendingLabel} />
       </button>
     </div>
   );
@@ -702,8 +701,8 @@ function CreateSpaceForm({
     if (pending || disabled) return;
     const invalid = spaceNameError(name);
     if (invalid) return setError(invalid);
+    // The last error stays until this answer replaces it, so nothing jumps.
     setPending(true);
-    setError(undefined);
     try {
       onCreated(await createSpace(name));
     } catch (reason) {
@@ -733,7 +732,7 @@ function CreateSpaceForm({
           </button>
         )}
         <button type="submit" className="primary" disabled={pending || disabled || !name.trim()}>
-          {pending ? "Creating…" : "Create space"}
+          <PendingLabel pending={pending} label="Create space" pendingLabel="Creating…" />
         </button>
       </div>
     </form>
@@ -877,7 +876,6 @@ function CategoryDialog({
     event.preventDefault();
     if (!name.trim()) return setError("Enter a category name.");
     setPending(true);
-    setError(undefined);
     try {
       onSaved(
         category ? await updateCategory(spaceId, category.id, name, emoji) : await createCategory(spaceId, name, emoji),
@@ -991,7 +989,6 @@ function CreateChannelDialog({
     const invalid = channelNameError(channelName);
     if (invalid) return setError(invalid);
     setPending(true);
-    setError(undefined);
     try {
       onCreated(await createChannel(space.space.id, channelName, privateChannel, category));
     } catch (reason) {
@@ -1051,7 +1048,6 @@ function LeaveSpaceDialog({
         onSubmit={(event) => {
           event.preventDefault();
           setPending(true);
-          setError(undefined);
           void removeSpaceMember(space.id, account.id)
             .then(onLeft)
             .catch((reason) => {
@@ -1113,7 +1109,6 @@ function RemoveMemberDialog({
               if (submitting.current) return;
               submitting.current = true;
               setPending(true);
-              setError(undefined);
               void onRemove()
                 .then(onClose)
                 .catch((reason) => {
@@ -1123,7 +1118,7 @@ function RemoveMemberDialog({
                 });
             }}
           >
-            {pending ? "Removing…" : "Remove"}
+            <PendingLabel pending={pending} label="Remove" pendingLabel="Removing…" />
           </button>
         </div>
       </div>
@@ -2240,7 +2235,6 @@ function LeaveGroupDialog({
         onSubmit={(event) => {
           event.preventDefault();
           setPending(true);
-          setError(undefined);
           void removeGroupMember(conversation.id, account.id)
             .then(onLeft)
             .catch((reason) => {
@@ -2300,7 +2294,6 @@ function BlockDialog({
             disabled={pending}
             onClick={() => {
               setPending(true);
-              setError(undefined);
               void block(person)
                 .then(onBlocked)
                 .catch((reason) => {
@@ -2309,7 +2302,7 @@ function BlockDialog({
                 });
             }}
           >
-            {pending ? "Blocking…" : "Block"}
+            <PendingLabel pending={pending} label="Block" pendingLabel="Blocking…" />
           </button>
         </div>
       </div>

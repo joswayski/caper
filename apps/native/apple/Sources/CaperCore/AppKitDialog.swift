@@ -178,6 +178,7 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
         cancel.setAccessibilityIdentifier("confirm-destructive-cancel")
         confirm = AppKitKitButton(action, kind: .destructive) { [weak self] in self?.run() }
         confirm.setAccessibilityIdentifier("confirm-destructive-action")
+        confirm.steadyTitles = [action, self.pendingLabel]
         // As on web: Cancel starts focused, Tab and the arrows move between the
         // two buttons, and Return or Space presses the focused one. Return never
         // confirms on its own; Escape cancels.
@@ -222,8 +223,8 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
 
     private func run() {
         guard !dismissDisabled else { return }
+        // The last error stays until this answer replaces it, so the buttons don't jump.
         setPending(true)
-        error.isHidden = true
         Task { [weak self, perform, close] in
             do {
                 try await perform()
@@ -258,7 +259,7 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
         self.decline = AppKitKitButton("Decline") { [weak self] in self?.run(declining: true, decline) }
         self.accept = AppKitKitButton("Accept", kind: .primary) { [weak self] in self?.run(declining: false, accept) }
         self.accept.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        self.decline.minimumHeight = 42
+        self.decline.minimumHeight = 42; self.decline.steadyTitles = [labels.decline, labels.declining]
         error.isHidden = true
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let buttons = NSStackView(views: [spacer, self.decline, self.accept]); buttons.orientation = .horizontal; buttons.spacing = 8
@@ -279,7 +280,8 @@ extension AppKitDialogContent { var initialFocus: NSView? { nil } }
 
     private func run(declining: Bool, _ action: @escaping () async throws -> Void) {
         guard !dismissDisabled else { return }
-        dismissDisabled = true; error.isHidden = true
+        // The last error stays until this answer replaces it, so the buttons don't jump.
+        dismissDisabled = true
         decline.isEnabled = false; accept.isEnabled = false; header.close.isEnabled = false
         (declining ? decline : accept)?.title = declining ? labels.declining : labels.accepting
         Task { [weak self, close] in
