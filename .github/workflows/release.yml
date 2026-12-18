@@ -564,10 +564,15 @@ jobs:
           ./prepare-fonts.sh
           bash prepare-audio.sh
           # The .apk is the direct download; the .aab is what Google Play takes.
-          CMAKE_BUILD_PARALLEL_LEVEL=1 ./gradlew --no-daemon --max-workers=1 testDebugUnitTest assembleRelease bundleRelease
+          CMAKE_BUILD_PARALLEL_LEVEL=1 ./gradlew --no-daemon --max-workers=1 testDebugUnitTest bundleRelease
+          # The APK drops the x86 and x86_64 libraries (about 100 MB) that only emulators use.
+          CMAKE_BUILD_PARALLEL_LEVEL=1 ./gradlew --no-daemon --max-workers=1 -PcaperPhoneApk assembleRelease
           # A class R8 renamed but native code finds by name crashes on first use.
           python3 check-jni-keeps.py app/build/outputs/mapping/release/mapping.txt app/build/outputs/mapping/release/usage.txt app/build/outputs/bundle/release/app-release.aab
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          apk_entries="$(unzip -Z1 app/build/outputs/apk/release/app-release.apk)"
+          for abi in arm64-v8a armeabi-v7a; do grep -Fxq "lib/$abi/libcaper_mobile.so" <<<"$apk_entries"; done
+          if grep -Eq '^lib/x86(_64)?/' <<<"$apk_entries"; then echo "::error::The direct APK still carries x86 libraries."; exit 1; fi
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/Caper-Android.apk
           mkdir -p play

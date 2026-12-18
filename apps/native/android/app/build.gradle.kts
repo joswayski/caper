@@ -107,6 +107,13 @@ android {
         }
     }
 
+    // -PcaperPhoneApk builds the direct-download APK for phones without Google
+    // Play, which are all ARM. The Play bundle keeps x86 and x86_64 (Chromebooks)
+    // and Play delivers each device only its own ABI.
+    if (providers.gradleProperty("caperPhoneApk").isPresent) {
+        packaging { jniLibs { excludes += listOf("**/x86/*.so", "**/x86_64/*.so") } }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
