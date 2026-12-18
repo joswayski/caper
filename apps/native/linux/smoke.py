@@ -258,6 +258,22 @@ def main():
             ),
             "the account bar's profile button",
         )
+        # Do Not Disturb is on the Notifications page. The sidebar row is
+        # selected through AT-SPI: this window's coordinates aren't the
+        # screen's.
+        page = wait(
+            lambda: next(
+                (
+                    node
+                    for node in ordered(settings)
+                    if node.get_role_name() == "label" and node.get_name() == "Notifications"
+                ),
+                None,
+            ),
+            "the Notifications page in the Settings sidebar",
+        )
+        row = page.get_parent()
+        row.get_parent().get_selection_iface().select_child(row.get_index_in_parent())
         dnd = wait(
             lambda: next(
                 (
@@ -279,7 +295,7 @@ def main():
         # The same switch turns it off.
         press(dnd)
         wait(
-            lambda: profile.get_description() == "Status, Do Not Disturb & Profile",
+            lambda: profile.get_description() == "Set status or edit profile",
             "Do Not Disturb off",
         )
         print("do not disturb turned on and off")
