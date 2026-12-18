@@ -92,10 +92,12 @@ jobs:
           # The PC keeps its checkout between runs; forget the last run's worktree.
           git worktree prune
           git worktree add --detach "$env:RUNNER_TEMP\oldsrc" FETCH_HEAD
-          cargo build --manifest-path "$env:RUNNER_TEMP\oldsrc\apps\native\desktop\Cargo.toml" --package caper-media --release @features
+          # Its own target folder: the PC keeps target between runs, and a
+          # fresh build there would leave the other commit's exe in release.
+          cargo build --manifest-path "$env:RUNNER_TEMP\oldsrc\apps\native\desktop\Cargo.toml" --package caper-media --release @features --target-dir "$env:CARGO_TARGET_DIR\benchmark-base"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -ItemType Directory -Force | Out-Null
-          Copy-Item "$env:CARGO_TARGET_DIR\release\caper-media.exe" "$env:RUNNER_TEMP\old\caper-media.exe"
+          Copy-Item "$env:CARGO_TARGET_DIR\benchmark-base\release\caper-media.exe" "$env:RUNNER_TEMP\old\caper-media.exe"
           cargo build --manifest-path apps/native/desktop/Cargo.toml --package caper-media --release @features
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item "$env:CARGO_TARGET_DIR\release\caper-media.exe" "$env:RUNNER_TEMP\new\caper-media.exe"
@@ -105,6 +107,7 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\codecs.zip" "$env:RUNNER_TEMP\codecs"
           Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\new\"
           Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
+          Get-ChildItem "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 300 | Write-Host
       - name: Measure
         shell: pwsh
         run: |
