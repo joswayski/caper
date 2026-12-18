@@ -1,9 +1,14 @@
 //! Runs a compiled plan. Each `Session` owns its buffers; the plan and its
-//! weights are shared read-only between sessions.
+//! weights are shared read-only between sessions. On a machine with more
+//! than one core, a session hands the second side of each fork (`Fork`) to
+//! its own helper thread, so the network's independent branches run at the
+//! same time; the arithmetic is the same either way.
 
 use crate::kernels;
 use crate::plan::{At, Base, Iter, MapOp, Plan, Step, ZERO_TAP};
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 /// Panels per register block (`kernels`): AArch64's 32 NEON registers hold
 /// two; SSE's and WebAssembly's 16 hold one.
@@ -15,12 +20,25 @@ pub const MAX_RANK: usize = 8;
 pub struct Session {
     plan: Arc<Plan>,
     buffers: Vec<Vec<f32>>,
+    /// A fork's second side's buffers while the helper does not hold them.
+    side: Vec<Vec<f32>>,
+    /// Whether to use a helper thread; decided at the first run, so the
+    /// helper starts on (and inherits the priority of) the audio thread.
+    parallel: Option<bool>,
+    helper: Option<Helper>,
 }
 
 impl Session {
     pub fn new(plan: Arc<Plan>) -> Self {
         let buffers = plan.buffer_sizes.iter().map(|&n| vec![0.0; n]).collect();
-        Self { plan, buffers }
+        let side = vec![Vec::new(); plan.buffer_sizes.len()];
+        Self {
+            plan,
+            buffers,
+            side,
+            parallel: None,
+            helper: None,
+        }
     }
 
     pub fn input_mut(&mut self, index: usize) -> &mut [f32] {
@@ -47,17 +65,166 @@ impl Session {
     }
 
     pub fn run(&mut self) {
-        #[cfg(target_arch = "x86_64")]
-        if avx2() {
-            #[allow(unsafe_code)]
-            // SAFETY: the CPU reports AVX2 and FMA, the only requirements of `run_avx2`.
-            unsafe {
-                run_avx2(&self.plan, &mut self.buffers)
+        let parallel = *self.parallel.get_or_insert_with(|| {
+            !self.plan.forks.is_empty()
+                && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+        });
+        if parallel && self.helper.is_none() {
+            // Without a thread (the browser's worker has one, or the system
+            // refuses one) the forks run in order.
+            self.helper = if cfg!(target_family = "wasm") {
+                None
+            } else {
+                Helper::spawn(self.plan.clone())
             };
-            return;
+            self.parallel = Some(self.helper.is_some());
         }
-        run_steps::<BASELINE_WIDTH>(&self.plan, &mut self.buffers);
+        let Self {
+            plan,
+            buffers,
+            side,
+            helper,
+            ..
+        } = self;
+        let mut next = 0;
+        if let Some(helper) = helper {
+            for (index, fork) in plan.forks.iter().enumerate() {
+                run_range(plan, buffers, next..fork.start);
+                for &v in &fork.moved {
+                    side[v] = std::mem::take(&mut buffers[v]);
+                }
+                for &v in &fork.copied {
+                    side[v].clear();
+                    side[v].extend_from_slice(&buffers[v]);
+                }
+                helper.start(index, std::mem::take(side));
+                run_range(plan, buffers, fork.start..fork.split);
+                *side = helper.finish().unwrap_or_else(|mut unstarted| {
+                    // The helper had not woken yet: run that side here.
+                    run_range(plan, &mut unstarted, fork.split..fork.end);
+                    unstarted
+                });
+                for &v in &fork.moved {
+                    buffers[v] = std::mem::take(&mut side[v]);
+                }
+                next = fork.end;
+            }
+        }
+        run_range(plan, buffers, next..plan.steps.len());
     }
+}
+
+#[cfg(test)]
+impl Session {
+    pub(crate) fn sequential(plan: Arc<Plan>) -> Self {
+        Self {
+            parallel: Some(false),
+            ..Self::new(plan)
+        }
+    }
+
+    pub(crate) fn threaded(plan: Arc<Plan>) -> Self {
+        Self {
+            parallel: Some(true),
+            ..Self::new(plan)
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    /// A fork's index and its second side's buffers, until the helper (or
+    /// the session, if the helper is late) takes them.
+    job: Option<(usize, Vec<Vec<f32>>)>,
+    done: Option<Vec<Vec<f32>>>,
+    stop: bool,
+}
+
+/// A session's second thread. It sleeps between forks.
+struct Helper {
+    shared: Arc<(Mutex<Slot>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Helper {
+    fn spawn(plan: Arc<Plan>) -> Option<Self> {
+        let shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
+        let theirs = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("caper-denoise".into())
+            .spawn(move || {
+                let (slot, wake) = &*theirs;
+                loop {
+                    let (index, mut buffers) = {
+                        let mut guard = slot.lock().unwrap();
+                        loop {
+                            if guard.stop {
+                                return;
+                            }
+                            if let Some(job) = guard.job.take() {
+                                break job;
+                            }
+                            guard = wake.wait(guard).unwrap();
+                        }
+                    };
+                    let fork = &plan.forks[index];
+                    run_range(&plan, &mut buffers, fork.split..fork.end);
+                    slot.lock().unwrap().done = Some(buffers);
+                    wake.notify_all();
+                }
+            })
+            .ok()?;
+        Some(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn start(&self, index: usize, buffers: Vec<Vec<f32>>) {
+        let (slot, wake) = &*self.shared;
+        slot.lock().unwrap().job = Some((index, buffers));
+        wake.notify_all();
+    }
+
+    /// The finished side's buffers, or `Err` with them when the helper never
+    /// started it.
+    fn finish(&self) -> Result<Vec<Vec<f32>>, Vec<Vec<f32>>> {
+        let (slot, wake) = &*self.shared;
+        let mut guard = slot.lock().unwrap();
+        if let Some((_, buffers)) = guard.job.take() {
+            return Err(buffers);
+        }
+        loop {
+            if let Some(buffers) = guard.done.take() {
+                return Ok(buffers);
+            }
+            guard = wake.wait(guard).unwrap();
+        }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let (slot, wake) = &*self.shared;
+        slot.lock().unwrap().stop = true;
+        wake.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_range(plan: &Plan, buffers: &mut [Vec<f32>], range: Range<usize>) {
+    #[cfg(target_arch = "x86_64")]
+    if avx2() {
+        #[allow(unsafe_code)]
+        // SAFETY: the CPU reports AVX2 and FMA, the only requirements of `run_avx2`.
+        unsafe {
+            run_avx2(plan, buffers, range)
+        };
+        return;
+    }
+    run_steps::<BASELINE_WIDTH>(plan, buffers, range);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -73,13 +240,13 @@ fn avx2() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-fn run_avx2(plan: &Plan, buffers: &mut [Vec<f32>]) {
-    run_steps::<2>(plan, buffers);
+fn run_avx2(plan: &Plan, buffers: &mut [Vec<f32>], range: Range<usize>) {
+    run_steps::<2>(plan, buffers, range);
 }
 
 #[inline(always)]
-fn run_steps<const W: usize>(plan: &Plan, buffers: &mut [Vec<f32>]) {
-    for step in &plan.steps {
+fn run_steps<const W: usize>(plan: &Plan, buffers: &mut [Vec<f32>], range: Range<usize>) {
+    for step in &plan.steps[range] {
         run_step::<W>(plan, buffers, step);
     }
 }

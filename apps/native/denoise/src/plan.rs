@@ -205,6 +205,66 @@ pub enum Step {
 }
 
 impl Step {
+    /// The buffers the step reads and the ones it writes.
+    fn access(&mut self) -> (Vec<usize>, Vec<usize>) {
+        let (written, reads_written) = match self {
+            Step::Map { op, dst, .. } => (vec![dst.base], *op == MapOp::Accumulate),
+            Step::Gemm { dst, .. }
+            | Step::WeightsLeft { dst, .. }
+            | Step::Gather { dst, .. }
+            | Step::Depthwise { dst, .. }
+            | Step::LayerNorm { dst, .. } => (vec![dst.base], false),
+            Step::Gru {
+                scratch, y, last, ..
+            } => (
+                [Some(*scratch), *y, *last]
+                    .into_iter()
+                    .flatten()
+                    .map(|at| at.base)
+                    .collect(),
+                false,
+            ),
+        };
+        let (mut reads, mut writes) = (Vec::new(), Vec::new());
+        for at in self.buffers() {
+            let Base::Buf(v) = at.base else { continue };
+            if !written.contains(&at.base) {
+                reads.push(v);
+            } else if !writes.contains(&v) {
+                writes.push(v);
+            }
+        }
+        if reads_written {
+            reads.extend_from_slice(&writes);
+        }
+        (reads, writes)
+    }
+
+    /// Roughly proportional to the step's run time, to balance forks.
+    fn cost(&self, packed: &[Packed], grus: &[Vec<GruDirection>]) -> usize {
+        match self {
+            Step::Gemm { m, w, .. } => m * packed[*w].k * packed[*w].n,
+            Step::WeightsLeft { m, k, n, .. } => m * k * n,
+            Step::Gru {
+                seq,
+                input,
+                hidden,
+                gru,
+                ..
+            } => grus[*gru].len() * seq * (input + hidden) * 3 * hidden * 3 / 2,
+            Step::Map { op, iter, .. } => {
+                let per = match op {
+                    MapOp::Sigmoid | MapOp::Tanh | MapOp::Log | MapOp::Pow => 32,
+                    _ => 16,
+                };
+                per * iter.dims.iter().product::<usize>()
+            }
+            Step::Depthwise { index, .. } => 32 * index.len(),
+            Step::LayerNorm { len, .. } => 40 * len,
+            Step::Gather { index, .. } => 16 * index.len(),
+        }
+    }
+
     /// Every buffer the step touches, for liveness and allocation.
     fn buffers(&mut self) -> Vec<&mut At> {
         let mut all = self.all();
@@ -268,11 +328,29 @@ impl Step {
     }
 }
 
+/// Two adjacent step ranges, `start..split` and `split..end`, that can run
+/// at the same time: no step of the second depends on the first, and no
+/// buffer one side writes is touched by the other. The second side runs on
+/// its own buffer set: `moved` buffers only it touches, `copied` the ones
+/// it reads that the first side reads too.
+pub struct Fork {
+    pub start: usize,
+    pub split: usize,
+    pub end: usize,
+    pub moved: Vec<usize>,
+    pub copied: Vec<usize>,
+}
+
+/// A fork is worth a thread handoff only when its smaller side holds at
+/// least this fraction of the whole plan's work.
+const FORK_SHARE: usize = 8;
+
 pub struct Plan {
     pub consts: Vec<Vec<f32>>,
     pub packed: Vec<Packed>,
     pub grus: Vec<Vec<GruDirection>>,
     pub steps: Vec<Step>,
+    pub forks: Vec<Fork>,
     pub buffer_sizes: Vec<usize>,
     /// Graph inputs and outputs: name, buffer, length.
     pub inputs: Vec<(String, usize, usize)>,
@@ -355,7 +433,49 @@ pub fn compile_with(bytes: &[u8], extra_outputs: &[String]) -> Result<Plan, Stri
     {
         return Err("tensor rank is too high".into());
     }
-    let (mut steps, buffer_sizes, inputs, outputs) = allocate(b.steps, &b.sizes, inputs, outputs);
+    // The browser runs each capture's model in one worker: no forks there.
+    let ranges = if cfg!(target_family = "wasm") {
+        Vec::new()
+    } else {
+        let costs: Vec<usize> = b.steps.iter().map(|s| s.cost(&b.packed, &b.grus)).collect();
+        find_forks(&mut b.steps, b.sizes.len(), &costs)
+    };
+    let (mut steps, buffer_sizes, inputs, outputs) =
+        allocate(b.steps, &b.sizes, &ranges, inputs, outputs);
+    let forks = ranges
+        .into_iter()
+        .map(|(start, split, end)| {
+            let [(first_reads, first_writes), (reads, writes)] =
+                [start..split, split..end].map(|range| {
+                    let (mut reads, mut writes) = (Vec::new(), Vec::new());
+                    for step in &mut steps[range] {
+                        let (r, w) = step.access();
+                        reads.extend(r);
+                        writes.extend(w);
+                    }
+                    for list in [&mut reads, &mut writes] {
+                        list.sort_unstable();
+                        list.dedup();
+                    }
+                    (reads, writes)
+                });
+            let shared = |v: &usize| first_reads.contains(v) || first_writes.contains(v);
+            debug_assert!(!writes.iter().any(shared));
+            debug_assert!(!reads.iter().any(|v| first_writes.contains(v)));
+            let (copied, mut moved): (Vec<usize>, Vec<usize>) = reads
+                .into_iter()
+                .filter(|v| !writes.contains(v))
+                .partition(shared);
+            moved.extend(writes);
+            Fork {
+                start,
+                split,
+                end,
+                moved,
+                copied,
+            }
+        })
+        .collect();
     // Weights now live packed; keep only the constants steps still read.
     let mut used = vec![false; b.consts.len()];
     for step in &mut steps {
@@ -375,6 +495,7 @@ pub fn compile_with(bytes: &[u8], extra_outputs: &[String]) -> Result<Plan, Stri
         packed: b.packed,
         grus: b.grus,
         steps,
+        forks,
         buffer_sizes,
         inputs,
         outputs,
@@ -382,14 +503,92 @@ pub fn compile_with(bytes: &[u8], extra_outputs: &[String]) -> Result<Plan, Stri
     })
 }
 
+/// The forks (`start`, `split`, `end`), best first and without overlap:
+/// each maximizes the smaller side's cost, the time a second thread saves.
+fn find_forks(steps: &mut [Step], buffers: usize, costs: &[usize]) -> Vec<(usize, usize, usize)> {
+    // Step `j` depends on every earlier step that writes a buffer it reads
+    // or writes, or reads a buffer it writes.
+    let mut writers = vec![Vec::new(); buffers];
+    let mut readers = vec![Vec::new(); buffers];
+    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(steps.len());
+    for (j, step) in steps.iter_mut().enumerate() {
+        let (reads, writes) = step.access();
+        let mut on = Vec::new();
+        for &v in &reads {
+            on.extend_from_slice(&writers[v]);
+        }
+        for &v in &writes {
+            on.extend_from_slice(&writers[v]);
+            on.extend_from_slice(&readers[v]);
+        }
+        on.sort_unstable();
+        on.dedup();
+        deps.push(on);
+        for v in reads {
+            readers[v].push(j);
+        }
+        for v in writes {
+            writers[v].push(j);
+        }
+    }
+    let mut before = vec![0; costs.len() + 1];
+    for (i, &c) in costs.iter().enumerate() {
+        before[i + 1] = before[i] + c;
+    }
+    let total = before[costs.len()];
+    let mut open = vec![(0, steps.len())];
+    let mut forks = Vec::new();
+    loop {
+        let mut best = (0, 0, 0, 0);
+        for &(lo, hi) in &open {
+            for split in lo + 1..hi {
+                // The first side starts after everything the second needs.
+                let mut start = lo;
+                for end in split + 1..=hi {
+                    if let Some(&d) = deps[end - 1].iter().rev().find(|&&d| d < split) {
+                        start = start.max(d + 1);
+                    }
+                    if start >= split {
+                        break;
+                    }
+                    let saved = (before[split] - before[start]).min(before[end] - before[split]);
+                    if saved > best.0 {
+                        best = (saved, start, split, end);
+                    }
+                }
+            }
+        }
+        let (saved, start, split, end) = best;
+        if saved == 0 || saved * FORK_SHARE < total {
+            break;
+        }
+        forks.push((start, split, end));
+        open = open
+            .into_iter()
+            .flat_map(|(lo, hi)| {
+                if lo <= start && end <= hi {
+                    vec![(lo, start), (end, hi)]
+                } else {
+                    vec![(lo, hi)]
+                }
+            })
+            .filter(|(lo, hi)| hi - lo > 1)
+            .collect();
+    }
+    forks.sort_unstable();
+    forks
+}
+
 /// Maps the builder's one-buffer-per-tensor onto shared buffers: each
 /// tensor lives from the first step that touches it to the last, and a
-/// buffer is reused once its tensor is dead. Graph inputs and outputs keep
-/// their own buffers.
+/// buffer is reused once its tensor is dead. A tensor a fork touches lives
+/// through the whole fork, so its two sides never share a buffer. Graph
+/// inputs and outputs keep their own buffers.
 #[allow(clippy::type_complexity)]
 fn allocate(
     mut steps: Vec<Step>,
     sizes: &[usize],
+    forks: &[(usize, usize, usize)],
     inputs: Vec<(String, usize, usize)>,
     outputs: Vec<(String, usize, usize)>,
 ) -> (
@@ -405,6 +604,14 @@ fn allocate(
             let Base::Buf(v) = at.base else { continue };
             first[v] = first[v].min(i);
             last[v] = last[v].max(i);
+        }
+    }
+    for &(start, _, end) in forks {
+        for v in 0..sizes.len() {
+            if first[v] < end && last[v] >= start {
+                first[v] = first[v].min(start);
+                last[v] = last[v].max(end - 1);
+            }
         }
     }
     let mut physical: Vec<usize> = Vec::new();

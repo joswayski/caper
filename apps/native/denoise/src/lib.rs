@@ -197,3 +197,44 @@ pub fn __intermediates(
         .map(|i| session.output(i).to_vec())
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_helper_thread_changes_no_output_bit() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let input: Vec<f32> = std::fs::read(format!("{root}/tests/data/speech-noise.s16"))
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32768.0)
+            .collect();
+        for path in [
+            "dpdfnet8-v2/dpdfnet8_48khz_hr.onnx",
+            "dpdfnet2-v1/dpdfnet2_48khz_hr.onnx",
+        ] {
+            let bytes = std::fs::read(format!("{root}/../../web/public/audio/{path}")).unwrap();
+            let model = Model::new(&bytes).unwrap();
+            assert!(!model.plan.forks.is_empty(), "{path} has no fork");
+            let [mut one, mut two] =
+                [exec::Session::sequential, exec::Session::threaded].map(|session| {
+                    let mut denoiser = Denoiser {
+                        inference: Inference {
+                            model: model.clone(),
+                            session: session(model.plan.clone()),
+                        },
+                        stream: stft::Stream::default(),
+                    };
+                    denoiser.reset();
+                    denoiser
+                });
+            for hop in input.as_chunks::<HOP>().0.iter().take(300) {
+                let expected = one.process(hop).unwrap().map(f32::to_bits);
+                assert_eq!(two.process(hop).unwrap().map(f32::to_bits), expected);
+            }
+        }
+    }
+}

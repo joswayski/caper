@@ -4606,7 +4606,14 @@ in the 48 kHz streaming STFT. A hop allocates nothing. Compiling takes about
 40 ms on a desktop and holds about 30 MB; each capture gets its own recurrent
 state. Desktop keeps the compiled model for a minute after the last capture ends,
 so channel switches and the mic test reuse it; Android and Apple compile per
-capture and free it with the capture, and each web worker owns one. Kernels are
+capture and free it with the capture, and each web worker owns one. On a device
+with more than one core, each native capture runs the network's two independent
+encoder branches at once: compiling finds step ranges with no data dependency
+between them, and a helper thread, started from the capture thread (so it
+inherits its priority) and asleep between hops, runs one side. The output is
+bit-identical to one thread; if the helper has not woken by the time the other
+side finishes, the capture thread runs that side itself. The browser's worker
+stays on one thread. Kernels are
 plain Rust that compilers vectorize for SSE, AVX2 with FMA (chosen at run time
 on x86-64) and WebAssembly SIMD, with explicit NEON for the matrix products on
 AArch64. AVX2 and AArch64 fuse each multiply and add, as ONNX Runtime does
