@@ -28,10 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -48,8 +50,11 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,6 +80,22 @@ private val FillBarStops = arrayOf(
     0.76f to Color(0xFFD7CD82),
     1f to Color(0xFFE58BB7),
 )
+
+/** One row of the fill gradient, [width] pixels wide (mirrored right to left), stretched to the bar's height. */
+private fun fillBarStrip(width: Int, rtl: Boolean): ImageBitmap {
+    val pixels = IntArray(width) { x ->
+        val along = (x + 0.5f) / width
+        val t = if (rtl) 1f - along else along
+        val end = FillBarStops.indexOfFirst { (stop, _) -> stop >= t }.coerceAtLeast(1)
+        val (from, start) = FillBarStops[end - 1]
+        val (to, finish) = FillBarStops[end]
+        // Blend in sRGB like the browser's linear-gradient, so the bar matches web.
+        val f = ((t - from) / (to - from)).coerceIn(0f, 1f)
+        Color(start.red + (finish.red - start.red) * f, start.green + (finish.green - start.green) * f,
+            start.blue + (finish.blue - start.blue) * f).toArgb()
+    }
+    return android.graphics.Bitmap.createBitmap(pixels, width, 1, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+}
 
 /** The volume a press or drag at [fraction] of the bar's width sets: 100 within ±6 of it, otherwise steps of 5. */
 internal fun fillBarValueAt(fraction: Float): Int {
@@ -128,8 +149,6 @@ internal fun fillBarStep(value: Int, delta: Int): Int = (value + delta).coerceIn
         if (still) snap<Float>() else tween<Float>(MOTION_FAST, easing = EaseOut),
         label = "volume fill",
     )
-    val brush = remember(rtl) { if (rtl) Brush.horizontalGradient(*FillBarStops.map { (stop, color) -> (1f - stop) to color }.reversed().toTypedArray())
-        else Brush.horizontalGradient(*FillBarStops) }
     val mark = palette.text.copy(alpha = 0.32f)
     Row(
         modifier.fillMaxWidth().height(height)
@@ -137,6 +156,8 @@ internal fun fillBarStep(value: Int, delta: Int): Int = (value + delta).coerceIn
             .semantics {
                 contentDescription = accessibilityLabel
                 stateDescription = "$shown%"
+                // The visible percent, for UI automation; screen readers speak the name and state instead.
+                text = AnnotatedString("$shown%")
                 // 39 steps between 0 and 200: TalkBack's adjustments move by 5.
                 progressBarRangeInfo = ProgressBarRangeInfo(shown.toFloat(), 0f..VOLUME_MAX.toFloat(), steps = VOLUME_MAX / VOLUME_STEP - 1)
                 if (enabled) setProgress { target ->
@@ -209,13 +230,20 @@ internal fun fillBarStep(value: Int, delta: Int): Int = (value + delta).coerceIn
             .clip(ItemShape)
             .background(palette.surfaceComposer)
             .border(1.dp, if (palette.isLight) palette.border else BorderSubtle, ItemShape)
-            .drawBehind {
-                val revealed = size.width * shown / VOLUME_MAX
-                if (rtl) clipRect(left = size.width - revealed) { drawRect(brush, alpha = fillAlpha) }
-                else clipRect(right = revealed) { drawRect(brush, alpha = fillAlpha) }
-                val inset = 6.dp.toPx()
-                val x = size.width / 2
-                drawLine(mark, Offset(x, inset), Offset(x, size.height - inset), strokeWidth = 1.dp.toPx())
+            .drawWithCache {
+                // A stretched 1px bitmap, not a gradient shader: the shader took down the test
+                // emulator's software GPU when a dialog opened over the output menu.
+                val width = size.width.roundToInt().coerceAtLeast(1)
+                val strip = fillBarStrip(width, rtl)
+                val stretched = IntSize(width, size.height.roundToInt().coerceAtLeast(1))
+                onDrawBehind {
+                    val revealed = size.width * shown / VOLUME_MAX
+                    if (rtl) clipRect(left = size.width - revealed) { drawImage(strip, dstSize = stretched, alpha = fillAlpha) }
+                    else clipRect(right = revealed) { drawImage(strip, dstSize = stretched, alpha = fillAlpha) }
+                    val inset = 6.dp.toPx()
+                    val x = size.width / 2
+                    drawLine(mark, Offset(x, inset), Offset(x, size.height - inset), strokeWidth = 1.dp.toPx())
+                }
             }
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

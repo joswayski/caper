@@ -497,9 +497,9 @@ def main() -> None:
     menu = find(desktop, description="general channel menu")
     assert general is not None and menu is not None, "General must expose its channel menu"
     assert abs(center(general)[1] - center(menu)[1]) <= 4, "Channel name and menu must share the top row"
-    # Voice lives in the channel list: the fixture's #design occupants add a presence sub-row
-    # under #design's own row (who is there, the call's duration and a Join pill), under the
-    # Channels heading. Nothing sits above the channels and nothing says "Live now".
+    # Voice lives in the channel list: the fixture's #design occupants turn its row into a card
+    # under the Channels heading: the channel and the call's duration on its first line, then who
+    # is there and a Join pill. Nothing sits above the channels and nothing says "Live".
     # Joining never changes the chat being read.
     wait_for(description="Join voice in #design")
     live = wait_for(description="Join voice in #general")
@@ -510,26 +510,26 @@ def main() -> None:
     room_timer = find(live, description="Call duration")
     room_join = find(live, description="Join voice in #design")
     assert channels_heading is not None and design_row is not None, "The sidebar lists #design under Channels"
-    assert sub_row is not None, "#design's voice sub-row says how many people are in voice"
-    assert room_names is not None and room_join is not None, "#design's sub-row names who is in voice and offers Join"
-    assert room_timer is not None, "Another room's sub-row shows its call duration"
-    assert find(live, text="Live now") is None, "No Live now heading"
+    assert sub_row is not None, "#design's card says how many people are in voice"
+    assert room_names is not None and room_join is not None, "#design's card names who is in voice and offers Join"
+    assert room_timer is not None, "Another room's card shows its call duration"
+    assert find(live, text="Live now") is None and find(live, text="Live") is None, "No Live label"
     assert center(channels_heading)[1] < center(design_row)[1] < center(sub_row)[1], (
-        "#design's voice sub-row sits under its own row, under the Channels heading"
+        "#design's card sits under the Channels heading, its people under its name"
     )
-    for part in (room_names, room_timer, room_join):
-        assert within(part, sub_row), "Names, duration and Join belong to #design's sub-row"
-    assert bounds(room_names)[2] <= bounds(room_timer)[0] and bounds(room_timer)[2] <= bounds(room_join)[0], (
-        "The sub-row reads names, then duration, then Join"
-    )
-    # The sub-row names people instead of a count or an expandable roster; quiet rows keep a
+    assert abs(center(room_timer)[1] - center(design_row)[1]) <= 4, "The call's duration shares #design's line"
+    assert bounds(design_row)[2] <= bounds(room_timer)[0], "The call's duration follows the channel name"
+    assert within(room_names, sub_row), "Names belong to #design's people line"
+    assert abs(center(room_join)[1] - center(sub_row)[1]) <= 8, "Join shares #design's people line"
+    assert bounds(room_names)[2] <= bounds(room_join)[0], "The people line reads names, then Join"
+    # The card names people instead of a count or an expandable roster; quiet rows keep a
     # one-tap headphones join, always shown on touch.
     assert not any(
         re.search(r"\d+ in voice", node.get("text", "") + node.get("content-desc", "")) for node in nodes(live)
     ), "Live rows no longer count who is in voice"
     assert find(live, contains="Show who is in voice") is None, "Channel rows no longer expand a roster"
     assert sum(1 for node in nodes(live) if node.get("content-desc") == "Join voice in #design") == 1, (
-        "A live row leaves Join to its sub-row"
+        "A live card offers Join once, on its people line"
     )
     general_row = find(live, text="general")
     row_join = find(live, description="Join voice in #general")
@@ -559,7 +559,7 @@ def main() -> None:
     for hidden in ("general", "planning"):
         assert find(collapsed, text=hidden) is None
     assert find(collapsed, description="Join voice in #general") is None, "Collapsed rows take their joins with them"
-    # Collapsing hides quiet rows only: #design's row and voice sub-row stay listed, with the row's menu.
+    # Collapsing hides quiet rows only: #design's card stays listed, with its menu.
     assert find(collapsed, text="TEST FIXTURE Maya and TEST FIXTURE Alex") is not None, (
         "Collapsing Channels must keep live rooms"
     )
@@ -620,10 +620,8 @@ def main() -> None:
     # Voice & audio is one page: device pickers, volumes and the microphone test, without a separate dialog.
     audio = capture("caper-android-audio-prejoin", "Only you can hear audio tests.")
     for label in ("Input volume", "Output volume"):
-        assert find(audio, description=label) is not None, f"Missing labeled slider: {label}"
+        assert find(audio, description=label) is not None, f"Missing labeled volume: {label}"
     for label in (
-        "Microphone volume",
-        "Speaker volume",
         "Test speakers",
         "Sound check",
     ):
@@ -851,42 +849,47 @@ def main() -> None:
     # Join reads "Checking voice availability…" until the channel's media status answers.
     live_browse = capture("caper-android-voice-live-now", "Join voice in #design")
     room_names = find(live_browse, text=names)
-    assert room_names is not None, "The voice sub-row names who is in voice"
-    # In Browse, #design's row gains a presence sub-row (who is there, how many, and a Join pill)
-    # under the Channels heading, with no "Live now" heading above.
+    assert room_names is not None, "The voice card names who is in voice"
+    # In Browse, #design's row becomes a card (the channel and its timer, then who is there and a
+    # Join pill) under the Channels heading, with no "Live" label.
     assert find(live_browse, text="Live now") is None
     channels_heading = find(live_browse, text="Channels")
     design_row = find(live_browse, text="design")
     sub_row = find(live_browse, description="Voice in #design, 4 people")
     assert channels_heading is not None and design_row is not None
-    assert sub_row is not None, "#design's sub-row says how many people are in voice"
+    assert sub_row is not None, "#design's card says how many people are in voice"
     assert center(channels_heading)[1] < center(design_row)[1] < center(sub_row)[1], (
-        "#design's voice sub-row sits under its own row"
+        "#design's people line sits under its name"
+    )
+    browse_timer = find(live_browse, description="Call duration")
+    assert browse_timer is not None and abs(center(browse_timer)[1] - center(design_row)[1]) <= 4, (
+        "Everyone sees the call's duration on #design's line"
     )
     pill_join = find(live_browse, description="Join voice in #design")
-    assert pill_join is not None and within(room_names, sub_row) and within(pill_join, sub_row), (
-        "A live room offers Join in its sub-row, beside the names"
+    assert pill_join is not None and within(room_names, sub_row), "The people line names who is there"
+    assert abs(center(pill_join)[1] - center(sub_row)[1]) <= 8 and bounds(room_names)[2] <= bounds(pill_join)[0], (
+        "A live room offers Join on its people line, after the names"
     )
     left, top, right, bottom = bounds(pill_join)
-    assert bottom - top >= 60, "The sub-row's Join pill must be at least 30dp tall"
+    assert bottom - top >= 60, "The card's Join pill must be at least 30dp tall"
     assert not any(
         re.search(r"\d+ in voice", node.get("text", "") + node.get("content-desc", "")) for node in nodes(live_browse)
     ), "Browse rows no longer count who is in voice"
-    # Rows no longer carry a roster; the sub-row names occupants in one line.
+    # Rows no longer carry a roster; the card names occupants in one line.
     assert find(live_browse, text="Fixture Voice 1") is None, "Channel rows must not list who is in voice"
     assert find(live_browse, contains="Show who is in voice") is None
     assert find(live_browse, description="Audio controls for Fixture Voice 1") is None, (
         "Spectators must not get local audio controls"
     )
     assert find(live_browse, text="User volume") is None
-    # Touch keeps a quiet row's headphones join in view; the live row leaves Join to its sub-row.
+    # Touch keeps a quiet row's headphones join in view; the live card offers Join once.
     general_join = find(live_browse, description="Join voice in #general")
     assert general_join is not None, "Quiet rows keep a headphones join on phones"
     left, top, right, bottom = bounds(general_join)
     assert right - left >= 88 and bottom - top >= 88, "The row join must have a 44dp touch target"
     assert sum(1 for node in nodes(live_browse) if node.get("content-desc") == "Join voice in #design") == 1
     assert find(live_browse, contains="Message #general") is None  # conversation is behind narrow navigation
-    # A tap anywhere on the sub-row but Join opens its chat (here, the names). Phones then show who is
+    # A tap anywhere on the card but Join opens its chat (here, the names). Phones then show who is
     # talking, with Join, in a strip under the header; the title's subtitle still counts who is in voice.
     tap(text=names)
     wait_for(contains="Message #design")
@@ -923,7 +926,7 @@ def main() -> None:
             time.sleep(0.2)
         assert find(gone, contains="Fixture Voice 1") is None, "Revoked spectators remained visible"
         assert find(gone, text=names) is None and find(gone, contains="Voice in #design") is None, (
-            "#design's sub-row goes away once no one is in voice"
+            "#design's card goes away once no one is in voice"
         )
     finally:
         fixture({"mediaAccessDenied": {"channelId": "chan00000002", "denied": False}})
