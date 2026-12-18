@@ -42,6 +42,7 @@ type Flag = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type Query = unsafe extern "C" fn(*mut c_void) -> c_int;
 type Action = unsafe extern "C" fn(*mut c_void);
 type Version = unsafe extern "C" fn() -> c_int;
+type Size = unsafe extern "C" fn(*mut c_void, c_int, c_int);
 /// What GetProcAddress returns.
 type Raw = unsafe extern "system" fn() -> isize;
 
@@ -53,6 +54,8 @@ struct Api {
     hardware: Query,
     reset: Action,
     close: Action,
+    /// Added after version 1 (release r4); absent from older DLLs.
+    set_output: Option<Size>,
 }
 
 /// The DLL's functions, once loaded; `None` when it is missing or another
@@ -94,6 +97,8 @@ fn api() -> Option<&'static Api> {
                 hardware: std::mem::transmute::<Raw, Query>(find(b"caper_codecs_hardware\0")?),
                 reset: std::mem::transmute::<Raw, Action>(find(b"caper_codecs_reset\0")?),
                 close: std::mem::transmute::<Raw, Action>(find(b"caper_codecs_close\0")?),
+                set_output: find(b"caper_codecs_set_output\0")
+                    .map(|raw| std::mem::transmute::<Raw, Size>(raw)),
             })
         }
     })
@@ -141,6 +146,17 @@ impl Codecs {
             gpu,
             skipping: false,
         })
+    }
+
+    /// Asks for pictures the graphics card decodes to come out shrunk there
+    /// to `width`×`height` (even), so only that much is copied off the card.
+    /// Others keep their size.
+    pub fn shrink_to(&mut self, width: usize, height: usize) {
+        if let Some(set_output) = self.api.set_output {
+            let size = |value: usize| c_int::try_from(value).unwrap_or(0);
+            // SAFETY: `decoder` is live.
+            unsafe { set_output(self.decoder, size(width), size(height)) };
+        }
     }
 
     /// Whether the graphics card decodes; `None` until a picture says.

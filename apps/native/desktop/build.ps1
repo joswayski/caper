@@ -24,15 +24,16 @@ if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_4
 # (apps/native/media): Windows' Media Foundation plus bundled HEVC (libde265)
 # and AV1 (rav1d) decoders, run as a separate process beside Caper.exe.
 # It loads caper-codecs.dll from beside itself: FFmpeg's HEVC, VP9 and VP8
-# decoders (LGPL-2.1-or-later, GPU through Direct3D 11), built by
+# decoders (LGPL-2.1-or-later, GPU through Direct3D 11, which also shrinks
+# the player's pictures), built by
 # joswayski/ffmpeg-desktop, whose CI decodes test clips through it.
-$CodecsRelease = 'ffmpeg-9.0.2-r3'
+$CodecsRelease = 'ffmpeg-9.0.2-r4'
 $CodecsArchive = Join-Path $Native "target\ffmpeg-desktop-codecs-windows-x64-$CodecsRelease.zip"
 $CodecsExtract = Join-Path $Native "target\ffmpeg-desktop-codecs-windows-x64-$CodecsRelease"
 if (-not (Test-Path $CodecsArchive)) {
   Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$CodecsRelease/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile $CodecsArchive -MaximumRetryCount 6 -RetryIntervalSec 5
 }
-if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '14049b0768cf455b1e362f716cc15ea1c7c573b5d91483e6adbb2cc4d7f7638e') {
+if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8f9c0e78ef36b4402c351dda5a7f63ab824de0a956b6baadd046d57110b0031') {
   throw 'caper-codecs download hash mismatch'
 }
 Remove-Item $CodecsExtract -Recurse -Force -ErrorAction SilentlyContinue

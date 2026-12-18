@@ -19,14 +19,20 @@ const MS: i64 = 10_000;
 /// Upright at `width`×`height`: scaled before turning, so a 4K frame is
 /// never turned at full size.
 fn upright(frame: &Frame, rotation: u16, width: usize, height: usize, kernel: Kernel) -> Frame {
-    let (scaled_width, scaled_height) = if rotation % 180 == 90 {
-        (height, width)
-    } else {
-        (width, height)
-    };
+    let (scaled_width, scaled_height) = unturned(rotation, width, height);
     frame
         .scale(scaled_width, scaled_height, kernel)
         .rotate(rotation)
+}
+
+/// The size a frame turned by `rotation` has before turning, to come out
+/// at `width`×`height`.
+fn unturned(rotation: u16, width: usize, height: usize) -> (usize, usize) {
+    if rotation % 180 == 90 {
+        (height, width)
+    } else {
+        (width, height)
+    }
 }
 
 fn even(size: u64) -> usize {
@@ -402,6 +408,10 @@ pub fn video(
         let decode = || -> Result<()> {
             mf::enter_thread()?;
             let mut reader = VideoReader::open(&path)?;
+            // The graphics card shrinks its pictures to the player's size,
+            // which leaves `upright` only the turn.
+            let (scaled_width, scaled_height) = unturned(rotation, width, height);
+            reader.shrink_to(scaled_width, scaled_height);
             if start_ms > 0 {
                 reader.seek(start_ms * MS)?;
             }

@@ -414,6 +414,14 @@ impl VideoReader {
         }
     }
 
+    /// Pictures the graphics card decodes come out at `width`×`height`, when
+    /// smaller: shrunk on the card, so a 4K picture is never copied whole.
+    pub fn shrink_to(&mut self, width: usize, height: usize) {
+        if let Decoder::Codecs(codecs) = &mut self.decoder {
+            codecs.shrink_to(width, height);
+        }
+    }
+
     /// Undoes one successful `lighten`.
     pub fn restore(&mut self) {
         match &mut self.decoder {
