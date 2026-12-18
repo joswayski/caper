@@ -758,12 +758,17 @@ async fn voice_bits(state: &AppState, pool: &sqlx::PgPool, member: i64) {
         )
         .await,
     );
-    // Share screen gates starting a share and answering "Still sharing?".
+    // Share screen gates starting a share, adding its sound and answering
+    // "Still sharing?".
     withhold_for_test(pool, member, STREAM).await;
     for (operation, body) in [
         (
             "share",
             json!({"mid":"1","sessionDescription":{"type":"offer","sdp":"offer"}}),
+        ),
+        (
+            "share-audio",
+            json!({"mid":"0","sessionDescription":{"type":"offer","sdp":"offer"}}),
         ),
         ("share-confirm", json!({})),
     ] {

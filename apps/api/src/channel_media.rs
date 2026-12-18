@@ -48,7 +48,7 @@ async fn dispatch(
         "publish" if !monitor => permissions::SPEAK,
         // Asked again at every "Still sharing?", so losing it ends a share
         // by the next check.
-        "share" | "share-confirm" => permissions::STREAM,
+        "share" | "share-audio" | "share-confirm" => permissions::STREAM,
         _ => 0,
     };
     if required != 0 {

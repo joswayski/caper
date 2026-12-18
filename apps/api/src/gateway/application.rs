@@ -2407,6 +2407,7 @@ async fn execute(
                     | "negotiate"
                     | "close"
                     | "share"
+                    | "share-audio"
                     | "share-confirm"
                     | "share-stop"
                     | "turn"

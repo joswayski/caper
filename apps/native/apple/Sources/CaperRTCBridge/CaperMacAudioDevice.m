@@ -830,3 +830,123 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
     return YES;
 }
 @end
+
+enum { kCaperScreenChunk = 2048 };
+
+@interface CaperScreenAudioDevice () <RTCAudioDevice>
+@end
+
+@implementation CaperScreenAudioDevice {
+    // Guards the delegate's block against terminateDevice while delivering.
+    os_unfair_lock _lock;
+    id<RTCAudioDeviceDelegate> _delegate;
+    RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _deliverRecordedData;
+    _Atomic bool _recordingInitialized;
+    _Atomic bool _recording;
+    _Atomic bool _playoutInitialized;
+    _Atomic bool _playing;
+    int16_t _mono[kCaperScreenChunk];
+}
+
+- (instancetype)init {
+    if ((self = [super init])) { _lock = OS_UNFAIR_LOCK_INIT; }
+    return self;
+}
+
+- (double)deviceInputSampleRate { return kCaperSampleRate; }
+- (NSTimeInterval)inputIOBufferDuration { return 0.01; }
+- (NSInteger)inputNumberOfChannels { return 1; }
+- (NSTimeInterval)inputLatency { return 0; }
+- (double)deviceOutputSampleRate { return kCaperSampleRate; }
+- (NSTimeInterval)outputIOBufferDuration { return 0.01; }
+- (NSInteger)outputNumberOfChannels { return 1; }
+- (NSTimeInterval)outputLatency { return 0; }
+- (BOOL)isInitialized {
+    os_unfair_lock_lock(&_lock);
+    BOOL initialized = _delegate != nil;
+    os_unfair_lock_unlock(&_lock);
+    return initialized;
+}
+- (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
+    os_unfair_lock_lock(&_lock);
+    _delegate = delegate;
+    _deliverRecordedData = [delegate.deliverRecordedData copy];
+    os_unfair_lock_unlock(&_lock);
+    return YES;
+}
+- (BOOL)terminateDevice {
+    atomic_store(&_recording, false); atomic_store(&_playing, false);
+    atomic_store(&_recordingInitialized, false); atomic_store(&_playoutInitialized, false);
+    os_unfair_lock_lock(&_lock);
+    _deliverRecordedData = nil; _delegate = nil;
+    os_unfair_lock_unlock(&_lock);
+    return YES;
+}
+// A send-only connection has nothing to play; playout succeeds and stays silent.
+- (BOOL)isPlayoutInitialized { return atomic_load(&_playoutInitialized); }
+- (BOOL)initializePlayout { atomic_store(&_playoutInitialized, true); return YES; }
+- (BOOL)isPlaying { return atomic_load(&_playing); }
+- (BOOL)startPlayout { atomic_store(&_playoutInitialized, true); atomic_store(&_playing, true); return YES; }
+- (BOOL)stopPlayout { atomic_store(&_playing, false); return YES; }
+- (BOOL)isRecordingInitialized { return atomic_load(&_recordingInitialized); }
+- (BOOL)initializeRecording { atomic_store(&_recordingInitialized, true); return YES; }
+- (BOOL)isRecording { return atomic_load(&_recording); }
+- (BOOL)startRecording { atomic_store(&_recordingInitialized, true); atomic_store(&_recording, true); return YES; }
+- (BOOL)stopRecording { atomic_store(&_recording, false); return YES; }
+
+- (void)appendSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    if (!atomic_load(&_recording) || !sampleBuffer || !CMSampleBufferIsValid(sampleBuffer) ||
+        !CMSampleBufferDataIsReady(sampleBuffer)) { return; }
+    CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sampleBuffer);
+    const AudioStreamBasicDescription *description = format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : NULL;
+    // ScreenCaptureKit sends 32-bit float PCM at the configured 48 kHz.
+    if (!description || description->mFormatID != kAudioFormatLinearPCM ||
+        !(description->mFormatFlags & kAudioFormatFlagIsFloat) || description->mBitsPerChannel != 32 ||
+        description->mSampleRate != kCaperSampleRate || description->mChannelsPerFrame == 0 ||
+        description->mChannelsPerFrame > 8) { return; }
+    CMItemCount frames = CMSampleBufferGetNumSamples(sampleBuffer);
+    if (frames <= 0) { return; }
+    UInt32 channels = description->mChannelsPerFrame;
+    BOOL interleaved = !(description->mFormatFlags & kAudioFormatFlagIsNonInterleaved);
+
+    union { AudioBufferList list; uint8_t bytes[offsetof(AudioBufferList, mBuffers) + 8 * sizeof(AudioBuffer)]; } storage;
+    size_t needed = 0;
+    if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, &needed, NULL, 0, NULL, NULL, 0, NULL) != noErr ||
+        needed == 0 || needed > sizeof(storage)) { return; }
+    CMBlockBufferRef block = NULL;
+    if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, NULL, &storage.list, sizeof(storage),
+            kCFAllocatorDefault, kCFAllocatorDefault, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block) != noErr) {
+        return;
+    }
+    const AudioBufferList *list = &storage.list;
+    BOOL sized = interleaved
+        ? list->mNumberBuffers >= 1 && list->mBuffers[0].mData && list->mBuffers[0].mDataByteSize >= (size_t)frames * channels * sizeof(float)
+        : list->mNumberBuffers >= channels;
+    for (UInt32 c = 0; sized && !interleaved && c < channels; c++) {
+        sized = list->mBuffers[c].mData && list->mBuffers[c].mDataByteSize >= (size_t)frames * sizeof(float);
+    }
+    if (sized) {
+        os_unfair_lock_lock(&_lock);
+        __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = _deliverRecordedData;
+        for (CMItemCount offset = 0; deliver && atomic_load(&_recording) && offset < frames; offset += kCaperScreenChunk) {
+            UInt32 count = (UInt32)MIN((CMItemCount)kCaperScreenChunk, frames - offset);
+            for (UInt32 i = 0; i < count; i++) {
+                float sum = 0;
+                for (UInt32 c = 0; c < channels; c++) {
+                    sum += interleaved ? ((const float *)list->mBuffers[0].mData)[(offset + i) * channels + c]
+                                       : ((const float *)list->mBuffers[c].mData)[offset + i];
+                }
+                float sample = sum / channels * 32767.0f;
+                _mono[i] = (int16_t)(sample > 32767.0f ? 32767.0f : sample < -32768.0f ? -32768.0f : sample);
+            }
+            AudioBufferList chunk = {.mNumberBuffers = 1,
+                .mBuffers = {{.mNumberChannels = 1, .mDataByteSize = count * sizeof(int16_t), .mData = _mono}}};
+            AudioUnitRenderActionFlags flags = 0;
+            AudioTimeStamp time = {0};
+            deliver(&flags, &time, 1, count, &chunk, NULL, NULL);
+        }
+        os_unfair_lock_unlock(&_lock);
+    }
+    if (block) { CFRelease(block); }
+}
+@end

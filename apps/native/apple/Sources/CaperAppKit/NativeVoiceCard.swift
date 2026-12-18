@@ -29,7 +29,14 @@ import CaperCore
     private let spaceSepLabel = NativeStyle.label("·", size: 11)
     private let spaceLabel = NativeStyle.label("", size: 11)
     private lazy var share = NativeButton.icon("Share your screen", symbol: "display") { [weak self] in
-        guard let self else { return }; ScreenSharePresentation.toggle(self.model)
+        guard let self else { return }
+        // Starting asks about sound first, as the desktop pickers do.
+        let voice = self.model.voice
+        if voice.screenShare == nil, ScreenSharePresentation.canShare(voice), !ScreenSharePresentation.full(self.model) {
+            self.panels.shareOptions(from: self.share)
+        } else {
+            ScreenSharePresentation.toggle(self.model)
+        }
     }
     private lazy var leave = NativeButton.icon("Disconnect", symbol: "phone.down.fill") { [weak self] in
         guard let self else { return }; VoicePresentation.leave(self.model)

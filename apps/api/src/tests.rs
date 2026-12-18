@@ -26,6 +26,8 @@ struct Mock {
     closes: Mutex<Vec<(String, String)>>,
     /// (operation, provider session) for track and negotiation requests.
     session_calls: std::sync::Mutex<Vec<(&'static str, String)>>,
+    /// The publisher session of every track pulled.
+    pulled_from: std::sync::Mutex<Vec<String>>,
     revocations: Mutex<Vec<String>>,
     remote_offer: AtomicBool,
     block_provision: AtomicBool,
@@ -47,6 +49,7 @@ impl Mock {
             provisioning: AtomicUsize::new(0),
             closes: Mutex::new(vec![]),
             session_calls: std::sync::Mutex::new(vec![]),
+            pulled_from: std::sync::Mutex::new(vec![]),
             revocations: Mutex::new(vec![]),
             remote_offer: AtomicBool::new(true),
             block_provision: AtomicBool::new(false),
@@ -125,6 +128,12 @@ impl Provider for Mock {
             .lock()
             .unwrap()
             .push((operation, session.into()));
+        if operation == "pull" {
+            let mut pulled = self.pulled_from.lock().unwrap();
+            for track in body["tracks"].as_array().unwrap() {
+                pulled.push(track["sessionId"].as_str().unwrap_or_default().into());
+            }
+        }
         if body["tracks"][0]["location"] == "remote" && body["tracks"].as_array().unwrap().len() > 1
         {
             // A batched pull allocates one receiving MID per requested track.
@@ -3863,13 +3872,14 @@ async fn voice_sessions_record_each_stay_and_reconcile_lost_writes(pool: sqlx::P
                 id: video,
                 kind: Kind::Screen,
                 provider_name: format!("caper-{video}"),
+                sender: None,
             },
         );
         p.share = Some(Share {
             id: share,
             started: now,
             confirmed: now,
-            audio: true,
+            audio: false,
         });
         let watcher = r.participants.get_mut(&viewer).unwrap();
         watcher.subscriptions.insert("watch".into(), video);
@@ -3910,8 +3920,29 @@ async fn voice_sessions_record_each_stay_and_reconcile_lost_writes(pool: sqlx::P
         }
     };
     let (shared, watched) = screen(false).await;
-    assert_eq!(shared, Some((users[1], true, false)));
+    assert_eq!(shared, Some((users[1], false, false)));
     assert_eq!(watched, [(users[0], false)]);
+    // Sound added once the share is running (the Mac's) reaches its row.
+    s.update(|r| {
+        let p = r.participants.get_mut(&listener).unwrap();
+        p.share.as_mut().unwrap().audio = true;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let mut audio = false;
+    for _ in 0..100 {
+        audio = sqlx::query_scalar("SELECT audio FROM public.screen_shares WHERE share_id=$1")
+            .bind(share)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if audio {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(audio, "the share's row never recorded its sound");
     // Stopping the share ends its row and its viewer's, never the stays.
     s.update(|r| {
         stop_share_locked(r, listener);

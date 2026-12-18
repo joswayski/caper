@@ -1230,6 +1230,27 @@ struct Track {
     id: Uuid,
     kind: Kind,
     provider_name: String,
+    /// Set when another provider session publishes this track: the Mac sends a
+    /// share's computer sound from its own connection (see `share_audio`).
+    /// Such a track is keyed `sound:<MID>` in `tracks`, so its MID can never
+    /// collide with one on the main session. Absent for older stored state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sender: Option<Sender>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Sender {
+    session: String,
+    mid: String,
+}
+impl Track {
+    /// The provider session and MID publishing this track, given its key in
+    /// `tracks` and its participant's main session.
+    fn location<'a>(&'a self, key: &'a str, session: &'a str) -> (&'a str, &'a str) {
+        match &self.sender {
+            Some(sender) => (&sender.session, &sender.mid),
+            None => (session, key),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1516,6 +1537,7 @@ fn media_routes() -> Router<AppState> {
         .route("/api/media/negotiate", post(negotiate))
         .route("/api/media/close", post(close))
         .route("/api/media/share", post(share))
+        .route("/api/media/share-audio", post(share_audio))
         .route("/api/media/share-confirm", post(share_confirm))
         .route("/api/media/share-stop", post(share_stop))
         .route("/api/media/state", post(update_state))
@@ -3737,6 +3759,7 @@ async fn publish_track(s: &AppState, token: &str, mid: &str, sdp: &str) -> Resul
                 id: track_id,
                 kind: Kind::Microphone,
                 provider_name: provider_name.clone(),
+                sender: None,
             },
         );
         Ok(Ok(()))
@@ -3907,6 +3930,7 @@ async fn share(
                     id: *track,
                     kind: *kind,
                     provider_name: format!("caper-{track}"),
+                    sender: None,
                 },
             );
         }
@@ -3925,6 +3949,115 @@ async fn share(
         if let Some((track, _, _)) = &sound {
             object.insert("audioTrackId".into(), json!(track));
         }
+    }
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ShareAudioInput {
+    /// The computer sound's MID on its own connection.
+    mid: String,
+    session_description: Sdp,
+}
+/// Adds computer sound to the caller's running share from a separate,
+/// send-only provider session. The Mac's WebRTC build gives every audio sender
+/// on one connection the microphone, so it can't send `audioMid` with `share`.
+/// Failing here leaves the share and the call as they were.
+async fn share_audio(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(i): Json<ShareAudioInput>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_enabled(&s)?;
+    if !valid_offer(&i.mid, &i.session_description) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
+    }
+    let token = bearer(&headers)?;
+    let not_sharing =
+        || ApiError::new(StatusCode::NOT_FOUND, "not sharing").with_code("not_sharing");
+    let has_sound = |p: &Participant| p.tracks.values().any(|t| t.kind == Kind::ScreenAudio);
+    let (id, share) = s
+        .update(|r| {
+            let id = authenticate(r, token)?;
+            let p = r.participants.get_mut(&id).unwrap();
+            let share = p.share.ok_or_else(not_sharing)?;
+            if has_sound(p) || p.tracks.len() >= MAX_TRACKS {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "track limit or duplicate track",
+                ));
+            }
+            // Rate limited like every operation, but this session's SDP is its
+            // own, so it doesn't wait for or block the call's negotiation.
+            record_operation(p)?;
+            Ok((id, share.id))
+        })
+        .await?;
+    let session = s.provider.create_session(&s.config).await?;
+    let track = Uuid::new_v4();
+    let provider_name = format!("caper-{track}");
+    let body = json!({
+        "sessionDescription": {"type":"offer","sdp":i.session_description.sdp},
+        "tracks": [{"location":"local","mid":i.mid,"trackName":provider_name,"kind":"audio"}],
+    });
+    let result = s.provider.tracks_new(&s.config, &session, body).await;
+    let valid = result.as_ref().is_ok_and(|v| {
+        validate_provider_envelope(v).is_ok()
+            && v.get("tracks").and_then(Value::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|t| t.get("mid").and_then(Value::as_str) == Some(&i.mid))
+            })
+            && v.pointer("/sessionDescription/type")
+                .and_then(Value::as_str)
+                == Some("answer")
+            && v.pointer("/sessionDescription/sdp")
+                .and_then(Value::as_str)
+                .is_some()
+    });
+    if !valid {
+        enqueue_cleanup(&s, session, i.mid.clone()).await;
+        return Err(ApiError::from(
+            result
+                .err()
+                .unwrap_or_else(|| ProviderError::invalid_response("share_audio")),
+        ));
+    }
+    let key = format!("sound:{}", i.mid);
+    let committed = s
+        .update(|r| {
+            let p = r.participants.get_mut(&id).filter(|p| {
+                p.share.is_some_and(|share_now| share_now.id == share) && !has_sound(p)
+            });
+            // The share stopped, or the caller left, while this was publishing.
+            let Some(p) = p else {
+                enqueue_cleanup_locked(r, session.clone(), i.mid.clone());
+                return Ok(false);
+            };
+            p.tracks.insert(
+                key.clone(),
+                Track {
+                    id: track,
+                    kind: Kind::ScreenAudio,
+                    provider_name: provider_name.clone(),
+                    sender: Some(Sender {
+                        session: session.clone(),
+                        mid: i.mid.clone(),
+                    }),
+                },
+            );
+            if let Some(share) = p.share.as_mut() {
+                share.audio = true;
+            }
+            Ok(true)
+        })
+        .await?;
+    if !committed {
+        return Err(not_sharing());
+    }
+    let mut result = result.unwrap();
+    if let Some(object) = result.as_object_mut() {
+        object.insert("audioTrackId".into(), json!(track));
     }
     Ok(Json(result))
 }
@@ -3973,19 +4106,24 @@ fn stop_share_locked(r: &mut Registry, id: Uuid) {
         return;
     };
     p.share = None;
-    let session = p.session.clone();
-    let mids: Vec<_> = p
+    let keys: Vec<_> = p
         .tracks
         .iter()
         .filter(|(_, t)| t.kind != Kind::Microphone)
-        .map(|(mid, _)| mid.clone())
+        .map(|(key, _)| key.clone())
         .collect();
-    let sources: Vec<_> = mids
-        .iter()
-        .filter_map(|mid| p.tracks.remove(mid).map(|t| t.id))
-        .collect();
-    for mid in mids {
-        enqueue_cleanup_locked(r, session.clone(), mid);
+    let mut closes = vec![];
+    let mut sources = vec![];
+    for key in keys {
+        let Some(t) = p.tracks.remove(&key) else {
+            continue;
+        };
+        let (session, mid) = t.location(&key, &p.session);
+        closes.push((session.to_owned(), mid.to_owned()));
+        sources.push(t.id);
+    }
+    for (session, mid) in closes {
+        enqueue_cleanup_locked(r, session, mid);
     }
     for source in sources {
         close_dependents_locked(r, source);
@@ -4025,9 +4163,12 @@ async fn subscribe_one(s: &AppState, token: &str, track_id: Uuid) -> Result<Json
                 .values()
                 .find_map(|p| {
                     p.tracks
-                        .values()
-                        .find(|t| t.id == track_id)
-                        .map(|t| (p.id, p.session.clone(), t.provider_name.clone(), t.kind))
+                        .iter()
+                        .find(|(_, t)| t.id == track_id)
+                        .map(|(key, t)| {
+                            let session = t.location(key, &p.session).0.to_owned();
+                            (p.id, session, t.provider_name.clone(), t.kind)
+                        })
                 })
                 .ok_or_else(|| {
                     ApiError::new(StatusCode::NOT_FOUND, "track not found").with_code("track_gone")
@@ -4368,9 +4509,12 @@ async fn subscribe_many(
                 let Some((owner, owner_session, name, owner_monitor)) =
                     r.participants.values().find_map(|p| {
                         p.tracks
-                            .values()
-                            .find(|t| t.id == track_id)
-                            .map(|t| (p.id, p.session.clone(), t.provider_name.clone(), p.monitor))
+                            .iter()
+                            .find(|(_, t)| t.id == track_id)
+                            .map(|(key, t)| {
+                                let session = t.location(key, &p.session).0.to_owned();
+                                (p.id, session, t.provider_name.clone(), p.monitor)
+                            })
                     })
                 else {
                     departed.push(track_id);
@@ -4694,8 +4838,9 @@ fn cleanup_participant_locked(r: &mut Registry, p: &Participant) {
             },
         );
     }
-    for mid in p.tracks.keys() {
-        enqueue_cleanup_locked(r, p.session.clone(), mid.clone());
+    for (key, t) in &p.tracks {
+        let (session, mid) = t.location(key, &p.session);
+        enqueue_cleanup_locked(r, session.to_owned(), mid.to_owned());
     }
     for mid in p.subscriptions.keys() {
         enqueue_cleanup_locked(r, p.pull_session().clone(), mid.clone());

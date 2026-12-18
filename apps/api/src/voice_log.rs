@@ -145,7 +145,14 @@ impl Changes {
             joined: missing(&after.stays, &before.stays, stay),
             left: missing(&before.stays, &after.stays, stay),
             emptied: !before.stays.is_empty() && after.stays.is_empty(),
-            shared: missing(&after.shares, &before.shares, share),
+            // A share that gained its sound (the Mac adds it after the video)
+            // is written again, so its row records the sound.
+            shared: missing(&after.shares, &before.shares, share)
+                .into_iter()
+                .chain(after.shares.iter().copied().filter(|s| {
+                    s.audio && before.shares.iter().any(|b| b.share == s.share && !b.audio)
+                }))
+                .collect(),
             unshared: missing(&before.shares, &after.shares, share),
             watched: missing(&after.views, &before.views, view),
             unwatched: missing(&before.views, &after.views, view),
@@ -234,8 +241,12 @@ async fn write_screens(
                   AS s(id, participant, user_id, audio, started, ended)
              JOIN public.channels c ON c.external_id=$1
              ON CONFLICT (share_id) DO UPDATE
-             SET ended_at=greatest(screen_shares.started_at, EXCLUDED.ended_at)
-             WHERE EXCLUDED.ended_at IS NOT NULL AND screen_shares.ended_at IS NULL",
+             SET audio=screen_shares.audio OR EXCLUDED.audio,
+                 ended_at=CASE WHEN EXCLUDED.ended_at IS NOT NULL AND screen_shares.ended_at IS NULL
+                               THEN greatest(screen_shares.started_at, EXCLUDED.ended_at)
+                               ELSE screen_shares.ended_at END
+             WHERE (EXCLUDED.ended_at IS NOT NULL AND screen_shares.ended_at IS NULL)
+                OR (EXCLUDED.audio AND NOT screen_shares.audio)",
         )
         .bind(channel)
         .bind(shares.iter().map(|(s, _)| s.share).collect::<Vec<_>>())

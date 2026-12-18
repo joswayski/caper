@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <CoreMedia/CoreMedia.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -66,6 +67,15 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger syntheticLastPublishedPeak;
 - (BOOL)injectSyntheticPCM:(NSData *)pcm;
 - (nullable NSData *)pullSyntheticPlayoutFrames:(uint32_t)frames;
+@end
+
+/// The audio device of a screen share's sound connection. It records only what
+/// `appendSampleBuffer:` hands it (ScreenCaptureKit's 48 kHz float PCM, mixed
+/// to mono) and plays nothing. It needs its own peer connection factory: a
+/// factory's audio device feeds every audio sender on its connections.
+@interface CaperScreenAudioDevice : NSObject
+/// Call on one serial queue. Dropped unless WebRTC is recording.
+- (void)appendSampleBuffer:(CMSampleBufferRef)sampleBuffer NS_SWIFT_NAME(append(_:));
 @end
 
 NS_ASSUME_NONNULL_END

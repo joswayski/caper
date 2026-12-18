@@ -256,3 +256,87 @@ async fn an_unanswered_still_sharing_check_stops_only_the_share() {
         (StatusCode::NOT_FOUND, &json!("not_sharing"))
     );
 }
+
+#[tokio::test]
+async fn mac_share_sound_publishes_from_its_own_session() {
+    let (s, mock) = state();
+    let a = joined(&s, "a").await;
+    let b = joined(&s, "b").await;
+    let (ta, tb) = (a["token"].as_str().unwrap(), b["token"].as_str().unwrap());
+    let sound = |mid: &str| json!({"mid":mid,"sessionDescription":{"type":"offer","sdp":"v=0"}});
+    assert_eq!(
+        post(&s, "publish", ta, microphone("0")).await.0,
+        StatusCode::OK
+    );
+    // Sound belongs to a running share.
+    let (status, body) = post(&s, "share-audio", ta, sound("0")).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::NOT_FOUND, &json!("not_sharing"))
+    );
+    assert_eq!(
+        post(&s, "share", ta, share("1", None)).await.0,
+        StatusCode::OK
+    );
+    // The sound connection's MID 0 is not the microphone's MID 0.
+    let (status, added) = post(&s, "share-audio", ta, sound("0")).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["sessionDescription"]["type"], "answer");
+    let sound_track: Uuid = added["audioTrackId"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        participant(&s, &a["id"], kinds).await,
+        [
+            ("0".into(), Kind::Microphone),
+            ("1".into(), Kind::Screen),
+            ("sound:0".into(), Kind::ScreenAudio)
+        ]
+    );
+    let a_session = participant(&s, &a["id"], |p| p.session.clone()).await;
+    let sound_session = participant(&s, &a["id"], |p| {
+        p.tracks["sound:0"].sender.as_ref().unwrap().session.clone()
+    })
+    .await;
+    assert_ne!(sound_session, a_session);
+    assert!(participant(&s, &a["id"], |p| p.share.unwrap().audio).await);
+    // One sound per share.
+    assert_eq!(
+        post(&s, "share-audio", ta, sound("0")).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Watchers pull the sound from the session that sends it.
+    let (status, pulled) = post(&s, "subscribe", tb, json!({"trackId":sound_track})).await;
+    assert_eq!(status, StatusCode::OK, "{pulled}");
+    assert_eq!(
+        mock.pulled_from.lock().unwrap().last(),
+        Some(&sound_session)
+    );
+
+    // Stopping closes the sound on its own session and leaves the microphone.
+    assert_eq!(
+        post(&s, "share-stop", ta, json!({})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        participant(&s, &a["id"], kinds).await,
+        [("0".into(), Kind::Microphone)]
+    );
+    let closed = closing(&s, &mock).await;
+    for expected in [
+        (sound_session, "0".to_owned()),
+        (a_session.clone(), "1".into()),
+    ] {
+        assert!(closed.contains(&expected), "{expected:?} not in {closed:?}");
+    }
+    assert!(!closed.contains(&(a_session, "0".into())));
+
+    // A share that already carries sound from `audioMid` can't add more.
+    assert_eq!(
+        post(&s, "share", ta, share("2", Some("3"))).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post(&s, "share-audio", ta, sound("0")).await.0,
+        StatusCode::CONFLICT
+    );
+}
