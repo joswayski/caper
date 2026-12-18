@@ -5,6 +5,7 @@
 //! waits a moment so a burst of reads sends once, and skips phones that were
 //! last given the same count.
 use super::{Outcome, Platform, Workers, delivery::backoff};
+use crate::chat::Chat;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::{StreamExt, stream};
 use sqlx::PgPool;
@@ -19,10 +20,12 @@ const COUNT_CONCURRENCY: usize = 2;
 /// A refresh stops retrying an hour after the read that asked for it.
 const LIFETIME: TimeDelta = TimeDelta::hours(1);
 
-/// After a read that may change `user`'s count: every live phone of the
-/// account refreshes about two seconds later. Best effort; a failure only
+/// After a change to `user`'s count that sent no alert (a read, a reaction):
+/// the account's running apps hear `inbox.changed` at once, and every live
+/// phone refreshes about two seconds later. Best effort; a failure only
 /// leaves phones on their previous count until the next alert or open.
-pub(crate) async fn request(pool: &PgPool, user: i64) {
+pub(crate) async fn request(pool: &PgPool, chat: Option<&Chat>, user: i64) {
+    super::inbox_changed(chat, vec![user]);
     let requested = sqlx::query(
         "INSERT INTO public.notification_badge_syncs(device_id,pending,requested_at,available_at,attempts)
          SELECT d.id,true,now(),now()+interval '2 seconds',0

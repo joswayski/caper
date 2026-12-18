@@ -271,6 +271,8 @@ struct PersonFeed {
 
 struct NotificationFeed {
     head: watch::Sender<i64>,
+    /// Bumped when the account's inbox changed without a new notification.
+    inbox: watch::Sender<u64>,
 }
 
 /// One voice room's watchers on this pod. A single task reads the room once
@@ -646,6 +648,7 @@ impl Application {
                 .or_insert_with(|| {
                     Arc::new(NotificationFeed {
                         head: watch::channel(-1).0,
+                        inbox: watch::channel(0).0,
                     })
                 })
                 .clone();
@@ -761,6 +764,18 @@ impl Application {
         }
         self.notification_changes.lock().unwrap().extend(served);
         self.notifications_wake.notify_one();
+    }
+
+    /// Accounts announced by `push::inbox_changed`: each subscription of a
+    /// served account sends `inbox.changed`.
+    pub(super) fn inbox_changed(&self, users: impl Iterator<Item = i64>) {
+        let feeds = self.notifications.lock().unwrap();
+        for user in users {
+            if let Some(feed) = feeds.get(&user) {
+                feed.inbox
+                    .send_modify(|count| *count = count.wrapping_add(1));
+            }
+        }
     }
 
     /// Like `presence_resync`, for notification announcements.
@@ -1334,6 +1349,11 @@ struct Subscribe {
     /// clients without it treat unknown chat events as a broken stream.
     #[serde(default)]
     embeds: bool,
+    /// The client refreshes its inbox count on `inbox.changed`. Released
+    /// clients without it treat a notification event with no cursor as a
+    /// broken stream.
+    #[serde(default)]
+    inbox: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -1781,6 +1801,9 @@ async fn notification_subscription(
     let user = identity.user.ok_or_else(unauthorized)?;
     let feed = state.application.notifications(user);
     let mut heads = feed.head.subscribe();
+    let mut inbox = feed.inbox.subscribe();
+    // At most one `inbox.changed` a second; later changes wait out the rest.
+    let mut inbox_quiet: Option<tokio::time::Instant> = None;
     let mut auth = identity.auth.clone();
     // A shared poll may lag a reconnect's cursor. Take a current checkpoint
     // once on subscribe; ongoing recovery remains batched per account.
@@ -1855,8 +1878,31 @@ async fn notification_subscription(
                     return Ok(());
                 }
             }
+            res = inbox.changed(), if sub.inbox && inbox_quiet.is_none() => {
+                if res.is_err() {
+                    return Ok(());
+                }
+                identity.check(state).await?;
+                raw_event(out, &sub.id, json!({"type":"inbox.changed"})).await?;
+                inbox_quiet = Some(tokio::time::Instant::now() + INBOX_QUIET);
+                checked = true;
+            }
+            () = sleep_until_some(inbox_quiet) => {
+                inbox_quiet = None;
+                checked = true;
+            }
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
+    }
+}
+
+/// Shortest gap between two `inbox.changed` events on one subscription.
+const INBOX_QUIET: Duration = Duration::from_secs(1);
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

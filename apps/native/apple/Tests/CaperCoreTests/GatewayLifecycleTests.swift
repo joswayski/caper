@@ -102,10 +102,12 @@ final class GatewayLifecycleTests: XCTestCase {
         let subject = gateway(factory)
         _ = await subject.subscribeNotifications { event in
             if let seq = event["seq"] as? String { delivered.append(seq) }
+            if event["type"] as? String == "inbox.changed" { delivered.append("inbox") }
         }
         await eventually { factory.socket(0) != nil }; let old = factory.socket(0)!
         old.push(["type": "hello"])
         let id = await subscribeID(old, kind: "notifications")
+        XCTAssertEqual(old.frames(type: "subscribe").first { $0["kind"] as? String == "notifications" }?["inbox"] as? Bool, true)
         old.push(["type": "event", "id": id, "event": ["type": "ready", "cursor": "9007199254740993"]])
         old.push(["type": "subscribed", "id": id]); old.push(["type": "migrating"])
         await eventually { factory.socket(1) != nil }; let candidate = factory.socket(1)!
@@ -118,9 +120,13 @@ final class GatewayLifecycleTests: XCTestCase {
         old.push(["type": "event", "id": id, "event": event])
         await eventually { delivered == ["9007199254740999"] }
         candidate.push(["type": "event", "id": id, "event": event])
+        // Both sockets announce one inbox change; only the one in use reports it.
+        old.push(["type": "event", "id": id, "event": ["type": "inbox.changed"]])
+        candidate.push(["type": "event", "id": id, "event": ["type": "inbox.changed"]])
+        await eventually { delivered.count == 2 }
         candidate.push(["type": "event", "id": id, "event": ["type": "ready", "cursor": "9007199254741005"]])
         await eventually { old.cancelled }
-        XCTAssertEqual(delivered, ["9007199254740999"])
+        XCTAssertEqual(delivered, ["9007199254740999", "inbox"])
         await subject.stop()
     }
 

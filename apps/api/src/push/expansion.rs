@@ -246,13 +246,13 @@ pub(super) async fn expand(
     .await
     .map_err(|_| ())?;
     let presence_required = attempts <= PRESENCE_ATTEMPTS;
-    let (source, recipients, resolved_audience) = match source {
+    let (source, recipients, held, resolved_audience) = match source {
         Some(source) if source.sendable && source.author.is_some() => {
-            let (recipients, resolved_audience) =
+            let (recipients, held, resolved_audience) =
                 resolve(workers, &source, presence_required).await?;
-            (Some(source), recipients, resolved_audience)
+            (Some(source), recipients, held, resolved_audience)
         }
-        _ => (None, Vec::new(), 0),
+        _ => (None, Vec::new(), Vec::new(), 0),
     };
     let devices = devices(workers, &recipients, presence_required).await?;
     // iPhone titles a channel alert "To you & N others": computed during
@@ -324,6 +324,7 @@ pub(super) async fn expand(
         workers.chat.as_ref(),
         recipients.iter().map(|r| r.id).collect(),
     );
+    super::inbox_changed(workers.chat.as_ref(), held);
     if !recipients.is_empty() {
         tracing::info!(
             event_name = "notifications_created",
@@ -335,11 +336,14 @@ pub(super) async fn expand(
     Ok(())
 }
 
+/// Returns who to notify, the readers whose inbox gains the message although
+/// their settings hold its alert back (paused, muted, a quieter level), and
+/// the audience size.
 async fn resolve(
     workers: &Workers,
     source: &Source,
     presence_required: bool,
-) -> Result<(Vec<Recipient>, i64), ()> {
+) -> Result<(Vec<Recipient>, Vec<i64>, i64), ()> {
     // DMs: the other participant of an accepted conversation (not personal
     // notes) unless either blocked the other; in a group, every other member. Feedback team members visit
     // conversations that asked for them; they are also candidates there. Channels: every reader except
@@ -430,6 +434,7 @@ async fn resolve(
     let audience = candidates.iter().filter(|c| !c.visitor).count() as i64;
     let mentions = Mentions::from(source.mentions.as_ref());
     let mut recipients = Vec::new();
+    let mut held = Vec::new();
     let mut here = Vec::new();
     for candidate in candidates {
         if candidate.blocked {
@@ -478,6 +483,8 @@ async fn resolve(
         };
         if notifies(kind, &preferences) {
             recipients.push(recipient(candidate, kind));
+        } else if in_inbox(kind, &preferences) {
+            held.push(candidate.id);
         }
     }
     if !here.is_empty() {
@@ -497,10 +504,19 @@ async fn resolve(
             };
             if notifies(kind, &preferences) {
                 recipients.push(recipient(candidate, kind));
+            } else if in_inbox(kind, &preferences) {
+                held.push(candidate.id);
             }
         }
     }
-    Ok((recipients, audience))
+    Ok((recipients, held, audience))
+}
+
+/// Whether the inbox lists a message of `kind`: a muted conversation lists
+/// only mentions (`inbox.sql`, `message_activity`).
+fn in_inbox(kind: Kind, preferences: &Preferences) -> bool {
+    !(preferences.channel_muted || preferences.space_muted)
+        || !matches!(kind, Kind::ChannelMessage | Kind::DirectMessage)
 }
 
 fn recipient(candidate: Candidate, kind: Kind) -> Recipient {

@@ -758,7 +758,7 @@ async fn set_reaction(
     Json(input): Json<ReactionInput>,
 ) -> Result<Json<Value>, ApiError> {
     let chat = enabled(&state)?;
-    let event = persist_reaction(
+    let (event, author) = react(
         &chat.pool,
         &channel,
         &message,
@@ -768,6 +768,10 @@ async fn set_reaction(
     )
     .await?;
     chat.wake.notify_one();
+    // Reactions count in the author's inbox but send no alert.
+    if let Some(author) = author {
+        crate::push::badge::request(&chat.pool, Some(chat), author).await;
+    }
     Ok(Json(event))
 }
 
@@ -1309,7 +1313,8 @@ pub(crate) async fn after_send(pool: &PgPool, written: bool, read_by: Option<i64
         tracing::info!(event_name = "chat_committed", "message committed");
     }
     if let Some(user) = read_by {
-        crate::push::badge::request(pool, user).await;
+        // Only phones: the sender's other apps catch up on their next poll.
+        crate::push::badge::request(pool, None, user).await;
     }
 }
 
@@ -1867,6 +1872,7 @@ async fn with_mentions(
     Ok(content)
 }
 
+#[cfg(test)]
 async fn persist_reaction(
     pool: &PgPool,
     channel: &str,
@@ -1875,6 +1881,19 @@ async fn persist_reaction(
     emoji: &str,
     active: bool,
 ) -> Result<Value, ApiError> {
+    Ok(react(pool, channel, message, token, emoji, active).await?.0)
+}
+
+/// Adds or removes one reaction. Returns its `message.reactions` event and,
+/// when the reaction changed on someone else's message, that message's author.
+async fn react(
+    pool: &PgPool,
+    channel: &str,
+    message: &str,
+    token: &str,
+    emoji: &str,
+    active: bool,
+) -> Result<(Value, Option<i64>), ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     let (_, _, _, user_id, _, _) = authorize_sender(&mut tx, token).await?;
     // Match message creation's space -> channel lock order. In particular, a
@@ -1905,15 +1924,15 @@ async fn persist_reaction(
     if let (None, Some(user_id)) = (space_id, user_id) {
         crate::direct::authorize_interaction(&mut tx, channel_id, user_id).await?;
     }
-    let row: Option<(i64, Value)> = sqlx::query_as(
-        "SELECT id,payload FROM public.messages WHERE channel_id=$1 AND external_id=$2 AND deleted_at IS NULL FOR UPDATE",
+    let row: Option<(i64, Value, Option<i64>)> = sqlx::query_as(
+        "SELECT id,payload,user_id FROM public.messages WHERE channel_id=$1 AND external_id=$2 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(channel_id)
     .bind(message)
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (message_id, mut payload) =
+    let (message_id, mut payload, author) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.message_reactions WHERE message_id=$1 AND emoji=$2 AND user_id=$3 AND deleted_at IS NULL)")
         .bind(message_id).bind(emoji).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
@@ -2026,7 +2045,8 @@ async fn persist_reaction(
             .map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
-    Ok(event)
+    let author = author.filter(|author| exists != active && Some(*author) != user_id);
+    Ok((event, author))
 }
 
 async fn persist_pin(

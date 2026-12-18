@@ -1092,6 +1092,20 @@ async fn account_notifications_skip_history_replay_gaps_and_recheck_private_acce
         next(&mut socket, "event", Some("alerts")).await["event"],
         json!({"type":"ready","cursor":live.to_string()})
     );
+    // A subscription that asks for it hears inbox changes that sent no alert.
+    transmit(
+        &mut socket,
+        json!({"type":"subscribe","kind":"notifications","id":"inbox","inbox":true}),
+    )
+    .await;
+    next(&mut socket, "subscribed", Some("inbox")).await;
+    let started = tokio::time::Instant::now();
+    crate::push::inbox_changed(Some(&chat), vec![users[2].0, recipient]);
+    assert_eq!(
+        next(&mut socket, "event", Some("inbox")).await["event"],
+        json!({"type":"inbox.changed"})
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
     transmit(&mut socket, json!({"type":"subscribe","kind":"notifications","id":"other","userIds":[users[0].0.to_string()]})).await;
     assert_eq!(
         next(&mut socket, "error", Some("other")).await["status"],

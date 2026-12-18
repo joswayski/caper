@@ -330,10 +330,13 @@ impl Drop for Control {
 /// profile and space changes (`profiles`), on one socket for the sign-in.
 /// The feed itself handles `notification.retracted`: the notification shown
 /// (or still being prepared) for that message ends, so it closes.
+/// `inbox_changed` runs when the inbox count changed without an alert (a
+/// reaction, a message notification settings held back, a read elsewhere).
 pub fn watch(
     base: &url::Url,
     token: String,
     receive: impl Fn(Alert, Lifetime) + Send + 'static,
+    inbox_changed: impl Fn() + Send + 'static,
     profiles: impl Fn(crate::gateway::ProfileEvent) + Send + 'static,
 ) -> Control {
     let stop = Arc::new(AtomicBool::new(false));
@@ -367,7 +370,7 @@ pub fn watch(
                         Some("heartbeat") => proven = true,
                         Some("hello") => {
                             connection.on_hello(&activity)?;
-                            let mut subscription = json!({"type":"subscribe","id":"notifications","kind":"notifications"});
+                            let mut subscription = json!({"type":"subscribe","id":"notifications","kind":"notifications","inbox":true});
                             if let Some(cursor) = cursor {
                                 subscription["after"] = json!(cursor.to_string());
                             }
@@ -401,6 +404,12 @@ pub fn watch(
                         // An older gateway without `profiles`: live updates are
                         // unavailable on this socket; notifications carry on.
                         Some("error") if frame["id"] == crate::gateway::PROFILES => {}
+                        Some("event")
+                            if frame["id"] == "notifications"
+                                && frame["event"]["type"] == "inbox.changed" =>
+                        {
+                            inbox_changed();
+                        }
                         Some("event") if frame["id"] == "notifications" => {
                             let event = &frame["event"];
                             let ready = event["type"] == "ready";
@@ -1272,6 +1281,7 @@ mod tests {
             &url::Url::parse(&format!("http://{address}/")).unwrap(),
             "test-account".into(),
             move |alert, lifetime| alerts.send((alert, lifetime)).unwrap(),
+            || {},
             move |event| profiles.send(event).unwrap(),
         );
         let (first, shown) = received.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1403,6 +1413,7 @@ mod tests {
                 lifetime.stopped.store(true, Ordering::Relaxed);
                 alerts.send(alert).unwrap();
             },
+            || {},
             move |event| profiles.send(event).unwrap(),
         );
         assert_eq!(
@@ -1480,6 +1491,7 @@ mod tests {
                 let subscription: serde_json::Value =
                     serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
                 assert_eq!(subscription["kind"], "notifications");
+                assert_eq!(subscription["inbox"], true);
                 assert_eq!(subscription["after"].as_str(), after);
                 // Read the profiles subscription too: unread data would turn
                 // this server's close into a reset that loses the frames below.
@@ -1488,6 +1500,14 @@ mod tests {
                 assert_eq!(profiles["kind"], "profiles");
                 let id = subscription["id"].clone();
                 socket.send(Message::Text(json!({"type":"event","id":id,"event":{"type":"ready","cursor":after.unwrap_or("700")}}).to_string().into())).unwrap();
+                // Carries no cursor; the feed keeps its own and this socket.
+                socket
+                    .send(Message::Text(
+                        json!({"type":"event","id":id,"event":{"type":"inbox.changed"}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .unwrap();
                 for (seq, body) in sequences {
                     socket.send(Message::Text(json!({"type":"event","id":id,"event":{
                         "type":"notification.created","seq":seq,"messageId":"message00000001",
@@ -1510,6 +1530,7 @@ mod tests {
             }
         });
         let (send, received) = mpsc::channel();
+        let (changed, inbox_changes) = mpsc::channel();
         let control = watch(
             &url::Url::parse(&format!("http://{address}/")).unwrap(),
             "test-account".into(),
@@ -1519,6 +1540,7 @@ mod tests {
                 }
                 send.send(alert).unwrap();
             },
+            move || changed.send(()).unwrap(),
             |_| {},
         );
         let first = received.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1530,6 +1552,8 @@ mod tests {
         assert_eq!(second.sender_avatar_id, Some(799));
         assert_eq!(second.conversation(), Some("dm0000000001"));
         assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
+        // Once per socket: before the alerts, and again after `migrating`.
+        assert_eq!(inbox_changes.try_iter().count(), 2);
         control.stop();
         server.join().unwrap();
     }

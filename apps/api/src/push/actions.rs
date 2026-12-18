@@ -73,7 +73,12 @@ fn not_found() -> ApiError {
 /// Reads the conversation up to and including `target`: the thread for a
 /// reply, the channel or DM for anything shown there. Later messages stay
 /// unread, and a read position never moves back.
-async fn mark_read(pool: &PgPool, user: i64, target: &Target) -> Result<(), ApiError> {
+async fn mark_read(
+    pool: &PgPool,
+    chat: Option<&crate::chat::Chat>,
+    user: i64,
+    target: &Target,
+) -> Result<(), ApiError> {
     let mut tx = pool.begin().await.map_err(database_error)?;
     if let Some(root) = target.root_id {
         sqlx::query(
@@ -116,7 +121,7 @@ async fn mark_read(pool: &PgPool, user: i64, target: &Target) -> Result<(), ApiE
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
-    super::badge::request(pool, user).await;
+    super::badge::request(pool, chat, user).await;
     Ok(())
 }
 
@@ -135,7 +140,13 @@ async fn read(
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
     let user = principal.user.id;
-    mark_read(pool, user, &target(pool, user, &message).await?).await?;
+    mark_read(
+        pool,
+        state.chat.as_ref(),
+        user,
+        &target(pool, user, &message).await?,
+    )
+    .await?;
     Ok(Json(json!({"badgeCount": badge(pool, user).await?})))
 }
 
@@ -213,7 +224,7 @@ async fn reply(
             payload["id"].as_str().unwrap_or_default().to_owned()
         }
     };
-    mark_read(pool, user.id, &target).await?;
+    mark_read(pool, state.chat.as_ref(), user.id, &target).await?;
     Ok(Json(
         json!({"messageId": id, "badgeCount": badge(pool, user.id).await?}),
     ))
