@@ -318,6 +318,21 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   `audioTrackId`. Errors: `share_off`, `share_limit`, `already_sharing`, and 403
   without Stream. A refused share is rolled back without touching the
   microphone.
+- **Sound from a second connection.** A client whose WebRTC build can't put
+  anything but the microphone on an audio sender (the Mac) adds sound to its
+  running share with `share-audio`: the sound's MID and an offer from a
+  separate, send-only connection. The API creates a provider session for it,
+  publishes the `screenAudio` track from that session (stored on the track as
+  `sender`, absent on every other track and in older state), marks the share as
+  carrying sound and returns the answer with `audioTrackId`. Watchers pull it
+  like any share sound. Errors: 404 `not_sharing`, 409 when the share already
+  has sound, and 403 without Stream; a failure leaves the share running without
+  sound. Stopping the share or leaving closes the sound on its own session.
+  When the call's TURN credentials rotate, the client restarts ICE on that
+  connection too, with `share-audio-restart` (the new TURN `generation` and an
+  offer). The API restarts ICE on the sound's session, as `restart-ice` does on
+  the call's, refusing a stale generation (409) or a caller without share sound
+  (404 `not_sharing`).
 - **Stopping.** `share-stop` (or closing the screen MID) closes both share
   tracks and every subscription to them; the microphone stays. Leaving the call
   also ends the share. Clients compare their own share with the roster and stop
@@ -343,12 +358,19 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   Native clients capture sound with the same rule: only when the platform can
   exclude Caper's own output.
 - Mobile browsers cannot capture a screen; they can watch.
-- **Apple clients.** The Mac app shares a display, window or app from the
-  system's ScreenCaptureKit picker (Caper's own windows are left out), sent
-  through the call's existing connection at the `screenShare` caps, with a live
-  local self-preview (hideable) above the conversation. It shares without sound:
-  its custom audio device feeds every audio track the microphone, so there is no
-  separate track for computer sound, and the share says so. iPhone and iPad
+- **Apple clients.** Share your screen on the Mac first opens a popover with a
+  Share sound switch (remembered, on by default), then the system's
+  ScreenCaptureKit picker for a display, window or app (Caper's own windows are
+  left out). Video goes through the call's existing connection at the
+  `screenShare` caps, with a live local self-preview (hideable) above the
+  conversation. Sound can't share that connection, whose custom audio device
+  feeds every audio sender the microphone, so ScreenCaptureKit captures the
+  shared content's sound with Caper's own output (the call) excluded, and a
+  second factory whose audio device records only that sound (48 kHz stereo, as
+  Windows and Linux capture it, with no echo cancellation or gain control)
+  sends it from its own send-only connection with `share-audio` once the video
+  is live, and moves it to fresh TURN credentials after each renewal. If
+  publishing fails the share carries on without sound and says so. iPhone and iPad
   share the whole screen through a ReplayKit broadcast upload extension
   (`Sources/CaperBroadcast`, target in `broadcast-ios.yml`): Share your screen
   in the call drawer opens the system's broadcast picker with Caper chosen.
@@ -363,11 +385,11 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   `share_off`, no Stream, no call) and every stop the app makes end the
   broadcast with the reason, which iOS shows in its alert; the system's Stop
   (status bar or Control Center) closes the socket and stops the share. It
-  shares without sound, as the Mac, and shows no self-preview (it would show
-  the screen inside itself). "Still sharing?" shows as a card over the
-  workspace and, because sharing usually puts another app in front, as a local
-  notification with Stop sharing and Keep sharing. The extension is off until
-  the team registers the `<CAPER_IOS_BUNDLE_ID>.broadcast` App ID and the
+  shares without sound and shows no self-preview (it would show the screen
+  inside itself). "Still sharing?" shows as a card over the workspace and,
+  because sharing usually puts another app in front, as a local notification
+  with Stop sharing and Keep sharing. The extension is off until the team
+  registers the `<CAPER_IOS_BUNDLE_ID>.broadcast` App ID and the
   `group.<CAPER_IOS_BUNDLE_ID>` App Group (on both App IDs, shared with the
   Share extension). Then set `CAPER_IOS_BROADCAST_EXTENSION=true` for
   `prepare.sh` (repository variable `CAPER_IOS_BROADCAST_EXTENSION` for the

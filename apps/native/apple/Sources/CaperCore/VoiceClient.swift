@@ -66,6 +66,7 @@ private struct TrackRef: Decodable { let mid: String }
 private struct SignalingResponse: Decodable { let sessionDescription: SDP?; let tracks: [TrackRef]?; let requiresImmediateRenegotiation: Bool? }
 private struct SubscribeBody: Encodable { let trackId: String }
 private struct ShareBody: Encodable { let mid: String; let sessionDescription: SDP }
+private struct ShareSoundRestartBody: Encodable { let generation: String; let sessionDescription: SDP }
 private struct NegotiateBody: Encodable { let sessionDescription: SDP }
 private struct StateBody: Encodable { let muted: Bool; let deafened: Bool; let sequence: Int }
 private struct EmptyBody: Encodable {}
@@ -306,6 +307,11 @@ public final class VoiceClient {
     private(set) var screenVideo: [String: RTCVideoTrack] = [:]
     /// Local video track of your own active screen share, for live self-preview.
     public private(set) var ownScreenVideo: RTCVideoTrack?
+    /// Whether your next share carries the computer's sound, as the desktop
+    /// pickers' Share sound switch. Remembered; on until turned off.
+    public var shareSound = UserDefaults.standard.object(forKey: "caper.screenShare.sound") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(shareSound, forKey: "caper.screenShare.sound") }
+    }
     /// Whether this device can share: the Mac through ScreenCaptureKit's picker,
     /// iPhone and iPad through the broadcast extension, in builds that embed it.
     public static var canShareScreen: Bool {
@@ -370,6 +376,14 @@ public final class VoiceClient {
     private var joinChecks: String?
     private var delegate: PeerDelegate?
     private var factory: RTCPeerConnectionFactory?
+    #if os(macOS)
+    /// Records a share's computer sound for its own connection, whose factory
+    /// it backs: the call's factory gives every audio sender the microphone.
+    private let screenAudioDevice = CaperScreenAudioDevice()
+    private var screenAudioFactory: RTCPeerConnectionFactory?
+    /// The call's current TURN generation, so share sound follows renewals.
+    private var turnGeneration: String?
+    #endif
     private static let initializeSSL: Void = { RTCInitializeSSL() }()
     private var gatewayCreated = false
     @ObservationIgnored private lazy var gateway: Gateway = {
@@ -616,6 +630,9 @@ public final class VoiceClient {
             track.isEnabled = !muted
             startLeaseRenewal(generation: attempt, peer: peer)
             if let turn = joined.turn { scheduleTurnRenewal(turn, generation: attempt, peer: peer) }
+            #if os(macOS)
+            turnGeneration = joined.turn?.generation
+            #endif
             if muted != joinedMuted || deafened != joinedDeafened { await syncState() }
         } catch {
             guard generation == attempt else { return }
@@ -1039,11 +1056,10 @@ public final class VoiceClient {
         if next.count != screenVideo.count || next.contains(where: { screenVideo[$0.key] !== $0.value }) { screenVideo = next }
     }
 
-    /// Shares a display, window or app chosen in the system picker. Returns
-    /// once the share is live, refused, or the picker was closed. The Mac
-    /// shares without the computer's sound: the call's audio device carries
-    /// only the microphone. iPhone and iPad start sharing from the system's
-    /// broadcast picker instead (`startBroadcastShare`).
+    /// Shares a display, window or app chosen in the system picker, with the
+    /// computer's sound when `shareSound` is on. Returns once the share is
+    /// live, refused, or the picker was closed. iPhone and iPad start sharing
+    /// from the system's broadcast picker instead (`startBroadcastShare`).
     public func startScreenShare() async {
         #if os(macOS)
         guard phase == .connected, share == nil, streamAllowed, let settings = screenShareSettings,
@@ -1053,7 +1069,8 @@ public final class VoiceClient {
         let callChannelID = channelID
         screenShareNotice = nil
         let source = factory.videoSource(forScreenCast: true)
-        let capture = ScreenCapture(source: source, maxHeight: settings.maxHeight, frameRate: settings.maxFrameRate)
+        let sound = shareSound ? screenAudioDevice : nil
+        let capture = ScreenCapture(source: source, sound: sound, maxHeight: settings.maxHeight, frameRate: settings.maxFrameRate)
         // Closing the picker is not an error.
         guard let filter = await capture.pick() else { capture.stop(); return }
         guard generation == attempt, self.peer === peer, phase == .connected, share == nil else { capture.stop(); return }
@@ -1071,9 +1088,11 @@ public final class VoiceClient {
             return
         }
         guard share === session, generation == attempt else { return }
-        screenShareNotice = "Your screen is shared without sound: the Mac app can’t send your computer’s sound yet."
         await publishScreenShare(session, source: source, factory: factory, peer: peer, token: token,
                                  channelID: callChannelID, settings: settings, attempt: attempt)
+        // Once the call's signaling is free again: sound has its own connection.
+        guard sound != nil, share === session, session.publishedAt != nil, generation == attempt else { return }
+        await startShareSound(session, iceServers: peer.configuration.iceServers, token: token, channelID: callChannelID)
         #endif
     }
 
@@ -1168,6 +1187,93 @@ public final class VoiceClient {
         }
     }
 
+    #if os(macOS)
+    /// Sends a live share's computer sound from a second, send-only connection
+    /// (`share-audio`). Failing leaves the share running without sound, and says so.
+    private func startShareSound(_ session: ShareSession, iceServers: [RTCIceServer], token: String, channelID callChannelID: String?) async {
+        let startedGeneration = turnGeneration
+        if screenAudioFactory == nil { screenAudioFactory = CaperCreateAudioPeerFactory(screenAudioDevice) }
+        do {
+            guard let factory = screenAudioFactory else { throw VoiceError.setup }
+            let configuration = Self.configuration(iceServers: [])
+            configuration.iceServers = iceServers
+            let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": kRTCMediaConstraintsValueTrue])
+            let delegate = PeerDelegate()
+            guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: delegate) else { throw VoiceError.setup }
+            session.sound = peer; session.soundDelegate = delegate
+            // Computer sound is not a voice: no echo cancellation, noise
+            // suppression or gain control on it.
+            let plain = RTCMediaConstraints(mandatoryConstraints: [
+                "googEchoCancellation": kRTCMediaConstraintsValueFalse, "googAutoGainControl": kRTCMediaConstraintsValueFalse,
+                "googNoiseSuppression": kRTCMediaConstraintsValueFalse, "googHighpassFilter": kRTCMediaConstraintsValueFalse,
+            ], optionalConstraints: nil)
+            let track = factory.audioTrack(with: factory.audioSource(with: plain), trackId: "caper-screen-audio")
+            let options = RTCRtpTransceiverInit()
+            options.direction = .sendOnly
+            options.streamIds = ["caper-screen"]
+            guard let transceiver = peer.addTransceiver(with: track, init: options) else { throw VoiceError.setup }
+            let offer = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            try await peer.setLocalDescription(offer)
+            guard share === session, session.sound === peer else { return }
+            guard let local = peer.localDescription, !transceiver.mid.isEmpty else { throw VoiceError.setup }
+            let response: SignalingResponse = try await api.media(channelID: callChannelID, operation: "share-audio", token: token,
+                                                                  body: ShareBody(mid: transceiver.mid, sessionDescription: SDP(type: "offer", sdp: local.sdp)))
+            guard share === session, session.sound === peer else { return }
+            guard let answer = response.sessionDescription else { throw VoiceError.invalidAnswer }
+            try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
+            guard share === session, session.sound === peer else { return }
+            screenShare?.audio = true
+            // TURN renewed while this connected: move it to the new credentials.
+            if let current = turnGeneration, current != startedGeneration, let servers = self.peer?.configuration.iceServers {
+                await restartShareSound(iceServers: servers, turnGeneration: current)
+            }
+        } catch {
+            guard share === session else { return }
+            session.closeSound()
+            screenShareNotice = "Your screen is shared without sound. Stop and share again to try with sound."
+        }
+    }
+
+    /// Moves the share's sound connection to the call's fresh TURN credentials
+    /// with an ICE restart (`share-audio-restart`), before the old ones are
+    /// revoked. A failed try is rolled back, so the sound keeps flowing on the
+    /// old credentials while it retries.
+    private func restartShareSound(iceServers: [RTCIceServer], turnGeneration: String) async {
+        guard let session = share, let peer = session.sound, let token else { return }
+        let callChannelID = channelID
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .seconds(1 << attempt))
+                guard share === session, session.sound === peer else { return }
+            }
+            do {
+                let configuration = peer.configuration
+                configuration.iceServers = iceServers
+                guard peer.setConfiguration(configuration) else { throw VoiceError.setup }
+                peer.restartIce()
+                let offer = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+                try await peer.setLocalDescription(offer)
+                guard share === session, session.sound === peer else { return }
+                guard let local = peer.localDescription else { throw VoiceError.setup }
+                let response: SignalingResponse = try await api.media(channelID: callChannelID, operation: "share-audio-restart", token: token,
+                                                                      body: ShareSoundRestartBody(generation: turnGeneration, sessionDescription: SDP(type: "offer", sdp: local.sdp)))
+                guard share === session, session.sound === peer else { return }
+                guard let answer = response.sessionDescription else { throw VoiceError.invalidAnswer }
+                try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
+                return
+            } catch {
+                guard share === session, session.sound === peer else { return }
+                if peer.signalingState == .haveLocalOffer {
+                    try? await peer.setLocalDescription(RTCSessionDescription(type: .rollback, sdp: ""))
+                }
+                // A newer TURN generation, or a share without sound on the
+                // server, makes retrying pointless; the next renewal tries again.
+                if let failure = error as? APIError, failure.status == 404 || failure.status == 409 { return }
+            }
+        }
+    }
+    #endif
+
     /// What a refused share tells you: the server's limit and switch wording, else Caper's.
     nonisolated static func shareRefusal(_ failure: APIError) -> String {
         switch failure.code {
@@ -1252,6 +1358,7 @@ public final class VoiceClient {
         ShareCheckNotice.remove()
         #endif
         session.stopCapture(reason)
+        session.closeSound()
         if let transceiver = session.transceiver, !transceiver.isStopped {
             transceiver.sender.track = nil
             var directionError: NSError?
@@ -1514,6 +1621,13 @@ public final class VoiceClient {
             }
             guard generation == attempt, self.peer === peer else { return }
             scheduleTurnRenewal(response.turn, generation: attempt, peer: peer)
+            #if os(macOS)
+            // The share's sound connection used the same credentials; it
+            // restarts on its own, outside the call's signaling.
+            let iceServers = configuration.iceServers, renewed = response.turn.generation
+            turnGeneration = renewed
+            Task { await self.restartShareSound(iceServers: iceServers, turnGeneration: renewed) }
+            #endif
         } catch {
             guard generation == attempt, self.peer === peer else { return }
             releaseSignaling(generation: attempt, peer: peer)
@@ -1986,8 +2100,18 @@ public final class VoiceClient {
     var transceiver: RTCRtpTransceiver?
     var publishedAt: Date?
     var timer: Task<Void, Never>?
+    /// The computer sound's own connection, while the share sends sound.
+    var sound: RTCPeerConnection?
+    var soundDelegate: PeerDelegate?
     let stopCapture: @MainActor (String?) -> Void
     init(stopCapture: @escaping @MainActor (String?) -> Void) { self.stopCapture = stopCapture }
+    /// Closes the sound connection off the main thread, as leaving closes the call's.
+    func closeSound() {
+        guard sound != nil else { return }
+        let cleanup = DetachedMediaCleanup(peer: sound, microphone: nil, remoteAudio: [], factory: nil)
+        sound = nil; soundDelegate = nil
+        Task.detached(priority: .userInitiated) { cleanup.finish() }
+    }
 }
 
 private struct TurnRequest: Encodable { let generation: String }

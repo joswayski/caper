@@ -26,6 +26,13 @@ import CaperCore
             ?? (others.count == 1 ? others.first : others.isEmpty ? me : nil)
         participants(from: view, expanding: target)
     }
+    /// Share sound, then the system's share picker.
+    func shareOptions(from view: NSView) {
+        let options = AppKitShareOptions(voice: model.voice, close: { [weak self] in self?.close() }) { [weak self] in
+            guard let self else { return }; ScreenSharePresentation.toggle(self.model)
+        }
+        show(options, from: view)
+    }
     func audio(input: Bool, from view: NSView) {
         show(NativeAudioOptions(voice: model.voice, input: input), from: view)
     }

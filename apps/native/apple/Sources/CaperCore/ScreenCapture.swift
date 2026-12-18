@@ -3,20 +3,23 @@ import CoreMedia
 import Foundation
 import ScreenCaptureKit
 import WebRTC
+import CaperRTCBridge
 
 /// One screen share's capture: a display, window or app chosen in the system
 /// picker (which needs no Screen Recording grant on recent macOS), sent to a
 /// WebRTC screen-cast source at the API's height and frame-rate caps.
 ///
-/// Sound stays out. ScreenCaptureKit could leave Caper's own output out of it
-/// (`excludesCurrentProcessAudio`), but the call's custom audio device feeds
-/// every audio track the microphone, so there is no second track to send it on.
+/// With `sound`, it also captures the shared content's sound, leaving out
+/// Caper's own output (the call) so nobody hears themselves, and hands it to
+/// that device, which sends it on the share's sound connection.
 final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let source: RTCVideoSource
     private let capturer: RTCVideoCapturer
     private let maxHeight: Int
     private let frameRate: Int
+    private let sound: CaperScreenAudioDevice?
     private let queue = DispatchQueue(label: "chat.caper.screen-capture", qos: .userInteractive)
+    private let soundQueue = DispatchQueue(label: "chat.caper.screen-capture.sound", qos: .userInteractive)
     private let lock = NSLock()
     private var picked: CheckedContinuation<SCContentFilter?, Never>?
     private var stream: SCStream?
@@ -27,8 +30,9 @@ final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
     /// Capture stopped without being asked: the system's Stop sharing, or the shared window closed.
     var ended: (@MainActor () -> Void)?
 
-    init(source: RTCVideoSource, maxHeight: Int, frameRate: Int) {
+    init(source: RTCVideoSource, sound: CaperScreenAudioDevice?, maxHeight: Int, frameRate: Int) {
         self.source = source
+        self.sound = sound
         capturer = RTCVideoCapturer(delegate: source)
         self.maxHeight = max(2, maxHeight)
         self.frameRate = max(1, frameRate)
@@ -54,6 +58,7 @@ final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
     func start(_ filter: SCContentFilter) async throws {
         let stream = SCStream(filter: filter, configuration: configuration(for: filter), delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if sound != nil { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: soundQueue) }
         lock.withLock { self.stream = stream }
         try await stream.startCapture()
         // ScreenCaptureKit sends nothing while the screen is still; repeat the
@@ -97,7 +102,12 @@ final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
         configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         configuration.queueDepth = 5
         configuration.showsCursor = true
-        configuration.capturesAudio = false
+        configuration.capturesAudio = sound != nil
+        if sound != nil {
+            configuration.sampleRate = 48_000
+            configuration.channelCount = 2
+            configuration.excludesCurrentProcessAudio = true
+        }
         return configuration
     }
 
@@ -141,6 +151,7 @@ final class ScreenCapture: NSObject, SCContentSharingPickerObserver, SCStreamOut
     // MARK: SCStreamOutput, SCStreamDelegate
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio { sound?.append(sampleBuffer); return }
         guard type == .screen, sampleBuffer.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
