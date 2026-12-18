@@ -322,7 +322,9 @@ public typealias PlatformComposerFont = NSFont
 /// First-character kerning reserves space for the drawing-only URL icon; the
 /// glyph delegate independently hides delimiters in the same source coordinates.
 @MainActor public func highlightDraft(_ storage: NSTextStorage, source: MentionSource) {
-    let projection = MessageFormatting.projection(storage.string)
+    let rawText = storage.string
+    let fullRange = NSRange(location: 0, length: storage.length)
+    let projection = MessageFormatting.projection(rawText)
     let visible = projection.runs.map(\.text).joined()
     let ranges = MentionAutocomplete.draftHighlights(in: visible, source: source).map { range in
         NSRange(location: projection.sourceIndices[range.location],
@@ -343,18 +345,54 @@ public typealias PlatformComposerFont = NSFont
     let boldFont = ComposerDraftFonts.bold
     let monoFont = ComposerDraftFonts.mono
     let monoBoldFont = ComposerDraftFonts.monoBold
+    var hadDelimiters = false
+    if fullRange.length > 0 {
+        storage.enumerateAttribute(.composerDelimiter, in: fullRange, options: .longestEffectiveRangeNotRequired) { value, _, stop in
+            if value != nil { hadDelimiters = true; stop.pointee = true }
+        }
+    }
+    #if os(macOS)
+    var hadToolTips = false
+    if fullRange.length > 0 {
+        storage.enumerateAttribute(.toolTip, in: fullRange, options: .longestEffectiveRangeNotRequired) { value, _, stop in
+            if value != nil { hadToolTips = true; stop.pointee = true }
+        }
+    }
+    #endif
     storage.beginEditing()
-    storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
-    storage.removeAttribute(.obliqueness, range: NSRange(location: 0, length: storage.length))
-    storage.removeAttribute(.composerDelimiter, range: NSRange(location: 0, length: storage.length))
-    storage.removeAttribute(.draftLink, range: NSRange(location: 0, length: storage.length))
-    storage.removeAttribute(.kern, range: NSRange(location: 0, length: storage.length))
-    for key in composerFormattingAttributes { storage.removeAttribute(key, range: NSRange(location: 0, length: storage.length)) }
-    storage.addAttribute(.foregroundColor, value: textColor, range: NSRange(location: 0, length: storage.length))
-    storage.addAttribute(.font, value: baseFont, range: NSRange(location: 0, length: storage.length))
-    let visibleIndices = Set(projection.sourceIndices)
-    for index in 0..<storage.length where !visibleIndices.contains(index) {
-        storage.addAttribute(.composerDelimiter, value: true, range: NSRange(location: index, length: 1))
+    storage.removeAttribute(.backgroundColor, range: fullRange)
+    storage.removeAttribute(.obliqueness, range: fullRange)
+    if hadDelimiters { storage.removeAttribute(.composerDelimiter, range: fullRange) }
+    storage.removeAttribute(.draftLink, range: fullRange)
+    storage.removeAttribute(.kern, range: fullRange)
+    for key in composerFormattingAttributes { storage.removeAttribute(key, range: fullRange) }
+    storage.addAttribute(.foregroundColor, value: textColor, range: fullRange)
+    storage.addAttribute(.font, value: baseFont, range: fullRange)
+    var hasDelimiters = false
+    if projection.sourceIndices.count < fullRange.length {
+        hasDelimiters = true
+        let visibleIndices = projection.sourceIndices
+        var visibleCursor = 0
+        var index = 0
+        let length = fullRange.length
+        while index < length {
+            while visibleCursor < visibleIndices.count && visibleIndices[visibleCursor] < index {
+                visibleCursor += 1
+            }
+            if visibleCursor < visibleIndices.count, visibleIndices[visibleCursor] == index {
+                visibleCursor += 1
+                index += 1
+            } else {
+                let runStart = index
+                let runEnd = visibleCursor < visibleIndices.count ? min(visibleIndices[visibleCursor], length) : length
+                if runEnd > runStart {
+                    storage.addAttribute(.composerDelimiter, value: true, range: NSRange(location: runStart, length: runEnd - runStart))
+                    index = runEnd
+                } else {
+                    index += 1
+                }
+            }
+        }
     }
     var displayed = 0
     var quoted: [Int] = []
@@ -403,16 +441,19 @@ public typealias PlatformComposerFont = NSFont
     }
     // A quoted line is indented past the bar DraftLinkLayoutManager draws
     // (3pt bar and 12pt gap, as web's quote padding).
-    let quote = NSMutableParagraphStyle()
-    quote.firstLineHeadIndent = NativePresentation.quoteIndent
-    quote.headIndent = NativePresentation.quoteIndent
-    var paragraph = NSRange(location: NSNotFound, length: 0)
-    for location in quoted where !NSLocationInRange(location, paragraph) {
-        paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
-        storage.addAttribute(.paragraphStyle, value: quote, range: paragraph)
+    if !quoted.isEmpty {
+        let quote = NSMutableParagraphStyle()
+        quote.firstLineHeadIndent = NativePresentation.quoteIndent
+        quote.headIndent = NativePresentation.quoteIndent
+        var paragraph = NSRange(location: NSNotFound, length: 0)
+        let nsText = rawText as NSString
+        for location in quoted where !NSLocationInRange(location, paragraph) {
+            paragraph = nsText.paragraphRange(for: NSRange(location: location, length: 0))
+            storage.addAttribute(.paragraphStyle, value: quote, range: paragraph)
+        }
     }
     var offset = 0
-    for segment in MessageLinks.segments(in: storage.string) {
+    for segment in MessageLinks.segments(in: rawText) {
         let range = NSRange(location: offset, length: segment.text.utf16.count)
         offset += range.length
         if segment.href != nil,
@@ -427,14 +468,20 @@ public typealias PlatformComposerFont = NSFont
         storage.addAttribute(.backgroundColor, value: color, range: range)
     }
     #if os(macOS)
-    storage.removeAttribute(.toolTip, range: NSRange(location: 0, length: storage.length))
-    for emoji in EmojiArtwork.namedRanges(in: storage.string) {
-        storage.addAttribute(.toolTip, value: ":\(emoji.name):", range: emoji.range)
+    if hadToolTips {
+        storage.removeAttribute(.toolTip, range: fullRange)
+    }
+    if !rawText.utf8.allSatisfy({ $0 < 0x80 }) {
+        for emoji in EmojiArtwork.namedRanges(in: rawText) {
+            storage.addAttribute(.toolTip, value: ":\(emoji.name):", range: emoji.range)
+        }
     }
     #endif
     storage.endEditing()
-    for layout in storage.layoutManagers {
-        layout.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: storage.length), changeInLength: 0, actualCharacterRange: nil)
+    if hadDelimiters || hasDelimiters {
+        for layout in storage.layoutManagers {
+            layout.invalidateGlyphs(forCharacterRange: fullRange, changeInLength: 0, actualCharacterRange: nil)
+        }
     }
 }
 #endif

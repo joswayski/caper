@@ -297,3 +297,6 @@ internal fun toggleFormat(text: String, start: Int, end: Int, style: Int): Forma
 
 /** The [FormatStyle] bits any visible character of the source selection has: the toolbar's pressed buttons (web). */
 internal fun selectionStyles(text: String, start: Int, end: Int): Int = CaperMobile.selectionStyles(text, start, end)
+
+/** Packed toolbar masks for the source selection: active style bits in bits 0..7, allowed toggle bits in bits 8..15. */
+internal fun selectionToolbarMasks(text: String, start: Int, end: Int): Int = CaperMobile.selectionToolbarMasks(text, start, end)

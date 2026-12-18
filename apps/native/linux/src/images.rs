@@ -642,7 +642,7 @@ impl Images {
         let cairo_format = gtk::check_version(4, 14, 0).is_none();
         let (api, signals) = (self.api.clone(), self.signals.clone());
         let (asset, url) = (asset.to_owned(), url.to_owned());
-        std::thread::spawn(move || {
+        caper_client::media::spawn_picture_fetch(move || {
             let mut image = api
                 .fetch_media(&url)
                 .ok()

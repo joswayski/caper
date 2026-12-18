@@ -270,6 +270,20 @@ import QuartzCore
     /// clears it, since replacing text resets its attributes even when the
     /// text comes out the same.
     private var highlighted: (text: String, source: MentionSource)?
+    private struct SuggestionRefreshKey: Equatable {
+        let text: String
+        let selection: NSRange
+        let mentions: MentionSource
+        let editable: Bool
+        let fieldHidden: Bool
+        let focused: Bool
+        let hasMarkedText: Bool
+        let dismissed: Bool
+        let formatDismissed: Bool
+        let selectingDeletion: Bool
+    }
+    private var lastSuggestionRefreshKey: SuggestionRefreshKey?
+    private var lastDraftSuggestionState: (text: String, selection: NSRange)?
     /// The style web carries between typed keys (shared/messages/composer.rs).
     private var typing = ComposerTyping()
     private lazy var send = NativeButton("Send") { [weak self] in self?.submit() }
@@ -1223,6 +1237,8 @@ import QuartzCore
         if composer.string != draft, !composer.hasMarkedText() {
             typing.end()
             highlighted = nil
+            lastSuggestionRefreshKey = nil
+            lastDraftSuggestionState = nil
             composer.string = draft
             composerUndo.removeAllActions()
             composer.setSelectedRange(NSRange(location: composer.string.utf16.count, length: 0))
@@ -1398,7 +1414,22 @@ import QuartzCore
         if chat.composerFocusRequest(inThread: inThread) != nil {
             view.needsLayout = true
         }
-        refreshSuggestions()
+        let mentions = model.composerMentions
+        let currentKey = SuggestionRefreshKey(
+            text: composer.string,
+            selection: composer.selectedRange(),
+            mentions: mentions,
+            editable: composer.isEditable,
+            fieldHidden: composerField.isHidden,
+            focused: composer.isEditable && composer.window?.firstResponder === composer,
+            hasMarkedText: composer.hasMarkedText(),
+            dismissed: suggestionsDismissed,
+            formatDismissed: formatToolbarDismissed,
+            selectingDeletion: composer.selectingDeletion
+        )
+        if lastSuggestionRefreshKey != currentKey {
+            refreshSuggestions(mentions: mentions)
+        }
         if startedRecording {
             typing.end()
             picker.close(restoringFocus: false)
@@ -1860,35 +1891,46 @@ import QuartzCore
     private func draftChanged() {
         composer.needsDisplay = true
         relayoutIfDraftResized()
-        if inThread { model.chat.threadDraft = composer.string }
-        else { model.chat.draft = composer.string; model.chat.draftChanged(composer.string) }
+        let text = composer.string
+        if inThread { model.chat.threadDraft = text }
+        else { model.chat.draft = text; model.chat.draftChanged(text) }
         suggestionsDismissed = false
         refreshSuggestions()
+        lastDraftSuggestionState = (composer.string, composer.selectedRange())
     }
     func textDidEndEditing(_ notification: Notification) {
         if notification.object as? NSTextView === composer {
             typing.end()
+            lastSuggestionRefreshKey = nil
+            lastDraftSuggestionState = nil
             formatToolbar.dismiss()
         }
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !formattingDraft else { return }
-        typing.observe(composer.string, selection: composer.selectedRange())
+        let text = composer.string
+        let selection = composer.selectedRange()
+        typing.observe(text, selection: selection)
+        if let last = lastDraftSuggestionState, last.text == text, last.selection == selection {
+            lastDraftSuggestionState = nil
+            return
+        }
+        lastDraftSuggestionState = nil
         suggestionsDismissed = false
         formatToolbarDismissed = false
         refreshSuggestions()
     }
-    private func refreshSuggestions() {
+    private func refreshSuggestions(mentions precomputedMentions: MentionSource? = nil) {
         guard !formattingDraft else { return }
-        var mentionSource: MentionSource?
+        var mentionSource: MentionSource? = precomputedMentions
         if !composer.hasMarkedText(), let storage = composer.textStorage {
             formattingDraft = true
             let selection = MessageFormatting.normalizedSelection(composer.string, selection: composer.selectedRange())
             if selection != composer.selectedRange() {
                 composer.setSelectedRange(selection, affinity: composer.selectionAffinity, stillSelecting: false)
             }
-            let source = model.composerMentions
+            let source = mentionSource ?? model.composerMentions
             mentionSource = source
             let text = composer.string
             if highlighted.map({ $0.text == text && $0.source == source }) != true {
@@ -1906,20 +1948,35 @@ import QuartzCore
             if !(attributes as NSDictionary).isEqual(to: composer.typingAttributes) { composer.typingAttributes = attributes }
             formattingDraft = false
         }
+        let resolvedMentions = mentionSource ?? model.composerMentions
         let focused = composer.isEditable && composer.window?.firstResponder === composer
         let active = focused && !suggestionsDismissed
-        suggestions.update(active ? NativePresentation.autocomplete(text: composer.string, selection: composer.selectedRange(),
-            markedText: composer.hasMarkedText(), mentions: mentionSource ?? model.composerMentions) : nil)
-        layoutSuggestions()
+        let currentText = composer.string
         let range = composer.selectedRange()
-        let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed
+        let hasMarkedText = composer.hasMarkedText()
+        suggestions.update(active ? NativePresentation.autocomplete(text: currentText, selection: range,
+            markedText: hasMarkedText, mentions: resolvedMentions) : nil)
+        layoutSuggestions()
+        let showFormat = focused && !composerField.isHidden && !hasMarkedText && range.length > 0 && !formatToolbarDismissed
             && !composer.selectingDeletion
         if showFormat {
-            formatToolbar.update(text: composer.string, selection: range)
+            formatToolbar.update(text: currentText, selection: range)
             formatToolbar.present(frame: formatToolbarFrame())
         } else {
             formatToolbar.dismiss()
         }
+        lastSuggestionRefreshKey = SuggestionRefreshKey(
+            text: currentText,
+            selection: range,
+            mentions: resolvedMentions,
+            editable: composer.isEditable,
+            fieldHidden: composerField.isHidden,
+            focused: focused,
+            hasMarkedText: hasMarkedText,
+            dismissed: suggestionsDismissed,
+            formatDismissed: formatToolbarDismissed,
+            selectingDeletion: composer.selectingDeletion
+        )
     }
     private func layoutSuggestions() {
         let width = suggestions.match?.isMention == true ? composerField.frame.width : min(260, composerField.frame.width)
@@ -2109,7 +2166,7 @@ import QuartzCore
             guard !event.modifierFlags.contains(.shift) else { return false }
             acceptSuggestion(suggestions.selected); return true
         case 53:
-            suggestionsDismissed = true; suggestions.update(nil); return true
+            suggestionsDismissed = true; lastSuggestionRefreshKey = nil; lastDraftSuggestionState = nil; suggestions.update(nil); return true
         default: return false
         }
     }
@@ -2125,6 +2182,8 @@ import QuartzCore
         composer.breakUndoCoalescing()
         composer.setSelectedRange(result.selection)
         suggestionsDismissed = true
+        lastSuggestionRefreshKey = nil
+        lastDraftSuggestionState = nil
         suggestions.update(nil)
     }
     private func applyComposerChrome() {
@@ -2141,6 +2200,8 @@ import QuartzCore
 
     @objc private func handleThemeChange() {
         highlighted = nil
+        lastSuggestionRefreshKey = nil
+        lastDraftSuggestionState = nil
         applyComposerChrome()
         emptyTitle.textColor = NativeStyle.text
         emptyNote.textColor = NativeStyle.muted

@@ -232,6 +232,26 @@ pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_selection
     .unwrap_or(0)
 }
 
+/// `CaperMobile.selectionToolbarMasks(text, start, end)`: `crate::selection_toolbar_masks`.
+///
+/// # Safety
+/// Called by the JVM with its environment and a live string.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_chat_caper_android_data_CaperMobile_selectionToolbarMasks(
+    env: *mut JNIEnv,
+    _class: jclass,
+    text: jstring,
+    start: jint,
+    end: jint,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from the JVM's call.
+        unsafe { string(env, text) }
+            .map_or(0, |text| crate::selection_toolbar_masks(&text, start, end))
+    }))
+    .unwrap_or(0)
+}
+
 /// `CaperMobile.composerEdit(previous, next, start, end, continuing)`:
 /// `crate::composer_edit`.
 ///

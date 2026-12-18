@@ -44,6 +44,41 @@ public struct NativeTimelineLayout {
         }
     }
 
+    /// Appends a single new ID at the tail in O(log N) time when the prefix and
+    /// width are unchanged.
+    public mutating func append(id: String) {
+        precondition(indices[id] == nil)
+        let index = ids.count
+        measured.removeValue(forKey: id)
+        let height = estimate
+        ids.append(id)
+        indices[id] = index
+        heights.append(height)
+        // Fenwick tree 1-based slot `n = index + 1` covers `[n - lowbit(n) + 1 ... n]`.
+        let n = index + 1
+        var slotSum = height
+        let lowbit = n & -n
+        var step = 1
+        while step < lowbit {
+            slotSum += sums[n - step]
+            step <<= 1
+        }
+        sums.append(slotSum)
+    }
+
+    /// Drops the cached measurement for a single ID in O(log N) time so it is
+    /// re-measured on the next realize pass.
+    public mutating func invalidate(_ id: String) {
+        guard let index = indices[id], measured.removeValue(forKey: id) != nil else { return }
+        let delta = estimate - heights[index]
+        heights[index] = estimate
+        var cursor = index + 1
+        while cursor < sums.count {
+            sums[cursor] += delta
+            cursor += cursor & -cursor
+        }
+    }
+
     public func isMeasured(_ index: Int) -> Bool { measured[ids[index]] != nil }
     public func height(at index: Int) -> CGFloat { heights[index] }
 

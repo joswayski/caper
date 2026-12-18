@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCustomEmoji, reactionLabel } from "../chat/custom-emoji.ts";
 import { Bell, Check } from "lucide-react";
 import SquishyCaper from "../components/SquishyCaper";
@@ -7,7 +7,7 @@ import Tooltip from "../components/Tooltip";
 import { setApplicationBadge, UNREAD_CHANGED } from "../account/app-badge";
 import { Dialog } from "./Dialog";
 import { listInbox, readInbox, type InboxItem, type InboxFilter } from "./client";
-import { dateFormatter, fullTimestamp, useDateFormat, useTimeFormat } from "../chat/dates.ts";
+import { dateFormatter, fullTimestamp, parseTimestamp, useDateFormat, useTimeFormat } from "../chat/dates.ts";
 import NotificationActions from "./NotificationActions";
 import "./notifications-inbox.css";
 
@@ -370,8 +370,13 @@ export default function NotificationsInbox({
   }, []);
 
   // Reading elsewhere or a live refresh must not evict the reply being drafted.
-  const visibleItems =
-    expanded && !items.some((item) => item.id === expanded.id) ? [...items, { ...expanded, unread: false }] : items;
+  const visibleItems = useMemo(
+    () =>
+      expanded && !items.some((item) => item.id === expanded.id) ? [...items, { ...expanded, unread: false }] : items,
+    [items, expanded],
+  );
+  const groupedItems = useMemo(() => groupItems(visibleItems), [visibleItems]);
+  const shortDateFormatter = useMemo(() => dateFormatter({ month: "short", day: "numeric" }, dateFormat), [dateFormat]);
 
   return (
     <Dialog
@@ -439,7 +444,7 @@ export default function NotificationsInbox({
             data-stale={stale || undefined}
             inert={stale}
           >
-            {groupItems(visibleItems).map((group) => {
+            {groupedItems.map((group) => {
               const [item] = group;
               const names = actorNames(group);
               const detail = summary(group);
@@ -472,7 +477,7 @@ export default function NotificationsInbox({
                   </button>
                   <div className="inbox-meta">
                     <time dateTime={item.createdAt} title={fullTimestamp(item.createdAt, dateFormat, timeFormat)}>
-                      {dateFormatter({ month: "short", day: "numeric" }, dateFormat).format(new Date(item.createdAt))}
+                      {shortDateFormatter.format(parseTimestamp(item.createdAt).date)}
                     </time>
                     {item.unread && (
                       <Tooltip content="Mark read without opening">

@@ -1554,20 +1554,25 @@ pub(crate) async fn send_as(
     // behind this one; the channel row lock below orders this channel.
     let space_id = lock_channel_space(&mut *tx, channel).await?;
     // The third column is the sender's channel bits (`permissions::holds`);
-    // the fourth avoids a separate `feedback_team` lookup inside the lock.
-    let row: Option<(i64, i64, Option<i64>, bool)> = sqlx::query_as(
+    // the fourth avoids a separate `feedback_team` lookup inside the lock;
+    // the fifth avoids a separate `feedback::team_conversation` lookup.
+    let row: Option<(i64, i64, Option<i64>, bool, bool)> = sqlx::query_as(
         "SELECT c.id,c.last_seq,NULLIF(p.bits,0),
-                $2::bigint IS NOT NULL AND EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=$2 AND f.deleted_at IS NULL)
-         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+                $2::bigint IS NOT NULL AND EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=$2 AND f.deleted_at IS NULL),
+                COALESCE(lo.team_account OR hi.team_account, false)
+         FROM public.channels c
+         LEFT JOIN public.spaces s ON s.id=c.space_id
+         LEFT JOIN public.direct_conversations d ON d.channel_id=c.id AND c.space_id IS NULL
+         LEFT JOIN public.users lo ON lo.id=d.low_user_id
+         LEFT JOIN public.users hi ON hi.id=d.high_user_id
          CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
                  AND p.bits&1<>0
                  AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
-                OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
-                    JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
-                    WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND d.channel_id IS NOT NULL
+                    AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL)
                 OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
                 OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
          FOR UPDATE OF c",
@@ -1577,7 +1582,7 @@ pub(crate) async fn send_as(
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (channel_id, head, bits, admin) =
+    let (channel_id, head, bits, admin, is_team_dm) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     permissions::require(bits, permissions::SEND_MESSAGES)?;
     if !attachment_ids.is_empty() || content.get("gif").is_some() {
@@ -1750,10 +1755,7 @@ pub(crate) async fn send_as(
     // In the Caper DM, every new top-level message is feedback by itself.
     let reported = user_id.is_some()
         && (found.contains(&Mention::Feedback)
-            || (!admin
-                && root.is_none()
-                && space_id.is_none()
-                && crate::feedback::team_conversation(&mut *tx, channel_id).await?));
+            || (!admin && root.is_none() && space_id.is_none() && is_team_dm));
     if user_id.is_none() {
         found.retain(|mention| *mention != Mention::Feedback);
     } else if reported && !found.contains(&Mention::Feedback) {
@@ -2338,10 +2340,20 @@ async fn persist_pin(
             .unwrap_or(0)
     };
     if changed {
-        sqlx::query("DELETE FROM public.message_pin_activity WHERE user_id=$1 AND created_at <= now()-interval '1 minute'")
-            .bind(user_id).execute(&mut *tx).await.map_err(database_error)?;
-        let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM public.message_pin_activity a JOIN public.messages m ON m.id=a.message_id WHERE m.channel_id=$1 AND a.user_id=$2 AND a.created_at > now()-interval '1 minute'")
-            .bind(channel_id).bind(user_id).fetch_one(&mut *tx).await.map_err(database_error)?;
+        let recent: i64 = sqlx::query_scalar(
+            "WITH pruned AS (
+                 DELETE FROM public.message_pin_activity
+                 WHERE user_id=$2 AND created_at <= now()-interval '1 minute'
+             )
+             SELECT count(*) FROM public.message_pin_activity a
+             JOIN public.messages m ON m.id=a.message_id
+             WHERE m.channel_id=$1 AND a.user_id=$2 AND a.created_at > now()-interval '1 minute'",
+        )
+        .bind(channel_id)
+        .bind(user_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(database_error)?;
         if recent >= 60 {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -2363,35 +2375,29 @@ async fn persist_pin(
         } else {
             Value::Null
         };
-        sqlx::query("INSERT INTO public.message_pin_activity(message_id,user_id) VALUES($1,$2)")
-            .bind(message_id)
-            .bind(user_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
     }
     payload["pinSeq"] = json!(seq.to_string());
     let event = json!({"type":"message.pin","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":enrich_author(payload.clone(),message_avatar,message_name.as_deref())});
     if changed {
-        sqlx::query("UPDATE public.messages SET payload=$2 WHERE id=$1")
-            .bind(message_id)
-            .bind(payload)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
-        sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)")
-            .bind(channel_id)
-            .bind(seq)
-            .bind(&event)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
-        sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
-            .bind(channel_id)
-            .bind(seq)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
+        sqlx::query(
+            "WITH pa AS (
+                 INSERT INTO public.message_pin_activity(message_id,user_id) VALUES($1,$6)
+             ), msg AS (
+                 UPDATE public.messages SET payload=$2 WHERE id=$1
+             ), ev AS (
+                 INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($3,$4,$5)
+             )
+             UPDATE public.channels SET last_seq=$4 WHERE id=$3",
+        )
+        .bind(message_id)
+        .bind(payload)
+        .bind(channel_id)
+        .bind(seq)
+        .bind(&event)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
         if let (Some(space_id), Some(actor_id)) = (space_id, user_id) {
             let (action, changes) = if active {
                 (

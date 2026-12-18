@@ -176,6 +176,12 @@ pub fn fenced_block_end(c: &[char], lines: &[(usize, usize)], index: usize) -> O
     ((index + 1)..lines.len()).find(|&j| is_closing_fence(c, lines[j].0, lines[j].1))
 }
 
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// Visits visible source byte ranges in order with their style bits. Gaps
 /// are recognized delimiters. Both rendering and editable projections use
 /// this single grammar.
@@ -191,13 +197,19 @@ pub fn visit_runs(text: &str, mut emit: impl FnMut(std::ops::Range<usize>, i32))
         return;
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut protected = Vec::with_capacity(chars.len());
-    for part in links::segments(text) {
-        protected.extend(std::iter::repeat_n(
-            part.href.is_some(),
-            part.text.chars().count(),
-        ));
-    }
+    let protected = if text.contains("://") || contains_ascii_ignore_case(text.as_bytes(), b"www.")
+    {
+        let mut protected = Vec::with_capacity(chars.len());
+        for part in links::segments(text) {
+            protected.extend(std::iter::repeat_n(
+                part.href.is_some(),
+                part.text.chars().count(),
+            ));
+        }
+        protected
+    } else {
+        Vec::new()
+    };
     let mut offsets = Vec::with_capacity(chars.len() + 1);
     offsets.extend(text.char_indices().map(|(i, _)| i));
     offsets.push(text.len());
@@ -271,7 +283,7 @@ fn word(c: Option<&char>) -> bool {
 
 fn marker(c: &[char], protected: &[bool], i: usize, m: &[char]) -> bool {
     c.get(i..i + m.len()) == Some(m)
-        && !protected[i]
+        && (protected.is_empty() || !protected[i])
         && c[..i].iter().rev().take_while(|c| **c == '\\').count() % 2 == 0
         // `***`, `~~~`, `|||` and `` `` `` stay literal; underscores follow word rules.
         && (m[0] == '_'

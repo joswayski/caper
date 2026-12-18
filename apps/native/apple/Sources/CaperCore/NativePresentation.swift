@@ -393,23 +393,6 @@ public enum NativePresentation {
     }
 }
 
-extension AppModel {
-    /// Single context source for SwiftUI, AppKit and UIKit composers. The
-    /// viewer is excluded; channel specials never leak into DMs or visits.
-    public var composerMentions: MentionSource {
-        let viewerID = chat.currentAuthor?.id ?? account?.id
-        if let visit {
-            return .visit(reporter: visit.reporter, messages: chat.messages, people: people, accountID: viewerID)
-        }
-        if let selectedDirectMessageID {
-            let conversation = directMessages.first { $0.id == selectedDirectMessageID }
-            if let group = conversation?.group { return .group(group, accountID: viewerID) }
-            return .direct(peer: conversation?.peer, people: people, accountID: viewerID)
-        }
-        return .space(members: detail?.members ?? [], excluding: viewerID)
-    }
-}
-
 private final class MessageTextCacheKey: NSObject {
     let text: String
     let mentions: [MessageMention]

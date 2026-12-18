@@ -837,6 +837,7 @@ struct Key<'a> {
     reactors: Option<Cow<'a, [ReactorGroup]>>,
     thread_unread: bool,
     expanded: bool,
+    editing: bool,
     /// Revealed spoilers of the message and of its forwarded original.
     revealed: [Option<Cow<'a, HashSet<String>>>; 2],
     /// Refreshed URLs of its files and its forwarded original's.
@@ -892,6 +893,7 @@ impl<'a> Key<'a> {
                 .map(|cache| Cow::Borrowed(cache.groups.as_slice())),
             thread_unread: viewer.thread_unread.contains_key(&message.id),
             expanded: viewer.expanded_quotes.contains(&message.id),
+            editing: viewer.editing_id == Some(message.id.as_str()),
             revealed: [
                 spoiler(message)
                     .then(|| revealed(format!("{}:{}", viewer.surface, message.id)))
@@ -932,6 +934,7 @@ impl<'a> Key<'a> {
             reactors: self.reactors.map(|groups| Cow::Owned(groups.into_owned())),
             thread_unread: self.thread_unread,
             expanded: self.expanded,
+            editing: self.editing,
             revealed: [owned(revealed), owned(forward)],
             fresh: self
                 .fresh

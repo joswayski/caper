@@ -176,20 +176,47 @@ impl Gateway {
                                     _ = state.application.interests.notified() => false,
                                 }
                             } => {
+                                if !from_tick {
+                                    let pending = state.application.take_pending_channels();
+                                    if pending.is_empty() {
+                                        continue;
+                                    }
+                                    let mut added = Vec::new();
+                                    for id in &pending {
+                                        let chat_topic = format!("{}:{id}", chat::TOPIC);
+                                        if !topics.contains(&chat_topic) {
+                                            added.push(chat_topic);
+                                        }
+                                        let typing_topic = format!("{}:{id}", chat::TYPING_TOPIC);
+                                        if !topics.contains(&typing_topic) {
+                                            added.push(typing_topic);
+                                        }
+                                    }
+                                    if !added.is_empty() {
+                                        let result = tokio::time::timeout(
+                                            Duration::from_secs(3),
+                                            sink.subscribe(&added),
+                                        )
+                                        .await;
+                                        if !matches!(result, Ok(Ok(()))) { break; }
+                                        topics.extend(added);
+                                    }
+                                    // Mark newly added (and freshly recreated) feeds ready
+                                    // without scanning every subscribed channel on this pod.
+                                    state.application.mark_registered(&pending);
+                                    continue;
+                                }
+                                // Drain before snapshotting `topics()` so channels added
+                                // afterwards still trigger a delta wakeup.
+                                let _ = state.application.take_pending_channels();
                                 let next = state.application.topics();
                                 let added: Vec<_> = next.difference(&topics).cloned().collect();
                                 let removed: Vec<_> = topics.difference(&next).cloned().collect();
                                 let changed = !added.is_empty() || !removed.is_empty();
-                                if !from_tick && !changed {
-                                    // A freshly recreated ChannelFeed for a topic we still hold
-                                    // has `registered = false`; mark it ready immediately.
-                                    state.application.registered(&topics);
-                                    continue;
-                                }
                                 let result = tokio::time::timeout(Duration::from_secs(3), async {
                                     if !added.is_empty() { sink.subscribe(added).await?; }
                                     if !removed.is_empty() { sink.unsubscribe(removed).await?; }
-                                    if from_tick { sink.ping::<Vec<String>>().await?; }
+                                    sink.ping::<Vec<String>>().await?;
                                     Ok::<_, redis::RedisError>(())
                                 }).await;
                                 if !matches!(result, Ok(Ok(()))) { break; }

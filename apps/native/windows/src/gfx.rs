@@ -981,3 +981,15 @@ pub fn hit_point(layout: &IDWriteTextLayout, x: f32, y: f32) -> u32 {
     }
     m.textPosition + if trailing.as_bool() { m.length } else { 0 }
 }
+
+/// Combines `on_text` and `hit_point` into a single DirectWrite `HitTestPoint` call.
+pub fn hit_text_point(layout: &IDWriteTextLayout, x: f32, y: f32) -> Option<u32> {
+    let (mut trailing, mut inside) = (BOOL(0), BOOL(0));
+    let mut m = DWRITE_HIT_TEST_METRICS::default();
+    unsafe {
+        let _ = layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m);
+    }
+    inside
+        .as_bool()
+        .then_some(m.textPosition + if trailing.as_bool() { m.length } else { 0 })
+}

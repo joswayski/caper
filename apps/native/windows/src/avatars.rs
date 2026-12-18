@@ -69,29 +69,35 @@ struct BgraFrame {
 type GlowColors = Option<[caper_client::space_glow::Rgb; 2]>;
 type Loaded = (u64, String, String, Option<(Vec<BgraFrame>, GlowColors)>);
 
+struct Frame {
+    bitmap: ID2D1Bitmap1,
+    brush: std::cell::OnceCell<ID2D1BitmapBrush1>,
+    delay: Duration,
+}
+
 /// An uploaded picture on the GPU: its frames, total pixel bytes and how long each shows.
 struct Picture {
-    frames: Vec<(ID2D1Bitmap1, Duration)>,
+    frames: Vec<Frame>,
     total: Duration,
     bytes: usize,
 }
 
 impl Picture {
     /// The frame due now and how long until the next one; a still has none.
-    fn now(&self, motion: bool) -> (&ID2D1Bitmap1, Option<Duration>) {
+    fn now(&self, motion: bool) -> (&Frame, Option<Duration>) {
         if !motion || self.frames.len() < 2 || self.total.is_zero() {
-            return (&self.frames[0].0, None);
+            return (&self.frames[0], None);
         }
         let total = self.total.as_millis().max(1);
         let mut at = (EPOCH.with(|e| e.elapsed()).as_millis() % total) as u64;
-        for (bitmap, delay) in &self.frames {
-            let d = delay.as_millis() as u64;
+        for frame in &self.frames {
+            let d = frame.delay.as_millis() as u64;
             if at < d {
-                return (bitmap, Some(Duration::from_millis(d - at)));
+                return (frame, Some(Duration::from_millis(d - at)));
             }
             at -= d;
         }
-        (&self.frames[0].0, Some(Duration::from_millis(10)))
+        (&self.frames[0], Some(Duration::from_millis(10)))
     }
 }
 
@@ -440,54 +446,85 @@ fn mascot(dc: &ID2D1DeviceContext, index: u16) -> Option<ID2D1Bitmap1> {
     svg_bitmap(dc, svg.as_bytes(), MASCOT_EDGE)
 }
 
+struct DrawnFrame {
+    bitmap: ID2D1Bitmap1,
+    brush: Option<ID2D1BitmapBrush1>,
+    picture: bool,
+    next: Option<Duration>,
+}
+
+fn frame(dc: &ID2D1DeviceContext, avatar: &Avatar) -> Option<DrawnFrame> {
+    let shown = picture_frame(dc, avatar);
+    if let Some(next) = shown.as_ref().and_then(|f| f.next) {
+        DUE.set(Some(DUE.get().map_or(next, |d| d.min(next))));
+    }
+    shown
+}
+
 /// The bitmap `avatar` shows now and whether it is an uploaded picture
 /// (drawn as a rounded square) rather than a mascot (drawn whole); a
 /// picture not loaded yet starts loading. `None`: draw the initials.
 pub fn bitmap(dc: &ID2D1DeviceContext, avatar: &Avatar) -> Option<(ID2D1Bitmap1, bool)> {
-    frame(dc, avatar).map(|(bitmap, picture, _)| (bitmap, picture))
+    frame(dc, avatar).map(|f| (f.bitmap, f.picture))
 }
 
 /// When `avatar`'s next frame is due, for an animated picture that is
 /// playing; `None` for a still, a mascot or with reduced motion.
 pub fn next_frame(dc: &ID2D1DeviceContext, avatar: &Avatar) -> Option<Duration> {
-    frame(dc, avatar).and_then(|(_, _, next)| next)
+    frame(dc, avatar).and_then(|f| f.next)
 }
 
-fn frame(
-    dc: &ID2D1DeviceContext,
-    avatar: &Avatar,
-) -> Option<(ID2D1Bitmap1, bool, Option<Duration>)> {
-    let shown = picture_frame(dc, avatar);
-    if let Some((_, _, Some(next))) = &shown {
-        DUE.set(Some(DUE.get().map_or(*next, |d| d.min(*next))));
+fn frame_brush(dc: &ID2D1DeviceContext, f: &Frame) -> Option<ID2D1BitmapBrush1> {
+    if let Some(brush) = f.brush.get() {
+        return Some(brush.clone());
     }
-    shown
+    let brush = unsafe {
+        dc.CreateBitmapBrush(
+            &f.bitmap,
+            Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            }),
+            None,
+        )
+        .ok()?
+    };
+    let _ = f.brush.set(brush.clone());
+    Some(brush)
 }
 
-fn picture_frame(
-    dc: &ID2D1DeviceContext,
-    avatar: &Avatar,
-) -> Option<(ID2D1Bitmap1, bool, Option<Duration>)> {
+fn picture_frame(dc: &ID2D1DeviceContext, avatar: &Avatar) -> Option<DrawnFrame> {
     CACHE.with_borrow_mut(|c| {
         if let Some((asset, url)) = &avatar.picture {
             let motion = crate::files::motion();
             if let Some(p) = c.pictures.get(asset).cloned() {
                 c.touch(asset);
-                let (b, next) = p.now(motion);
-                return Some((b.clone(), true, next));
+                let (f, next) = p.now(motion);
+                let brush = frame_brush(dc, f);
+                return Some(DrawnFrame {
+                    bitmap: f.bitmap.clone(),
+                    brush,
+                    picture: true,
+                    next,
+                });
             }
             if let Some(frames) = c.decoded.remove(asset) {
                 let bytes: usize = frames.iter().map(|frame| frame.pixels.len()).sum();
-                let bitmaps: Option<Vec<_>> = frames
+                let bitmaps: Option<Vec<Frame>> = frames
                     .iter()
                     .map(|frame| {
                         crate::gfx::bitmap_on(dc, frame.width, frame.height, &frame.pixels)
                             .ok()
-                            .map(|b| (b, frame.delay))
+                            .map(|bitmap| Frame {
+                                bitmap,
+                                brush: std::cell::OnceCell::new(),
+                                delay: frame.delay,
+                            })
                     })
                     .collect();
                 if let Some(frames) = bitmaps.filter(|f| !f.is_empty()) {
-                    let total = frames.iter().map(|(_, d)| *d).sum();
+                    let total = frames.iter().map(|f| f.delay).sum();
                     let p = std::rc::Rc::new(Picture {
                         frames,
                         total,
@@ -496,8 +533,14 @@ fn picture_frame(
                     c.pictures.insert(asset.clone(), p.clone());
                     c.touch(asset);
                     c.trim_pictures();
-                    let (b, next) = p.now(motion);
-                    return Some((b.clone(), true, next));
+                    let (f, next) = p.now(motion);
+                    let brush = frame_brush(dc, f);
+                    return Some(DrawnFrame {
+                        bitmap: f.bitmap.clone(),
+                        brush,
+                        picture: true,
+                        next,
+                    });
                 }
             }
             if let Some(url) = url {
@@ -506,7 +549,12 @@ fn picture_frame(
         }
         let index = avatar.mascot?;
         if let Some(existing) = c.mascots.get(&index) {
-            return existing.clone().map(|b| (b, false, None));
+            return existing.clone().map(|bitmap| DrawnFrame {
+                bitmap,
+                brush: None,
+                picture: false,
+                next: None,
+            });
         }
         while c.mascots.len() >= MAX_MASCOTS {
             let Some(oldest) = c.mascot_order.pop_front() else {
@@ -517,7 +565,12 @@ fn picture_frame(
         let created = mascot(dc, index);
         c.mascots.insert(index, created.clone());
         c.mascot_order.push_back(index);
-        created.map(|b| (b, false, None))
+        created.map(|bitmap| DrawnFrame {
+            bitmap,
+            brush: None,
+            picture: false,
+            next: None,
+        })
     })
 }
 
@@ -536,7 +589,7 @@ fn fetch(c: &mut Cache, asset: &str, url: &str) {
     let whole = c.whole.contains(asset);
     let compute_glow = !whole && c.want_glow.contains(asset);
     let (asset, url) = (asset.to_owned(), url.to_owned());
-    std::thread::spawn(move || {
+    caper_client::media::spawn_picture_fetch(move || {
         let loaded = api
             .fetch_media(&url)
             .ok()
@@ -684,7 +737,13 @@ pub fn draw_thumbnail(
 /// `radius`, or the mascot whole. False when neither is ready, so the
 /// caller draws its initials.
 pub fn draw(dc: &ID2D1DeviceContext, avatar: &Avatar, r: D2D_RECT_F, radius: f32) -> bool {
-    let Some((bitmap, picture)) = bitmap(dc, avatar) else {
+    let Some(DrawnFrame {
+        bitmap,
+        brush,
+        picture,
+        ..
+    }) = frame(dc, avatar)
+    else {
         return false;
     };
     unsafe {
@@ -703,31 +762,21 @@ pub fn draw(dc: &ID2D1DeviceContext, avatar: &Avatar, r: D2D_RECT_F, radius: f32
             );
             return true;
         }
+        let Some(brush) = brush else {
+            return false;
+        };
         let (sx, sy) = (
             (r.right - r.left) / size.width as f32,
             (r.bottom - r.top) / size.height as f32,
         );
-        let Ok(brush) = dc.CreateBitmapBrush(
-            &bitmap,
-            Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-            }),
-            Some(&D2D1_BRUSH_PROPERTIES {
-                opacity: 1.0,
-                transform: Matrix3x2 {
-                    M11: sx,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: sy,
-                    M31: r.left,
-                    M32: r.top,
-                },
-            }),
-        ) else {
-            return false;
-        };
+        brush.SetTransform(&Matrix3x2 {
+            M11: sx,
+            M12: 0.0,
+            M21: 0.0,
+            M22: sy,
+            M31: r.left,
+            M32: r.top,
+        });
         dc.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
                 rect: r,

@@ -387,6 +387,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let showSend = hasDraftContent
         let showMic = !showSend && microphone.content != nil && !showingRecording
         let wasHidden = send.isHidden
+        let wasTrailingHidden = trailingSlot.isHidden
         if !showSend {
             send.layer.removeAllAnimations()
             send.transform = .identity
@@ -394,6 +395,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         send.isHidden = !showSend
         microphone.isHidden = !showMic
         trailingSlot.isHidden = !showSend && !showMic
+        if wasHidden != send.isHidden || wasTrailingHidden != trailingSlot.isHidden {
+            heightDirty = true
+        }
         if animateSend && showSend && wasHidden { SendArrival.play(send) }
     }
 
@@ -890,7 +894,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         submitted?()
     }
 
+    private var lastLayoutWidth: CGFloat = 0
+    private var heightDirty = true
+
     private func refresh() {
+        heightDirty = false
         // As SwiftUI's composer: VoiceOver reads the draft as it will be sent.
         textView.accessibilityValue = textView.text
         placeholder.isHidden = !textView.text.isEmpty
@@ -924,11 +932,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             fieldBottomShadeMask.path = nil
         }
         CATransaction.commit()
-        // Measure the draft at the width it has now: Send arriving (as dictated
-        // words land) narrows the box, and a height taken at the old width
-        // clipped the last line.
-        field.layoutIfNeeded()
-        refresh()
+        // Measure the draft only when the composer's width changes or its
+        // trailing slot / height was marked dirty.
+        if bounds.width != lastLayoutWidth || heightDirty {
+            lastLayoutWidth = bounds.width
+            field.layoutIfNeeded()
+            refresh()
+        }
     }
 
     /// The lock hint draws above the microphone, outside this view's bounds.

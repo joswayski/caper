@@ -299,6 +299,43 @@ struct RoomRead {
     /// Lazily serialized & pre-signed `public_snapshot` event JSON shared by
     /// all call participants watching this room revision.
     public_snapshot: Arc<std::sync::OnceLock<Arc<str>>>,
+    /// Lazily serialized & pre-signed `presence_snapshot(registry, None)` event
+    /// JSON shared by all sidebar voice watchers who are not seated in this call.
+    presence_snapshot: Arc<std::sync::OnceLock<Arc<str>>>,
+}
+
+impl RoomRead {
+    /// Returns a pre-signed `snapshot` event JSON for a sidebar voice watcher.
+    /// Viewers who are not seated in the room (the vast majority of sidebar
+    /// watchers) share one lazily serialized & picture-signed `Arc<str>` per
+    /// room revision; a seated participant's other devices still get `own: true`.
+    fn presence_snapshot_for(
+        &self,
+        viewer: Option<i64>,
+        cdn: Option<&crate::assets::CdnSigner>,
+    ) -> Arc<str> {
+        let is_participant = viewer.is_some_and(|user| {
+            self.registry
+                .participants
+                .values()
+                .any(|p| p.monitor.is_none() && p.user_id == Some(user))
+        });
+        if !is_participant {
+            return self
+                .presence_snapshot
+                .get_or_init(|| {
+                    let mut value = crate::presence_snapshot(&self.registry, None);
+                    value["type"] = json!("snapshot");
+                    let signed = crate::pictures::sign_frame(value, cdn);
+                    Arc::from(signed.to_string())
+                })
+                .clone();
+        }
+        let mut value = crate::presence_snapshot(&self.registry, viewer);
+        value["type"] = json!("snapshot");
+        let signed = crate::pictures::sign_frame(value, cdn);
+        Arc::from(signed.to_string())
+    }
 }
 
 /// A media subscription's place among its room's watchers.
@@ -356,6 +393,7 @@ async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed:
                         registry,
                         access: Arc::new(access),
                         public_snapshot: Arc::new(std::sync::OnceLock::new()),
+                        presence_snapshot: Arc::new(std::sync::OnceLock::new()),
                     })));
                 } else {
                     published = None;
@@ -503,6 +541,9 @@ pub(super) struct Application {
     broker: Mutex<Option<redis::aio::MultiplexedConnection>>,
     idle_seconds: u64,
     channels: Mutex<HashMap<String, Arc<ChannelFeed>>>,
+    /// Newly created or unregistered channel IDs awaiting pub/sub `SUBSCRIBE`,
+    /// drained on `interests.notified()` to avoid O(C) topic set rebuilds.
+    pending_channels: Mutex<std::collections::HashSet<String>>,
     people: Mutex<HashMap<String, Arc<PersonFeed>>>,
     presence_updates: PresenceUpdates,
     presence_epoch: std::sync::atomic::AtomicU64,
@@ -601,9 +642,33 @@ impl Application {
             })
             .clone();
         if inserted || !*feed.registered.borrow() {
+            self.pending_channels.lock().unwrap().insert(id.to_owned());
             self.interests.notify_one();
         }
         feed
+    }
+
+    /// Drains newly interested channel IDs so the pub/sub loop can subscribe
+    /// only the delta instead of rebuilding all `2 * C` topic strings.
+    pub(super) fn take_pending_channels(&self) -> Vec<String> {
+        self.pending_channels.lock().unwrap().drain().collect()
+    }
+
+    /// Marks the given channel IDs as registered once subscribed in Valkey.
+    pub(super) fn mark_registered(&self, channel_ids: &[String]) {
+        let channels = self.channels.lock().unwrap();
+        for id in channel_ids {
+            if let Some(feed) = channels.get(id) {
+                feed.registered.send_if_modified(|old| {
+                    if *old {
+                        false
+                    } else {
+                        *old = true;
+                        true
+                    }
+                });
+            }
+        }
     }
 
     pub(super) fn topics(&self) -> std::collections::HashSet<String> {
@@ -2382,9 +2447,8 @@ async fn media_subscription(
                     });
                     pre_signed_event(out, &prefix, json.clone()).await?;
                 } else {
-                    let mut value = crate::presence_snapshot(registry, identity.user);
-                    value["type"] = json!("snapshot");
-                    event(out, &sub.id, value).await?;
+                    let json = read.presence_snapshot_for(identity.user, state.chat.cdn.as_deref());
+                    pre_signed_event(out, &prefix, json).await?;
                 }
                 if revision.is_none() {
                     subscribed(out, &sub.id).await?;

@@ -62,19 +62,11 @@ enum UIKitStyle {
     static let voiceOff = CaperTheme.UI.voiceOff
     static let green = CaperTheme.UI.green
 
-    enum Weight { case regular, medium, bold, black }
+    enum Weight: UInt8, Hashable { case regular, medium, bold, black }
 
     /// Inrond at a fixed size, scaled with the reader's text size.
     static func font(_ size: CGFloat, _ weight: Weight = .regular, scaled: Bool = true) -> UIFont {
-        let name: String
-        switch weight {
-        case .regular: name = "Figtree-Regular"
-        case .medium: name = "Figtree-Medium"
-        case .bold: name = "Figtree-Bold"
-        case .black: name = "Figtree-Black"
-        }
-        let font = UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
-        return scaled ? UIFontMetrics.default.scaledFont(for: font) : font
+        UIKitFontCache.shared.font(size, weight, scaled: scaled)
     }
 
     static func label(_ text: String = "", size: CGFloat = 14, weight: Weight = .regular, color: UIColor = text) -> UILabel {
@@ -302,5 +294,57 @@ extension NSLayoutConstraint {
         link = nil
         work?()
         work = nil
+    }
+}
+
+private final class UIKitFontCache: @unchecked Sendable {
+    static let shared = UIKitFontCache()
+
+    private struct Key: Hashable {
+        let sizeTenths: Int
+        let weight: UIKitStyle.Weight
+        let scaled: Bool
+        let category: String
+    }
+
+    private let lock = NSLock()
+    private var fonts: [Key: UIFont] = [:]
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: UIContentSizeCategory.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.fonts.removeAll()
+            self.lock.unlock()
+        }
+    }
+
+    func font(_ size: CGFloat, _ weight: UIKitStyle.Weight, scaled: Bool) -> UIFont {
+        let category = scaled ? UITraitCollection.current.preferredContentSizeCategory.rawValue : ""
+        let key = Key(sizeTenths: Int((size * 10).rounded()), weight: weight, scaled: scaled, category: category)
+        lock.lock()
+        if let cached = fonts[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let name: String
+        switch weight {
+        case .regular: name = "Figtree-Regular"
+        case .medium: name = "Figtree-Medium"
+        case .bold: name = "Figtree-Bold"
+        case .black: name = "Figtree-Black"
+        }
+        let base = UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
+        let resolved = scaled ? UIFontMetrics.default.scaledFont(for: base) : base
+        lock.lock()
+        fonts[key] = resolved
+        lock.unlock()
+        return resolved
     }
 }

@@ -174,6 +174,7 @@ export function withEmbeds(message: ChatMessage, revision: number, embeds: unkno
 /** The first link in a draft that will get a card (the API's rule: links
  * written `<like this>` and Caper message links get none), for the composer preview. */
 export function previewLink(draft: string): string | undefined {
+  if (!draft.includes(".") || (!draft.includes("://") && !/www\./i.test(draft))) return undefined;
   const segments = linkSegments(draft);
   for (const [index, segment] of segments.entries()) {
     if (!segment.href) continue;

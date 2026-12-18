@@ -6777,7 +6777,7 @@ impl App {
                             dc,
                             rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
                             RAIL_TILE_RADIUS + 3.0,
-                            &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.26), None)?,
+                            &g.solid_alpha(theme::text(), 0.26)?,
                         );
                     }
                     // egui dims a muted space's tile and badges its corner
@@ -6789,10 +6789,7 @@ impl App {
                                 dc,
                                 r,
                                 RAIL_TILE_RADIUS,
-                                &dc.CreateSolidColorBrush(
-                                    &gfx::color(theme::blackout(), 0.5),
-                                    None,
-                                )?,
+                                &g.solid_alpha(theme::blackout(), 0.5)?,
                             );
                         }
                     } else {
@@ -6802,13 +6799,7 @@ impl App {
                         emoji::apply(&l, &initial, 13.0, 1.0)?;
                         l.SetMaxHeight(h)?;
                         if muted {
-                            text::draw(
-                                dc,
-                                &l,
-                                r.left,
-                                r.top,
-                                &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?,
-                            );
+                            text::draw(dc, &l, r.left, r.top, &g.solid_alpha(theme::text(), 0.5)?);
                         } else {
                             text::draw(dc, &l, r.left, r.top, &g.brushes.text);
                         }
@@ -7083,9 +7074,8 @@ impl App {
                     }
                 }
                 // egui halves a muted row's colours.
-                let dim_text = dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?;
-                let dim_muted =
-                    dc.CreateSolidColorBrush(&gfx::color(theme::text_muted(), 0.5), None)?;
+                let dim_text = g.solid_alpha(theme::text(), 0.5)?;
+                let dim_muted = g.solid_alpha(theme::text_muted(), 0.5)?;
                 let title = c.spaces.get(c.space).map_or("Caper", |s| s.name.as_str());
                 let official = c.spaces.get(c.space).is_some_and(|s| s.official);
                 let t = g.layout(&gfx::wide(title), &g.formats.space, 10_000.0)?;

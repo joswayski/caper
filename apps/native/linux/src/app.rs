@@ -956,6 +956,10 @@ pub struct App {
     /// What the composer's and the thread's reply shelves show, so a render
     /// rebuilds one only when its quote's media changed.
     reply_shelves: RefCell<[Option<ShelfKey>; 2]>,
+    /// Last rendered "Also send to <b>…</b>" destination label.
+    thread_broadcast_dest: RefCell<Option<String>>,
+    /// Last rendered `Compose::Edit` GIF chip title, if shown in `compose_shelf`.
+    edit_gif_chip: RefCell<Option<String>>,
     /// The rail's last rendered structure and buttons; selection updates in place.
     rail_key: RefCell<Option<RailKey>>,
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
@@ -1288,6 +1292,8 @@ pub fn start(
         rendered_files: Cell::new(u64::MAX),
         rendered_members: RefCell::default(),
         reply_shelves: RefCell::default(),
+        thread_broadcast_dest: RefCell::default(),
+        edit_gif_chip: RefCell::default(),
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
         channels_key: RefCell::default(),
@@ -6299,7 +6305,9 @@ impl App {
         self.wakes.draining();
         let mut typing = false;
         let mut presence = false;
-        // Only typing and presence arrived: no row, page or panel changed.
+        let mut voice_layout = false;
+        // Only typing, presence, or voice roster/status arrived: no row, page
+        // or modal state changed, so skip full `render()` / `render_rows()`.
         let mut ambient = None;
         let mut forwards = Vec::new();
         let mut deferred = Vec::new();
@@ -6313,16 +6321,28 @@ impl App {
                         GatewayEvent::Presence { .. } | GatewayEvent::ExtraPresence { .. }
                     )
                 );
+                let is_voice_ambient = matches!(
+                    event,
+                    Event::VoiceActivityLoaded { .. }
+                        | Event::MediaStatus { .. }
+                        | Event::Gateway(
+                            GatewayEvent::VoiceRoster { .. }
+                                | GatewayEvent::VoiceUnavailable { .. }
+                                | GatewayEvent::VoiceReset { .. }
+                        )
+                );
+                voice_layout |= is_voice_ambient;
                 ambient = Some(
                     ambient.unwrap_or(true)
-                        && matches!(
-                            event,
-                            Event::Gateway(
-                                GatewayEvent::Typing { .. }
-                                    | GatewayEvent::Presence { .. }
-                                    | GatewayEvent::ExtraPresence { .. }
-                            )
-                        ),
+                        && (is_voice_ambient
+                            || matches!(
+                                event,
+                                Event::Gateway(
+                                    GatewayEvent::Typing { .. }
+                                        | GatewayEvent::Presence { .. }
+                                        | GatewayEvent::ExtraPresence { .. }
+                                )
+                            )),
                 );
                 match event {
                     Event::Forward {
@@ -6375,12 +6395,17 @@ impl App {
             }
             self.sync_thread_unread(&mut state);
         }
-        // Who is typing and who is online have their own lines; rebuilding
-        // every message row for them is wasted work.
+        // Who is typing, who is online, and voice sidebar state have their own
+        // panels; rebuilding every message row for them is wasted work.
         if ambient == Some(true) {
             if typing {
                 self.tick();
                 self.render_typing();
+            }
+            if voice_layout {
+                self.receive_voice();
+                self.render_voice();
+                self.render_layout();
             }
             if presence {
                 self.render_members();
@@ -8528,16 +8553,19 @@ impl App {
         } else {
             format!("#{}", state.channel_name)
         };
-        if let Some(label) = ui
-            .thread_composer
-            .broadcast
-            .child()
-            .and_downcast::<gtk::Label>()
-        {
-            label.set_markup(&format!(
-                "Also send to <b>{}</b>",
-                glib::markup_escape_text(&destination)
-            ));
+        if self.thread_broadcast_dest.borrow().as_deref() != Some(destination.as_str()) {
+            if let Some(label) = ui
+                .thread_composer
+                .broadcast
+                .child()
+                .and_downcast::<gtk::Label>()
+            {
+                label.set_markup(&format!(
+                    "Also send to <b>{}</b>",
+                    glib::markup_escape_text(&destination)
+                ));
+            }
+            *self.thread_broadcast_dest.borrow_mut() = Some(destination.clone());
         }
         let narrow = self.is_narrow();
         ui.thread_close.set_visible(!narrow);
@@ -8654,6 +8682,7 @@ impl App {
         ui.composer.placeholder.set_label(&prompt);
         match &state.compose {
             Some(Compose::Reply { quote, .. }) => {
+                *self.edit_gif_chip.borrow_mut() = None;
                 ui.compose_arrow.set_visible(true);
                 if quote.is_join() {
                     let tail = if quote.text.is_empty() {
@@ -8694,49 +8723,55 @@ impl App {
                     ui.compose_excerpt.set_visible(false);
                 }
                 self.reply_shelves.borrow_mut()[0] = None;
-                while let Some(child) = ui.compose_shelf.first_child() {
-                    ui.compose_shelf.remove(&child);
-                }
-                if let Some(gif) = gif {
+                let next_title = gif.as_ref().map(|gif| {
                     let kind_label = if gif.kind == caper_client::klipy::Kind::Sticker {
                         "Sticker"
                     } else {
                         "GIF"
                     };
-                    let title = if gif.title.trim().is_empty() {
+                    if gif.title.trim().is_empty() {
                         kind_label.to_owned()
                     } else {
                         format!("{kind_label}: {}", gif.title.trim())
-                    };
-                    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    chip.add_css_class("reply-file-chip");
-                    let name = gtk::Label::new(Some(&title));
-                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    name.set_max_width_chars(32);
-                    let remove = gtk::Button::with_label("×");
-                    remove.set_tooltip_text(Some("Remove GIF"));
-                    remove.add_css_class("flat");
-                    let app = self.clone();
-                    remove.connect_clicked(move |_| {
-                        if let Some(Compose::Edit { gif, gif_share, .. }) =
-                            &mut app.state.borrow_mut().compose
-                        {
-                            *gif = None;
-                            *gif_share = None;
-                        }
-                        app.render();
-                    });
-                    chip.append(&name);
-                    chip.append(&remove);
-                    ui.compose_shelf.append(&chip);
-                    ui.compose_shelf.set_visible(true);
-                } else {
-                    ui.compose_shelf.set_visible(false);
+                    }
+                });
+                if *self.edit_gif_chip.borrow() != next_title
+                    || (next_title.is_some() && ui.compose_shelf.first_child().is_none())
+                {
+                    while let Some(child) = ui.compose_shelf.first_child() {
+                        ui.compose_shelf.remove(&child);
+                    }
+                    if let Some(title) = &next_title {
+                        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        chip.add_css_class("reply-file-chip");
+                        let name = gtk::Label::new(Some(title));
+                        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                        name.set_max_width_chars(32);
+                        let remove = gtk::Button::with_label("×");
+                        remove.set_tooltip_text(Some("Remove GIF"));
+                        remove.add_css_class("flat");
+                        let app = self.clone();
+                        remove.connect_clicked(move |_| {
+                            if let Some(Compose::Edit { gif, gif_share, .. }) =
+                                &mut app.state.borrow_mut().compose
+                            {
+                                *gif = None;
+                                *gif_share = None;
+                            }
+                            app.render();
+                        });
+                        chip.append(&name);
+                        chip.append(&remove);
+                        ui.compose_shelf.append(&chip);
+                    }
+                    *self.edit_gif_chip.borrow_mut() = next_title.clone();
                 }
+                ui.compose_shelf.set_visible(next_title.is_some());
                 ui.compose_bar.set_visible(true);
             }
             None => {
                 self.reply_shelves.borrow_mut()[0] = None;
+                *self.edit_gif_chip.borrow_mut() = None;
                 ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(false);
             }

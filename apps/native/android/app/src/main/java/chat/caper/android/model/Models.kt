@@ -1065,7 +1065,8 @@ data class AppUiState(
         }
         return result
     }
-    val displayedMessages: List<ChatMessage> get() = messages.map(::project)
+    val displayedMessages: List<ChatMessage> get() =
+        if (pinIntents.isEmpty() && editIntents.isEmpty()) messages else messages.map(::project)
     val displayedPins: List<ChatMessage> get() {
         val rows = pinnedMessages.associateBy { it.id }.toMutableMap()
         pinIntents.forEach { (id, intent) ->
@@ -1088,7 +1089,10 @@ data class AppUiState(
             (contextStart == null || chat.caper.android.data.compareSeqStrings(it.seq, contextStart) >= 0) &&
             (contextEnd == null || chat.caper.android.data.compareSeqStrings(it.seq, contextEnd) <= 0)
     }
-    val displayedChannelMessages: List<ChatMessage> get() = channelMessages.map(::project)
+    val displayedChannelMessages: List<ChatMessage> get() {
+        val filtered = channelMessages
+        return if (pinIntents.isEmpty() && editIntents.isEmpty()) filtered else filtered.map(::project)
+    }
 
     /** You can write, react, pin and edit here: a joined channel, not a message request still waiting
      * for your answer, and not a DM with someone you blocked (the server refuses those too). */

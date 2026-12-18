@@ -47,7 +47,7 @@ import MessageGif from "./MessageGif.tsx";
 import { MessageEmbeds } from "./Embeds.tsx";
 import { embedsOf } from "./embeds.ts";
 import { gifOf } from "./klipy.ts";
-import { ForwardCard, ForwardConversation, ForwardPicker, type ForwardTarget } from "./Forwarding.tsx";
+import { ForwardCard, type ForwardTarget } from "./Forwarding.tsx";
 import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
@@ -142,6 +142,10 @@ const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 const ReactorsPanel = lazy(() => import("./ReactorsPanel.tsx"));
 const DeleteMessage = lazy(() => import("./DeleteMessage.tsx"));
 const MessageHistory = lazy(() => import("./MessageHistory.tsx"));
+const ForwardPicker = lazy(() => import("./ForwardModals.tsx").then((module) => ({ default: module.ForwardPicker })));
+const ForwardConversation = lazy(() =>
+  import("./ForwardModals.tsx").then((module) => ({ default: module.ForwardConversation })),
+);
 const LazyScheduledBar = lazy(() =>
   import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduledBar })),
 );
@@ -4092,51 +4096,55 @@ function Chat({
             </LazyBoundary>
           )}
           {forwardTarget && forwardMessage && !forwardMessage.deletedAt && (
-            <ForwardPicker
-              key={forwardMessage.id}
-              message={forwardMessage}
-              target={forwardTarget}
-              onClose={closeForward}
-              onForward={(destination, messageId, key, text) => {
-                if (!clientRef.current) return Promise.reject(new Error("Not connected to chat."));
-                return clientRef.current.forward(destination, messageId, key, text);
-              }}
-              onSent={(count) => {
-                setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
-                setForwardTarget(undefined);
-              }}
-              onSchedule={
-                signedIn
-                  ? async (destination, messageId, key, text, at, timeZone) => {
-                      if (!clientRef.current) throw new Error("Not connected to chat.");
-                      receiveScheduled(
-                        await clientRef.current.schedule({
-                          clientMessageId: key,
-                          channelId: destination,
-                          text,
-                          attachments: [],
-                          forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
-                          sendAt: at,
-                          timeZone,
-                        }),
-                      );
-                    }
-                  : undefined
-              }
-              onScheduled={(at, timeZone) => {
-                setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
-                haptics.tap();
-                setForwardTarget(undefined);
-              }}
-            />
+            <LazyBoundary resetKey={forwardMessage.id}>
+              <ForwardPicker
+                key={forwardMessage.id}
+                message={forwardMessage}
+                target={forwardTarget}
+                onClose={closeForward}
+                onForward={(destination, messageId, key, text) => {
+                  if (!clientRef.current) return Promise.reject(new Error("Not connected to chat."));
+                  return clientRef.current.forward(destination, messageId, key, text);
+                }}
+                onSent={(count) => {
+                  setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
+                  setForwardTarget(undefined);
+                }}
+                onSchedule={
+                  signedIn
+                    ? async (destination, messageId, key, text, at, timeZone) => {
+                        if (!clientRef.current) throw new Error("Not connected to chat.");
+                        receiveScheduled(
+                          await clientRef.current.schedule({
+                            clientMessageId: key,
+                            channelId: destination,
+                            text,
+                            attachments: [],
+                            forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
+                            sendAt: at,
+                            timeZone,
+                          }),
+                        );
+                      }
+                    : undefined
+                }
+                onScheduled={(at, timeZone) => {
+                  setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+                  haptics.tap();
+                  setForwardTarget(undefined);
+                }}
+              />
+            </LazyBoundary>
           )}
           {conversationTarget && conversationMessage && (
-            <ForwardConversation
-              key={conversationMessage.id}
-              message={conversationMessage}
-              target={conversationTarget}
-              onClose={closeConversation}
-            />
+            <LazyBoundary resetKey={conversationMessage.id}>
+              <ForwardConversation
+                key={conversationMessage.id}
+                message={conversationMessage}
+                target={conversationTarget}
+                onClose={closeConversation}
+              />
+            </LazyBoundary>
           )}
           <p className="chat-typing" role="status" aria-atomic="true" data-visible={!!typingLabel}>
             {typingLabel && (

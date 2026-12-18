@@ -462,16 +462,16 @@ fn quoted_at(chars: &[char], styles: &[i32], head: usize) -> bool {
 /// space; `QUOTE` for each non-blank line the selection touches. Returns the
 /// source and its selection, or `None` when the change would split a link,
 /// pass the 4000-character limit, or not survive its own encoding.
-pub fn toggle(text: &str, start: usize, end: usize, style: i32) -> Option<(String, usize, usize)> {
-    let Visible {
-        chars,
-        mut styles,
-        sources,
-    } = visible(text);
-    let from = sources.partition_point(|index| *index < start.min(end));
-    let to = sources.partition_point(|index| *index < start.max(end));
-    if from == to {
-        return None;
+fn splits_link(chars: &[char], from: usize, to: usize) -> bool {
+    let maybe_link = chars.windows(3).any(|w| w == [':', '/', '/'])
+        || chars.windows(4).any(|w| {
+            w[0].eq_ignore_ascii_case(&'w')
+                && w[1].eq_ignore_ascii_case(&'w')
+                && w[2].eq_ignore_ascii_case(&'w')
+                && w[3] == '.'
+        });
+    if !maybe_link {
+        return false;
     }
     let shown: String = chars.iter().collect();
     let mut offset = 0;
@@ -480,30 +480,54 @@ pub fn toggle(text: &str, start: usize, end: usize, style: i32) -> Option<(Strin
         if segment.href.is_some()
             && ((from > offset && from < limit) || (to > offset && to < limit))
         {
-            return None;
+            return true;
         }
         offset = limit;
     }
+    false
+}
+
+pub fn toggle(text: &str, start: usize, end: usize, style: i32) -> Option<(String, usize, usize)> {
+    let Visible {
+        chars,
+        styles,
+        sources,
+    } = visible(text);
+    let from = sources.partition_point(|index| *index < start.min(end));
+    let to = sources.partition_point(|index| *index < start.max(end));
+    if from == to || splits_link(&chars, from, to) {
+        return None;
+    }
+    toggle_prepared(&chars, styles, from, to, style)
+}
+
+fn toggle_prepared(
+    chars: &[char],
+    mut styles: Vec<i32>,
+    from: usize,
+    to: usize,
+    style: i32,
+) -> Option<(String, usize, usize)> {
     if style == CODE_BLOCK {
         let all_code_block = styles[from..to].iter().all(|s| s & CODE_BLOCK != 0);
         let any_code_block = styles[from..to].iter().any(|s| s & CODE_BLOCK != 0);
         if any_code_block && !all_code_block {
             return None;
         }
-        let mut new_chars = chars.clone();
-        let mut new_styles = styles.clone();
+        let mut new_chars = chars.to_vec();
+        let mut new_styles = styles;
         let (sel_from, sel_to): (usize, usize);
         if all_code_block {
             let mut blk_start = from;
-            while blk_start > 0 && styles[blk_start - 1] & CODE_BLOCK != 0 {
+            while blk_start > 0 && new_styles[blk_start - 1] & CODE_BLOCK != 0 {
                 blk_start -= 1;
             }
             let mut blk_end = to;
-            while blk_end < styles.len() && styles[blk_end] & CODE_BLOCK != 0 {
+            while blk_end < new_styles.len() && new_styles[blk_end] & CODE_BLOCK != 0 {
                 blk_end += 1;
             }
             let (inner_start, inner_end) =
-                if let Some((a, b)) = parser::single_line_fence(&chars, blk_start, blk_end) {
+                if let Some((a, b)) = parser::single_line_fence(chars, blk_start, blk_end) {
                     (a, b)
                 } else {
                     let first_nl = (blk_start..blk_end).find(|&i| chars[i] == '\n')?;
@@ -583,7 +607,7 @@ pub fn toggle(text: &str, start: usize, end: usize, style: i32) -> Option<(Strin
         return None;
     }
     if style == QUOTE {
-        let lines = lines(&chars, &styles);
+        let lines = lines(chars, &styles);
         let touched: Vec<usize> = (0..lines.len())
             .filter(|line| {
                 let (start, end, _, code_block) = lines[*line];
@@ -645,12 +669,42 @@ pub fn toggle(text: &str, start: usize, end: usize, style: i32) -> Option<(Strin
             }
         }
     }
-    let (source, _, _) = encode(&chars, &styles);
+    let (source, _, _) = encode(chars, &styles);
     let parsed = visible(&source);
     if source.chars().count() > 4000 || parsed.chars != chars || parsed.styles != styles {
         return None;
     }
     Some((source, parsed.sources[from], parsed.sources[to - 1] + 1))
+}
+
+/// Packed formatting toolbar state for source selection `start..end`
+/// (Unicode scalars): active style bits (`selection_styles`) in bits 0..7
+/// and allowed toggle style bits (`toggle(...).is_some()`) in bits 8..15.
+pub fn selection_toolbar_masks(text: &str, start: usize, end: usize) -> i32 {
+    let Visible {
+        chars,
+        styles,
+        sources,
+    } = visible(text);
+    let from = sources.partition_point(|index| *index < start.min(end));
+    let to = sources.partition_point(|index| *index < start.max(end));
+    let active = styles[from..to].iter().fold(0, |bits, s| bits | s) & STYLES;
+    if from == to || splits_link(&chars, from, to) {
+        return active;
+    }
+    let any_code_block = styles[from..to].iter().any(|s| s & CODE_BLOCK != 0);
+    let mut allowed = 0;
+    if !any_code_block {
+        for bit in [BOLD, ITALIC, UNDERLINE, STRIKETHROUGH, SPOILER, QUOTE, CODE] {
+            if toggle_prepared(&chars, styles.clone(), from, to, bit).is_some() {
+                allowed |= bit;
+            }
+        }
+    }
+    if toggle_prepared(&chars, styles, from, to, CODE_BLOCK).is_some() {
+        allowed |= CODE_BLOCK;
+    }
+    active | (allowed << 8)
 }
 
 /// The style bits any visible character of source selection `start..end`
@@ -825,6 +879,65 @@ mod tests {
                     pending: -1,
                 },
                 "{before:?} -> {next:?} at {start}..{end}"
+            );
+        }
+    }
+
+    #[test]
+    fn selection_toolbar_masks_matches_individual_queries() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("toggle-cases.json")).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for case in cases["cases"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let shown = visible(text);
+            let scalar = |key: &str| {
+                let units = case[key].as_u64().unwrap() as usize;
+                let mut sum = 0;
+                shown
+                    .chars
+                    .iter()
+                    .take_while(|c| {
+                        sum += c.len_utf16();
+                        sum <= units
+                    })
+                    .count()
+            };
+            let (from, to) = (scalar("from"), scalar("to"));
+            let start = shown
+                .sources
+                .get(from)
+                .copied()
+                .unwrap_or(text.chars().count());
+            let end = if to > from {
+                shown.sources[to - 1] + 1
+            } else {
+                start
+            };
+            if !seen.insert((text.to_owned(), start, end)) {
+                continue;
+            }
+            let expected_active = selection_styles(text, start, end) & STYLES;
+            let mut expected_allowed = 0;
+            for bit in [
+                BOLD,
+                ITALIC,
+                UNDERLINE,
+                STRIKETHROUGH,
+                SPOILER,
+                QUOTE,
+                CODE,
+                CODE_BLOCK,
+            ] {
+                if toggle(text, start, end, bit).is_some() {
+                    expected_allowed |= bit;
+                }
+            }
+            let packed = selection_toolbar_masks(text, start, end);
+            assert_eq!(
+                packed,
+                expected_active | (expected_allowed << 8),
+                "{text:?} {start}..{end}"
             );
         }
     }

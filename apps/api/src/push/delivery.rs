@@ -239,7 +239,7 @@ pub(super) async fn deliver_pending(workers: &Workers) -> Result<bool, ()> {
                   END AND ir.revoked_at IS NULL) AS read,
                 n.kind, COALESCE(m.external_id,'') AS message_id, COALESCE(m.payload,'{}'::jsonb) AS message,
                 COALESCE(ch.external_id,'') AS channel_id, COALESCE(ch.name,'') AS channel_name,
-                public.direct_group_title(ch.id,n.user_id) AS group_title,
+                CASE WHEN ch.space_id IS NULL THEN public.direct_group_title(ch.id,n.user_id) END AS group_title,
                 s.external_id AS space_id, s.name AS space_name,
                 COALESCE(author.external_id, m.payload->'author'->>'id', '') AS sender_id,
                 COALESCE(author.display_name, m.payload->'author'->>'name', '') AS sender,
@@ -339,28 +339,34 @@ impl BatchContext {
                 }
             }
         }
-        let active = if active_users.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            let users: Vec<String> = active_users.into_iter().collect();
-            expansion::active_sessions(workers, &users)
-                .await
-                .unwrap_or_default()
+        let active_fut = async {
+            if active_users.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                let users: Vec<String> = active_users.into_iter().collect();
+                expansion::active_sessions(workers, &users)
+                    .await
+                    .unwrap_or_default()
+            }
         };
-        let connected = if connected_users.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            let users: Vec<String> = connected_users.into_iter().collect();
-            expansion::connected_sessions(workers, &users)
-                .await
-                .unwrap_or_default()
+        let connected_fut = async {
+            if connected_users.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                let users: Vec<String> = connected_users.into_iter().collect();
+                expansion::connected_sessions(workers, &users)
+                    .await
+                    .unwrap_or_default()
+            }
         };
-        let badges: std::collections::HashMap<i64, i64> =
+        let badges_fut = async {
             super::badge::counts(&workers.pool, badge_users)
                 .await
                 .into_iter()
                 .filter_map(|(recipient_id, count)| Some((recipient_id, count?)))
-                .collect();
+                .collect::<std::collections::HashMap<i64, i64>>()
+        };
+        let (active, connected, badges) = tokio::join!(active_fut, connected_fut, badges_fut);
         Self {
             active,
             connected,

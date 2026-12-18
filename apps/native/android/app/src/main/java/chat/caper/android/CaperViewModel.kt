@@ -488,6 +488,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var membershipRefresh: Job? = null
     private var unreadRevision = 0L
     private var unreadRefreshScheduled: Job? = null
+    private var inFlightUnreadSpaces: Pair<Long, Deferred<UnreadSpaces>>? = null
+    private var unreadSpacesLoaded = false
     private val channelReads = boundedMap<String, String>(512)
     /** One read marker request per conversation at a time; events meanwhile coalesce into the next ([ReadMarkerQueue]). */
     private val channelReadQueue = ReadMarkerQueue<String>()
@@ -766,6 +768,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (request != accountGeneration) return@launchAccountAction
         accountToken = result.token
         inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         if (result.account.username == null || result.account.displayName == null) {
@@ -794,6 +797,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         check(epoch == accountGeneration)
         applyOwnAccount(saved)
         inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         mutable.value = mutable.value.copy(chatAuthorId = null)
@@ -855,6 +859,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         accountToken = null
         syncProfileFeed()
         inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         channelReads.clear(); channelReadQueue.clear(); directReadQueue.clear(); ++unreadRevision
@@ -1259,19 +1264,33 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             mutable.value = mutable.value.copy(selectedChannel = channel, messagesLoading = true)
         conversationHistoryJob = viewModelScope.launch {
             try {
-                // Fetched beside the history, and awaited before installing it or allowing any automatic
-                // read acknowledgement. A background badge refresh may already have replaced the cached
-                // unread snapshot.
-                val visitUnreadRequest = if (!channel.direct) async {
+                val report = pendingFocus?.takeIf { it.channelId == channel.id }
+                // Reuse the live cached unread snapshot on instant cached switches when live
+                // notifications are connected and no unread refresh is pending, avoiding a network
+                // round trip while still preserving channelVisitUnread before markConversationRead.
+                val instantCachedVisitUnread = !channel.direct && report == null &&
+                    channel.id in conversationHistories &&
+                    notificationsLive.value && !notificationsDropped && unreadSpacesLoaded &&
+                    inFlightUnreadSpaces?.second?.isActive != true &&
+                    unreadRefreshScheduled?.isActive != true
+                val cachedVisitUnread = if (instantCachedVisitUnread) {
+                    mutable.value.unreadSpaces.asSequence()
+                        .flatMap { it.channels.asSequence() }
+                        .firstOrNull { it.id == channel.id }
+                } else null
+                // Otherwise fetched beside the history (coalesced with any in-flight unreadSpaces
+                // request) and awaited before installing history or acknowledging reads.
+                val visitUnreadRequest = if (!channel.direct && !instantCachedVisitUnread) async {
                     runCatching {
-                        api.unreadSpaces(requireAccountToken()).spaces.flatMap { it.channels }
+                        fetchUnreadSpaces(requireAccountToken(), accountRequest).spaces
+                            .flatMap { it.channels }
                             .firstOrNull { it.id == channel.id }
                     }
                 } else null
-                val report = pendingFocus?.takeIf { it.channelId == channel.id }
                 val history = if (report != null) api.history(accountToken, channel.id, around = report.thread)
                     else conversationHistories[channel.id] ?: prefetched?.await()?.getOrNull() ?: api.history(accountToken, channel.id)
-                val visitUnread = visitUnreadRequest?.await()?.getOrElse { if (it is CancellationException) throw it else null }
+                val visitUnread = if (instantCachedVisitUnread) cachedVisitUnread
+                    else visitUnreadRequest?.await()?.getOrElse { if (it is CancellationException) throw it else null }
                 if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
                 require(history.channel?.id == channel.id && history.space?.id == channel.spaceId) { "Couldn’t open this conversation." }
                 rememberConversationHistory()
@@ -2166,14 +2185,29 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         unreadRefreshScheduled = viewModelScope.launch { delay(1_000); refreshUnreadSpaces(); refreshDirectConversations() }
     }
 
+    /** Coalesces concurrent `GET /api/spaces/unread` calls for the same account session. */
+    private suspend fun fetchUnreadSpaces(token: String, requestAccountGeneration: Long = accountGeneration): UnreadSpaces {
+        inFlightUnreadSpaces?.takeIf { it.first == requestAccountGeneration && it.second.isActive }?.let {
+            return it.second.await()
+        }
+        val request = viewModelScope.async { api.unreadSpaces(token) }
+        inFlightUnreadSpaces = requestAccountGeneration to request
+        return try {
+            request.await()
+        } finally {
+            if (inFlightUnreadSpaces?.second === request) inFlightUnreadSpaces = null
+        }
+    }
+
     private fun refreshUnreadSpaces() {
         refreshThreadUnread()
         val token = accountToken ?: return
         val account = accountGeneration; val revision = ++unreadRevision
         val snapshotStartedAt = System.currentTimeMillis()
         viewModelScope.launch {
-            runCatching { api.unreadSpaces(token) }.onSuccess {
+            runCatching { fetchUnreadSpaces(token, account) }.onSuccess {
                 if (account == accountGeneration && revision == unreadRevision) {
+                    unreadSpacesLoaded = true
                     mutable.value = mutable.value.copy(unreadSpaces = it.spaces, feedbackWaiting = it.feedbackWaiting)
                     val previousUnread = activityMutable.value.unreadCount
                     it.badgeCount?.let { count -> activityMutable.value = activityMutable.value.copy(unreadCount = count) }

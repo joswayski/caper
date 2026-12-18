@@ -71,7 +71,7 @@ import {
 } from "../account/profiles";
 import { ChatHistoryError, loadChatHistory } from "../chat/client";
 import { haptics } from "../haptics";
-import { forwardedConversation } from "../chat/Forwarding";
+import { forwardedConversation } from "../chat/forwarding-api";
 import { MessageLinkContext, resolveMessageLink } from "../chat/MessageLinkCards";
 import { messageLink, type MessageLink } from "../chat/message-links";
 import { excludePeople, withInvited, type MentionCandidate } from "../chat/mentions";
@@ -92,7 +92,7 @@ import ChannelSidebar from "../pages/ChannelSidebar";
 import SidebarSections from "./SidebarSections";
 import MemberPresence from "./MemberPresence";
 import SpacesLoading from "./SpacesLoading";
-import { saveStartup } from "./startup";
+import { saveStartup, takeStartupDirects } from "./startup";
 import SpaceGlow from "./SpaceGlow";
 import type { PreloadedInbox } from "./NotificationsInbox";
 import { listInbox, type InboxItem } from "./client";
@@ -4618,8 +4618,15 @@ export default function Spaces({
   useEffect(() => {
     let current = true;
     const spacesPromise = !stale && initialSpaceList ? Promise.resolve(initialSpaceList) : listSpaces();
+    const inFlightStartupDirects = !stale && !initialDirects ? takeStartupDirects() : undefined;
     const directsPromise =
-      !stale && initialDirects ? Promise.resolve({ conversations: initialDirects }) : listDirectConversations();
+      !stale && initialDirects
+        ? Promise.resolve({ conversations: initialDirects })
+        : inFlightStartupDirects
+          ? inFlightStartupDirects.then((conversations) =>
+              conversations ? { conversations } : listDirectConversations(),
+            )
+          : listDirectConversations();
     // Avoid unhandled rejections if account validation redirects or reloads before these settle.
     spacesPromise.catch(() => undefined);
     directsPromise.catch(() => undefined);

@@ -353,7 +353,7 @@ async fn resolve(
     // the author and anyone who blocked them; readers who haven't joined
     // hear only about messages that @mention them by name.
     let mentions = Mentions::from(source.mentions.as_ref());
-    let need_roles = source.space_id.is_some() && !mentions.roles.is_empty();
+    let mentioned_roles: Vec<String> = mentions.roles.iter().cloned().collect();
     let candidates: Vec<Candidate> = sqlx::query_as(
         "WITH ch AS MATERIALIZED (
              SELECT c.id, c.space_id, c.private, s.owner_id,
@@ -392,10 +392,13 @@ async fn resolve(
              JOIN public.channel_members cm ON cm.channel_id = ch.id AND cm.deleted_at IS NULL
              WHERE ch.private
          ), thread_authors AS MATERIALIZED (
-             SELECT DISTINCT p.user_id
+             SELECT p.user_id
              FROM public.messages p
-             WHERE $4::bigint IS NOT NULL AND p.user_id IS NOT NULL
-               AND (p.id = $4 OR p.thread_root_id = $4)
+             WHERE $4::bigint IS NOT NULL AND p.id = $4 AND p.user_id IS NOT NULL
+             UNION
+             SELECT p.user_id
+             FROM public.messages p
+             WHERE $4::bigint IS NOT NULL AND p.thread_root_id = $4 AND p.thread_root_id IS NOT NULL AND p.user_id IS NOT NULL
          ), members AS (
              SELECT u.id, true AS joined, false AS blocked FROM public.direct_conversations d
              JOIN public.users u ON u.id = CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END
@@ -459,15 +462,16 @@ async fn resolve(
                     OR ta.user_id IS NOT NULL
                 ), false) AS thread_subscribed,
                 COALESCE($4::bigint IS NOT NULL AND ts.state = 'muted', false) AS thread_muted,
-                CASE WHEN $5 THEN ARRAY(
+                CASE WHEN $2::bigint IS NOT NULL AND cardinality($5::text[]) > 0 THEN ARRAY(
                     SELECT sr.external_id
                     FROM public.space_member_roles smr
                     JOIN public.space_roles sr ON sr.id=smr.role_id
                     WHERE smr.space_id=$2 AND smr.user_id=u.id
                       AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
+                      AND sr.external_id = ANY($5::text[])
                 ) ELSE ARRAY[]::text[] END AS role_ids,
                 candidates.visitor, candidates.blocked,
-                EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
+                ($6::boolean AND EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL)) AS team,
                 ns.default_level AS account_level,
                 COALESCE(ns.paused_until > now(), false) AS paused,
                 COALESCE(ns.mobile, 'whenInactive') AS mobile,
@@ -485,7 +489,8 @@ async fn resolve(
     .bind(source.space_id)
     .bind(source.author)
     .bind(source.thread_root_id)
-    .bind(need_roles)
+    .bind(&mentioned_roles)
+    .bind(source.reported)
     .fetch_all(&workers.pool)
     .await
     .map_err(|_| ())?;

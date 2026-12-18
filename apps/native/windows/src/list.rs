@@ -763,6 +763,46 @@ impl Rows {
         self.lo = self.rows.len();
     }
 
+    /// Moves unchanged built rows from `old` into `self` when the wrap width
+    /// and reaction permissions match, so a single reply/reaction/edit in a
+    /// thread does not destroy and rebuild every DirectWrite layout.
+    pub fn reuse_from(
+        &mut self,
+        mut old: Self,
+        old_c: &Conversation,
+        old_ids: &HashMap<String, usize>,
+        new_c: &Conversation,
+    ) {
+        if (old.width - self.width).abs() > 0.01
+            || old_c.can_add_reactions != new_c.can_add_reactions
+        {
+            return;
+        }
+        for (j, new_m) in new_c.messages.iter().enumerate() {
+            let Some(&old_i) = old_ids.get(&new_m.id) else {
+                continue;
+            };
+            let Some(old_m) = old_c.messages.get(old_i) else {
+                continue;
+            };
+            if old_m.author != new_m.author
+                || new_m.join.is_some()
+                || old_m != new_m
+                || old_c.members.get(old_m.author) != new_c.members.get(new_m.author)
+                || new_m
+                    .spans
+                    .iter()
+                    .any(|s| matches!(s, crate::model::Span::Mention(_)))
+            {
+                continue;
+            }
+            if let Some(row) = old.rows.get_mut(old_i).and_then(Option::take) {
+                self.heights[j] = old.heights[old_i];
+                self.rows[j] = Some(row);
+            }
+        }
+    }
+
     pub fn ensure(&mut self, g: &Gfx, c: &Conversation, i: usize) -> Result<()> {
         match &mut self.rows[i] {
             None => self.rows[i] = Some(build(g, c, i, self.width)?),
@@ -1914,10 +1954,7 @@ impl Rows {
         // pictures are only decoration.
         if let Some(j) = &row.join {
             let (tx, ty) = (x - row.text_x(), y - (top + row.text_y));
-            if !gfx::on_text(&row.text, tx, ty) {
-                return None;
-            }
-            let p = gfx::hit_point(&row.text, tx, ty);
+            let p = gfx::hit_text_point(&row.text, tx, ty)?;
             return j
                 .names
                 .iter()
@@ -1948,10 +1985,10 @@ impl Rows {
             }
         }
         let (tx, ty) = (x - BODY_X, y - (top + row.text_y));
-        if row.mentions.is_empty() || !gfx::on_text(&row.text, tx, ty) {
+        if row.mentions.is_empty() {
             return None;
         }
-        let p = gfx::hit_point(&row.text, tx, ty);
+        let p = gfx::hit_text_point(&row.text, tx, ty)?;
         let k = row
             .mentions
             .iter()
@@ -2004,11 +2041,11 @@ impl Rows {
             return Some(Hover::Mention(s, e));
         }
         let tx = x - row.text_x();
-        if !row.links.is_empty() && gfx::on_text(&row.text, tx, y - ty) {
-            let p = gfx::hit_point(&row.text, tx, y - ty);
-            if let Some(k) = row.links.iter().position(|(s, l, _)| p >= *s && p < s + l) {
-                return Some(Hover::Link(k));
-            }
+        if !row.links.is_empty()
+            && let Some(p) = gfx::hit_text_point(&row.text, tx, y - ty)
+            && let Some(k) = row.links.iter().position(|(s, l, _)| p >= *s && p < s + l)
+        {
+            return Some(Hover::Link(k));
         }
         if self
             .edited_marker(i, m.time.ends_with("(edited)"))

@@ -1182,22 +1182,58 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// The "New messages" divider's cell, while the timeline has one.
     private var newMessagesPath: IndexPath? { dataSource.indexPath(for: .newMessages) }
 
+    private struct UnreadBannerInputs: Equatable {
+        let live: Bool
+        let hasNewer: Bool
+        let loading: Bool
+        let dividerID: String?
+        let dividerIndex: Int?
+        let rows: Int
+        let above: Bool
+        let snapshot: UnreadChannel?
+        let hasMore: Bool
+        let loadingOlder: Bool
+        let dismissed: String?
+    }
+    private var lastUnreadBannerInputs: UnreadBannerInputs?
+
     /// Shown while the divider is wholly above the viewport, or the unread
     /// messages are still in older history; never in a detached window.
     private func refreshUnreadBanner() {
         let chat = model.chat
-        guard live, !chat.hasNewer, !chat.loading else { return unreadBanner.update(nil) }
-        if unreadDivider == nil, model.unreadBannerSnapshot == nil {
+        guard live, !chat.hasNewer, !chat.loading else {
+            lastUnreadBannerInputs = nil
             return unreadBanner.update(nil)
         }
-        let index = newMessagesPath == nil ? nil : unreadDivider?.index
+        let snapshot = model.unreadBannerSnapshot
+        if unreadDivider == nil, snapshot == nil {
+            lastUnreadBannerInputs = nil
+            return unreadBanner.update(nil)
+        }
+        let path = newMessagesPath
+        let index = path == nil ? nil : unreadDivider?.index
         let top = collection.contentOffset.y + collection.adjustedContentInset.top
-        let above = newMessagesPath
+        let above = path
             .flatMap { collection.layoutAttributesForItem(at: $0) }
             .map { $0.frame.maxY <= top } ?? false
+        let inputs = UnreadBannerInputs(
+            live: live,
+            hasNewer: chat.hasNewer,
+            loading: chat.loading,
+            dividerID: unreadDivider?.id,
+            dividerIndex: index,
+            rows: shownMessageCount,
+            above: above,
+            snapshot: snapshot,
+            hasMore: chat.hasMore,
+            loadingOlder: chat.loadingOlder,
+            dismissed: unreadDismissed
+        )
+        guard inputs != lastUnreadBannerInputs else { return }
+        lastUnreadBannerInputs = inputs
         unreadBanner.update(UnreadBanner.make(
             dividerID: unreadDivider?.id, dividerIndex: index, rows: shownMessageCount, above: above,
-            snapshot: model.unreadBannerSnapshot, hasMore: chat.hasMore, loadingOlder: chat.loadingOlder,
+            snapshot: snapshot, hasMore: chat.hasMore, loadingOlder: chat.loadingOlder,
             dismissed: unreadDismissed))
     }
 

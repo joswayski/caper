@@ -317,6 +317,14 @@ pub fn selection_styles(text: &str, start: i32, end: i32) -> i32 {
     composer::selection_styles(text, unit(start), unit(end))
 }
 
+/// Packed formatting toolbar masks for the UTF-16 selection `start..end`:
+/// active style bits (`selection_styles`) in bits 0..7 and allowed toggle
+/// style bits in bits 8..15.
+pub fn selection_toolbar_masks(text: &str, start: i32, end: i32) -> i32 {
+    let unit = |value: i32| scalar(text, usize::try_from(value).unwrap_or_default());
+    composer::selection_toolbar_masks(text, unit(start), unit(end))
+}
+
 /// The host's catalog search, from the bytes it ships (`emoji_catalog`).
 static EMOJI: std::sync::OnceLock<emoji::Search> = std::sync::OnceLock::new();
 
@@ -846,5 +854,20 @@ mod tests {
         );
         assert_eq!(link_spans(text, false), vec![10, 22, 8]);
         assert_eq!(link_spans("see www.a.b.c", true), vec![4, 13, 4, 13, 0]);
+    }
+
+    #[test]
+    fn selection_toolbar_masks_handles_utf16_offsets() {
+        let text = "🙂 **bold** https://example.com";
+        let bold_start = text.encode_utf16().count() as i32;
+        let _ = bold_start;
+        // "🙂 " is 3 UTF-16 units; "**bold**" spans 3..11 (visible "bold" at 5..9).
+        let packed = selection_toolbar_masks(text, 5, 9);
+        assert_eq!(packed & 0xFF, BOLD);
+        assert_ne!((packed >> 8) & BOLD, 0);
+        // Splitting the link disallows all toggles while keeping active = 0.
+        let link_start = "🙂 **bold** https://".encode_utf16().count() as i32;
+        let split_packed = selection_toolbar_masks(text, link_start, link_start + 4);
+        assert_eq!(split_packed, 0);
     }
 }

@@ -63,6 +63,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
     private var loadingEdgeRoot: String?
     private var loadingEdgePendingRoot: String?
     private var loadingEdgeTask: Task<Void, Never>?
+    private var previousEdge: (kind: TimelineEdge, error: String?)?
+    private var previousNewerLoading = false
 
     init(model: AppModel) {
         self.model = model
@@ -464,6 +466,9 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         status.isHidden = status.text == nil
 
         let switched = rootID != shownRoot
+        let nextEdgeKind: TimelineEdge = chat.threadError != nil ? .failed : firstLoad ? .firstLoad : .loading
+        let nextEdgeError = chat.threadError
+        let nextNewerLoading = chat.threadLoading
         let survivors = Set(dataSource.snapshot().itemIdentifiers)
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0])
@@ -474,7 +479,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
             case let .row(id): return rows[id] != nextRows[id]
             case let .day(key): return days[key] != nextDays[key]
             case let .blocked(key): return runs[key] != built.runs[key]
-            case .edge, .newer: return true
+            case .edge: return previousEdge?.kind != nextEdgeKind || previousEdge?.error != nextEdgeError
+            case .newer: return previousNewerLoading != nextNewerLoading
             case .newMessages: return false
             }
         }
@@ -486,6 +492,8 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         rows = nextRows
         days = nextDays
         runs = built.runs
+        previousEdge = (nextEdgeKind, nextEdgeError)
+        previousNewerLoading = nextNewerLoading
         shownRoot = rootID
         if switched { followingTail = true; jumpCount = 0; arriving.removeAll() }
         else if !chat.threadHasNewer {

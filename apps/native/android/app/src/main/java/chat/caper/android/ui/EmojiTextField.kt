@@ -32,7 +32,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import chat.caper.android.R
 import chat.caper.android.data.FormatStyle
-import chat.caper.android.data.selectionStyles
+import chat.caper.android.data.selectionToolbarMasks
 import chat.caper.android.data.toggleFormat
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -74,10 +74,6 @@ import kotlin.math.roundToInt
 
 private val FormatEnterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
-private val FORMAT_STYLE_BITS = intArrayOf(
-    FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
-    FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
-)
 
 /** Material's usual composer decoration, with non-consuming emoji inspection on its actual text. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -301,21 +297,12 @@ private val FORMAT_STYLE_BITS = intArrayOf(
                                         val lastMasks = remember { IntArray(2) }
                                         val currentMasks = remember(showFormat, value.text, value.selection.min, value.selection.max) {
                                             if (!showFormat) null
-                                            else {
-                                                val styleMask = selectionStyles(value.text, value.selection.min, value.selection.max)
-                                                var allowedMask = 0
-                                                for (bit in FORMAT_STYLE_BITS) {
-                                                    if (toggleFormat(value.text, value.selection.min, value.selection.max, bit) != null) {
-                                                        allowedMask = allowedMask or bit
-                                                    }
-                                                }
-                                                styleMask to allowedMask
-                                            }
+                                            else selectionToolbarMasks(value.text, value.selection.min, value.selection.max)
                                         }
                                         SideEffect {
                                             if (currentMasks != null) {
-                                                lastMasks[0] = currentMasks.first
-                                                lastMasks[1] = currentMasks.second
+                                                lastMasks[0] = currentMasks and 0xFF
+                                                lastMasks[1] = (currentMasks ushr 8) and 0xFF
                                             }
                                         }
                                         AnimatedVisibility(
@@ -332,8 +319,8 @@ private val FORMAT_STYLE_BITS = intArrayOf(
                                             Surface(Modifier.padding(top = 6.dp), color = Surface, shape = PopoverShape) {
                                                 // Eight buttons can outgrow a narrow composer: scroll rather than squeeze them.
                                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                                    val styles = currentMasks?.first ?: lastMasks[0]
-                                                    val allowedMask = currentMasks?.second ?: lastMasks[1]
+                                                    val styles = currentMasks?.and(0xFF) ?: lastMasks[0]
+                                                    val allowedMask = currentMasks?.ushr(8)?.and(0xFF) ?: lastMasks[1]
                                                     // Pressed when some of the selection already has the style; unavailable when formatting
                                                     // would change its text or split a link (web).
                                                     @Composable fun StyleButton(style: Int, label: String, icon: Int) {

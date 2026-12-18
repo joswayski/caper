@@ -289,9 +289,10 @@ impl Pane {
             watching && self.at_end && !self.loading && !state.0,
             std::time::Instant::now(),
         );
-        self.rows = Rows::new(c.messages.len());
+        let old_rows = std::mem::replace(&mut self.rows, Rows::new(c.messages.len()));
         self.rows.arrivals = arrivals;
         self.rows.set_width(Rows::body_width(self.width));
+        self.rows.reuse_from(old_rows, &self.c, &self.ids.rows, &c);
         self.c = c;
         self.ids = ids;
         self.count = count;

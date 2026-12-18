@@ -211,15 +211,21 @@ internal fun insertMention(value: TextFieldValue, token: MentionToken, username:
 /** A grammatical mention in message text; [name] is lowercase. */
 internal data class MentionSpan(val start: Int, val end: Int, val name: String)
 
+private val recentMentionSpans = chat.caper.android.data.RecentParses<List<MentionSpan>> { text ->
+    val spans = chat.caper.android.data.CaperMobile.mentionSpans(text)
+    if (spans.isEmpty()) emptyList() else buildList(spans.size / 2) {
+        for (span in spans.indices step 2) {
+            val start = spans[span]
+            val end = spans[span + 1]
+            add(MentionSpan(start, end, text.substring(start + 1, end).lowercase(Locale.ROOT)))
+        }
+    }
+}
+
 /** The tokens of shared/messages/mentions.rs, through Rust. */
 internal fun mentionSpans(text: String): List<MentionSpan> {
     if ('@' !in text) return emptyList()
-    val spans = chat.caper.android.data.CaperMobile.mentionSpans(text)
-    return (spans.indices step 2).map { span ->
-        val start = spans[span]
-        val end = spans[span + 1]
-        MentionSpan(start, end, text.substring(start + 1, end).lowercase(Locale.ROOT))
-    }
+    return recentMentionSpans(text)
 }
 
 /** Complete locally known mentions; unresolved/partial names stay plain while typing. */

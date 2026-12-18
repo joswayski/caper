@@ -152,11 +152,15 @@ impl Search {
             })
             .collect();
         // Within a rank the shorter name is the closer match: ":fi" offers fire before film-frames.
-        matches.sort_by_key(|(rank, index)| (*rank, self.lengths[*index]));
-        matches
-            .into_iter()
-            .take(6)
-            .map(|(_, index)| index)
-            .collect()
+        // Only the top 6 suggestions are returned; preserve catalog index order on ties.
+        const LIMIT: usize = 6;
+        if matches.len() > LIMIT {
+            matches.select_nth_unstable_by_key(LIMIT - 1, |&(rank, index)| {
+                (rank, self.lengths[index], index)
+            });
+            matches.truncate(LIMIT);
+        }
+        matches.sort_unstable_by_key(|&(rank, index)| (rank, self.lengths[index], index));
+        matches.into_iter().map(|(_, index)| index).collect()
     }
 }
