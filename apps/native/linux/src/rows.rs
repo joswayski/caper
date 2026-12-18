@@ -2855,6 +2855,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     if !row.beginning && !row.unread && row.day.is_none() {
         classes.push("flush");
     }
+    // The unread banner finds the divider's row by it (`app::unread_banner`).
+    if row.unread {
+        classes.push("unread-start");
+    }
     if widgets
         .row
         .borrow()

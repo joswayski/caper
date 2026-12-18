@@ -408,6 +408,14 @@ public final class AppModel {
         }
     }
 
+    /// The visit's unread snapshot, for the unread banner while the unread
+    /// messages are still in older history: the open channel's, never a DM's
+    /// or a feedback visit's (those have no snapshot divider).
+    public var unreadBannerSnapshot: UnreadChannel? {
+        guard selectedDirectMessageID == nil, visit == nil, selectedChannelID == chat.channelID else { return nil }
+        return unreadVisit
+    }
+
     public func channelNewMessagesDividerID() -> String? {
         // Mark unread puts it above the message you chose, DMs included.
         if let marked = markedUnread, marked.rootID == nil, visit == nil, chat.channelID == marked.channelID,

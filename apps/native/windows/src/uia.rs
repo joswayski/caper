@@ -146,6 +146,10 @@ pub enum Id {
     /// bottom (`jump`): its label (text) and its Jump to latest button.
     JumpLabel,
     Jump,
+    /// "3 unread messages", floating over the history's top
+    /// (`unread_banner`): its label (text) and its two buttons.
+    UnreadLabel,
+    Unread(crate::unread_banner::Part),
     /// The empty stage's "Message <owner>" button, when the space has no
     /// channels to browse.
     EmptyMessage,
@@ -366,6 +370,11 @@ pub fn focused(a: &App) -> Option<Id> {
     }
     if a.signin.is_none() && a.jump_kb && a.jump_rect().is_some() {
         return Some(Id::Jump);
+    }
+    if a.signin.is_none()
+        && let Some(p) = a.unread_kb.filter(|_| a.unread_rect().is_some())
+    {
+        return Some(Id::Unread(p));
     }
     if a.signin.is_none()
         && let Some((i, action)) = a.kb_control()
@@ -594,10 +603,17 @@ fn children(a: &App, id: Id) -> Vec<Id> {
             }))
             .collect(),
         Id::History => a
-            .head_rect()
-            .filter(|(_, y, _, h)| *y + *h > a.history_y())
-            .map(|_| Id::Older)
+            .unread_rect()
             .into_iter()
+            .flat_map(|_| {
+                use crate::unread_banner::Part;
+                [Id::UnreadLabel, Id::Unread(Part::Jump), Id::Unread(Part::Read)]
+            })
+            .chain(
+                a.head_rect()
+                    .filter(|(_, y, _, h)| *y + *h > a.history_y())
+                    .map(|_| Id::Older),
+            )
             .chain(a.visible_rows().map(Id::Row).filter(|&id| exists(a, id)))
             .chain(a.foot_rect().map(|_| Id::Newer))
             .chain(a.jump_rect().into_iter().flat_map(|_| [Id::JumpLabel, Id::Jump]))
@@ -681,7 +697,13 @@ fn parent(id: Id) -> Option<Id> {
         Id::DmItem(_) => Id::DmMenu,
         Id::Row(_) => Id::History,
         Id::Control(i, _) | Id::Tool(i, _) | Id::ReactionError(i) => Id::Row(i),
-        Id::Older | Id::Newer | Id::JumpLabel | Id::Jump | Id::EmptyMessage => Id::History,
+        Id::Older
+        | Id::Newer
+        | Id::JumpLabel
+        | Id::Jump
+        | Id::UnreadLabel
+        | Id::Unread(_)
+        | Id::EmptyMessage => Id::History,
         Id::Original(i)
         | Id::Edited(i)
         | Id::Joiner(i, _)
@@ -857,6 +879,7 @@ fn exists(a: &App, id: Id) -> bool {
         Id::Older => a.dialog.is_none() && a.head_rect().is_some(),
         Id::Newer => a.dialog.is_none() && a.foot_rect().is_some(),
         Id::JumpLabel | Id::Jump => a.dialog.is_none() && a.jump_rect().is_some(),
+        Id::UnreadLabel | Id::Unread(_) => a.dialog.is_none() && a.unread_rect().is_some(),
         Id::EmptyMessage => a.dialog.is_none() && a.empty_message_rect().is_some(),
         Id::Original(i) => a.dialog.is_none() && a.quote_link_rect(i).is_some(),
         Id::Forward(i, p) => {
@@ -1135,6 +1158,14 @@ fn name(a: &App, id: Id) -> String {
         Id::Newer => a.foot_head().label.into(),
         Id::JumpLabel => a.jump.text(),
         Id::Jump => a.jump.name(),
+        Id::UnreadLabel => a.unread_banner().map(|b| b.text()).unwrap_or_default(),
+        Id::Unread(crate::unread_banner::Part::Jump) => a
+            .unread_banner()
+            .map(|b| b.button().to_owned())
+            .unwrap_or_default(),
+        Id::Unread(crate::unread_banner::Part::Read) => {
+            caper_client::unread_banner::MARK_READ.into()
+        }
         Id::EmptyMessage => a.empty_message_name(),
         Id::Original(_) => "View original".into(),
         Id::Forward(i, p) => a
@@ -1402,10 +1433,10 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         Id::Gif(GPart::Search) => UIA_EditControlTypeId,
         Id::Gif(_) => UIA_ButtonControlTypeId,
         Id::Reply => UIA_TextControlTypeId,
-        Id::Older | Id::Newer | Id::Jump | Id::EmptyMessage | Id::MemberMore => {
+        Id::Older | Id::Newer | Id::Jump | Id::Unread(_) | Id::EmptyMessage | Id::MemberMore => {
             UIA_ButtonControlTypeId
         }
-        Id::JumpLabel => UIA_TextControlTypeId,
+        Id::JumpLabel | Id::UnreadLabel => UIA_TextControlTypeId,
         Id::Original(_) | Id::Embed(..) => UIA_HyperlinkControlTypeId,
         Id::Forward(_, ForwardPart::Body)
         | Id::ThreadPart(TPart::Forward(_, ForwardPart::Body)) => UIA_TextControlTypeId,
@@ -1662,6 +1693,9 @@ fn runtime_id(id: Id) -> [i32; 3] {
         Id::Jump => (97, 0),
         Id::EmptyMessage => (101, 0),
         Id::JumpLabel => (97, 1),
+        Id::UnreadLabel => (103, 0),
+        Id::Unread(crate::unread_banner::Part::Jump) => (103, 1),
+        Id::Unread(crate::unread_banner::Part::Read) => (103, 2),
         Id::Original(i) => (27, i),
         Id::Forward(i, p) => {
             let (kind, k) = p.identity();
@@ -1930,6 +1964,8 @@ fn node_rect(a: &App, id: Id) -> (f32, f32, f32, f32) {
         Id::Newer => a.foot_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::JumpLabel => a.jump_label_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Jump => a.jump_button_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Id::UnreadLabel => a.unread_label_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
+        Id::Unread(p) => a.unread_button_rect(p).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::EmptyMessage => a.empty_message_rect().unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Original(i) => a.quote_link_rect(i).unwrap_or((0.0, 0.0, 0.0, 0.0)),
         Id::Forward(i, p) => a
@@ -2168,6 +2204,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             | Id::MemberMore
             | Id::Newer
             | Id::Jump
+            | Id::Unread(_)
             | Id::EmptyMessage
             | Id::Original(_)
             | Id::Edited(_)
@@ -2453,6 +2490,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                         )
                         | Id::Control(..)
                         | Id::Jump
+                        | Id::Unread(_)
                         | Id::ThreadPart(TPart::Field)
                         | Id::Space(_)
                         | Id::Channel(_)
@@ -2668,6 +2706,7 @@ impl IRawElementProviderFragment_Impl for Node_Impl {
                 Id::Waiting if a.note_bar => a.focus_scheduled_part(crate::schedule::BAR),
                 Id::History => a.focus_history(),
                 Id::Jump => a.set_jump_kb(true),
+                Id::Unread(p) => a.set_unread_kb(Some(p)),
                 Id::Channel(i) => {
                     a.focus_side(crate::Side::Channel(i));
                     a.side_ring = true;
@@ -2884,6 +2923,7 @@ impl IInvokeProvider_Impl for Node_Impl {
                 Id::MemberMore => a.load_more_members(),
                 Id::Newer => a.foot_activate(),
                 Id::Jump => a.jump_activate(),
+                Id::Unread(p) => a.unread_activate(p),
                 Id::EmptyMessage => a.message_space_owner(),
                 Id::Original(i) => a.view_original_of(i),
                 Id::Forward(i, p) => a.forward_activate(false, i, p),

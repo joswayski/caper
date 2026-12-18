@@ -97,6 +97,10 @@ enum PendingAction { case retry, edit, dismiss }
     /// and the part the composer covers.
     private var contentEnd: CGFloat { geometry.contentHeight + footerHeight + bottomReserve }
     var jumpChanged: (() -> Void)?
+    /// The unread banner's divider (`newMessagesID`'s row) moved wholly
+    /// above the viewport or back.
+    private(set) var dividerAbove = false
+    var dividerChanged: (() -> Void)?
     private var jumpAnimation: Timer?
     var loadOlder: (() -> Void)?
     var visibleMessagesChanged: ((Set<String>) -> Void)?
@@ -440,6 +444,50 @@ enum PendingAction { case retry, edit, dismiss }
         refreshJump()
     }
 
+    /// The divider's row index, while it is loaded.
+    private var dividerIndex: Int? {
+        guard let newMessagesID else { return nil }
+        return entries.firstIndex { if case .message(let message) = $0 { message.id == newMessagesID } else { false } }
+    }
+
+    private func refreshDivider() {
+        let above = dividerIndex.map { geometry.origin(of: $0) + geometry.height(at: $0) <= contentView.bounds.minY } ?? false
+        guard above != dividerAbove else { return }
+        dividerAbove = above
+        dividerChanged?()
+    }
+
+    /// Jump to unread: brings the divider's row to the top, gliding there
+    /// unless Reduce Motion is on or it is many screens away.
+    func scrollToDivider() {
+        guard let index = dividerIndex else { return }
+        rows.values.forEach { $0.cancelArrivalMotion() }
+        stopJumpAnimation()
+        followEnd = false
+        let start = contentView.bounds.minY
+        let viewport = contentSize.height
+        guard JumpToLatest.animates(distanceFromEnd: abs(start - geometry.origin(of: index)), viewport: viewport,
+                                    reduceMotion: CaperAccessibility.reduceMotion) else {
+            realize(anchor: geometry.anchor(at: geometry.origin(of: index)))
+            return
+        }
+        let began = CACurrentMediaTime()
+        // Rows measure as they come into view, so the target is read again each frame.
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let t = min(1, (CACurrentMediaTime() - began) / 0.26)
+                let eased = 1 - pow(1 - t, 3)
+                let end = self.geometry.origin(of: index)
+                self.contentView.scroll(to: NSPoint(x: 0, y: start + (end - start) * eased))
+                self.reflectScrolledClipView(self.contentView)
+                if t >= 1 { self.stopJumpAnimation() }
+            }
+        }
+        jumpAnimation = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     private func stopJumpAnimation() {
         jumpAnimation?.invalidate()
         jumpAnimation = nil
@@ -608,6 +656,7 @@ enum PendingAction { case retry, edit, dismiss }
         })
         visibleMessagesChanged?(visible)
         refreshJump()
+        refreshDivider()
         recede()
     }
 

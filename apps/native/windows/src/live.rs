@@ -718,10 +718,11 @@ pub struct Live {
     /// Context (or newer messages) is loading.
     pub context_loading: bool,
     /// Read state, as in the egui client: this visit's unread range (read,
-    /// last) for the "New messages" divider, whether its snapshot is still
+    /// last, and how many) for the "New messages" divider and the unread
+    /// banner, whether its snapshot is still
     /// loading (reads wait for it), the visit and its channel, the last
     /// read acknowledged per channel, and whether the window has focus.
-    unread: Option<(u64, u64)>,
+    unread: Option<(u64, u64, u64)>,
     unread_pending: bool,
     /// Mark unread this visit: (channel, thread root, message). The divider
     /// sits above that message and the conversation stops acknowledging
@@ -734,7 +735,7 @@ pub struct Live {
     /// The unread snapshot a navigation started beside its history: its
     /// navigation, the visit id it was requested under, and once it
     /// arrived each channel's unread range.
-    prefetch: Option<(u64, u64, Option<HashMap<String, (u64, u64)>>)>,
+    prefetch: Option<(u64, u64, Option<HashMap<String, (u64, u64, u64)>>)>,
     reads: HashMap<String, String>,
     foreground: bool,
     /// The window isn't in front (minimized, in the tray or not focused): the
@@ -5308,7 +5309,7 @@ impl Live {
 
     /// The visit's snapshot arrived: its "New messages" range; the
     /// channel may be marked read from now on.
-    fn apply_visit(&mut self, ranges: &HashMap<String, (u64, u64)>) {
+    fn apply_visit(&mut self, ranges: &HashMap<String, (u64, u64, u64)>) {
         self.unread_pending = false;
         self.unread = self
             .visit_channel
@@ -6469,6 +6470,32 @@ impl Live {
                 Some(space) => self.navigate(Some(space), Some(id)),
                 None => self.open_direct(id),
             }
+        }
+    }
+
+    /// The unread banner's snapshot while the visit's unread messages may
+    /// still be in older history: its read sequence and unread count. Not in
+    /// a View original window, which has no divider.
+    pub fn unread_snapshot(&self) -> Option<(u64, u64)> {
+        self.unread
+            .filter(|_| self.window.is_none() && !self.unread_pending)
+            .map(|(read, _, count)| (read, count))
+    }
+
+    /// The unread banner's Mark as read: the visit's divider goes (a
+    /// conversation marked unread acknowledges reads again) and the
+    /// conversation is read through its newest message.
+    pub fn mark_banner_read(&mut self) {
+        self.unread = None;
+        if self
+            .marked
+            .as_ref()
+            .is_some_and(|(c, root, _)| root.is_none() && self.channel.as_ref() == Some(c))
+        {
+            self.marked = None;
+        }
+        if !self.mark_open_read() {
+            self.mark_read();
         }
     }
 
@@ -8040,7 +8067,7 @@ impl Live {
         {
             return Some(id.clone());
         }
-        let (read, last) = self.unread?;
+        let (read, last, _) = self.unread?;
         if self.window.is_some() {
             return None;
         }
@@ -8969,7 +8996,7 @@ impl Live {
                 // The visit's snapshot, taken as the channel opened, so the
                 // divider marks what was new then even as reads move on. A
                 // prefetched one waits for its history.
-                let ranges = || -> HashMap<String, (u64, u64)> {
+                let ranges = || -> HashMap<String, (u64, u64, u64)> {
                     let Ok(unread) = &result else {
                         return HashMap::new();
                     };
@@ -8980,7 +9007,8 @@ impl Live {
                         .filter_map(|c| {
                             let read = core::sequence(c.read_seq.as_deref()?).ok()?;
                             let last = core::sequence(&c.last_seq).ok()?;
-                            (read < last).then(|| (c.id.clone(), (read, last)))
+                            let count = c.unread_count.unwrap_or(0);
+                            (read < last).then(|| (c.id.clone(), (read, last, count)))
                         })
                         .collect()
                 };

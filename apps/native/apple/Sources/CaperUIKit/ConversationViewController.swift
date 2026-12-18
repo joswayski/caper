@@ -133,6 +133,16 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// the reader is up in a live history (counting other people's new
     /// messages), or always in a window detached from the live end.
     private lazy var jump = JumpToLatestToast(identifier: "jump-to-latest") { [weak self] in self?.jumpToLatest() }
+    /// Web's "3 unread messages" over the timeline's top (`UnreadBanner`).
+    private lazy var unreadBanner = UnreadBannerView(
+        jump: { [weak self] in self?.jumpToUnread() },
+        read: { [weak self] in self?.markUnreadRead() })
+    /// The divider's message and its index among the shown messages (nil
+    /// while not loaded), and how many messages show.
+    private var unreadDivider: (id: String, index: Int?)?
+    private var shownMessageCount = 0
+    /// The banner the reader dismissed in the shown conversation.
+    private var unreadDismissed: String?
     /// The messages shown last, to count arrivals at the live end.
     private var shownMessageIDs: Set<String> = []
 
@@ -840,6 +850,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// notices (`JumpToLatestToast.attach`).
     private func buildJump() {
         jump.attach(over: collection, in: view, above: notices.view.topAnchor)
+        unreadBanner.attach(over: collection, in: view)
     }
 
     // MARK: Rendering
@@ -1047,10 +1058,14 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         let targetPresent = jump == nil || messages.contains(where: { $0.id == jump })
         if live && targetPresent { lastFocusRevision = model.chat.focusRevision }
         if let jump, messages.contains(where: { $0.id == jump }) { revealedBlocked.insert(jump) }
+        let newMessagesID = live ? model.channelNewMessagesDividerID() : nil
+        unreadDivider = newMessagesID.map { id in (id, messages.firstIndex { $0.id == id }) }
+        shownMessageCount = messages.count
+        if key != shownKey { unreadDismissed = nil }
         var built = TimelineRows.build(messages, pending: pending, author: author, viewerID: viewerID,
                                        focusedID: live ? model.chat.focusedMessageID : nil, chat: live ? model.chat : nil,
                                        error: error, rejected: rejected, blocked: blocked, revealed: revealedBlocked,
-                                       newMessagesID: live ? model.channelNewMessagesDividerID() : nil)
+                                       newMessagesID: newMessagesID)
         if edge != nil { built.items.insert(.edge, at: 0) }
         // A detached window pages toward the live end from after its last row.
         newerLoading = live && model.chat.loadingNewer
@@ -1138,6 +1153,54 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             && JumpToLatest.shows(below: collection.itemsBelowViewport, live: true))
         if !shows || detached { jumpCount = 0 }
         jump.update(shows: shows, count: jumpCount)
+        refreshUnreadBanner()
+    }
+
+    // MARK: Unread banner
+
+    /// The "New messages" divider's cell, while the timeline has one.
+    private var newMessagesPath: IndexPath? { dataSource.indexPath(for: .newMessages) }
+
+    /// Shown while the divider is wholly above the viewport, or the unread
+    /// messages are still in older history; never in a detached window.
+    private func refreshUnreadBanner() {
+        let chat = model.chat
+        guard live, !chat.hasNewer, !chat.loading else { return unreadBanner.update(nil) }
+        let index = newMessagesPath == nil ? nil : unreadDivider?.index
+        let top = collection.contentOffset.y + collection.adjustedContentInset.top
+        let above = newMessagesPath
+            .flatMap { collection.layoutAttributesForItem(at: $0) }
+            .map { $0.frame.maxY <= top } ?? false
+        unreadBanner.update(UnreadBanner.make(
+            dividerID: unreadDivider?.id, dividerIndex: index, rows: shownMessageCount, above: above,
+            snapshot: model.unreadBannerSnapshot, hasMore: chat.hasMore, loadingOlder: chat.loadingOlder,
+            dismissed: unreadDismissed))
+    }
+
+    /// "Jump to unread": the divider to the timeline's top, gliding there
+    /// unless Reduce Motion is on or it is far away. "Load unread": the next
+    /// older page, after which the banner offers the jump.
+    private func jumpToUnread() {
+        guard let banner = unreadBanner.banner else { return }
+        guard banner.target != nil, let path = newMessagesPath else {
+            if banner.enabled { loadOlder(force: true) }
+            return
+        }
+        unreadDismissed = banner.key
+        followingTail = false
+        let distance = collection.layoutAttributesForItem(at: path).map { collection.contentOffset.y - $0.frame.minY } ?? .infinity
+        let animated = JumpToLatest.animates(distanceFromEnd: distance, viewport: collection.bounds.height,
+                                             reduceMotion: UIKitStyle.reduceMotion)
+        collection.scrollToItem(at: path, at: .top, animated: animated)
+        refreshJump()
+    }
+
+    /// "Mark as read": no divider, and the conversation read through its newest message.
+    private func markUnreadRead() {
+        guard let banner = unreadBanner.banner else { return }
+        unreadDismissed = banner.key
+        model.markOpenConversationRead()
+        refreshUnreadBanner()
     }
 
     private func jumpToLatest() {

@@ -3060,6 +3060,18 @@ following. A channel's history window detached from the live end (after Go to
 message) shows the toast wherever the reader is, and its Jump to latest reloads
 the latest page; Load newer sits at the end of that window's list.
 
+On every client, a channel whose "New messages" divider has scrolled wholly
+above the viewport shows a banner over the top of its history: "3 unread
+messages" (counted from the divider to the newest loaded message) with **Jump to
+unread**, which brings the divider to the top, and **Mark as read**, which drops
+the divider and marks the conversation read. While the unread messages are
+still in older history it reads "Unread messages" (or the visit's unread count)
+and its button is **Load unread**, which loads the next older page ("Loading…"
+meanwhile). Either button, or Escape, dismisses it until a different divider
+comes. A history window detached from the live end never shows it. The shared
+rule lives in `caper_client::unread_banner` (Windows, Linux), CaperCore's
+`UnreadBanner` (iOS, macOS) and Android's `UnreadBanner.kt`.
+
 A send whose outcome is unknown (a network error, a timeout or a 5xx) keeps its
 pending row and is sent again with the same `clientMessageId`, so it is stored
 once: at once when the connection returns, and otherwise after 3, 10 and 30

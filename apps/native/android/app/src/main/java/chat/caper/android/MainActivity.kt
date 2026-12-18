@@ -3917,6 +3917,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     // The "You’re viewing older messages" toast: shown away from the newest row of a list that reaches the live end,
     // counting other people's arrivals meanwhile, and always over a channel's detached window (see the overlay).
     val jump = remember(listState, if (inThread) state.thread?.rootId else state.selectedChannel?.id) { JumpToLatest() }
+    // The unread banner the reader dismissed in this channel: it stays away until another divider.
+    val unreadDismissal = remember(state.selectedChannel?.id) { mutableStateOf<String?>(null) }
     val atLiveEnd by rememberUpdatedState(if (inThread) state.thread?.let { !it.loading && !it.hasNewer } == true else !state.hasNewerMessages && !state.loadingNewer)
     val jumpThreshold = with(LocalDensity.current) { 80.dp.roundToPx() }
     LaunchedEffect(jump, jumpThreshold) {
@@ -4150,6 +4152,27 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         val detached = if (inThread) state.thread?.hasNewer == true else newer
         Box(Modifier.matchParentSize().padding(bottom = overlap)) {
             JumpToLatestOverlay(jump, detached, jumpToLatest, if (inThread) { { viewModel.loadThread() } } else viewModel::retryMessages)
+        }
+        // Web's unread banner over the list's top, while the visit's first unread message is above the viewport or
+        // still in older history. Its own scope reads the scroll position, so scrolling recomposes only the banner.
+        if (!inThread && !newer) {
+            val dividerMessage = newMessagesId?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
+            val dividerItem = newMessagesId?.let { id -> rows.indexOfFirst { it is TimelineRow.Message && it.first.id == id }.takeIf { it >= 0 }?.plus(firstRow) }
+            UnreadBannerOverlay(
+                listState, unreadDismissal, newMessagesId, dividerMessage, dividerItem, messages.size,
+                state.channelVisitUnread.takeIf { state.selectedChannel?.direct == false && state.visit == null }, hasMoreMessages, loadingOlder,
+                onLoad = viewModel::loadOlder,
+                onJump = { item ->
+                    jumpScope.launch {
+                        val info = listState.layoutInfo
+                        val rowsAway = (listState.firstVisibleItemIndex - item).coerceAtLeast(0)
+                        val page = info.visibleItemsInfo.size.coerceAtLeast(1)
+                        // Animated within a few screens; farther (or with animations off) it goes at once.
+                        if (!stillJump && rowsAway <= page * 3) listState.animateScrollToItem(item) else listState.scrollToItem(item)
+                    }
+                },
+                onRead = { viewModel.markOpenConversationRead(fromBanner = true) },
+            )
         }
     } }
     actionTarget?.let { target ->
