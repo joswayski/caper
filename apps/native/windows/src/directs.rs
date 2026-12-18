@@ -312,6 +312,40 @@ impl Row {
 }
 
 impl Live {
+    /// `(total_rows, first_menu_row)` matching [`Self::direct_rows`] without
+    /// allocating any `Row`s: rows `first_menu_row..total_rows` have `menu() == true`.
+    pub fn direct_row_counts(&self) -> (usize, usize) {
+        let Some(me) = &self.account_id else {
+            return (0, 0);
+        };
+        let open = self.direct.as_deref();
+        let mut has_requests = false;
+        let mut request_open = self.requests_open;
+        let mut request_rows = 0usize;
+        let mut others = 0usize;
+        for d in &self.directs {
+            if d.status == DirectStatus::Incoming {
+                has_requests = true;
+                if open == Some(d.id.as_str()) {
+                    request_open = true;
+                }
+                if d.peer.is_some() {
+                    request_rows += 1;
+                }
+            } else if !d.is_with(me) {
+                others += 1;
+            }
+        }
+        let mut non_menu = 1;
+        if has_requests {
+            non_menu += 1;
+            if request_open {
+                non_menu += request_rows;
+            }
+        }
+        (non_menu + others, non_menu)
+    }
+
     /// The section's rows: "Message requests" (and the requests while it
     /// is open), your own DM, then the others in the server's order.
     pub fn direct_rows(&self) -> Vec<Row> {
@@ -1229,8 +1263,11 @@ impl App {
         if y < top {
             return None;
         }
-        let rows = self.direct_rows();
-        let n = rows.len();
+        let (n, first_menu) = self
+            .live
+            .as_ref()
+            .filter(|_| self.c.is_live())
+            .map_or((0, 0), Live::direct_row_counts);
         let inside = |(l, t, w, h): Rect| x >= l && x < l + w && y >= t && y < t + h;
         if n == 0 {
             return None;
@@ -1244,15 +1281,24 @@ impl App {
         // Row rects from one layout: `direct_rect` lays out every channel
         // above the DMs each call.
         let (x0, y0, w, h) = self.direct_rect(0);
-        let row = |k: usize| (x0, y0 + PITCH * k as f32, w, h);
-        let options = |k: usize| {
-            let (x, y, w, _) = row(k);
-            (x + w - 32.0, y + (ROW_H - 24.0) / 2.0, 24.0, 24.0)
-        };
-        if let Some(k) = (0..n).find(|&k| rows[k].menu() && inside(options(k))) {
-            return Some(Spot::Options(k));
+        if x < x0 || x >= x0 + w || y < y0 {
+            return None;
         }
-        (0..n).find(|&k| inside(row(k))).map(Spot::Row)
+        let k = ((y - y0) / PITCH).floor() as usize;
+        if k >= n {
+            return None;
+        }
+        let ry = y0 + PITCH * k as f32;
+        if y >= ry + h {
+            return None;
+        }
+        if k >= first_menu {
+            let options = (x0 + w - 32.0, ry + (ROW_H - 24.0) / 2.0, 24.0, 24.0);
+            if inside(options) {
+                return Some(Spot::Options(k));
+            }
+        }
+        Some(Spot::Row(k))
     }
 
     /// Row `k`'s options button (client DIPs), shown while it is hovered.

@@ -74,7 +74,18 @@ where
     let Ok(date) = DateTime::parse_from_rfc3339(created_at) else {
         return String::new();
     };
-    let date = date.with_timezone(&now.timezone());
+    header_time_parsed(date.with_timezone(&now.timezone()), now, order)
+}
+
+/// Header time from an already-parsed timestamp in `now`'s timezone.
+pub fn header_time_parsed<Tz: TimeZone>(
+    date: DateTime<Tz>,
+    now: DateTime<Tz>,
+    order: DateOrder,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let clock = crate::dates::clock(&date);
     match (now.date_naive() - date.date_naive()).num_days() {
         ..=0 => clock.to_string(),
@@ -96,7 +107,14 @@ where
     let Ok(date) = DateTime::parse_from_rfc3339(created_at) else {
         return String::new();
     };
-    let date = date.with_timezone(timezone);
+    full_time_parsed(date.with_timezone(timezone), order)
+}
+
+/// Full hover time from an already-parsed timestamp.
+pub fn full_time_parsed<Tz: TimeZone>(date: DateTime<Tz>, order: DateOrder) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     format!(
         "{} at {}",
         dates::long(date.date_naive(), order),

@@ -62,7 +62,7 @@ pub struct MemberRowItem {
     pub quiet: bool,
     /// Past the watched members ("More members": no presence dot).
     pub unwatched: bool,
-    /// Row top in panel-local DIPs (already scroll-adjusted).
+    /// Row top in panel-local DIPs (unscrolled; subtract `member_scroll`).
     pub top: f32,
 }
 
@@ -71,16 +71,73 @@ pub struct MemberHeading {
     pub text: String,
     /// Primary group heading ("In #channel"): drawn with `text` brush.
     pub primary: bool,
-    /// Text baseline top in panel-local DIPs (already scroll-adjusted).
+    /// Text baseline top in panel-local DIPs (unscrolled; subtract `member_scroll`).
     pub top: f32,
 }
 
-/// Complete laid-out members list (headings, rows, and bottom edge).
+/// Complete laid-out members list (headings, rows, and bottom edge), unscrolled.
 pub struct MemberLayout {
     pub headings: Vec<MemberHeading>,
     pub rows: Vec<MemberRowItem>,
-    /// Panel-local top immediately after the last row (already scroll-adjusted).
+    /// Panel-local top immediately after the last row (unscrolled).
     pub end_top: f32,
+}
+
+/// Cached unscrolled [`MemberLayout`] with its invalidation inputs so hover
+/// hit-testing and scrolling don't re-partition and format every member.
+pub struct MemberLayoutCache {
+    listed: usize,
+    presence: bool,
+    search_open: bool,
+    search_text: Vec<u16>,
+    paging: Option<live::Paging>,
+    channel_members: Option<(String, std::collections::HashSet<String>)>,
+    members: Vec<(String, Presence)>,
+    names: Vec<String>,
+    layout: std::rc::Rc<MemberLayout>,
+}
+
+impl MemberLayoutCache {
+    fn matches(&self, app: &App) -> bool {
+        let search_open = app.member_search.is_some();
+        let search_text = app
+            .member_search
+            .as_ref()
+            .map_or(&[][..], |s| s.field.text.as_slice());
+        if self.listed != app.c.listed_members
+            || self.presence != app.c.presence
+            || self.search_open != search_open
+            || self.search_text.as_slice() != search_text
+            || self.paging != app.paging
+            || self.channel_members != app.c.channel_members
+            || self.members.len() != app.c.listed_members
+        {
+            return false;
+        }
+        let same_members = self.members.iter().enumerate().all(|(i, (id, presence))| {
+            app.ids.members.get(i).map(String::as_str) == Some(id.as_str())
+                && app
+                    .c
+                    .members
+                    .get(i)
+                    .is_some_and(|m| m.presence == *presence)
+        });
+        if !same_members {
+            return false;
+        }
+        if search_open && !search_text.is_empty() {
+            if self.names.len() != app.c.listed_members {
+                return false;
+            }
+            return self.names.iter().enumerate().all(|(i, name)| {
+                app.c
+                    .members
+                    .get(i)
+                    .is_some_and(|m| m.name.as_str() == name.as_str())
+            });
+        }
+        true
+    }
 }
 
 impl App {
@@ -152,17 +209,66 @@ impl App {
         }
     }
 
-    /// The listed members laid out into headings and rows (matching web/Linux):
-    /// private channels group into "In #channel" and "Others in this space",
-    /// each split into Online (online/idle/dnd), Offline, Status unavailable,
-    /// and a large space's unwatched "More members".
-    pub fn member_layout(&self) -> MemberLayout {
+    /// The listed members laid out into headings and rows (matching web/Linux),
+    /// cached unscrolled: callers subtract `self.member_scroll` for panel-local
+    /// DIPs.
+    pub fn member_layout(&self) -> std::rc::Rc<MemberLayout> {
+        if let Some(cached) = self.member_layout_cache.borrow().as_ref()
+            && cached.matches(self)
+        {
+            return std::rc::Rc::clone(&cached.layout);
+        }
+        let layout = std::rc::Rc::new(self.build_member_layout());
+        let search_open = self.member_search.is_some();
+        let search_text = self
+            .member_search
+            .as_ref()
+            .map(|s| s.field.text.clone())
+            .unwrap_or_default();
+        let members = (0..self.c.listed_members)
+            .map(|i| {
+                (
+                    self.ids.members.get(i).cloned().unwrap_or_default(),
+                    self.c
+                        .members
+                        .get(i)
+                        .map_or(Presence::Unknown, |m| m.presence),
+                )
+            })
+            .collect();
+        let names = if search_open && !search_text.is_empty() {
+            (0..self.c.listed_members)
+                .map(|i| {
+                    self.c
+                        .members
+                        .get(i)
+                        .map(|m| m.name.clone())
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        *self.member_layout_cache.borrow_mut() = Some(MemberLayoutCache {
+            listed: self.c.listed_members,
+            presence: self.c.presence,
+            search_open,
+            search_text,
+            paging: self.paging.clone(),
+            channel_members: self.c.channel_members.clone(),
+            members,
+            names,
+            layout: std::rc::Rc::clone(&layout),
+        });
+        layout
+    }
+
+    fn build_member_layout(&self) -> MemberLayout {
         let matched = self.matching_members();
         let top0 = self.members_top();
-        let scroll = self.member_scroll;
         let mut headings = Vec::new();
         let mut rows = Vec::new();
-        let mut y = SECTION_TOP + top0 - scroll;
+        let mut y = SECTION_TOP + top0;
         let mut first_heading = true;
 
         let push_heading = |headings: &mut Vec<MemberHeading>,
@@ -334,11 +440,7 @@ impl App {
 
     /// The listed members that show, in visual order (indices into `c.members`).
     pub fn shown_members(&self) -> Vec<usize> {
-        self.member_layout()
-            .rows
-            .into_iter()
-            .map(|r| r.index)
-            .collect()
+        self.member_layout().rows.iter().map(|r| r.index).collect()
     }
 
     /// Whether listed member `i` is past those a large space watches
@@ -444,7 +546,7 @@ impl App {
         } else {
             0.0
         };
-        layout.end_top + button + self.member_scroll + 8.0
+        layout.end_top + button + 8.0
     }
 
     /// The heading's count: everyone in a large space, else those listed.
@@ -484,18 +586,26 @@ impl App {
         self.paging.as_ref().is_some_and(|p| p.more.is_some())
     }
 
-    /// Show more members' rect, after the last shown member.
-    pub fn member_more_rect(&self) -> Option<Rect> {
+    /// Show more members' rect for an already-computed unscrolled `layout`.
+    pub fn member_more_rect_for(&self, layout: &MemberLayout) -> Option<Rect> {
         if !self.member_more_shown() || self.members_w() <= 0.0 {
             return None;
         }
-        let top = self.member_layout().end_top;
+        let top = layout.end_top - self.member_scroll;
         Some((
             self.members_x() + 16.0,
             self.members_y() + top + 7.0,
             self.member_width() - 32.0,
             MORE_H,
         ))
+    }
+
+    /// Show more members' rect, after the last shown member.
+    pub fn member_more_rect(&self) -> Option<Rect> {
+        if !self.member_more_shown() || self.members_w() <= 0.0 {
+            return None;
+        }
+        self.member_more_rect_for(&self.member_layout())
     }
 
     /// Scrolls the member list by `dy` DIPs; nearing its end loads a large

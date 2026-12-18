@@ -261,8 +261,8 @@ impl LinkCard {
             let pill = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             pill.set_halign(gtk::Align::Start);
             pill.add_css_class("link-card-locked");
-            let muted = crate::settings::active_theme().text.muted;
-            pill.append(&images.icon_image(Icon::Lock, &muted, 13));
+            let theme = crate::settings::active_theme();
+            pill.append(&images.icon_image(Icon::Lock, &theme.text.muted, 13));
             pill.append(
                 &gtk::Label::builder()
                     .label("Message you can\u{2019}t view")
@@ -332,14 +332,16 @@ impl Original {
             person: message.author.clone(),
             avatar: author_avatar(&message.author),
             markup: if deleted {
-                let muted = crate::settings::active_theme().text.muted;
+                let theme = crate::settings::active_theme();
+                let muted = &theme.text.muted;
                 crate::markup::Body::notice(&format!(
                     "<span foreground=\"{muted}\"><i>This message was deleted.</i></span>"
                 ))
             } else if message.content.text.is_empty()
                 && message.content.attachments.iter().any(|file| file.voice)
             {
-                let muted = crate::settings::active_theme().text.muted;
+                let theme = crate::settings::active_theme();
+                let muted = &theme.text.muted;
                 crate::markup::Body::notice(&format!(
                     "<span foreground=\"{muted}\">Voice message</span>"
                 ))
@@ -677,7 +679,7 @@ pub fn mark_arrivals(
         .rev()
         .find_map(|old| places.get(old.id.as_str()).copied());
     if let Some(tail) = tail.filter(|_| watching) {
-        for row in &mut new[tail + 1..] {
+        for row in &new[tail + 1..] {
             if row.id.is_empty() || arrived.contains_key(&row.id) {
                 continue;
             }
@@ -738,7 +740,8 @@ impl Markup {
 
 fn body(message: &Message, markup: &mut Markup) -> crate::markup::Body {
     if message.is_deleted() {
-        let muted = crate::settings::active_theme().text.muted;
+        let theme = crate::settings::active_theme();
+        let muted = &theme.text.muted;
         return crate::markup::Body::notice(&format!(
             "<span foreground=\"{muted}\"><i>This message was deleted.</i></span>"
         ));
@@ -757,6 +760,8 @@ pub struct Cache {
     /// Active theme ID the cached Pango markup colors were baked for.
     theme: Option<String>,
     rows: HashMap<String, Kept>,
+    /// Reused across builds so `prepare` swaps maps without reallocating.
+    scratch: HashMap<String, Kept>,
 }
 
 /// You (account and chat author), whether you can write, and whom you blocked.
@@ -770,9 +775,10 @@ type Kept = (
 );
 
 impl Cache {
-    /// The rows the last build kept, emptied to collect this build's; all of
-    /// them are dropped when the viewer or the date or time format changed.
-    fn take(&mut self, viewer: &Viewer<'_>) -> HashMap<String, Kept> {
+    /// Moves the last build's rows into `scratch` and empties `rows` to
+    /// collect this build's; all cached rows are dropped when the viewer,
+    /// date/time format, or theme changed.
+    fn prepare(&mut self, viewer: &Viewer<'_>) {
         let same = self
             .viewer
             .as_ref()
@@ -784,10 +790,10 @@ impl Cache {
                     && blocked == viewer.blocked
             });
         let order = (dates::current(), dates::current_clock());
-        let theme = crate::settings::active_theme_id();
-        if !same || self.dates != Some(order) || self.theme.as_deref() != Some(theme.as_str()) {
+        let theme = crate::settings::active_theme();
+        if !same || self.dates != Some(order) || self.theme.as_deref() != Some(theme.id.as_str()) {
             self.dates = Some(order);
-            self.theme = Some(theme);
+            self.theme = Some(theme.id.clone());
             self.rows.clear();
             self.viewer = Some((
                 viewer.me.map(str::to_owned),
@@ -797,8 +803,8 @@ impl Cache {
                 viewer.blocked.clone(),
             ));
         }
-        let capacity = self.rows.len();
-        std::mem::replace(&mut self.rows, HashMap::with_capacity(capacity))
+        self.scratch.clear();
+        std::mem::swap(&mut self.rows, &mut self.scratch);
     }
 }
 
@@ -1025,7 +1031,7 @@ pub fn build<'a>(
                     author: &'a Author,
                     parsed: Option<(i64, chrono::NaiveDate)>,
                     mut row: Rc<Row>,
-                    this_day: Option<String>,
+                    this_day: Option<&str>,
                     separate: bool|
      -> Rc<Row> {
         // A call record or join announcement never joins a group, and the row after it starts one.
@@ -1033,10 +1039,10 @@ pub fn build<'a>(
         if separate || system {
             previous = None;
         }
-        let first_of_day = this_day.is_some() && this_day != day;
+        let first_of_day = this_day.is_some() && this_day != day.as_deref();
         if first_of_day {
             previous = None;
-            day.clone_from(&this_day);
+            day = this_day.map(str::to_owned);
         }
         // A reply quote, pin or thread link keeps its header, like desktop.
         let header = row.reply.is_some() || row.pinned_by.is_some() || row.broadcast;
@@ -1049,24 +1055,20 @@ pub fn build<'a>(
             _ => false,
         };
         previous = (!system).then_some((author.id.as_str(), parsed));
-        let next_day = this_day.filter(|_| first_of_day);
-        // Reuse the cached `Rc<Row>` without cloning when its positional fields match,
-        // so `rows::diff` hits its O(1) `std::ptr::eq` fast path on unchanged rows.
-        if row.id != id || row.day != next_day || row.grouped != grouped {
-            let m = Rc::make_mut(&mut row);
-            if m.id != id {
-                m.id = id.to_owned();
+        let expected_day = this_day.filter(|_| first_of_day);
+        if row.id != id || row.day.as_deref() != expected_day || row.grouped != grouped {
+            let row_mut = Rc::make_mut(&mut row);
+            if row_mut.id != id {
+                row_mut.id = id.to_owned();
             }
-            if m.day != next_day {
-                m.day = next_day;
-            }
-            m.grouped = grouped;
+            row_mut.day = expected_day.map(str::to_owned);
+            row_mut.grouped = grouped;
         }
         rows.push(Rc::clone(&row));
         row
     };
     let fresh = viewer.images.media.fresh();
-    let mut old = cache.take(viewer);
+    cache.prepare(viewer);
     let messages: Vec<&Message> = messages.collect();
     // Each message, whether a shown blocked run holds it, and whether a
     // notice comes right before it (so it starts a new group).
@@ -1105,35 +1107,36 @@ pub fn build<'a>(
         let message = messages[index];
         let separate = std::mem::take(&mut separate_next);
         let key = Key::new(message, blocked, viewer, &fresh);
-        let (key, row, this_day, parsed) = match old.remove(&message.id) {
-            Some(entry) if entry.0 == key => entry,
+        let (owned_id, key, row, this_day, parsed) = match cache.scratch.remove_entry(&message.id) {
+            Some((owned_id, entry)) if entry.0 == key => {
+                (owned_id, entry.0, entry.1, entry.2, entry.3)
+            }
             _ => {
                 let (time, this_day, parsed) = when(&message.created_at);
                 let row = Rc::new(Row {
+                    id: message.id.clone(),
                     time,
                     ..message_row(message, blocked, markup, viewer)
                 });
-                (key.into_owned(), row, this_day, parsed)
+                (message.id.clone(), key.into_owned(), row, this_day, parsed)
             }
         };
-        let kept_row = push(
+        let row = push(
             &mut rows,
             &message.id,
             &message.author,
             parsed,
             row,
-            this_day.clone(),
+            this_day.as_deref(),
             separate,
         );
-        cache
-            .rows
-            .insert(message.id.clone(), (key, kept_row, this_day, parsed));
+        cache.rows.insert(owned_id, (key, row, this_day, parsed));
     }
     if let Some(draft) = draft {
         let avatar = author_avatar(draft.author);
         let (time, this_day, parsed) = when(draft.created_at);
-        let row = Row {
-            id: String::new(),
+        let row = Rc::new(Row {
+            id: draft.id.to_owned(),
             day: None,
             grouped: false,
             continued: false,
@@ -1174,15 +1177,15 @@ pub fn build<'a>(
             links: Vec::new(),
             arriving: false,
             call: None,
-        };
+        });
         let separate = std::mem::take(&mut separate_next);
-        push(
+        let _ = push(
             &mut rows,
             draft.id,
             draft.author,
             parsed,
-            Rc::new(row),
-            this_day,
+            row,
+            this_day.as_deref(),
             separate,
         );
     }
@@ -1190,8 +1193,9 @@ pub fn build<'a>(
         let continued = rows[index].grouped;
         if rows[index - 1].continued != continued {
             Rc::make_mut(&mut rows[index - 1]).continued = continued;
-            let id = &rows[index - 1].id;
-            if let Some(entry) = cache.rows.get_mut(id) {
+            if rows[index - 1].blocked_run.is_none()
+                && let Some(entry) = cache.rows.get_mut(&rows[index - 1].id)
+            {
                 entry.1 = Rc::clone(&rows[index - 1]);
             }
         }
@@ -1200,10 +1204,13 @@ pub fn build<'a>(
         && last.continued
     {
         Rc::make_mut(last).continued = false;
-        if let Some(entry) = cache.rows.get_mut(&last.id) {
+        if last.blocked_run.is_none()
+            && let Some(entry) = cache.rows.get_mut(&last.id)
+        {
             entry.1 = Rc::clone(last);
         }
     }
+    cache.scratch.clear();
     rows
 }
 
@@ -1346,7 +1353,8 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                 } else {
                     ""
                 };
-                let muted = crate::settings::active_theme().text.muted;
+                let theme = crate::settings::active_theme();
+                let muted = &theme.text.muted;
                 format!("<b>{count}</b>{unread}  <span foreground=\"{muted}\">View thread</span>")
             }),
         thread_participants: message
@@ -1692,9 +1700,9 @@ fn time_tip(label: &gtk::Label, full_time: &str) {
 
 fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
     let button = crate::app::named::<gtk::Button>("GtkButton", label);
-    let muted = crate::settings::active_theme().text.muted;
+    let theme = crate::settings::active_theme();
     // At its own size: a filled 28px button would scale it up.
-    let image = images.icon_image(icon, &muted, 16);
+    let image = images.icon_image(icon, &theme.text.muted, 16);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
     button.set_child(Some(&image));
@@ -3122,8 +3130,12 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     // As web and the other clients: "Add reaction" ends the chips.
     if !same_chips && row.offers.react && !row.reactions.is_empty() {
         let add: gtk::Button = crate::app::named("GtkButton", "Add reaction");
-        let muted = crate::settings::active_theme().text.muted;
-        add.set_child(Some(&images.icon_image(Icon::SmilePlus, &muted, 18)));
+        let theme = crate::settings::active_theme();
+        add.set_child(Some(&images.icon_image(
+            Icon::SmilePlus,
+            &theme.text.muted,
+            18,
+        )));
         // Named "Add reaction" already, as the toolbar's buttons (`tooltip`).
         tooltip(&add, "Add reaction");
         add.add_css_class("reaction");

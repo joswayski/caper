@@ -636,6 +636,7 @@ pub struct App {
     visible: Range<usize>,
     channel_layouts: Vec<IDWriteTextLayout>,
     member_layouts: Vec<IDWriteTextLayout>,
+    member_layout_cache: std::cell::RefCell<Option<member_search::MemberLayoutCache>>,
     live: Option<live::Live>,
     ids: live::Ids,
     /// Shown in the header: the last error (true), or the gateway's
@@ -1207,6 +1208,7 @@ impl App {
                 visible: 0..0,
                 channel_layouts,
                 member_layouts,
+                member_layout_cache: std::cell::RefCell::new(None),
                 live: None,
                 ids: live::Ids::default(),
                 status: None,
@@ -2256,14 +2258,15 @@ impl App {
     /// Member `i`'s row, at its place among the shown members; empty
     /// while a search hides it.
     pub fn member_rect(&self, i: usize) -> (f32, f32, f32, f32) {
+        let scroll = self.member_scroll;
         self.member_layout()
             .rows
-            .into_iter()
+            .iter()
             .find(|r| r.index == i)
             .map_or((0.0, 0.0, 0.0, 0.0), |r| {
                 (
                     self.members_x() + 8.0,
-                    self.members_y() + r.top,
+                    self.members_y() + r.top - scroll,
                     self.member_width() - 16.0,
                     MEMBER_H,
                 )
@@ -3518,16 +3521,17 @@ impl App {
             // A hidden member list leaves its column to the conversation.
             // Rows scrolled under its heading aren't there.
             if self.members_w() > 0.0 && x >= self.members_x() && y >= self.members_list_top() {
-                let (mx, my, mw) = (
+                let (mx, my, mw, scroll) = (
                     self.members_x() + 8.0,
                     self.members_y(),
                     self.member_width() - 16.0,
+                    self.member_scroll,
                 );
                 member = self
                     .member_layout()
                     .rows
-                    .into_iter()
-                    .find(|r| inside((mx, my + r.top, mw, MEMBER_H), x, y))
+                    .iter()
+                    .find(|r| inside((mx, my + r.top - scroll, mw, MEMBER_H), x, y))
                     .map(|r| r.index);
             }
         }
@@ -6114,28 +6118,24 @@ impl App {
                         let mentioned =
                             !c.messages[i].pending && !pinned && c.messages[i].mentioned;
                         if editing_row {
-                            let wash = dc.CreateSolidColorBrush(
-                                &gfx::color(theme::terracotta_bright(), 0.13),
-                                None,
-                            )?;
-                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
-                            let rail = dc.CreateSolidColorBrush(
-                                &gfx::color(theme::terracotta_bright(), 0.35),
-                                None,
-                            )?;
-                            dc.FillRectangle(&rect(0.0, y + top, lw, y + top + 1.0), &rail);
-                            dc.FillRectangle(&rect(0.0, y + h - 1.0, lw, y + h), &rail);
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.edit_wash);
+                            dc.FillRectangle(
+                                &rect(0.0, y + top, lw, y + top + 1.0),
+                                &g.brushes.edit_rail,
+                            );
+                            dc.FillRectangle(
+                                &rect(0.0, y + h - 1.0, lw, y + h),
+                                &g.brushes.edit_rail,
+                            );
                         } else if pinned {
-                            let (rgb, alpha) = theme::pin_wash();
-                            let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
-                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
-                        } else if reply_to_me || mentioned {
-                            let alpha = if reply_to_me { 0.12 } else { 0.08 };
-                            let wash = dc.CreateSolidColorBrush(
-                                &gfx::color(theme::terracotta(), alpha),
-                                None,
-                            )?;
-                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.pin_wash);
+                        } else if reply_to_me {
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.reply_wash);
+                        } else if mentioned {
+                            dc.FillRectangle(
+                                &rect(0.0, y + top, lw, y + h),
+                                &g.brushes.mention_wash,
+                            );
                         }
                         if focused == Some(i) {
                             g.brushes.focused.SetColor(&focus_color);
@@ -6146,8 +6146,10 @@ impl App {
                         }
                         // Web's 3px accent bar at the highlight's left edge.
                         if editing_row {
-                            let accent = g.solid(theme::terracotta_bright())?;
-                            dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &accent);
+                            dc.FillRectangle(
+                                &rect(0.0, y + top, 3.0, y + h),
+                                &g.brushes.terracotta_bright,
+                            );
                         } else if focused == Some(i) {
                             g.brushes.terracotta.SetOpacity(strength);
                             dc.FillRectangle(
@@ -6156,8 +6158,7 @@ impl App {
                             );
                             g.brushes.terracotta.SetOpacity(1.0);
                         } else if pinned {
-                            let gold = g.solid(theme::pin_gold())?;
-                            dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &gold);
+                            dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.pin_gold);
                         } else if reply_to_me || mentioned {
                             dc.FillRectangle(
                                 &rect(0.0, y + top, 3.0, y + h),
@@ -7504,7 +7505,8 @@ impl App {
             avatars::take_due();
             let mw = self.member_width();
             let (hover, layouts) = (self.hover_member, &self.member_layouts);
-            let (member_layout, top0) = (self.member_layout(), self.members_top());
+            let (member_layout, top0, scroll) =
+                (self.member_layout(), self.members_top(), self.member_scroll);
             let shown: Vec<usize> = member_layout.rows.iter().map(|r| r.index).collect();
             let x0 = self.members_x();
             let this = &*self;
@@ -7543,7 +7545,8 @@ impl App {
                 // Section and private-channel group headings, starting on the
                 // avatars' 16 DIP edge.
                 for h in &member_layout.headings {
-                    if h.top + OFFLINE_H < HEADER_H || h.top > self.members_h() {
+                    let htop = h.top - scroll;
+                    if htop + OFFLINE_H < HEADER_H || htop > self.members_h() {
                         continue;
                     }
                     let o = g.layout(&gfx::wide(&h.text), &g.formats.section, 10_000.0)?;
@@ -7551,7 +7554,7 @@ impl App {
                         dc,
                         &o,
                         16.0,
-                        h.top,
+                        htop,
                         if h.primary {
                             &g.brushes.text
                         } else {
@@ -7563,7 +7566,9 @@ impl App {
                     let l = g.layout(&gfx::wide(note), &g.formats.quote, mw - 32.0)?;
                     text::draw(dc, &l, 16.0, MEMBER_TOP + top0 + 4.0, &g.brushes.muted);
                 }
-                if let (Some((bx, by, bw, bh)), Some(p)) = (this.member_more_rect(), &this.paging) {
+                if let (Some((bx, by, bw, bh)), Some(p)) =
+                    (this.member_more_rect_for(&member_layout), &this.paging)
+                {
                     let r = rect(
                         bx - x0,
                         by - self.members_y(),
@@ -7600,30 +7605,49 @@ impl App {
                 }
                 let sidebar_ring = g.solid(theme::surface_sidebar())?;
                 let idle_brush = g.solid(theme::idle())?;
-                for row in &member_layout.rows {
-                    let i = row.index;
-                    let Some(l) = layouts.get(i) else { continue };
-                    let top = row.top;
-                    // Only the rows in view are drawn.
-                    if top + MEMBER_H < HEADER_H || top > self.members_h() {
-                        continue;
+                let visible_rows: Vec<(&member_search::MemberRowItem, f32, bool)> = member_layout
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        layouts.get(row.index)?;
+                        let top = row.top - scroll;
+                        if top + MEMBER_H < HEADER_H || top > self.members_h() {
+                            return None;
+                        }
+                        let m = &c.members[row.index];
+                        let offline =
+                            c.presence && !row.unwatched && m.presence == model::Presence::Offline;
+                        Some((row, top, offline))
+                    })
+                    .collect();
+                // 8 DIPs around the avatar on every side (un-dimmed hover), drawn
+                // before any offline opacity layer so consecutive offline rows can
+                // share a single PushLayer/PopLayer GPU target switch.
+                if let Some(hi) = hover
+                    && let Some(&(_, top, _)) =
+                        visible_rows.iter().find(|&&(r, _, _)| r.index == hi)
+                {
+                    fill_round(
+                        dc,
+                        rect(8.0, top, mw - 8.0, top + MEMBER_H),
+                        RADIUS,
+                        &g.brushes.hover,
+                    );
+                }
+                let mut idx = 0;
+                while idx < visible_rows.len() {
+                    let offline = visible_rows[idx].2;
+                    let start = idx;
+                    while idx < visible_rows.len() && visible_rows[idx].2 == offline {
+                        idx += 1;
                     }
-                    // 8 DIPs around the avatar on every side (un-dimmed hover).
-                    if hover == Some(i) {
-                        fill_round(
-                            dc,
-                            rect(8.0, top, mw - 8.0, top + MEMBER_H),
-                            RADIUS,
-                            &g.brushes.hover,
-                        );
-                    }
-                    let m = &c.members[i];
-                    let offline =
-                        c.presence && !row.unwatched && m.presence == model::Presence::Offline;
+                    let run = &visible_rows[start..idx];
                     if offline {
+                        let top_min = run.first().unwrap().1;
+                        let bottom_max = run.last().unwrap().1 + MEMBER_H;
                         dc.PushLayer(
                             &D2D1_LAYER_PARAMETERS1 {
-                                contentBounds: rect(8.0, top, mw - 8.0, top + MEMBER_H),
+                                contentBounds: rect(8.0, top_min, mw - 8.0, bottom_max),
                                 opacity: 0.6,
                                 maskTransform: Matrix3x2::identity(),
                                 ..Default::default()
@@ -7631,80 +7655,85 @@ impl App {
                             None,
                         );
                     }
-                    let draw_row_content = (|| -> Result<()> {
-                        let av = rect(16.0, top + 8.0, 46.0, top + 38.0);
-                        if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
-                            fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
-                        }
-                        if c.presence && !row.unwatched {
-                            match m.presence {
-                                model::Presence::Dnd => {
-                                    // Do Not Disturb's moon, as on your own avatar.
-                                    let e = D2D1_ELLIPSE {
-                                        point: windows_numerics::Vector2 {
-                                            X: av.right - 2.0,
-                                            Y: av.bottom - 2.0,
-                                        },
-                                        radiusX: 7.5,
-                                        radiusY: 7.5,
-                                    };
-                                    dc.FillEllipse(&e, &sidebar_ring);
-                                    let e = D2D1_ELLIPSE {
-                                        radiusX: 6.0,
-                                        radiusY: 6.0,
-                                        ..e
-                                    };
-                                    dc.FillEllipse(&e, &g.brushes.raised);
-                                    let (x, y) = (e.point.X, e.point.Y);
-                                    icons::draw(
-                                        dc,
-                                        icons::Icon::Moon,
-                                        rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5),
-                                        theme::text(),
-                                        1.0,
-                                    );
-                                }
-                                status => {
-                                    let e = D2D1_ELLIPSE {
-                                        point: windows_numerics::Vector2 {
-                                            X: av.right - 3.0,
-                                            Y: av.bottom - 3.0,
-                                        },
-                                        radiusX: 5.0,
-                                        radiusY: 5.0,
-                                    };
-                                    dc.FillEllipse(&e, &sidebar_ring);
-                                    let e = D2D1_ELLIPSE {
-                                        radiusX: 3.5,
-                                        radiusY: 3.5,
-                                        ..e
-                                    };
-                                    let dot_brush = match status {
-                                        model::Presence::Online => &g.brushes.caper,
-                                        model::Presence::Idle => &idle_brush,
-                                        model::Presence::Offline => &g.brushes.muted,
-                                        model::Presence::Unknown | model::Presence::Dnd => {
-                                            &sidebar_ring
-                                        }
-                                    };
-                                    dc.FillEllipse(&e, dot_brush);
+                    let draw_run = (|| -> Result<()> {
+                        for &(row, top, _) in run {
+                            let i = row.index;
+                            let l = &layouts[i];
+                            let m = &c.members[i];
+                            let av = rect(16.0, top + 8.0, 46.0, top + 38.0);
+                            if !avatars::draw(dc, &m.avatar, av, 30.0 * 0.3) {
+                                fill_round(dc, av, 30.0 * 0.3, &g.solid(m.color)?);
+                            }
+                            if c.presence && !row.unwatched {
+                                match m.presence {
+                                    model::Presence::Dnd => {
+                                        // Do Not Disturb's moon, as on your own avatar.
+                                        let e = D2D1_ELLIPSE {
+                                            point: windows_numerics::Vector2 {
+                                                X: av.right - 2.0,
+                                                Y: av.bottom - 2.0,
+                                            },
+                                            radiusX: 7.5,
+                                            radiusY: 7.5,
+                                        };
+                                        dc.FillEllipse(&e, &sidebar_ring);
+                                        let e = D2D1_ELLIPSE {
+                                            radiusX: 6.0,
+                                            radiusY: 6.0,
+                                            ..e
+                                        };
+                                        dc.FillEllipse(&e, &g.brushes.raised);
+                                        let (x, y) = (e.point.X, e.point.Y);
+                                        icons::draw(
+                                            dc,
+                                            icons::Icon::Moon,
+                                            rect(x - 4.5, y - 4.5, x + 4.5, y + 4.5),
+                                            theme::text(),
+                                            1.0,
+                                        );
+                                    }
+                                    status => {
+                                        let e = D2D1_ELLIPSE {
+                                            point: windows_numerics::Vector2 {
+                                                X: av.right - 3.0,
+                                                Y: av.bottom - 3.0,
+                                            },
+                                            radiusX: 5.0,
+                                            radiusY: 5.0,
+                                        };
+                                        dc.FillEllipse(&e, &sidebar_ring);
+                                        let e = D2D1_ELLIPSE {
+                                            radiusX: 3.5,
+                                            radiusY: 3.5,
+                                            ..e
+                                        };
+                                        let dot_brush = match status {
+                                            model::Presence::Online => &g.brushes.caper,
+                                            model::Presence::Idle => &idle_brush,
+                                            model::Presence::Offline => &g.brushes.muted,
+                                            model::Presence::Unknown | model::Presence::Dnd => {
+                                                &sidebar_ring
+                                            }
+                                        };
+                                        dc.FillEllipse(&e, dot_brush);
+                                    }
                                 }
                             }
-                        }
-                        if let Some(rgb) = m.role_color {
-                            let brush = g.solid(rgb)?;
-                            text::draw(dc, l, 56.0, top + 14.0, &brush);
-                        } else if row.quiet && !offline {
-                            text::draw(dc, l, 56.0, top + 14.0, &g.brushes.muted);
-                        } else {
-                            text::draw(dc, l, 56.0, top + 14.0, &g.brushes.text);
+                            if let Some(rgb) = m.role_color {
+                                let brush = g.solid(rgb)?;
+                                text::draw(dc, l, 56.0, top + 14.0, &brush);
+                            } else if row.quiet && !offline {
+                                text::draw(dc, l, 56.0, top + 14.0, &g.brushes.muted);
+                            } else {
+                                text::draw(dc, l, 56.0, top + 14.0, &g.brushes.text);
+                            }
                         }
                         Ok(())
                     })();
                     if offline {
                         dc.PopLayer();
                     }
-                    draw_row_content?;
+                    draw_run?;
                 }
                 dc.PopAxisAlignedClip();
                 Ok(())

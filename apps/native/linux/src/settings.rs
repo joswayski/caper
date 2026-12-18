@@ -27,8 +27,8 @@ thread_local! {
 
 /// The active theme (`obsidian`, `paper`, or custom `.capertheme.json`) for
 /// Pango markup, GTK TextTags, icons, and Cairo drawing outside CSS.
-pub(crate) fn active_theme() -> caper_client::themes::ThemeDocument {
-    ACTIVE_THEME.with(|theme| (**theme.borrow()).clone())
+pub(crate) fn active_theme() -> Rc<caper_client::themes::ThemeDocument> {
+    ACTIVE_THEME.with(|theme| Rc::clone(&theme.borrow()))
 }
 
 /// Borrows the active theme without cloning the full `ThemeDocument`.

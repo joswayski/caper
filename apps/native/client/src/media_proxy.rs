@@ -239,6 +239,8 @@ impl MediaProxy {
             .timeout(crate::api::MEDIA_STALL)
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
+            .no_gzip()
+            .no_brotli()
             .build()
             .map_err(std::io::Error::other)?;
         let shared = routes.clone();

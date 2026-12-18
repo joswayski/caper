@@ -4088,17 +4088,14 @@ impl App {
         let admin = &state.admin;
         let channel = admin.channel.clone();
         let rank = state.rank();
+        let role_colors = state.detail.as_ref().map(|detail| detail.role_colors());
         for member in &admin.members {
             let row = self.person_row(member, 30);
             row.add_css_class("managed-member");
             let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
             text.set_hexpand(true);
             let name = label(&member.display_name, &["strong"]);
-            if let Some(color) = state
-                .detail
-                .as_ref()
-                .and_then(|detail| detail.member_color(member))
-            {
+            if let Some(color) = role_colors.as_ref().and_then(|colors| colors.color(member)) {
                 name.set_markup(&super::roles::colored(&member.display_name, color));
             }
             text.append(&name);

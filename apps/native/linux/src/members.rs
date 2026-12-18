@@ -417,7 +417,7 @@ impl App {
                 }
             })
         };
-        let role_colors = detail.member_color_map();
+        let role_colors = detail.role_colors();
         let sectioned = |members: Vec<&Member>| -> Vec<MemberEntry> {
             members
                 .into_iter()
@@ -425,7 +425,7 @@ impl App {
                     let seen = status(member);
                     MemberEntry {
                         member: member.clone(),
-                        color: SpaceDetail::member_color_with(&role_colors, member),
+                        color: role_colors.color(member),
                         picture: self.images.picture_ready(&Avatar::new(
                             &member.display_name,
                             member.avatar_id,

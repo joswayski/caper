@@ -89,14 +89,23 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// Decodes each touched emoji sprite sheet at most once during a single paint
-/// pass, then drops sheets opened by this pass so idle memory stays zero.
+/// pass, then drops sheets opened solely by this pass so idle memory stays zero.
 pub fn paint_batch<R>(f: impl FnOnce() -> R) -> R {
     if IN_BATCH.get() {
         return f();
     }
-    let r = batch(f);
-    SHEETS_OPEN.with_borrow_mut(|s| *s = HashMap::new());
-    r
+    struct Guard(std::collections::HashSet<usize>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IN_BATCH.set(false);
+            SHEETS_OPEN.with_borrow_mut(|s| s.retain(|k, _| self.0.contains(k)));
+        }
+    }
+    let had: std::collections::HashSet<usize> =
+        SHEETS_OPEN.with_borrow(|s| s.keys().copied().collect());
+    IN_BATCH.set(true);
+    let _guard = Guard(had);
+    f()
 }
 
 /// Frees the sheets [`batch`] kept: the picker closed. Also drops an enlarged

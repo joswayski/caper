@@ -378,14 +378,14 @@ pub struct Ids {
     pub channels: Vec<String>,
     /// The open conversation's id (a channel or a DM), for its draft.
     pub open: Option<String>,
-    /// The newest row, for grouping the next message under it.
-    last: Option<grouping::Row>,
+    /// The newest row's author and parsed local timestamp, for grouping.
+    last: Option<(String, Option<chrono::DateTime<chrono::Local>>)>,
     /// Messages shown, so a send's reply and its gateway echo appear once.
     seen: HashSet<String>,
     /// Each shown message's index in `Conversation::messages`.
     pub rows: HashMap<String, usize>,
     /// The newest row's local day, for the next date divider.
-    last_date: Option<String>,
+    last_date: Option<chrono::NaiveDate>,
 }
 
 /// A timestamp's local day (its key) and divider label, as the egui client
@@ -492,10 +492,33 @@ impl Ids {
     /// previous one, and the date divider above it when it starts a new
     /// local day. `None` when it is already shown.
     pub fn place(&mut self, m: &core::Message) -> Option<(usize, bool, Option<String>)> {
+        self.place_parsed(m, dates::current())
+            .map(|(author, grouped, date, _)| (author, grouped, date))
+    }
+
+    fn place_parsed(
+        &mut self,
+        m: &core::Message,
+        order: DateOrder,
+    ) -> Option<(
+        usize,
+        bool,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Local>>,
+    )> {
+        const GROUP_WINDOW_MS: i64 = 5 * 60 * 1_000;
         if !self.seen.insert(m.id.clone()) {
             return None;
         }
         self.rows.insert(m.id.clone(), self.rows.len());
+        if self.member_index.len() != self.members.len() {
+            self.member_index = self
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.clone(), i))
+                .collect();
+        }
         let author = match self.member_index.get(&m.author.id).copied() {
             Some(index) => index,
             None => {
@@ -505,25 +528,33 @@ impl Ids {
                 index
             }
         };
+        let local = chrono::DateTime::parse_from_rfc3339(&m.created_at)
+            .ok()
+            .map(|dt| dt.with_timezone(&chrono::Local));
         // Replies and thread broadcasts keep their header, as in egui's history.
-        let row = grouping::Row::new(
-            &m.author.id,
-            &m.created_at,
-            m.thread_root_id.is_some() || m.reply_to.is_some(),
-        );
+        let header = m.thread_root_id.is_some() || m.reply_to.is_some();
         // As in egui's history: a divider at the first message and at each
         // new local day; it also ends the group above.
-        let date = date_label(&m.created_at, dates::current())
-            .filter(|(key, _)| self.last_date.as_ref() != Some(key));
+        let day = local.map(|dt| dt.date_naive());
+        let new_day = day.filter(|day| self.last_date != Some(*day));
         // Join announcements and call records never group with the messages around them.
         let system = caper_client::joins::is_join(m) || m.call.is_some();
-        let grouped = !system && date.is_none() && grouping::grouped(self.last.as_ref(), &row);
-        self.last = (!system).then_some(row);
-        let date = date.map(|(key, label)| {
-            self.last_date = Some(key);
-            label
+        let grouped = !system
+            && new_day.is_none()
+            && !header
+            && match (self.last.as_ref(), local) {
+                (Some((prev_author, Some(prev_dt))), Some(dt)) if *prev_author == m.author.id => {
+                    (dt - *prev_dt).num_milliseconds().abs() <= GROUP_WINDOW_MS
+                        && prev_dt.date_naive() == dt.date_naive()
+                }
+                _ => false,
+            };
+        self.last = (!system).then(|| (m.author.id.clone(), local));
+        let date = new_day.map(|day| {
+            self.last_date = Some(day);
+            dates::long(day, order)
         });
-        Some((author, grouped, date))
+        Some((author, grouped, date, local))
     }
 }
 
@@ -10805,41 +10836,23 @@ pub fn conversation(
         spaces: spaces.spaces.iter().map(|s| s.id.clone()).collect(),
         ..Ids::default()
     };
-    let role_colors: HashMap<&str, (i64, u32)> = detail
-        .map(|d| {
-            d.roles
-                .iter()
-                .filter_map(|r| {
-                    (!r.everyone)
-                        .then_some(r.color)
-                        .flatten()
-                        .map(|color| (r.id.as_str(), (r.position, color)))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let role_colors = detail.map(|d| d.role_colors());
     let mut members: Vec<Person> = order
         .iter()
         .map(|m| {
             let mut p = person(&m.id, &m.display_name, m.avatar());
-            p.role_color = if role_colors.is_empty() {
-                None
-            } else {
-                m.role_ids
-                    .iter()
-                    .filter_map(|id| role_colors.get(id.as_str()).copied())
-                    .max_by_key(|&(position, _)| position)
-                    .map(|(_, color)| color)
-            };
+            p.role_color = role_colors.as_ref().and_then(|colors| colors.color(m));
             p
         })
         .collect();
     let listed = members.len();
     let mut out = Vec::with_capacity(messages.len());
+    let now = chrono::Local::now();
+    let order_dates = dates::current();
     // Thread-only replies live in their thread, not the channel. In the
     // thread pane the root and replies are shown without their thread links.
     for m in messages.iter().filter(|m| thread || m.is_channel_message()) {
-        let Some((author, grouped, date)) = ids.place(m) else {
+        let Some((author, grouped, date, local)) = ids.place_parsed(m, order_dates) else {
             continue;
         };
         if author == members.len() {
@@ -10847,7 +10860,7 @@ pub fn conversation(
         }
         // The "New messages" divider ends the group above, as in egui.
         let new = unread == Some(m.id.as_str());
-        let mut row = message(m, author, grouped && !new, me);
+        let mut row = message_with_time(m, author, grouped && !new, me, local, now, order_dates);
         row.date = date;
         row.unread = new;
         if thread {
@@ -11117,23 +11130,51 @@ pub fn message(
     grouped: bool,
     me: Option<&str>,
 ) -> model::Message {
+    let local = chrono::DateTime::parse_from_rfc3339(&m.created_at)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Local));
+    message_with_time(
+        m,
+        author,
+        grouped,
+        me,
+        local,
+        chrono::Local::now(),
+        dates::current(),
+    )
+}
+
+fn message_with_time(
+    m: &core::Message,
+    author: usize,
+    grouped: bool,
+    me: Option<&str>,
+    local: Option<chrono::DateTime<chrono::Local>>,
+    now: chrono::DateTime<chrono::Local>,
+    order: DateOrder,
+) -> model::Message {
     let deleted = m.is_deleted();
+    let mut time = local
+        .map(|dt| caper_client::grouping::header_time_parsed(dt, now, order))
+        .unwrap_or_default();
     if let Some(call) = caper_client::calls::call_line(m, &m.author.name, me) {
-        return call_row(m, author, call);
+        return call_row(m, author, call, time);
     }
     // As in the egui client: a deleted message keeps its place as a muted
     // notice without reactions; an edit marks the time, or follows the text
     // of a grouped row.
     let edited = m.revision > 1 && !deleted;
-    let mut time = caper_client::grouping::header_time(&m.created_at);
     if edited && !grouped {
         time.push_str(" (edited)");
     }
+    let full_time = local
+        .map(|dt| caper_client::grouping::full_time_parsed(dt, order))
+        .unwrap_or_default();
     model::Message {
         id: m.id.clone(),
         author,
         time,
-        full_time: caper_client::grouping::full_time(&m.created_at),
+        full_time,
         grouped,
         spans: if deleted {
             vec![Span::Rich {
@@ -11250,8 +11291,8 @@ fn call_row(
     m: &core::Message,
     author: usize,
     call: caper_client::calls::CallLine,
+    time: String,
 ) -> model::Message {
-    let time = caper_client::grouping::header_time(&m.created_at);
     model::Message {
         id: m.id.clone(),
         author,

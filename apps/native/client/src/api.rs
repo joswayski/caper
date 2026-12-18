@@ -367,6 +367,16 @@ impl Api {
         *self.chat_session.lock().unwrap() = None;
     }
 
+    pub fn has_cached_chat_session(&self, token: Option<&str>) -> bool {
+        token.is_some_and(|token| {
+            self.chat_session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(owner, _)| owner == token)
+        })
+    }
+
     pub fn spaces(&self, token: &str) -> Result<Spaces, ApiError> {
         self.request(Method::GET, "api/spaces", Some(token), None, None)
     }
@@ -2340,8 +2350,8 @@ impl Api {
     /// Download attachment media from a signed CDN URL (no credentials).
     /// Errors carry the HTTP status, if any, for the expired-URL retry.
     /// Only images are fetched (previews and PNG/JPEG/GIF/WebP originals).
-    /// reqwest is built without decompression features, so it
-    /// sends no `Accept-Encoding` and the CDN never answers with gzip; other
+    /// `media_client` disables automatic decompression so it sends no
+    /// `Accept-Encoding` and the CDN never answers with gzip; other
     /// files open in the system browser, which decodes gzip itself.
     /// Stream a media URL into `path` (the viewer’s Save; videos can be large,
     /// so there is no overall deadline, but a stalled response fails).
@@ -2721,6 +2731,8 @@ pub(crate) fn media_client(stall: Duration) -> reqwest::Result<Client> {
         .pool_max_idle_per_host(4)
         .pool_idle_timeout(Duration::from_secs(30))
         .redirect(Policy::none())
+        .no_gzip()
+        .no_brotli()
         .build()
 }
 

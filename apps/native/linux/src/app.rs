@@ -834,6 +834,73 @@ struct RailKey {
     create_tooltip: String,
 }
 
+#[derive(PartialEq, Eq)]
+enum ChannelEntryKey {
+    Category {
+        id: String,
+        name: String,
+        emoji: Option<String>,
+        count: usize,
+        open: bool,
+    },
+    Channel {
+        id: String,
+        name: String,
+        private: bool,
+        joined: bool,
+        open: bool,
+        unread: (u64, u64),
+        muted: Option<String>,
+        join: Option<call::RowJoinKey>,
+        voice: Option<call::ChannelVoiceKey>,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+struct ChannelsKey {
+    space_id: Option<String>,
+    manage_channels: bool,
+    channels_collapsed: bool,
+    has_direct: bool,
+    entries: Vec<ChannelEntryKey>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectAvatarKey {
+    name: String,
+    avatar_id: Option<i32>,
+    avatar_asset: Option<String>,
+    ready: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectAccountKey {
+    display: String,
+    avatar_id: Option<i32>,
+    avatar_asset: Option<String>,
+    ready: bool,
+    unread: bool,
+    own_id: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectRowKey {
+    id: String,
+    title: String,
+    avatars: Vec<DirectAvatarKey>,
+    unread: u64,
+    blocked: bool,
+    outgoing: bool,
+    muted: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectsKey {
+    account: Option<DirectAccountKey>,
+    rows: Vec<DirectRowKey>,
+    selected: Option<String>,
+}
+
 pub struct App {
     ui: Ui,
     api: Api,
@@ -886,6 +953,10 @@ pub struct App {
     /// The rail's last rendered structure and buttons; selection updates in place.
     rail_key: RefCell<Option<RailKey>>,
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
+    /// The channels and directs lists' last rendered inputs so unrelated layout
+    /// bumps don't destroy and recreate their GTK widgets.
+    channels_key: RefCell<Option<ChannelsKey>>,
+    directs_key: RefCell<Option<DirectsKey>>,
     /// A rail menu's action ("space", "action") waiting for its space to open.
     rail_action: RefCell<Option<(String, String)>>,
     /// A press on a space tile that may rearrange the rail (`rail_drag`).
@@ -1210,6 +1281,8 @@ pub fn start(
         reply_shelves: RefCell::default(),
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
+        channels_key: RefCell::default(),
+        directs_key: RefCell::default(),
         rail_action: RefCell::default(),
         rail_drag: RefCell::default(),
         chooser: RefCell::default(),
@@ -8375,12 +8448,12 @@ impl App {
                 .thread
                 .as_ref()
                 .is_some_and(|thread| thread.subscription_saving);
-            let muted_color = crate::settings::active_theme().text.muted;
+            let theme = crate::settings::active_theme();
             ui.thread_sub.set_visible(true);
             ui.thread_sub.set_sensitive(!saving);
             ui.thread_sub.set_child(Some(&self.images.icon_image(
                 if following { Icon::Bell } else { Icon::BellOff },
-                &muted_color,
+                &theme.text.muted,
                 18,
             )));
             let label = if following {
@@ -8904,9 +8977,9 @@ impl App {
             {
                 let at = *state.focused_at.get_or_insert_with(glib::monotonic_time);
                 for row in &mut main {
-                    let target = (row.id == *focused).then_some(at);
-                    if row.focused != target {
-                        Rc::make_mut(row).focused = target;
+                    let next = (row.id == *focused).then_some(at);
+                    if row.focused != next {
+                        Rc::make_mut(row).focused = next;
                     }
                 }
             }
@@ -8950,9 +9023,9 @@ impl App {
             {
                 let at = *state.focused_at.get_or_insert_with(glib::monotonic_time);
                 for row in &mut thread {
-                    let target = (row.id == *focused).then_some(at);
-                    if row.focused != target {
-                        Rc::make_mut(row).focused = target;
+                    let next = (row.id == *focused).then_some(at);
+                    if row.focused != next {
+                        Rc::make_mut(row).focused = next;
                     }
                 }
             }
@@ -9383,9 +9456,6 @@ impl App {
             .set_label(detail.map_or("", |detail| detail.space.name.as_str()));
         ui.space_official
             .set_visible(detail.is_some_and(|detail| detail.space.official));
-        clear_list(&ui.channels);
-        self.room_timers.borrow_mut().clear();
-        let mut ids = Vec::new();
         let unread = detail.and_then(|detail| state.unread.get(&detail.space.id));
         let joined = detail.map_or(0, |detail| {
             detail
@@ -9455,257 +9525,411 @@ impl App {
                 })
                 .collect::<Vec<(Option<&caper_client::model::ChannelCategory>, Vec<_>)>>()
         });
+        let space_id_str = detail.map_or("", |detail| detail.space.id.as_str());
+        let mut channel_entries = Vec::new();
         for (category, channels) in groups.iter().flatten() {
             let category_folded = state.channels_collapsed
                 || category.is_some_and(|category| folded.contains(&category.id));
             if let Some(category) = category {
-                ui.channels.append(&self.category_heading(
-                    &state,
-                    category,
-                    channels.len(),
-                    !category_folded,
-                ));
-                // Headings aren't channels: activation finds no id.
-                ids.push(String::new());
+                channel_entries.push(ChannelEntryKey::Category {
+                    id: category.id.clone(),
+                    name: category.name.clone(),
+                    emoji: category.emoji.clone(),
+                    count: channels.len(),
+                    open: !category_folded,
+                });
             }
             for &channel in channels {
                 let open = is_open(channel);
-                let roster = self.channel_voice(&state, &channel.id);
-                // As web's `joinedChannels`: Browse finds the rest. A folded
-                // category or section keeps the open channel and its live
-                // voice rooms.
-                if !channel.joined && !open || category_folded && !open && roster.is_none() {
+                let voice = self.channel_voice_key(&state, &channel.id);
+                if !channel.joined && !open || category_folded && !open && voice.is_none() {
                     continue;
                 }
-                let (count, mentions) = unread
+                let unread_pair = unread
                     .and_then(|channels| channels.get(&channel.id))
                     .copied()
                     .unwrap_or_default();
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                line.append(&self.images.icon_image(
+                let scope = Scope::Channel {
+                    space: space_id_str.to_owned(),
+                    channel: channel.id.clone(),
+                };
+                let join = if voice.is_none() && channel.joined {
+                    self.row_join_key(&state, &channel.id)
+                } else {
+                    None
+                };
+                channel_entries.push(ChannelEntryKey::Channel {
+                    id: channel.id.clone(),
+                    name: channel.name.clone(),
+                    private: channel.private,
+                    joined: channel.joined,
+                    open,
+                    unread: unread_pair,
+                    muted: state.muted_label(&scope),
+                    join,
+                    voice,
+                });
+            }
+        }
+        let next_channels_key = ChannelsKey {
+            space_id: detail.map(|detail| detail.space.id.clone()),
+            manage_channels: owner,
+            channels_collapsed: state.channels_collapsed,
+            has_direct: state.direct.is_some(),
+            entries: channel_entries,
+        };
+        let channels_changed = self.channels_key.borrow().as_ref() != Some(&next_channels_key);
+        if channels_changed {
+            *self.channels_key.borrow_mut() = Some(next_channels_key);
+            clear_list(&ui.channels);
+            self.room_timers.borrow_mut().clear();
+            let mut ids = Vec::new();
+            for (category, channels) in groups.iter().flatten() {
+                let category_folded = state.channels_collapsed
+                    || category.is_some_and(|category| folded.contains(&category.id));
+                if let Some(category) = category {
+                    ui.channels.append(&self.category_heading(
+                        &state,
+                        category,
+                        channels.len(),
+                        !category_folded,
+                    ));
+                    // Headings aren't channels: activation finds no id.
+                    ids.push(String::new());
+                }
+                for &channel in channels {
+                    let open = is_open(channel);
+                    let roster = self.channel_voice(&state, &channel.id);
+                    // As web's `joinedChannels`: Browse finds the rest. A folded
+                    // category or section keeps the open channel and its live
+                    // voice rooms.
+                    if !channel.joined && !open || category_folded && !open && roster.is_none() {
+                        continue;
+                    }
+                    let (count, mentions) = unread
+                        .and_then(|channels| channels.get(&channel.id))
+                        .copied()
+                        .unwrap_or_default();
+                    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    line.append(&self.images.icon_image(
+                        if channel.private {
+                            Icon::Lock
+                        } else {
+                            Icon::Hash
+                        },
+                        // As desktop: the open channel's mark is terracotta.
+                        if open { "#db6849" } else { "#b9bcbe" },
+                        14,
+                    ));
+                    let name = label(&channel.name, &[]);
+                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    name.set_hexpand(true);
+                    if !channel.joined {
+                        name.add_css_class("muted");
+                    } else if count > 0 {
+                        name.add_css_class("unread");
+                    }
+                    line.append(&name);
+                    let scope = Scope::Channel {
+                        space: detail
+                            .map(|detail| detail.space.id.clone())
+                            .unwrap_or_default(),
+                        channel: channel.id.clone(),
+                    };
+                    // What the row says to assistive technologies: what it shows.
+                    let mut spoken = vec![channel.name.clone()];
                     if channel.private {
-                        Icon::Lock
+                        spoken.push("private".into());
+                    }
+                    if !channel.joined {
+                        spoken.push("not joined".into());
+                    }
+                    if let Some(muted) = state.muted_label(&scope) {
+                        name.add_css_class("muted");
+                        line.append(&self.muted_icon(&muted));
+                        spoken.push("muted".into());
+                    }
+                    if count > 0 {
+                        line.append(&badge(count, mentions > 0));
+                        spoken.push(format!("{count} unread"));
+                        if mentions > 0 {
+                            spoken.push("mentions you".into());
+                        }
+                    }
+                    if let Some((_, people, _)) = &roster {
+                        spoken.push(format!("{people} in voice"));
+                    }
+                    // Live channels put their presence and Join/Switch in the nested
+                    // sub-row below; quiet rows keep the headphones shortcut.
+                    if roster.is_none()
+                        && channel.joined
+                        && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
+                    {
+                        line.append(&join);
+                    }
+                    // As egui and web: "Channel options for general".
+                    line.append(
+                        &self.options_button(
+                            &format!("Channel options for {}", channel.name),
+                            &scope,
+                        ),
+                    );
+                    self.scope_menu_on(&line, scope);
+                    let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
+                    match roster {
+                        Some((roster, _, _)) => {
+                            let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                            entry.add_css_class("channel-live");
+                            entry.append(&line);
+                            entry.append(&roster);
+                            row.set_child(Some(&entry));
+                        }
+                        None => row.set_child(Some(&line)),
+                    }
+                    ui.channels.append(&row);
+                    if open && let Some(row) = ui.channels.row_at_index(ids.len() as i32) {
+                        ui.channels.select_row(Some(&row));
+                    }
+                    ids.push(channel.id.clone());
+                }
+            }
+            if state.direct.is_some() {
+                ui.channels.unselect_all();
+            }
+            *self.channel_ids.borrow_mut() = ids;
+        }
+
+        self.render_request_navigation(&state);
+        let me = state.account.as_ref().map(|account| account.id.as_str());
+        let next_directs_key = DirectsKey {
+            account: state.account.as_ref().map(|account| {
+                let own = state
+                    .directs
+                    .iter()
+                    .find(|direct| me.is_some_and(|me| direct.is_with(me)));
+                let display = account
+                    .display_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| account.username.clone())
+                    .unwrap_or_else(|| "You".into());
+                let ready = self
+                    .images
+                    .picture_ready_asset(account.avatar_asset.as_deref());
+                DirectAccountKey {
+                    display,
+                    avatar_id: account.avatar_id,
+                    avatar_asset: account.avatar_asset.clone(),
+                    ready,
+                    unread: own.is_some_and(|direct| direct.has_unread()),
+                    own_id: own.map(|direct| direct.id.clone()),
+                }
+            }),
+            rows: state
+                .directs
+                .iter()
+                .filter(|direct| {
+                    direct.status != DirectStatus::Incoming
+                        && !me.is_some_and(|me| direct.is_with(me))
+                })
+                .map(|direct| {
+                    let title = direct.title().to_owned();
+                    let avatars = if let Some(group) = &direct.group {
+                        group
+                            .faces(me)
+                            .into_iter()
+                            .take(2)
+                            .map(|peer| {
+                                let ready = self
+                                    .images
+                                    .picture_ready_asset(peer.avatar_asset.as_deref());
+                                DirectAvatarKey {
+                                    name: peer.display_name.clone(),
+                                    avatar_id: peer.avatar_id,
+                                    avatar_asset: peer.avatar_asset.clone(),
+                                    ready,
+                                }
+                            })
+                            .collect()
                     } else {
-                        Icon::Hash
-                    },
-                    // As desktop: the open channel's mark is terracotta.
-                    if open { "#db6849" } else { "#b9bcbe" },
-                    14,
-                ));
-                let name = label(&channel.name, &[]);
+                        match direct.people().next() {
+                            Some(peer) => vec![DirectAvatarKey {
+                                name: peer.display_name.clone(),
+                                avatar_id: peer.avatar_id,
+                                avatar_asset: peer.avatar_asset.clone(),
+                                ready: self
+                                    .images
+                                    .picture_ready_asset(peer.avatar_asset.as_deref()),
+                            }],
+                            None => vec![DirectAvatarKey {
+                                name: title.clone(),
+                                avatar_id: None,
+                                avatar_asset: None,
+                                ready: false,
+                            }],
+                        }
+                    };
+                    let blocked =
+                        direct.blocked || direct.peer_id().is_some_and(|id| state.blocked(id));
+                    let unread = direct.unread_count.unwrap_or(0) * u64::from(!blocked);
+                    DirectRowKey {
+                        id: direct.id.clone(),
+                        title,
+                        avatars,
+                        unread,
+                        blocked,
+                        outgoing: direct.status == DirectStatus::Outgoing,
+                        muted: state.muted_label(&Scope::Direct(direct.id.clone())),
+                    }
+                })
+                .collect(),
+            selected: state.direct.clone(),
+        };
+        let directs_changed = self.directs_key.borrow().as_ref() != Some(&next_directs_key);
+        if directs_changed {
+            *self.directs_key.borrow_mut() = Some(next_directs_key);
+            clear_list(&ui.directs);
+            let mut ids = Vec::new();
+            // As desktop: your own notes come first, whether or not that DM
+            // exists yet (choosing it creates it).
+            if let Some(account) = &state.account {
+                let own = state
+                    .directs
+                    .iter()
+                    .find(|direct| me.is_some_and(|me| direct.is_with(me)));
+                let display = account
+                    .display_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| account.username.clone())
+                    .unwrap_or_else(|| "You".into());
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let avatar = AvatarView::new(22, false);
+                avatar.set(
+                    &self.images,
+                    &Avatar::new(
+                        &display,
+                        account.avatar_id,
+                        &account.avatar_asset,
+                        &account.avatar_url,
+                    ),
+                );
+                line.append(&avatar.root);
+                let name = label(&display, &[]);
                 name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                name.set_hexpand(true);
-                if !channel.joined {
-                    name.add_css_class("muted");
-                } else if count > 0 {
+                let unread = own.is_some_and(|direct| direct.has_unread());
+                if unread {
                     name.add_css_class("unread");
                 }
                 line.append(&name);
-                let scope = Scope::Channel {
-                    space: detail
-                        .map(|detail| detail.space.id.clone())
-                        .unwrap_or_default(),
-                    channel: channel.id.clone(),
+                let you = label("you", &["muted", "direct-suffix"]);
+                you.set_hexpand(true);
+                you.set_xalign(0.0);
+                line.append(&you);
+                if unread {
+                    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    dot.add_css_class("self-unread");
+                    dot.set_valign(gtk::Align::Center);
+                    line.append(&dot);
+                }
+                let row: gtk::ListBoxRow = named("GtkListBoxRow", &format!("{display} you"));
+                row.set_child(Some(&line));
+                ui.directs.append(&row);
+                match own {
+                    Some(own) => {
+                        if state.direct.as_deref() == Some(&own.id) {
+                            ui.directs.select_row(Some(&row));
+                        }
+                        ids.push(own.id.clone());
+                    }
+                    None => ids.push(SELF_NOTES.into()),
+                }
+            }
+            // Requests live under "Message requests".
+            for direct in state.directs.iter().filter(|direct| {
+                direct.status != DirectStatus::Incoming && !me.is_some_and(|me| direct.is_with(me))
+            }) {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                // As web: a group shows two of its other members overlapping.
+                if let Some(group) = &direct.group {
+                    let faces = GroupAvatarView::new(22);
+                    faces.set(&self.images, group, me);
+                    line.append(&faces.root);
+                } else {
+                    let avatar = AvatarView::new(22, false);
+                    avatar.set(&self.images, &peer_avatar(direct));
+                    line.append(&avatar.root);
+                }
+                let title = direct.title();
+                let name = label(title, &[]);
+                name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                name.set_hexpand(true);
+                let blocked =
+                    direct.blocked || direct.peer_id().is_some_and(|id| state.blocked(id));
+                let count = direct.unread_count.unwrap_or(0) * u64::from(!blocked);
+                if count > 0 {
+                    name.add_css_class("unread");
+                }
+                line.append(&name);
+                // As on web: you blocked them, or they haven't accepted yet.
+                let suffix = if blocked {
+                    Some("Blocked")
+                } else if direct.status == DirectStatus::Outgoing {
+                    Some("Request sent")
+                } else {
+                    None
                 };
-                // What the row says to assistive technologies: what it shows.
-                let mut spoken = vec![channel.name.clone()];
-                if channel.private {
-                    spoken.push("private".into());
+                if let Some(suffix) = suffix {
+                    line.append(&label(suffix, &["muted", "direct-suffix"]));
                 }
-                if !channel.joined {
-                    spoken.push("not joined".into());
-                }
+                let mut spoken = vec![title.to_owned()];
+                spoken.extend(suffix.map(str::to_owned));
+                let scope = Scope::Direct(direct.id.clone());
                 if let Some(muted) = state.muted_label(&scope) {
                     name.add_css_class("muted");
                     line.append(&self.muted_icon(&muted));
                     spoken.push("muted".into());
                 }
                 if count > 0 {
-                    line.append(&badge(count, mentions > 0));
+                    line.append(&badge(count, true));
                     spoken.push(format!("{count} unread"));
-                    if mentions > 0 {
-                        spoken.push("mentions you".into());
-                    }
                 }
-                if let Some((_, people, _)) = &roster {
-                    spoken.push(format!("{people} in voice"));
-                }
-                // Live channels put their presence and Join/Switch in the nested
-                // sub-row below; quiet rows keep the headphones shortcut.
-                if roster.is_none()
-                    && channel.joined
-                    && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
-                {
-                    line.append(&join);
-                }
-                // As egui and web: "Channel options for general".
+                // As egui and web: "Conversation options for Maya".
                 line.append(
-                    &self.options_button(&format!("Channel options for {}", channel.name), &scope),
+                    &self.options_button(&format!("Conversation options for {title}"), &scope),
                 );
                 self.scope_menu_on(&line, scope);
                 let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
-                match roster {
-                    Some((roster, _, _)) => {
-                        let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                        entry.add_css_class("channel-live");
-                        entry.append(&line);
-                        entry.append(&roster);
-                        row.set_child(Some(&entry));
-                    }
-                    None => row.set_child(Some(&line)),
+                row.set_child(Some(&line));
+                ui.directs.append(&row);
+                if state.direct.as_deref() == Some(&direct.id)
+                    && let Some(row) = ui.directs.row_at_index(ids.len() as i32)
+                {
+                    ui.directs.select_row(Some(&row));
                 }
-                ui.channels.append(&row);
-                if open && let Some(row) = ui.channels.row_at_index(ids.len() as i32) {
-                    ui.channels.select_row(Some(&row));
-                }
-                ids.push(channel.id.clone());
+                ids.push(direct.id.clone());
             }
+            // As desktop: a quiet "New message" row ends the list.
+            if state.account.is_some() {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                // The + centred in the 22px avatar column, so the label starts
+                // on the names' edge.
+                let plus = self.images.icon_image(Icon::Plus, "#b9bcbe", 14);
+                plus.set_size_request(22, -1);
+                line.append(&plus);
+                line.append(&label("New message", &["muted"]));
+                // An action, not a place: choosing it keeps the open DM selected.
+                let row: gtk::ListBoxRow = named("GtkListBoxRow", "New message");
+                row.set_selectable(false);
+                row.set_child(Some(&line));
+                ui.directs.append(&row);
+                ids.push(NEW_MESSAGE.into());
+            }
+            if state.direct.is_none() {
+                ui.directs.unselect_all();
+            }
+            *self.direct_ids.borrow_mut() = ids;
         }
-        if state.direct.is_some() {
-            ui.channels.unselect_all();
-        }
-        *self.channel_ids.borrow_mut() = ids;
-
-        self.render_request_navigation(&state);
-        clear_list(&ui.directs);
-        let mut ids = Vec::new();
-        let me = state.account.as_ref().map(|account| account.id.as_str());
-        // As desktop: your own notes come first, whether or not that DM
-        // exists yet (choosing it creates it).
-        if let Some(account) = &state.account {
-            let own = state
-                .directs
-                .iter()
-                .find(|direct| me.is_some_and(|me| direct.is_with(me)));
-            let display = account
-                .display_name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| account.username.clone())
-                .unwrap_or_else(|| "You".into());
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let avatar = AvatarView::new(22, false);
-            avatar.set(
-                &self.images,
-                &Avatar::new(
-                    &display,
-                    account.avatar_id,
-                    &account.avatar_asset,
-                    &account.avatar_url,
-                ),
-            );
-            line.append(&avatar.root);
-            let name = label(&display, &[]);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            let unread = own.is_some_and(|direct| direct.has_unread());
-            if unread {
-                name.add_css_class("unread");
-            }
-            line.append(&name);
-            let you = label("you", &["muted", "direct-suffix"]);
-            you.set_hexpand(true);
-            you.set_xalign(0.0);
-            line.append(&you);
-            if unread {
-                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                dot.add_css_class("self-unread");
-                dot.set_valign(gtk::Align::Center);
-                line.append(&dot);
-            }
-            let row: gtk::ListBoxRow = named("GtkListBoxRow", &format!("{display} you"));
-            row.set_child(Some(&line));
-            ui.directs.append(&row);
-            match own {
-                Some(own) => {
-                    if state.direct.as_deref() == Some(&own.id) {
-                        ui.directs.select_row(Some(&row));
-                    }
-                    ids.push(own.id.clone());
-                }
-                None => ids.push(SELF_NOTES.into()),
-            }
-        }
-        // Requests live under "Message requests".
-        for direct in state.directs.iter().filter(|direct| {
-            direct.status != DirectStatus::Incoming && !me.is_some_and(|me| direct.is_with(me))
-        }) {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            // As web: a group shows two of its other members overlapping.
-            if let Some(group) = &direct.group {
-                let faces = GroupAvatarView::new(22);
-                faces.set(&self.images, group, me);
-                line.append(&faces.root);
-            } else {
-                let avatar = AvatarView::new(22, false);
-                avatar.set(&self.images, &peer_avatar(direct));
-                line.append(&avatar.root);
-            }
-            let title = direct.title();
-            let name = label(title, &[]);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            name.set_hexpand(true);
-            let blocked = direct.blocked || direct.peer_id().is_some_and(|id| state.blocked(id));
-            let count = direct.unread_count.unwrap_or(0) * u64::from(!blocked);
-            if count > 0 {
-                name.add_css_class("unread");
-            }
-            line.append(&name);
-            // As on web: you blocked them, or they haven't accepted yet.
-            let suffix = if blocked {
-                Some("Blocked")
-            } else if direct.status == DirectStatus::Outgoing {
-                Some("Request sent")
-            } else {
-                None
-            };
-            if let Some(suffix) = suffix {
-                line.append(&label(suffix, &["muted", "direct-suffix"]));
-            }
-            let mut spoken = vec![title.to_owned()];
-            spoken.extend(suffix.map(str::to_owned));
-            let scope = Scope::Direct(direct.id.clone());
-            if let Some(muted) = state.muted_label(&scope) {
-                name.add_css_class("muted");
-                line.append(&self.muted_icon(&muted));
-                spoken.push("muted".into());
-            }
-            if count > 0 {
-                line.append(&badge(count, true));
-                spoken.push(format!("{count} unread"));
-            }
-            // As egui and web: "Conversation options for Maya".
-            line.append(&self.options_button(&format!("Conversation options for {title}"), &scope));
-            self.scope_menu_on(&line, scope);
-            let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
-            row.set_child(Some(&line));
-            ui.directs.append(&row);
-            if state.direct.as_deref() == Some(&direct.id)
-                && let Some(row) = ui.directs.row_at_index(ids.len() as i32)
-            {
-                ui.directs.select_row(Some(&row));
-            }
-            ids.push(direct.id.clone());
-        }
-        // As desktop: a quiet "New message" row ends the list.
-        if state.account.is_some() {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            // The + centred in the 22px avatar column, so the label starts
-            // on the names' edge.
-            let plus = self.images.icon_image(Icon::Plus, "#b9bcbe", 14);
-            plus.set_size_request(22, -1);
-            line.append(&plus);
-            line.append(&label("New message", &["muted"]));
-            // An action, not a place: choosing it keeps the open DM selected.
-            let row: gtk::ListBoxRow = named("GtkListBoxRow", "New message");
-            row.set_selectable(false);
-            row.set_child(Some(&line));
-            ui.directs.append(&row);
-            ids.push(NEW_MESSAGE.into());
-        }
-        if state.direct.is_none() {
-            ui.directs.unselect_all();
-        }
-        *self.direct_ids.borrow_mut() = ids;
         if !rail_held {
             self.sync_rail_glow(&state, selected_space);
         }

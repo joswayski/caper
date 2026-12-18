@@ -687,81 +687,90 @@ impl Pane {
             Some(Part::Chip(i, k)) => Some((i, list::Action::Chip(k))),
             _ => None,
         };
-        for (i, y) in rows {
-            let h = self.rows.height(i);
-            if y + off < HEADER_H + vh && y + h + off > HEADER_H {
-                let top = self
-                    .rows
-                    .row(i)
-                    .map_or(0.0, |r| list::highlight_top(r, self.c.messages[i].grouped));
-                let sel = self
-                    .rows
-                    .row(i)
-                    .and_then(|r| App::sel_for(self.selection(), i, r.plain16.len() as u32));
-                let t = crate::motion::recede_t(line, (y + off) as f64);
-                let bounds = rect(0.0, y + off, w, y + off + h);
-                crate::motion::recede(dc, bounds, t, || {
-                    let pinned = self.c.messages[i].pinned_by.is_some();
-                    let reply_to_me = !self.c.messages[i].pending && self.c.messages[i].reply_to_me;
-                    let mentioned =
-                        !self.c.messages[i].pending && !pinned && self.c.messages[i].mentioned;
-                    if pinned {
-                        let (rgb, alpha) = crate::theme::pin_wash();
-                        let wash =
-                            unsafe { dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)? };
-                        unsafe {
-                            dc.FillRectangle(&rect(0.0, y + off + top, w, y + off + h), &wash);
+        crate::emoji::paint_batch(|| -> Result<()> {
+            for (i, y) in rows {
+                let h = self.rows.height(i);
+                if y + off < HEADER_H + vh && y + h + off > HEADER_H {
+                    let top = self
+                        .rows
+                        .row(i)
+                        .map_or(0.0, |r| list::highlight_top(r, self.c.messages[i].grouped));
+                    let sel = self
+                        .rows
+                        .row(i)
+                        .and_then(|r| App::sel_for(self.selection(), i, r.plain16.len() as u32));
+                    let t = crate::motion::recede_t(line, (y + off) as f64);
+                    let bounds = rect(0.0, y + off, w, y + off + h);
+                    crate::motion::recede(dc, bounds, t, || {
+                        let pinned = self.c.messages[i].pinned_by.is_some();
+                        let reply_to_me =
+                            !self.c.messages[i].pending && self.c.messages[i].reply_to_me;
+                        let mentioned =
+                            !self.c.messages[i].pending && !pinned && self.c.messages[i].mentioned;
+                        if pinned {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, w, y + off + h),
+                                    &g.brushes.pin_wash,
+                                );
+                            }
+                        } else if reply_to_me {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, w, y + off + h),
+                                    &g.brushes.reply_wash,
+                                );
+                            }
+                        } else if mentioned {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, w, y + off + h),
+                                    &g.brushes.mention_wash,
+                                );
+                            }
                         }
-                    } else if reply_to_me || mentioned {
-                        let alpha = if reply_to_me { 0.12 } else { 0.08 };
-                        let wash = unsafe {
-                            dc.CreateSolidColorBrush(
-                                &gfx::color(crate::theme::terracotta(), alpha),
-                                None,
-                            )?
-                        };
-                        unsafe {
-                            dc.FillRectangle(&rect(0.0, y + off + top, w, y + off + h), &wash);
+                        if active_row == Some(i) {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, w, y + off + h),
+                                    &g.brushes.hover,
+                                );
+                            }
                         }
-                    }
-                    if active_row == Some(i) {
-                        unsafe {
-                            dc.FillRectangle(
-                                &rect(0.0, y + off + top, w, y + off + h),
-                                &g.brushes.hover,
-                            );
+                        if pinned {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, 3.0, y + off + h),
+                                    &g.brushes.pin_gold,
+                                );
+                            }
+                        } else if reply_to_me || mentioned {
+                            unsafe {
+                                dc.FillRectangle(
+                                    &rect(0.0, y + off + top, 3.0, y + off + h),
+                                    &g.brushes.terracotta,
+                                );
+                            }
                         }
-                    }
-                    if pinned {
-                        let gold = g.solid(crate::theme::pin_gold())?;
-                        unsafe {
-                            dc.FillRectangle(&rect(0.0, y + off + top, 3.0, y + off + h), &gold);
+                        list::draw_row(
+                            g,
+                            dc,
+                            &self.c,
+                            &mut self.rows,
+                            i,
+                            y + off,
+                            sel,
+                            media.as_deref_mut(),
+                        )?;
+                        if active_row == Some(i) {
+                            list::draw_grouped_time(g, dc, &self.c, &self.rows, i, y + off)?;
                         }
-                    } else if reply_to_me || mentioned {
-                        unsafe {
-                            dc.FillRectangle(
-                                &rect(0.0, y + off + top, 3.0, y + off + h),
-                                &g.brushes.terracotta,
-                            );
-                        }
-                    }
-                    list::draw_row(
-                        g,
-                        dc,
-                        &self.c,
-                        &mut self.rows,
-                        i,
-                        y + off,
-                        sel,
-                        media.as_deref_mut(),
-                    )?;
-                    if active_row == Some(i) {
-                        list::draw_grouped_time(g, dc, &self.c, &self.rows, i, y + off)?;
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    })?;
+                }
             }
-        }
+            Ok(())
+        })?;
         if let (Some(y), Some(n)) = (s.count, self.count) {
             let label = format!("{n} {}", if n == 1 { "reply" } else { "replies" });
             let l = g.layout(&gfx::wide(&label), &g.formats.head, 1e6)?;

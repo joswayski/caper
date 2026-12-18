@@ -533,6 +533,8 @@ fn attachment(alert: &Alert, directory: &std::path::Path) -> Option<std::path::P
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
+                .no_gzip()
+                .no_brotli()
                 .build()
                 .ok()
         })

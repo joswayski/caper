@@ -43,11 +43,6 @@ use gtk::{gio, glib, prelude::*};
 
 fn main() -> glib::ExitCode {
     let process_start = std::time::Instant::now();
-    caper_client::init_tls();
-    // System Monitor and top show the process name, which is otherwise the
-    // installed binary's (caper-desktop).
-    let _ = std::fs::write("/proc/self/comm", "Caper");
-    fonts::prepare();
     let args: Vec<String> = std::env::args().collect();
     let base = args
         .windows(2)
@@ -57,6 +52,7 @@ fn main() -> glib::ExitCode {
         .unwrap_or_else(|| "https://caper.chat".into());
     // caper:// invite links (`caper_client::app_link`), as on egui: a click
     // while Caper is open goes to that window instead of a second copy.
+    // Checked before `fonts::prepare()` so a handoff never re-execs.
     let launch_invite = caper_client::app_link::launch_code(&args);
     if launch_invite
         .as_deref()
@@ -74,6 +70,11 @@ fn main() -> glib::ExitCode {
     {
         return glib::ExitCode::SUCCESS;
     }
+    caper_client::init_tls();
+    // System Monitor and top show the process name, which is otherwise the
+    // installed binary's (caper-desktop).
+    let _ = std::fs::write("/proc/self/comm", "Caper");
+    fonts::prepare();
     if !cfg!(debug_assertions)
         && let Err(error) = caper_client::app_link::register()
     {

@@ -993,6 +993,30 @@ pub struct SpaceDetail {
     pub roles: Vec<Role>,
 }
 
+/// Pre-indexed colored role lookup for a [`SpaceDetail`].
+pub struct RoleColors<'a> {
+    by_id: std::collections::HashMap<&'a str, (i64, usize, u32)>,
+}
+
+impl RoleColors<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// The color of `member`'s highest colored role, matching [`SpaceDetail::member_color`].
+    pub fn color(&self, member: &Member) -> Option<u32> {
+        if self.by_id.is_empty() || member.role_ids.is_empty() {
+            return None;
+        }
+        member
+            .role_ids
+            .iter()
+            .filter_map(|id| self.by_id.get(id.as_str()).copied())
+            .max_by_key(|(position, index, _)| (*position, *index))
+            .map(|(_, _, color)| color)
+    }
+}
+
 /// A space role (`GET /api/spaces/{space}`'s `roles`).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1248,6 +1272,9 @@ impl SpaceDetail {
 
     /// The color of a member's highest colored role, for their name.
     pub fn member_color(&self, member: &Member) -> Option<u32> {
+        if member.role_ids.is_empty() {
+            return None;
+        }
         self.roles
             .iter()
             .filter(|role| {
@@ -1255,6 +1282,40 @@ impl SpaceDetail {
             })
             .max_by_key(|role| role.position)
             .and_then(|role| role.color)
+    }
+
+    /// Pre-indexed colored role lookup for a space, avoiding repeated O(R * K)
+    /// scans when coloring a list of members.
+    pub fn role_colors(&self) -> RoleColors<'_> {
+        let by_id = self
+            .roles
+            .iter()
+            .enumerate()
+            .filter_map(|(index, role)| {
+                (!role.everyone)
+                    .then_some(role.color)
+                    .flatten()
+                    .map(|color| (role.id.as_str(), (role.position, index, color)))
+            })
+            .collect();
+        RoleColors { by_id }
+    }
+
+    /// Map of member ID to highest colored role color for all members in this
+    /// space detail that have a colored role.
+    pub fn member_colors(&self) -> std::collections::HashMap<&str, u32> {
+        let lookup = self.role_colors();
+        if lookup.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        self.members
+            .iter()
+            .filter_map(|member| {
+                lookup
+                    .color(member)
+                    .map(|color| (member.id.as_str(), color))
+            })
+            .collect()
     }
 
     /// Your rank: the highest position among your roles (`@everyone` is
@@ -6796,6 +6857,12 @@ mod tests {
         );
         assert_eq!(detail.member_color(&kim), Some(5_142_581));
         assert_eq!(detail.member_color(&detail.members[2]), None);
+        let role_colors = detail.role_colors();
+        assert_eq!(role_colors.color(&kim), Some(5_142_581));
+        assert_eq!(role_colors.color(&detail.members[2]), None);
+        let member_colors = detail.member_colors();
+        assert_eq!(member_colors.get(kim.id.as_str()), Some(&5_142_581));
+        assert_eq!(member_colors.get(detail.members[2].id.as_str()), None);
         // Rank and what it can change.
         let rank = detail.rank(me, []);
         assert_eq!(rank, 1);

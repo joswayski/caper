@@ -40,7 +40,7 @@ aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sy
 # The space glow's CPU frames, shared across cores (space_glow.rs); already
 # built for rav1e's threading.
 rayon = "1.12"
-reqwest = { version = "0.12.23", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider"] }
+reqwest = { version = "0.12.23", default-features = false, features = ["blocking", "brotli", "gzip", "http2", "json", "rustls-tls-webpki-roots-no-provider"] }
 rodio = { version = "=0.21.1", default-features = false, features = ["playback", "wav"] }
 resvg = { version = "0.45.1", default-features = false }
 rustls = { version = "0.23.48", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }

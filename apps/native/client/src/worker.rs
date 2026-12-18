@@ -1604,11 +1604,15 @@ fn prepare_navigation(
             .as_ref()
             .is_none_or(|history| history.channel.id != *id)
     });
-    let (detail, mut early) = thread::scope(|scope| {
+    let prefetch_session =
+        space.is_some() && token.is_some() && !api.has_cached_chat_session(token);
+    let (detail, mut early, early_session) = thread::scope(|scope| {
         let early = guess.map(|id| (id, scope.spawn(move || api.history(token, id, None))));
+        let session = prefetch_session.then(|| scope.spawn(move || api.chat_session(token, name)));
         let detail = space.map(|space| api.space(token.unwrap_or_default(), space));
         let early = early.and_then(|(id, page)| Some((id, page.join().ok()?)));
-        (detail, early)
+        let session = session.and_then(|handle| handle.join().ok());
+        (detail, early, session)
     });
     let detail = detail.transpose().map_err(|error| {
         let missing = error.status == Some(reqwest::StatusCode::NOT_FOUND);
@@ -1733,7 +1737,8 @@ fn prepare_navigation(
     let conversation = history
         .map(|history| {
             if joined {
-                session_result(api.chat_session(token, name)).map(|session| (history, session))
+                let session = early_session.unwrap_or_else(|| api.chat_session(token, name));
+                session_result(session).map(|session| (history, session))
             } else {
                 Ok((history, Err("Join this channel to chat.".into())))
             }
@@ -4412,6 +4417,10 @@ mod tests {
                 ),
                 ("GET /api/spaces/s", detail),
                 ("GET /api/spaces/s", detail),
+                (
+                    "GET /api/chat/channels/revoked/messages",
+                    r#"{"space":{"id":"s","name":"Space"},"channel":{"id":"revoked","name":"revoked"},"messages":[],"cursor":"0","hasMore":false}"#,
+                ),
             ];
             while !expected.is_empty() {
                 let (stream, _) = server.accept().unwrap();
@@ -4483,12 +4492,13 @@ mod tests {
         let worker = std::thread::spawn(move || {
             let detail = r#"{"space":{"id":"s","name":"Space","ownerId":"owner"},"channels":[{"id":"first","spaceId":"s","name":"first","private":false,"joined":true},{"id":"saved","spaceId":"s","name":"saved","private":false,"joined":true}],"members":[]}"#;
             let history = r#"{"space":{"id":"s","name":"Space"},"channel":{"id":"saved","name":"saved"},"messages":[],"cursor":"0","hasMore":false}"#;
-            // Both requests must arrive before either is answered: a client
+            let session = r#"{"token":"chat","author":{"id":"u","name":"User","isGuest":false}}"#;
+            // All three requests must arrive before any is answered: a client
             // that waited for the detail first would time out here.
             server.set_nonblocking(true).unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             let mut open = Vec::new();
-            while open.len() < 2 {
+            while open.len() < 3 {
                 match server.accept() {
                     Ok((stream, _)) => {
                         stream.set_nonblocking(false).unwrap();
@@ -4514,6 +4524,8 @@ mod tests {
             for (line, mut reader) in open {
                 let body = if line.starts_with("GET /api/spaces/s ") {
                     detail
+                } else if line.starts_with("POST /api/chat/session ") {
+                    session
                 } else {
                     history
                 };
@@ -4534,12 +4546,15 @@ mod tests {
             Some("saved"),
         )
         .unwrap();
-        assert_eq!(prepared.conversation.unwrap().0.channel.id, "saved");
+        let (history, session) = prepared.conversation.unwrap();
+        assert_eq!(history.channel.id, "saved");
+        assert_eq!(session.unwrap().token, "chat");
         assert_eq!(
             worker.join().unwrap(),
             [
                 "GET /api/chat/channels/saved/messages HTTP/1.1\r\n",
-                "GET /api/spaces/s HTTP/1.1\r\n"
+                "GET /api/spaces/s HTTP/1.1\r\n",
+                "POST /api/chat/session HTTP/1.1\r\n",
             ]
         );
     }
@@ -4974,7 +4989,7 @@ mod tests {
         let api =
             crate::api::Api::new(&format!("http://{}", server.local_addr().unwrap())).unwrap();
         let worker = std::thread::spawn(move || {
-            for (path, body) in [
+            let mut expected = vec![
                 (
                     "GET /api/spaces/s",
                     r#"{"space":{"id":"s","name":"Space","ownerId":"owner"},"channels":[{"id":"c","spaceId":"s","name":"channel","private":true}],"members":[]}"#,
@@ -4983,12 +4998,17 @@ mod tests {
                     "GET /api/chat/channels/c/messages",
                     r#"{"space":{"id":"s","name":"Space"},"channel":{"id":"c","name":"channel"},"messages":[],"cursor":"7","hasMore":false}"#,
                 ),
-            ] {
+            ];
+            while !expected.is_empty() {
                 let (stream, _) = server.accept().unwrap();
                 let mut reader = BufReader::new(stream);
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
-                assert_eq!(request, format!("{path} HTTP/1.1\r\n"));
+                let index = expected
+                    .iter()
+                    .position(|(path, _)| request == format!("{path} HTTP/1.1\r\n"))
+                    .unwrap_or_else(|| panic!("unexpected request {request:?}"));
+                let (_, body) = expected.remove(index);
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
@@ -5102,15 +5122,20 @@ mod tests {
                 let detail = format!(
                     r#"{{"space":{{"id":"s","name":"Space","ownerId":"owner"}},"channels":[{{"id":"c","spaceId":"s","name":"channel","private":false,"joined":{joined}}}],"members":[]}}"#
                 );
-                for (path, status, body) in [
+                let mut expected = vec![
                     ("/api/spaces/s", 200, detail.as_str()),
                     ("/api/chat/channels/c/messages", status, history),
-                ] {
+                ];
+                while !expected.is_empty() {
                     let (stream, _) = server.accept().unwrap();
                     let mut reader = BufReader::new(stream);
                     let mut request = String::new();
                     reader.read_line(&mut request).unwrap();
-                    assert_eq!(request, format!("GET {path} HTTP/1.1\r\n"));
+                    let index = expected
+                        .iter()
+                        .position(|(path, _, _)| request == format!("GET {path} HTTP/1.1\r\n"))
+                        .unwrap_or_else(|| panic!("unexpected request {request:?}"));
+                    let (_, status, body) = expected.remove(index);
                     let mut headers = String::new();
                     loop {
                         let mut line = String::new();

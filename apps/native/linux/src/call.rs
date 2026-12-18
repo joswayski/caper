@@ -53,11 +53,44 @@ pub(super) struct Calls {
 const REJOIN: &str = "rejoin-call-v1";
 
 /// Web's `voiceAction` for one channel.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
     Leave,
     Joining,
     Join { switching: bool, enabled: bool },
+}
+
+#[derive(PartialEq, Eq)]
+struct VoicePersonKey {
+    id: String,
+    name: String,
+    avatar_id: Option<i32>,
+    avatar_asset: Option<String>,
+    avatar_ready: bool,
+    muted: bool,
+    own: bool,
+}
+
+/// What a channel's live voice roster renders, so `render_layout` rebuilds
+/// the channels list only when a visible roster or action changes.
+#[derive(PartialEq, Eq)]
+pub(super) struct ChannelVoiceKey {
+    own: bool,
+    own_pending: bool,
+    own_joining: bool,
+    me: String,
+    started: Option<u64>,
+    action: Action,
+    join_tip: Option<&'static str>,
+    people: Vec<VoicePersonKey>,
+}
+
+/// What a quiet channel's Join/Switch shortcut renders.
+#[derive(PartialEq, Eq)]
+pub(super) struct RowJoinKey {
+    switching: bool,
+    enabled: bool,
+    tip: Option<&'static str>,
 }
 
 fn now_ms() -> u64 {
@@ -258,8 +291,9 @@ impl App {
     }
 
     pub(super) fn media_status(&self, state: &mut State, root: String, enabled: bool) {
-        state.calls.available.insert(root, enabled);
-        state.layout += 1;
+        if state.calls.available.insert(root, enabled) != Some(enabled) {
+            state.layout += 1;
+        }
     }
 
     /// Roster events; anything else comes back to `gateway`.
@@ -336,6 +370,80 @@ impl App {
                     && (state.voice_target(id).is_some() || state.direct_target(id).is_some()),
             }
         }
+    }
+
+    pub(super) fn row_join_key(&self, state: &State, id: &str) -> Option<RowJoinKey> {
+        let Action::Join { switching, enabled } = self.action(state, id) else {
+            return None;
+        };
+        let tip = state.join_unavailable(id).filter(|_| !enabled);
+        Some(RowJoinKey {
+            switching,
+            enabled,
+            tip,
+        })
+    }
+
+    pub(super) fn channel_voice_key(&self, state: &State, id: &str) -> Option<ChannelVoiceKey> {
+        let people = self.voice_people(state, id);
+        if people.is_empty() {
+            return None;
+        }
+        let voice = self.voice.borrow();
+        let own = voice.state.active_channel() == Some(id);
+        let own_pending = own
+            && matches!(
+                voice.state.phase,
+                Phase::Joining(_) | Phase::Reconnecting(_)
+            );
+        let own_joining = own && matches!(voice.state.phase, Phase::Joining(_));
+        let me = if own {
+            voice.self_id.clone()
+        } else {
+            String::new()
+        };
+        drop(voice);
+        let started = if own {
+            None
+        } else {
+            state.calls.starts.get(id).copied()
+        };
+        let action = if own {
+            Action::Leave
+        } else {
+            self.action(state, id)
+        };
+        let join_tip = match action {
+            Action::Join { enabled: false, .. } => state.join_unavailable(id),
+            _ => None,
+        };
+        let people = people
+            .into_iter()
+            .map(|person| {
+                let avatar_ready = self
+                    .images
+                    .picture_ready_asset(person.avatar_asset.as_deref());
+                VoicePersonKey {
+                    id: person.id,
+                    name: person.name,
+                    avatar_id: person.avatar_id,
+                    avatar_asset: person.avatar_asset,
+                    avatar_ready,
+                    muted: person.muted,
+                    own: person.own,
+                }
+            })
+            .collect();
+        Some(ChannelVoiceKey {
+            own,
+            own_pending,
+            own_joining,
+            me,
+            started,
+            action,
+            join_tip,
+            people,
+        })
     }
 
     /// A quiet channel row's one-click voice shortcut, as the egui desktop

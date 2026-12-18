@@ -76,6 +76,13 @@ pub struct Brushes {
     pub quote_wash: ID2D1SolidColorBrush,
     pub quote_edge: ID2D1SolidColorBrush,
     pub terracotta_bright: ID2D1SolidColorBrush,
+    /// Row highlight washes and accents (`draw_strip`, `thread`).
+    pub edit_wash: ID2D1SolidColorBrush,
+    pub edit_rail: ID2D1SolidColorBrush,
+    pub pin_wash: ID2D1SolidColorBrush,
+    pub pin_gold: ID2D1SolidColorBrush,
+    pub reply_wash: ID2D1SolidColorBrush,
+    pub mention_wash: ID2D1SolidColorBrush,
     /// A hidden spoiler's text: at opacity 0, which `text::draw` skips.
     pub hidden: ID2D1SolidColorBrush,
 }
@@ -271,6 +278,12 @@ impl Gfx {
                 quote_wash: brush(p.text, 0.07)?,
                 quote_edge: brush(p.text, 0.18)?,
                 terracotta_bright: brush(p.terracotta_bright, 1.0)?,
+                edit_wash: brush(p.terracotta_bright, 0.13)?,
+                edit_rail: brush(p.terracotta_bright, 0.35)?,
+                pin_wash: brush(p.pin_wash.0, p.pin_wash.1)?,
+                pin_gold: brush(p.pin_gold, 1.0)?,
+                reply_wash: brush(p.terracotta, 0.12)?,
+                mention_wash: brush(p.terracotta, 0.08)?,
                 hidden: {
                     let b = brush(p.text, 1.0)?;
                     b.SetOpacity(0.0);
@@ -532,6 +545,12 @@ impl Gfx {
             set(&self.brushes.quote_wash, p.text, 0.07);
             set(&self.brushes.quote_edge, p.text, 0.18);
             set(&self.brushes.terracotta_bright, p.terracotta_bright, 1.0);
+            set(&self.brushes.edit_wash, p.terracotta_bright, 0.13);
+            set(&self.brushes.edit_rail, p.terracotta_bright, 0.35);
+            set(&self.brushes.pin_wash, p.pin_wash.0, p.pin_wash.1);
+            set(&self.brushes.pin_gold, p.pin_gold, 1.0);
+            set(&self.brushes.reply_wash, p.terracotta, 0.12);
+            set(&self.brushes.mention_wash, p.terracotta, 0.08);
             set(&self.brushes.hidden, p.text, 1.0);
         }
         self.solids.borrow_mut().clear();

@@ -88,13 +88,39 @@ fn directory() -> Option<PathBuf> {
     Some(cache.join("caper-linux").join("fonts"))
 }
 
+fn font_stamp() -> String {
+    // Deterministic FNV-1a fingerprint over bundled font names and bytes so
+    // cold starts avoid reading ~1 MB of TTFs from disk while still rewriting
+    // automatically whenever bundled fonts change.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for (name, bytes) in FONTS {
+        for &byte in name.as_bytes().iter().chain(bytes) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("v1:{hash:016x}")
+}
+
 fn install(directory: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
-    for (name, bytes) in FONTS {
-        let path = directory.join(name);
-        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
-            std::fs::write(&path, bytes)?;
+    let stamp_path = directory.join(".stamp");
+    let expected_stamp = font_stamp();
+    let fonts_fresh = std::fs::read_to_string(&stamp_path).ok().as_deref()
+        == Some(expected_stamp.as_str())
+        && FONTS.iter().all(|(name, bytes)| {
+            std::fs::metadata(directory.join(name))
+                .ok()
+                .is_some_and(|meta| meta.len() == bytes.len() as u64)
+        });
+    if !fonts_fresh {
+        for (name, bytes) in FONTS {
+            let path = directory.join(name);
+            if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+                std::fs::write(&path, bytes)?;
+            }
         }
+        std::fs::write(&stamp_path, expected_stamp)?;
     }
     let system =
         std::env::var("FONTCONFIG_FILE").unwrap_or_else(|_| "/etc/fonts/fonts.conf".into());
