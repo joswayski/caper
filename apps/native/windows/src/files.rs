@@ -8,6 +8,7 @@
 //! the media viewer with the gallery. Other files open in the browser.
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
+use crate::list::Hover;
 use crate::theme::*;
 use caper_client::attachments::{frame_size, gallery, inline_source};
 use caper_client::media::{ImageState, Media, Textures};
@@ -562,12 +563,12 @@ fn centered(
 
 /// egui's spoiler badge: an eye-off icon and "Spoiler", with "Click to
 /// reveal" under it on a cover.
-fn badge(g: &Gfx, dc: &ID2D1DeviceContext, b: D2D_RECT_F) -> Result<()> {
+/// Under the pointer (`lit`) it brightens, as web's.
+fn badge(g: &Gfx, dc: &ID2D1DeviceContext, b: D2D_RECT_F, lit: bool) -> Result<()> {
     let (cx, cy) = ((b.left + b.right) / 2.0, (b.top + b.bottom) / 2.0);
     let w = 134.0_f32.min((b.right - b.left - 8.0).max(0.0));
     let r = rect(cx - w / 2.0, cy - 25.0, cx + w / 2.0, cy + 25.0);
-    fill_round(dc, r, RADIUS_ITEM, &g.brushes.blackout);
-    stroke_round(dc, r, RADIUS_ITEM, &g.brushes.border);
+    lit_button(g, dc, r, RADIUS_ITEM, lit);
     let y = r.top + 14.0;
     icons::draw(
         dc,
@@ -596,10 +597,21 @@ fn badge(g: &Gfx, dc: &ID2D1DeviceContext, b: D2D_RECT_F) -> Result<()> {
     Ok(())
 }
 
-fn hide_button(g: &Gfx, dc: &ID2D1DeviceContext, bounds: D2D_RECT_F) -> Result<()> {
+/// A spoiler's badge or Hide spoiler: blackout with a hairline at rest,
+/// raised with a muted edge under the pointer, as web's.
+fn lit_button(g: &Gfx, dc: &ID2D1DeviceContext, r: D2D_RECT_F, radius: f32, lit: bool) {
+    if lit {
+        fill_round(dc, r, radius, &g.brushes.raised);
+        stroke_round(dc, r, radius, &g.brushes.muted);
+    } else {
+        fill_round(dc, r, radius, &g.brushes.blackout);
+        stroke_round(dc, r, radius, &g.brushes.border);
+    }
+}
+
+fn hide_button(g: &Gfx, dc: &ID2D1DeviceContext, bounds: D2D_RECT_F, lit: bool) -> Result<()> {
     let (r, compact) = hide_rect(bounds);
-    fill_round(dc, r, RADIUS, &g.brushes.blackout);
-    stroke_round(dc, r, RADIUS, &g.brushes.border);
+    lit_button(g, dc, r, RADIUS, lit);
     let text = if compact {
         "Hide\nspoiler"
     } else {
@@ -628,7 +640,8 @@ fn hide_button(g: &Gfx, dc: &ID2D1DeviceContext, bounds: D2D_RECT_F) -> Result<(
     Ok(())
 }
 
-/// Draws row `row`'s attachments with their top-left at (x, y).
+/// Draws row `row`'s attachments with their top-left at (x, y); `hover` is
+/// the row's part under the pointer.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     g: &Gfx,
@@ -638,10 +651,15 @@ pub fn draw(
     revealed: &HashSet<String>,
     mut ctx: Option<&mut Ctx>,
     row: usize,
+    hover: Option<Hover>,
     x: f32,
     y: f32,
 ) -> Result<()> {
     let at = |r: D2D_RECT_F| rect(x + r.left, y + r.top, x + r.right, y + r.bottom);
+    // The hover, when it is on attachment `k`.
+    let on = |k: usize| {
+        hover.filter(|h| matches!(h, Hover::File(j) | Hover::Hide(j) | Hover::Play(j) if *j == k))
+    };
     let gallery = files.gallery.map(at);
     if let Some(b) = gallery {
         // Rounds only the gallery's outer corners: its tiles are clipped to it.
@@ -678,6 +696,7 @@ pub fn draw(
             row,
             at(f.rect),
             radius,
+            on(f.index),
         ) {
             result = Err(e);
         }
@@ -695,6 +714,7 @@ pub fn draw(
             revealed,
             ctx.as_deref_mut(),
             at(f.rect),
+            on(f.index),
         )?;
     }
     Ok(())
@@ -710,10 +730,19 @@ fn tile(
     row: usize,
     r: D2D_RECT_F,
     radius: f32,
+    hover: Option<Hover>,
 ) -> Result<()> {
     fill_round(dc, r, radius, &g.brushes.surface);
     if hidden(a, revealed) {
-        return covered(g, dc, a, ctx, r, radius);
+        return covered(
+            g,
+            dc,
+            a,
+            ctx,
+            r,
+            radius,
+            matches!(hover, Some(Hover::File(_))),
+        );
     }
     let processing = a.status == AttachmentStatus::Processing;
     let removed = a.unavailable;
@@ -842,7 +871,7 @@ fn tile(
         result?;
     }
     if a.spoiler {
-        hide_button(g, dc, r)?;
+        hide_button(g, dc, r, matches!(hover, Some(Hover::Hide(_))))?;
     }
     Ok(())
 }
@@ -856,6 +885,7 @@ fn covered(
     ctx: Option<&mut Ctx>,
     r: D2D_RECT_F,
     radius: f32,
+    lit: bool,
 ) -> Result<()> {
     fill_round(dc, r, radius, &g.brushes.surface);
     if let Some(c) = ctx
@@ -886,7 +916,7 @@ fn covered(
         }
         dc.PopAxisAlignedClip();
     }
-    badge(g, dc, r)
+    badge(g, dc, r, lit)
 }
 
 fn card(
@@ -897,16 +927,32 @@ fn card(
     revealed: &HashSet<String>,
     ctx: Option<&mut Ctx>,
     r: D2D_RECT_F,
+    hover: Option<Hover>,
 ) -> Result<()> {
     if hidden(a, revealed) {
-        return covered(g, dc, a, ctx, r, RADIUS_CARD);
+        return covered(
+            g,
+            dc,
+            a,
+            ctx,
+            r,
+            RADIUS_CARD,
+            matches!(hover, Some(Hover::File(_))),
+        );
     }
     if f.voice {
         let view = ctx.as_deref().and_then(|c| c.voice.as_ref());
-        return crate::playback::draw(g, dc, f, a, view, revealed, r);
+        let play_lit = matches!(hover, Some(Hover::Play(_)));
+        return crate::playback::draw(g, dc, f, a, view, revealed, r, play_lit);
     }
     fill_round(dc, r, RADIUS_CARD, &g.brushes.surface);
-    stroke_round(dc, r, RADIUS_CARD, &g.brushes.border);
+    // A file under the pointer takes a muted edge, as web's.
+    let edge = if matches!(hover, Some(Hover::File(_))) && clickable(a) {
+        &g.brushes.muted
+    } else {
+        &g.brushes.border
+    };
+    stroke_round(dc, r, RADIUS_CARD, edge);
     let failed = !a.unavailable && a.status == AttachmentStatus::Failed;
     let processing = !a.unavailable && a.status == AttachmentStatus::Processing;
     if !processing {
@@ -934,7 +980,7 @@ fn card(
         crate::text::draw(dc, l, r.left + 44.0, r.top + 29.0, brush);
     }
     if a.spoiler {
-        hide_button(g, dc, r)?;
+        hide_button(g, dc, r, matches!(hover, Some(Hover::Hide(_))))?;
     }
     Ok(())
 }

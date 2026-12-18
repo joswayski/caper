@@ -457,17 +457,37 @@ impl App {
         }
     }
 
-    /// Lights the Add reaction or reaction chip under the pointer and
-    /// settles the one it left.
+    /// Lights the Add reaction, reaction chip, or failed reaction's Retry
+    /// or Dismiss under the pointer and settles the one it left.
     pub fn track_add_hover(&mut self) {
-        let hover = self
-            .pointer
-            .and_then(|(x, y)| self.action_at(x, y))
-            .filter(|(_, a)| matches!(a, list::Action::Add | list::Action::Chip(_)));
+        let hover = self.pointer.and_then(|(x, y)| self.action_at(x, y));
         if hover != self.rows.control_hover {
             self.redraw.extend(self.rows.control_hover.map(|(i, _)| i));
             self.redraw.extend(hover.map(|(i, _)| i));
             self.rows.control_hover = hover;
+            self.need = true;
+        }
+    }
+
+    /// Lights the link, file, button or pill in a message under the pointer
+    /// and settles the one it left, as web.
+    pub fn track_part_hover(&mut self) {
+        let hover = self.pointer.and_then(|(x, y)| {
+            if !self.in_history(x, y) || self.live.is_none() {
+                return None;
+            }
+            let ay = self.scroll_top + (y - self.history_y()) as f64;
+            let i = self.rows.row_at(ay)?;
+            let m = self.c.messages.get(i)?;
+            let part =
+                self.rows
+                    .hover_at(i, m, x - self.list_x(), (ay - self.rows.top[i]) as f32)?;
+            Some((i, part))
+        });
+        if hover != self.rows.part_hover {
+            self.redraw.extend(self.rows.part_hover.map(|(i, _)| i));
+            self.redraw.extend(hover.map(|(i, _)| i));
+            self.rows.part_hover = hover;
             self.need = true;
         }
     }
