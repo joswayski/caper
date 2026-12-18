@@ -3741,20 +3741,19 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
 /// Raised after edits in the focused field while a client listens.
 pub fn raise_composer_events() {
     unsafe {
+        if !UiaClientsAreListening().as_bool() {
+            return;
+        }
         if let Some(Id::ThreadPart(part @ TPart::Row(_))) =
             crate::with_app(|a| focused(a)).flatten()
         {
-            if UiaClientsAreListening().as_bool() {
-                let _ = UiaRaiseAutomationEvent(
-                    &node(Id::ThreadPart(part)),
-                    UIA_Text_TextSelectionChangedEventId,
-                );
-            }
+            let _ = UiaRaiseAutomationEvent(
+                &node(Id::ThreadPart(part)),
+                UIA_Text_TextSelectionChangedEventId,
+            );
             return;
         }
-        if UiaClientsAreListening().as_bool()
-            && let Some(id) = editable()
-        {
+        if let Some(id) = editable() {
             let n = node(id);
             let _ = UiaRaiseAutomationEvent(&n, UIA_Text_TextChangedEventId);
             let _ = UiaRaiseAutomationEvent(&n, UIA_Text_TextSelectionChangedEventId);

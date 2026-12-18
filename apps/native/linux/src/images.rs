@@ -489,6 +489,13 @@ impl Images {
     pub fn release_hidden(&self) {
         self.trim_emoji();
         self.emoji_sheet.borrow_mut().clear();
+        {
+            let mut mascots = self.mascots.borrow_mut();
+            mascots.retain(|_, texture| texture.ref_count() > 1);
+            self.mascot_order
+                .borrow_mut()
+                .retain(|id| mascots.contains_key(id));
+        }
         self.media.trim_idle();
         let mut guard = self.pictures.borrow_mut();
         let pictures = &mut *guard;

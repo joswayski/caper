@@ -817,7 +817,7 @@ unsafe fn render(hwnd: HWND) {
                 let interp = if exact {
                     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
                 } else {
-                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                    D2D1_INTERPOLATION_MODE_LINEAR
                 };
                 unsafe {
                     dc.DrawBitmap(bmp, Some(&dst), 1.0, interp, None, None);

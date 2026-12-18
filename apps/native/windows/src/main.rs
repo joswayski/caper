@@ -1371,6 +1371,23 @@ impl App {
         }
     }
 
+    /// Stops all animation/UI-polling timers when unfocused, minimized, or hidden
+    /// in the tray so idle background Caper holds no fine timers (`timeBeginPeriod(1)`).
+    pub(crate) fn pause_background_timers(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
+            let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
+            let _ = KillTimer(Some(self.hwnd), thread::TIMER_MEDIA);
+            let _ = KillTimer(Some(self.hwnd), TIMER_GIF_FRAMES);
+            let _ = KillTimer(Some(self.hwnd), pins::TIMER_PINS);
+            let _ = KillTimer(Some(self.hwnd), updates::TIMER_SHINE);
+            let _ = KillTimer(Some(self.hwnd), settings::audio::TIMER_AUDIO);
+        }
+        self.gif_due = None;
+        self.avatar_due = None;
+        files::release_fine_timers_now();
+    }
+
     fn drain_live(&mut self) -> Result<()> {
         self.poll_file_dialog();
         self.show_official();
@@ -4189,12 +4206,7 @@ impl App {
                     let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
                 }
             } else {
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
-                    let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
-                }
-                self.gif_due = None;
-                self.avatar_due = None;
+                self.pause_background_timers();
                 if !self.gif_rows.is_empty()
                     || self.avatar_panels.rail
                     || self.avatar_panels.sidebar
@@ -4208,7 +4220,6 @@ impl App {
                 {
                     self.gifs_paused = true;
                 }
-                files::release_fine_timers_now();
                 self.pause_clicker_timer();
                 self.set_empty_squishy_timer(false);
                 self.sync_inbox_timer(false);
@@ -4442,16 +4453,13 @@ impl App {
                 let (pw, ph) = ((lp.0 & 0xffff) as f32, ((lp.0 >> 16) & 0xffff) as f32);
                 self.resized(pw, ph);
                 if wp.0 == SIZE_MINIMIZED as usize {
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
-                        let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
-                    }
-                    self.gif_due = None;
-                    self.avatar_due = None;
-                    files::release_fine_timers_now();
+                    self.pause_background_timers();
                     self.pause_clicker_timer();
+                    self.sync_inbox_timer(false);
                     self.set_glow_timer(false);
                     self.set_unread_timer(false);
+                    self.arm_playback();
+                    self.arm_recording_timer();
                     self.inline_video_follow();
                     self.g.trim();
                     self.arm_release_hidden();
@@ -4459,6 +4467,8 @@ impl App {
                     self.resume_caret();
                     self.resume_gifs();
                     self.arm_call_timer();
+                    self.arm_playback();
+                    self.arm_recording_timer();
                     self.resume_clicker_timer();
                     if self.in_front() {
                         self.set_unread_timer(true);
@@ -4937,13 +4947,14 @@ impl App {
                     || self.rec_hover.is_some()
                     || list.is_some_and(|k| !schedule::is_list_field(k));
                 let bar = self.dm_bar().is_some() || self.rec().is_some();
-                let over_banner = self.unread_at(x, y) || self.jump_at(x, y);
+                let in_hist = self.in_history(x, y);
+                let over_banner = in_hist && (self.unread_at(x, y) || self.jump_at(x, y));
                 let hand = part
                     || self.voice_hover.is_some()
                     || self.hover_member.is_some()
                     || self.member_more_hover
                     || self.on_call(x, y)
-                    || (!over_banner && self.voice_message_at(x, y).is_some())
+                    || (in_hist && !over_banner && self.voice_message_at(x, y).is_some())
                     || self.hover_channel.is_some()
                     || self.space_options_hover
                     || self
@@ -4952,9 +4963,9 @@ impl App {
                     || self.hover_space.is_some()
                     || self.hover_invite.is_some()
                     || self.pointer.is_some_and(|(x, y)| {
-                        let on_banner = self.unread_at(x, y) || self.jump_at(x, y);
-                        self.on_head_button(x, y)
-                            || self.on_gear(x, y)
+                        let ptr_in_hist = self.in_history(x, y);
+                        let on_banner = ptr_in_hist && (self.unread_at(x, y) || self.jump_at(x, y));
+                        self.on_gear(x, y)
                             || self.on_me(x, y)
                             || self.foot_button_at(x, y).is_some()
                             || self.inbox_at(x, y).is_some()
@@ -4965,22 +4976,24 @@ impl App {
                             || self.on_call_button(x, y)
                             || self.on_dm_title(x, y)
                             || self.on_update_dock(x, y)
-                            || self.foot_at(x, y)
                             || self.jump_button_at(x, y)
                             || self.unread_button_at(x, y).is_some()
-                            || (!on_banner
-                                && (self.link_at(x, y).is_some()
-                                    || self.action_at(x, y).is_some()
-                                    || self.tool_at(x, y).is_some()
-                                    || self.thread_link_at(x, y).is_some()
-                                    || self.quote_link_at(x, y).is_some()
-                                    || self.forward_at(x, y).is_some()
-                                    || self.edited_at(x, y).is_some()
-                                    || self.file_at(x, y).is_some()
-                                    || self.embed_at(x, y).is_some()
-                                    || self.code_copy_at(x, y).is_some()
-                                    || self.spoiler_at(x, y).is_some()
-                                    || self.person_at(x, y).is_some()))
+                            || (ptr_in_hist
+                                && (self.on_head_button(x, y)
+                                    || self.foot_at(x, y)
+                                    || (!on_banner
+                                        && (self.link_at(x, y).is_some()
+                                            || self.action_at(x, y).is_some()
+                                            || self.tool_at(x, y).is_some()
+                                            || self.thread_link_at(x, y).is_some()
+                                            || self.quote_link_at(x, y).is_some()
+                                            || self.forward_at(x, y).is_some()
+                                            || self.edited_at(x, y).is_some()
+                                            || self.file_at(x, y).is_some()
+                                            || self.embed_at(x, y).is_some()
+                                            || self.code_copy_at(x, y).is_some()
+                                            || self.spoiler_at(x, y).is_some()
+                                            || self.person_at(x, y).is_some()))))
                             || self.empty_squishy_hit(x, y)
                             || self.empty_message_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
@@ -4994,25 +5007,27 @@ impl App {
                 let beam = !hand
                     && (list.is_some_and(schedule::is_list_field)
                         || (self.in_box(x, y) && !bar)
-                        || (self.in_history(x, y)
-                            && (self.selecting
-                                || (!self.jump_at(x, y)
-                                    && !self.unread_at(x, y)
-                                    && self.over_text(x, y)))));
-                unsafe {
-                    SetCursor(
-                        LoadCursorW(
-                            None,
-                            if hand {
-                                IDC_HAND
-                            } else if beam {
-                                IDC_IBEAM
-                            } else {
-                                IDC_ARROW
-                            },
+                        || (in_hist && (self.selecting || (!over_banner && self.over_text(x, y)))));
+                thread_local! {
+                    static CURSORS: (Option<HCURSOR>, Option<HCURSOR>, Option<HCURSOR>) = unsafe {
+                        (
+                            LoadCursorW(None, IDC_HAND).ok(),
+                            LoadCursorW(None, IDC_IBEAM).ok(),
+                            LoadCursorW(None, IDC_ARROW).ok(),
                         )
-                        .ok(),
-                    );
+                    };
+                }
+                let cursor = CURSORS.with(|(h, b, a)| {
+                    if hand {
+                        *h
+                    } else if beam {
+                        *b
+                    } else {
+                        *a
+                    }
+                });
+                unsafe {
+                    SetCursor(cursor);
                 }
                 return Some(LRESULT(1));
             }
@@ -6081,11 +6096,13 @@ impl App {
         }
         let lw = self.list_w();
         let (hover, sel) = (self.bar_row(), self.sel);
-        let tops: Vec<(usize, f32, f32, Option<(u32, u32)>, f32)> = range
+        let scroll_top = self.scroll_top;
+        let tops: Vec<(usize, f32, f64, f32, Option<(u32, u32)>, f32)> = range
             .map(|i| {
                 (
                     i,
                     ((self.row_px(self.rows.top[i]) - y0 as f64) / s as f64) as f32,
+                    self.rows.top[i] - scroll_top,
                     self.rows.height(i),
                     Self::sel_for(sel, i, self.row_len(i)),
                     motion::recede_t(line, self.rows.top[i]),
@@ -6142,7 +6159,7 @@ impl App {
                     list::draw_head_row(g, dc, foot, lw, *y, *lit)?;
                 }
                 let editing_id = self.edit.as_ref().map(|e| e.original.id.as_str());
-                for (i, y, h, rs, t) in tops {
+                for (i, y, screen_y, h, rs, t) in tops {
                     // A row near the composer recedes with its highlights.
                     motion::recede(dc, rect(0.0, y, lw, y + h), t, || {
                         // Date dividers and inter-group gaps stay outside the highlight.
@@ -6203,7 +6220,17 @@ impl App {
                                 &g.brushes.terracotta,
                             );
                         }
-                        list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
+                        list::draw_row_with_screen_y(
+                            g,
+                            dc,
+                            c,
+                            rows,
+                            i,
+                            y,
+                            screen_y,
+                            rs,
+                            media.as_mut(),
+                        )?;
                         if hover == Some(i) || focused == Some(i) {
                             list::draw_grouped_time(g, dc, c, rows, i, y)?;
                         }
@@ -6484,11 +6511,12 @@ impl App {
                 self.draw_strip(y0, y1)?;
             }
         }
-        // Rows whose hover or selection changed.
+        // Rows whose hover or selection changed, coalesced into contiguous pixel strips.
         let mut redraw = std::mem::take(&mut self.redraw);
         redraw.sort_unstable();
         redraw.dedup();
         if let Some((d0, d1)) = self.drawn {
+            let mut merged: Option<(i64, i64)> = None;
             for i in redraw {
                 if i < self.rows.lo || self.rows.row(i).is_none() {
                     continue;
@@ -6498,7 +6526,20 @@ impl App {
                     .row_px(self.rows.top[i] + self.rows.height(i) as f64)
                     .ceil() as i64)
                     .min(d1);
-                self.draw_strip(y0, y1)?;
+                if y1 <= y0 {
+                    continue;
+                }
+                match merged {
+                    Some((m0, m1)) if y0 <= m1 => merged = Some((m0, m1.max(y1))),
+                    Some((m0, m1)) => {
+                        self.draw_strip(m0, m1)?;
+                        merged = Some((y0, y1));
+                    }
+                    None => merged = Some((y0, y1)),
+                }
+            }
+            if let Some((m0, m1)) = merged {
+                self.draw_strip(m0, m1)?;
             }
         }
         // Rows whose recede (`motion::recede_t`) changed as the line moved

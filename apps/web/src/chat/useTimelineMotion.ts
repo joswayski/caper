@@ -69,13 +69,13 @@ export function useTimelineMotion(
       animations.clear();
     };
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
-    const measure = () => {
+    const measure = (knownRows?: HTMLElement[]) => {
       if (far) return;
       const now = performance.now();
       // Hold the live end before reading rows, so a carried resize glides from
       // where the rows were painted rather than first jumping to the end.
       if (now < pinUntil && near) scroller.scrollTop = scroller.scrollHeight;
-      const current = rows();
+      const current = knownRows ?? rows();
       const bounds = scroller.getBoundingClientRect();
       const scale = bounds.height / scroller.offsetHeight || 1;
       const next = new Map<string, number>();
@@ -141,10 +141,11 @@ export function useTimelineMotion(
       }
     };
     // Observe only DOM/layout changes: idle timelines do no per-frame work.
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(() => measure());
     resize.observe(scroller);
     const syncObserved = () => {
-      const current = new Set(rows());
+      const list = rows();
+      const current = new Set(list);
       const added: HTMLElement[] = [];
       for (const row of observed) {
         if (!current.has(row)) {
@@ -152,14 +153,14 @@ export function useTimelineMotion(
           observed.delete(row);
         }
       }
-      for (const row of current) {
+      for (const row of list) {
         if (!observed.has(row)) {
           resize.observe(row);
           observed.add(row);
           added.push(row);
         }
       }
-      return added;
+      return { current: list, added };
     };
     const changed = (records?: MutationRecord[]) => {
       if (far) return;
@@ -183,7 +184,7 @@ export function useTimelineMotion(
         })
       )
         return;
-      const added = syncObserved();
+      const { current, added } = syncObserved();
       // Newly observed rows trigger ResizeObserver before paint; avoid a duplicate
       // synchronous measure() while scrolling unless an arrival or carry is active.
       if (added.length && records) {
@@ -196,7 +197,7 @@ export function useTimelineMotion(
           Array.from(scroller.querySelectorAll(".chat-embed[data-arrive]")).some((card) => !cards.has(card));
         if (!active) return;
       }
-      measure();
+      measure(current);
     };
     const mutations = new MutationObserver(changed);
     changed();

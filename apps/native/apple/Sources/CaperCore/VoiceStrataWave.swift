@@ -262,6 +262,26 @@ public struct VoiceStrataMeter: Sendable {
         }
     }
 
+    /// Draws the static Multi-strata waveform at a single uniform `intensity` (used to
+    /// cache played/unplayed/idle bitmaps once instead of re-rasterizing at 20–30 Hz).
+    public static func drawPreviewStrata(
+        in context: CGContext,
+        rect: CGRect,
+        waveform: [UInt8]?,
+        intensity: Double,
+        seed: VoiceStrataSeed? = nil
+    ) {
+        drawPreviewWave(
+            in: context,
+            rect: rect,
+            waveform: waveform,
+            progress: intensity >= 0.99 ? 1.0 : 0.0,
+            seed: seed,
+            showPlayhead: false,
+            uniformIntensity: intensity
+        )
+    }
+
     /// Draws a static scrubbable Multi-strata prismatic waveform for voice-note
     /// preview pills and sent voice messages.
     public static func drawPreviewWave(
@@ -270,7 +290,8 @@ public struct VoiceStrataMeter: Sendable {
         waveform: [UInt8]?,
         progress: Double,
         seed: VoiceStrataSeed? = nil,
-        showPlayhead: Bool = false
+        showPlayhead: Bool = false,
+        uniformIntensity: Double? = nil
     ) {
         guard rect.width > 4, rect.height > 4 else { return }
         let activeSeed = seed ?? VoiceStrataSeed.fromWaveform(waveform)
@@ -380,6 +401,14 @@ public struct VoiceStrataMeter: Sendable {
                     }
                 }
             }
+        }
+
+        if let uniformIntensity {
+            context.saveGState()
+            context.clip(to: rect)
+            paintStrata(intensity: uniformIntensity)
+            context.restoreGState()
+            return
         }
 
         if !showPlayhead && clamped <= 0.002 {

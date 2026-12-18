@@ -210,7 +210,8 @@ private val EmbedMediaShape = ItemShape
 /** Body text: message formatting, line breaks kept, links found by the shared rules (`data/Links.kt`), at most 8 lines. */
 @Composable private fun EmbedText(text: String) {
     val links = remember(text) { messageLinkRanges(text) }
-    if (links.isEmpty() && chat.caper.android.data.formattedMessage(text).text == text) return Text(text, color = Text, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
+    val plain = remember(text) { chat.caper.android.data.formattedMessage(text).text == text }
+    if (links.isEmpty() && plain) return Text(text, color = Text, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
     val uriHandler = LocalUriHandler.current
     var revealed by remember(text) { mutableStateOf(emptySet<Int>()) }
     val annotated = remember(text, links, uriHandler, revealed) {

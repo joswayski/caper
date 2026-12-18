@@ -2350,6 +2350,23 @@ pub fn draw_row(
     sel: Option<(u32, u32)>,
     files: Option<&mut crate::files::Ctx>,
 ) -> Result<()> {
+    draw_row_with_screen_y(g, dc, c, rows, i, y, f64::from(y), sel, files)
+}
+
+/// Like [`draw_row`], with an explicit viewport-relative `screen_y` for reply-string
+/// physics (`Dangle::tick`) so partial strip repaints do not look like scroll jumps.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_row_with_screen_y(
+    g: &Gfx,
+    dc: &ID2D1DeviceContext,
+    c: &Conversation,
+    rows: &mut Rows,
+    i: usize,
+    y: f32,
+    screen_y: f64,
+    sel: Option<(u32, u32)>,
+    files: Option<&mut crate::files::Ctx>,
+) -> Result<()> {
     let m = &c.messages[i];
     let bitmap = if m.picture.is_some() {
         rows.picture(g, c, i)
@@ -2740,15 +2757,19 @@ fn draw_content(
             if dangles.len() > 512 {
                 dangles.clear();
             }
-            let (dangle, last) = dangles
-                .entry(m.id.clone())
-                .or_insert_with(|| (Dangle::new(&m.id, anchors), now));
+            let (dangle, last) = if let Some(slot) = dangles.get_mut(&m.id) {
+                slot
+            } else {
+                dangles
+                    .entry(m.id.clone())
+                    .or_insert_with(|| (Dangle::new(&m.id, anchors), now))
+            };
             if dangle.anchors() != anchors {
                 *dangle = Dangle::new(&m.id, anchors);
             }
             let dt = (now - *last).as_secs_f64();
             *last = now;
-            if dangle.tick(f64::from(y), dt, crate::files::motion()) {
+            if dangle.tick(screen_y, dt, crate::files::motion()) {
                 DANGLING.with_borrow_mut(|rows| rows.push(media_row));
             }
             reply_string(g, dc, dangle, y);
@@ -3569,7 +3590,7 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, dangle: &Dangle, y: f32) {
         if sink.Close().is_err() {
             return;
         }
-        if let Ok(brush) = dc.CreateSolidColorBrush(&gfx::color(0xD9363E, 0.85), None) {
+        if let Ok(brush) = g.solid_alpha(0xD9363E, 0.85) {
             dc.DrawGeometry(&path, &brush, 1.1, None);
         }
     }

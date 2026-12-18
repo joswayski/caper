@@ -247,8 +247,8 @@ internal class JumpHighlight {
 @Composable internal fun Modifier.easedHeight(): Modifier =
     if (reducedMotion()) this else animateContentSize(tween(MOTION_BASE, easing = EaseOut))
 
-/** A message that [arrivals] saw arrive at the live end rises 10dp up into place with a brief vertical motion blur. */
+/** A message that [arrivals] saw arrive at the live end rises 10dp up into place. */
 @Composable internal fun Modifier.arrival(arrivals: Arrivals, clientMessageId: String): Modifier {
     val elapsed = remember(clientMessageId) { arrivals.elapsed(clientMessageId) } ?: return this
-    return entrance(MOTION_BASE, dy = 10.dp, verticalBlur = 2.5.dp, elapsedMillis = elapsed)
+    return entrance(MOTION_BASE, dy = 10.dp, elapsedMillis = elapsed)
 }

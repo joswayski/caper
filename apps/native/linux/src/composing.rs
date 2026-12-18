@@ -481,10 +481,11 @@ impl Rich {
     fn edited(&self, buffer: &gtk::TextBuffer) {
         let next = text(buffer);
         let (insert, bound) = selection(buffer);
-        if self.ime.get() {
+        let restyle_source = if self.ime.get() {
             // An IME owns what it committed.
             self.typing.borrow_mut().ended(&next, insert, bound);
             self.ime.set(self.preedit.get());
+            next
         } else {
             let (shown, start, end) = self.typing.borrow_mut().edit(&next, insert, bound);
             if shown != next || (start, end) != (insert, bound) {
@@ -495,8 +496,9 @@ impl Rich {
                 buffer.select_range(&at(buffer, start), &at(buffer, end));
                 self.applying.set(false);
             }
-        }
-        self.restyle(buffer);
+            shown
+        };
+        self.restyle_text(buffer, &restyle_source);
         self.dismissed.set(false);
         self.show_bar();
     }
@@ -505,19 +507,37 @@ impl Rich {
     /// indent covers its whole lines, `> ` included, since a paragraph takes
     /// its margin from its first character.
     fn restyle(&self, buffer: &gtk::TextBuffer) {
+        let current = text(buffer);
+        self.restyle_text(buffer, &current);
+    }
+
+    fn restyle_text(&self, buffer: &gtk::TextBuffer, text: &str) {
         let (start, end) = buffer.bounds();
+        let mut had_tags = false;
         for tag in &self.tags {
             // GTK lays the whole range out again even for a tag it doesn't
             // carry, on every keystroke: only one somewhere in it is removed.
             let mut first = start;
             if first.has_tag(tag) || first.forward_to_tag_toggle(Some(tag)) {
                 buffer.remove_tag(tag, &start, &end);
+                had_tags = true;
             }
         }
-        let text = text(buffer);
+        let has_syntax = text
+            .bytes()
+            .any(|b| matches!(b, b'*' | b'_' | b'~' | b'`' | b'|' | b'>'));
+        if !has_syntax {
+            if had_tags || !self.quoted.borrow().is_empty() {
+                self.quoted.borrow_mut().clear();
+            }
+            if !self.bars.borrow().is_empty() {
+                self.queue_bars();
+            }
+            return;
+        }
         let mut offset = 0;
         let mut quoted = BTreeSet::new();
-        for run in source_runs(&text) {
+        for run in source_runs(text) {
             let count = text[run.range].chars().count();
             let (start, end) = (at(buffer, offset), at(buffer, offset + count));
             if run.hidden {
@@ -548,8 +568,11 @@ impl Rich {
                 buffer.apply_tag(&self.tags[6], &start, &end);
             }
         }
+        let need_bars = !quoted.is_empty() || !self.bars.borrow().is_empty();
         self.quoted.replace(quoted);
-        self.queue_bars();
+        if need_bars {
+            self.queue_bars();
+        }
     }
 
     /// Places the quote bars once the layout has the restyled lines.

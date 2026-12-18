@@ -487,6 +487,26 @@ private fun formatReplyVoiceMs(ms: Long): String {
     return "${secs / 60L}:${(secs % 60L).toString().padStart(2, '0')}"
 }
 
+/** Leaf composable isolating [VoicePlayback.status] reads to playable reply voice chips. */
+@Composable private fun ReplyVoiceChip(attachment: ChatAttachment, label: String) {
+    val context = LocalContext.current
+    val activeVoice = VoicePlayback.status
+    val playing = activeVoice.id == attachment.id && activeVoice.playing
+    Row(
+        Modifier.clip(ItemShape).background(SurfaceRaised).border(1.dp, Border, ItemShape)
+            .clickable(role = Role.Button, onClickLabel = if (playing) "Pause voice message" else "Play voice message") {
+                VoicePlayback.toggle(context, attachment.id, { attachment.url }) {}
+            }
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val icon = if (playing) R.drawable.media_pause else R.drawable.media_play
+        Icon(painterResource(icon), null, Modifier.size(13.dp), tint = TerracottaBright)
+        Text(label, color = Text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /**
  * Clickable bottom shelf for all attachments, GIFs, voice messages and link embeds on a
  * quoted message (shared by the composer reply card and sent reply quotes). Shows every
@@ -522,7 +542,6 @@ private fun formatReplyVoiceMs(ms: Long): String {
             else viewer = pages
         }
     }
-    val activeVoice = VoicePlayback.status
 
     Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (visuals.isNotEmpty() || gif != null) {
@@ -581,7 +600,6 @@ private fun formatReplyVoiceMs(ms: Long): String {
                 nonVisuals.forEach { attachment ->
                     val playableVoice = attachment.isVoiceMessage && !attachment.spoiler && !attachment.unavailable && attachment.state == AttachmentState.READY && attachment.url != null
                     val openableFile = !attachment.isVoiceMessage && !attachment.spoiler && !attachment.unavailable && attachment.state == AttachmentState.READY && attachment.url != null
-                    val playing = playableVoice && activeVoice.id == attachment.id && activeVoice.playing
                     val label = when {
                         attachment.spoiler && attachment.isVoiceMessage -> "Spoiler voice message"
                         attachment.spoiler -> "Spoiler attachment"
@@ -590,32 +608,28 @@ private fun formatReplyVoiceMs(ms: Long): String {
                         attachment.size > 0 -> "${attachment.name} · ${AttachmentPolicy.formatBytes(attachment.size)}"
                         else -> attachment.name
                     }
-                    Row(
-                        Modifier.clip(ItemShape).background(SurfaceRaised).border(1.dp, Border, ItemShape)
-                            .then(
-                                when {
-                                    playableVoice -> Modifier.clickable(role = Role.Button, onClickLabel = if (playing) "Pause voice message" else "Play voice message") {
-                                        VoicePlayback.toggle(context, attachment.id, { attachment.url }) {}
-                                    }
-                                    openableFile -> Modifier.clickable(role = Role.Button, onClickLabel = "Open ${attachment.name}") {
+                    if (playableVoice) {
+                        ReplyVoiceChip(attachment, label)
+                    } else {
+                        Row(
+                            Modifier.clip(ItemShape).background(SurfaceRaised).border(1.dp, Border, ItemShape)
+                                .then(
+                                    if (openableFile) Modifier.clickable(role = Role.Button, onClickLabel = "Open ${attachment.name}") {
                                         attachment.url?.let(open)
-                                    }
-                                    else -> Modifier
-                                },
-                            )
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val icon = when {
-                            attachment.spoiler -> R.drawable.lucide_eye_off
-                            playableVoice && playing -> R.drawable.media_pause
-                            playableVoice -> R.drawable.media_play
-                            attachment.isVoiceMessage -> R.drawable.lucide_mic
-                            else -> R.drawable.lucide_file_text
+                                    } else Modifier,
+                                )
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val icon = when {
+                                attachment.spoiler -> R.drawable.lucide_eye_off
+                                attachment.isVoiceMessage -> R.drawable.lucide_mic
+                                else -> R.drawable.lucide_file_text
+                            }
+                            Icon(painterResource(icon), null, Modifier.size(13.dp), tint = TextMuted)
+                            Text(label, color = if (openableFile) Text else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Icon(painterResource(icon), null, Modifier.size(13.dp), tint = if (playableVoice) TerracottaBright else TextMuted)
-                        Text(label, color = if (playableVoice || openableFile) Text else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -690,11 +704,19 @@ private fun formatReplyVoiceMs(ms: Long): String {
                     ?.let { (it.getFrame(0) as? android.graphics.drawable.BitmapDrawable)?.bitmap }
                 if (firstFrame != null) {
                     loader.memoryCache?.set(previewKey, MemoryCache.Value(firstFrame.asImage()))
-                } else {
+                } else if (attachment.previewUrl == null) {
                     val copy = drawable.constantState?.newDrawable(context.resources)?.mutate()
                     if (copy != null) {
                         scope.launch(Dispatchers.Default) {
-                            runCatching { copy.toBitmap().asImage() }.getOrNull()?.let { still ->
+                            runCatching {
+                                val iw = copy.intrinsicWidth.coerceAtLeast(1)
+                                val ih = copy.intrinsicHeight.coerceAtLeast(1)
+                                val maxEdge = 360
+                                val scaleDown = minOf(1f, maxEdge.toFloat() / maxOf(iw, ih).toFloat())
+                                val targetW = (iw * scaleDown).toInt().coerceAtLeast(1)
+                                val targetH = (ih * scaleDown).toInt().coerceAtLeast(1)
+                                copy.toBitmap(targetW, targetH).asImage()
+                            }.getOrNull()?.let { still ->
                                 loader.memoryCache?.set(previewKey, MemoryCache.Value(still))
                             }
                         }

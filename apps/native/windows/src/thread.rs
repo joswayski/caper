@@ -2962,7 +2962,9 @@ impl App {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
                 if let Some(ctx) = media {
-                    if let Some(next) = ctx.next {
+                    if let Some(next) = ctx.next
+                        && self.gifs_watched()
+                    {
                         crate::files::arm_frame_timer(self.hwnd, TIMER_MEDIA, next);
                     }
                     if ctx.media.busy() {

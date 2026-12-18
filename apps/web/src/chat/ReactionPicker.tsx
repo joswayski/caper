@@ -27,33 +27,49 @@ const categories = [
   { category: "symbols", name: "Symbols", Icon: Hash },
   { category: "flags", name: "Flags", Icon: Flag },
 ];
-const choices = Object.entries(english.emojis).flatMap(([category, entries]) =>
-  entries
-    .filter((entry) => Number(entry.a) <= 15)
-    .map((entry) => {
-      const names = emojiNames(entry.n, (emojiLabels as Record<string, string>)[entry.u]);
-      return {
-        category,
-        categorySearch: category.replaceAll("_", " "),
-        code: entry.u,
-        emoji: String.fromCodePoint(...entry.u.split("-").map((point) => Number.parseInt(point, 16))),
-        name: names[names.length - 1],
-        keywords: names.join(" ").toLowerCase(),
-      };
-    }),
-);
-const choicesByCategory = new Map<string, typeof choices>();
-for (const entry of choices) {
-  let list = choicesByCategory.get(entry.category);
-  if (!list) {
-    list = [];
-    choicesByCategory.set(entry.category, list);
+interface StandardChoice {
+  category: string;
+  categorySearch: string;
+  code: string;
+  emoji: string;
+  name: string;
+  keywords: string;
+}
+
+let cachedCatalog: { choices: StandardChoice[]; byCategory: Map<string, StandardChoice[]> } | undefined;
+
+function getEmojiCatalog() {
+  if (cachedCatalog) return cachedCatalog;
+  const choices: StandardChoice[] = Object.entries(english.emojis).flatMap(([category, entries]) =>
+    entries
+      .filter((entry) => Number(entry.a) <= 15)
+      .map((entry) => {
+        const names = emojiNames(entry.n, (emojiLabels as Record<string, string>)[entry.u]);
+        return {
+          category,
+          categorySearch: category.replaceAll("_", " "),
+          code: entry.u,
+          emoji: String.fromCodePoint(...entry.u.split("-").map((point) => Number.parseInt(point, 16))),
+          name: names[names.length - 1],
+          keywords: names.join(" ").toLowerCase(),
+        };
+      }),
+  );
+  const byCategory = new Map<string, StandardChoice[]>();
+  for (const entry of choices) {
+    let list = byCategory.get(entry.category);
+    if (!list) {
+      list = [];
+      byCategory.set(entry.category, list);
+    }
+    list.push(entry);
   }
-  list.push(entry);
+  cachedCatalog = { choices, byCategory };
+  return cachedCatalog;
 }
 
 type Choice =
-  | (typeof choices)[number]
+  | StandardChoice
   | { category: string; code?: undefined; emoji: string; name: string; keywords: string; custom: CustomEmoji };
 
 export default function ReactionPicker({
@@ -148,13 +164,14 @@ export default function ReactionPicker({
           seenCustom.add(id);
         }
       }
+      const { choices } = getEmojiCatalog();
       for (const entry of choices) {
         if (entry.keywords.includes(term) || entry.categorySearch.includes(term)) matched.push(entry);
       }
       return matched;
     }
     if (current.startsWith("space:")) return customChoices.filter((entry) => entry.category === current);
-    return choicesByCategory.get(current) ?? [];
+    return getEmojiCatalog().byCategory.get(current) ?? [];
   }, [term, current, customChoices, semanticCustomIds, customById]);
   useEffect(() => {
     gridRef.current?.scrollToIndex(0);

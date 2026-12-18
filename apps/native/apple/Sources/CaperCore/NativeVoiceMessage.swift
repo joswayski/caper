@@ -52,7 +52,9 @@ import AppKit
         file.transcript?.display == .pending && window != nil && visibility.visible && !isHiddenOrHasHiddenAncestor
     }
     @objc private func motionChanged() { nativeTranscriptMotion(transcript.layer, pending: pendingMotion) }
-    private var transcriptLimit: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: AppKitKit.font(13)) * CGFloat(VoiceTranscript.clampedLines)) }
+    private static let cachedTranscriptLimit: CGFloat = ceil(NSLayoutManager().defaultLineHeight(for: AppKitKit.font(13)) * CGFloat(VoiceTranscript.clampedLines))
+    private var transcriptLimit: CGFloat { Self.cachedTranscriptLimit }
+    private var lastLayoutKey: (String, String, String, Bool)?
     func update(_ file: ChatAttachment) { self.file = file; render() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -84,23 +86,33 @@ import AppKit
         play.contentTintColor = AppKitKit.onAction
         play.setAccessibilityLabel(player.isPlaying(file) ? "Pause voice message" : "Play voice message")
         play.toolTip = player.isPlaying(file) ? "Pause" : "Play"
-        time.stringValue = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
-        time.setAccessibilityLabel(elapsed == nil ? "Duration \(time.stringValue)" : "\(time.stringValue) remaining")
+        let timeLabel = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
+        time.stringValue = timeLabel
+        time.setAccessibilityLabel(elapsed == nil ? "Duration \(timeLabel)" : "\(timeLabel) remaining")
         speed.isHidden = false
         speed.title = player.playbackSpeedLabel
         speed.contentTintColor = AppKitKit.muted
         speed.setAccessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
         speed.toolTip = "Playback speed"
-        waveform.file = file; waveform.needsLayout = true
+        waveform.file = file
+        let transcriptText: String
         switch file.transcript?.display ?? .hidden {
-        case .hidden: transcript.stringValue = ""
-        case .pending: transcript.stringValue = VoiceTranscript.pendingLabel
-        case .text(let text): transcript.stringValue = text
+        case .hidden: transcriptText = ""
+        case .pending: transcriptText = VoiceTranscript.pendingLabel
+        case .text(let text): transcriptText = text
         }
+        transcript.stringValue = transcriptText
         transcript.maximumNumberOfLines = expanded ? 0 : VoiceTranscript.clampedLines
         expand.title = expanded ? VoiceTranscript.collapseLabel : VoiceTranscript.expandLabel
         expand.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        needsLayout = true
+        let layoutKey = (file.id, timeLabel, transcriptText, expanded)
+        if lastLayoutKey.map({ $0 != layoutKey }) ?? true {
+            lastLayoutKey = layoutKey
+            waveform.needsLayout = true
+            needsLayout = true
+        } else {
+            waveform.refreshProgress()
+        }
     }
     func height(for width: CGFloat) -> CGFloat {
         guard !transcript.stringValue.isEmpty else { return 44 }
@@ -142,6 +154,7 @@ import AppKit
     convenience init() { self.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func layout() { super.layout(); waveform.update(file, frame: bounds) }
+    func refreshProgress() { waveform.update(file, frame: bounds) }
     override func mouseDown(with event: NSEvent) { move(event) }
     override func mouseDragged(with event: NSEvent) { move(event) }
     private func move(_ event: NSEvent) { seek?(VoicePlaybackPosition.fraction(x: convert(event.locationInWindow, from: nil).x, width: bounds.width)) }
@@ -230,17 +243,19 @@ import UIKit
         guard window != nil, token == generation else { return }
         withObservationTracking { render() } onChange: { [weak self] in Task { @MainActor in self?.observe(token) } }
     }
+    private var lastLayoutKey: (String, String, String, Bool)?
     private func render() {
         let player = VoiceMessagePlayer.shared, elapsed = player.elapsed(for: file)
         play.setImage(UIImage(systemName: player.isPlaying(file) ? "pause.fill" : "play.fill"), for: .normal)
         play.accessibilityLabel = player.isPlaying(file) ? "Pause voice message" : "Play voice message"
-        time.text = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
-        time.accessibilityLabel = elapsed == nil ? "Duration \(time.text ?? "")" : "\(time.text ?? "") remaining"
+        let timeLabel = VoiceDuration.playerLabel(durationMs: file.durationMs, elapsedMs: elapsed)
+        time.text = timeLabel
+        time.accessibilityLabel = elapsed == nil ? "Duration \(timeLabel)" : "\(timeLabel) remaining"
         speed.isHidden = false
         speed.setTitle(player.playbackSpeedLabel, for: .normal)
         speed.tintColor = UIColor(CaperTheme.muted)
         speed.accessibilityLabel = "Playback speed \(player.playbackSpeedLabel)"
-        waveform.file = file; waveform.setNeedsLayout()
+        waveform.file = file
         let text: String
         switch file.transcript?.display ?? .hidden {
         case .hidden: text = ""
@@ -251,7 +266,15 @@ import UIKit
         transcript.textContainer.maximumNumberOfLines = expanded ? 0 : VoiceTranscript.clampedLines
         transcript.textContainer.lineBreakMode = .byTruncatingTail
         expand.setTitle(expanded ? VoiceTranscript.collapseLabel : VoiceTranscript.expandLabel, for: .normal)
-        expand.accessibilityValue = expanded ? "Expanded" : "Collapsed"; setNeedsLayout()
+        expand.accessibilityValue = expanded ? "Expanded" : "Collapsed"
+        let layoutKey = (file.id, timeLabel, text, expanded)
+        if lastLayoutKey.map({ $0 != layoutKey }) ?? true {
+            lastLayoutKey = layoutKey
+            waveform.setNeedsLayout()
+            setNeedsLayout()
+        } else {
+            waveform.refreshProgress()
+        }
     }
     private func fullHeight(_ width: CGFloat) -> CGFloat {
         ceil((transcript.text as NSString).boundingRect(with: CGSize(width: max(1, width - 14), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: transcript.font!], context: nil).height)
@@ -300,7 +323,10 @@ import UIKit
     }
     @objc private func scrub(_ gesture: UIGestureRecognizer) { seek?(VoicePlaybackPosition.fraction(x: gesture.location(in: self).x, width: bounds.width)) }
     override func layoutSubviews() {
-        super.layoutSubviews(); waveform.update(file, frame: bounds.insetBy(dx: 0, dy: 8))
+        super.layoutSubviews(); refreshProgress()
+    }
+    func refreshProgress() {
+        waveform.update(file, frame: bounds.insetBy(dx: 0, dy: 8))
         if let file { accessibilityValue = "\(VoiceDuration.format(ms: VoiceMessagePlayer.shared.elapsed(for: file) ?? 0)) of \(VoiceDuration.format(ms: file.durationMs ?? 0))" }
     }
     override func accessibilityIncrement() { adjust(0.1) }

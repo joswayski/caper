@@ -892,7 +892,13 @@ const SpaceGlow = memo(function SpaceGlow({
       }
     };
 
+    let lastRailScrollTop = railList.scrollTop;
+    let trackedSideScroller: HTMLElement | null = null;
+    let lastSideScrollTop = 0;
+
     const readLayout = () => {
+      lastRailScrollTop = railList.scrollTop;
+      if (trackedSideScroller) lastSideScrollTop = trackedSideScroller.scrollTop;
       const railBox = rail.getBoundingClientRect();
       railW = rail.clientWidth || railBox.width || 60;
       stageH = rail.clientHeight || railBox.height || 600;
@@ -1287,14 +1293,40 @@ const SpaceGlow = memo(function SpaceGlow({
 
     // 1:1 scroll lock on rail & sidebar scrollers: redraw synchronously in the scroll turn
     // so the WebGL slices land on the same paint as the scrolled DOM without a 1-frame rAF lag.
+    // Shift cached Y coordinates by the scrollTop delta when layout is already clean so scrolling
+    // avoids querySelectorAll + getBoundingClientRect() reflows on every scroll tick.
     const onScrollSync = (event: Event) => {
-      if (event.target !== railList && event.target instanceof Element) {
+      const target = event.target as HTMLElement | null;
+      if (target === railList) {
+        const nextTop = railList.scrollTop;
+        const delta = lastRailScrollTop - nextTop;
+        lastRailScrollTop = nextTop;
+        if (!layoutDirty) {
+          if (delta === 0) return;
+          for (let i = 0; i < railTilesY.length; i++) railTilesY[i] += delta;
+          if (activeSpaceRect) activeSpaceRect.cy += delta;
+        }
+      } else if (target instanceof Element) {
         const activeBtn = sideHost?.querySelector<HTMLElement>(
           ".channel-navigation .channel-select[aria-current='page'], .channel-navigation .direct-select[aria-current='page']",
         );
-        if (!activeBtn || !event.target.contains(activeBtn)) return;
+        if (!activeBtn || !target.contains(activeBtn)) return;
+        const scroller = target as HTMLElement;
+        const nextTop = scroller.scrollTop;
+        if (!layoutDirty && scroller === trackedSideScroller) {
+          const delta = lastSideScrollTop - nextTop;
+          lastSideScrollTop = nextTop;
+          if (delta === 0) return;
+          for (let i = 0; i < dmRowsY.length; i++) dmRowsY[i] += delta;
+          if (activeRowRect) activeRowRect.cy += delta;
+        } else {
+          trackedSideScroller = scroller;
+          lastSideScrollTop = nextTop;
+          layoutDirty = true;
+        }
+      } else {
+        layoutDirty = true;
       }
-      layoutDirty = true;
       cancelScheduled();
       if (!railLost && railSetup) draw(performance.now());
     };

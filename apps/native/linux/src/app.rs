@@ -8542,19 +8542,32 @@ impl App {
                 .as_ref()
                 .is_some_and(|thread| thread.subscription_saving);
             let theme = crate::settings::active_theme();
-            ui.thread_sub.set_visible(true);
-            ui.thread_sub.set_sensitive(!saving);
-            ui.thread_sub.set_child(Some(&self.images.icon_image(
-                if following { Icon::Bell } else { Icon::BellOff },
-                &theme.text.muted,
-                18,
-            )));
+            let icon = if following { Icon::Bell } else { Icon::BellOff };
+            let want_texture = self.images.icon(icon, &theme.text.muted);
+            let same_icon = ui
+                .thread_sub
+                .child()
+                .and_downcast::<gtk::Image>()
+                .is_some_and(|image| {
+                    image.paintable().as_ref()
+                        == want_texture
+                            .as_ref()
+                            .map(|t| t.upcast_ref::<gdk::Paintable>())
+                });
+            if !same_icon {
+                ui.thread_sub
+                    .set_child(Some(&self.images.icon_image(icon, &theme.text.muted, 18)));
+            }
             let label = if following {
                 "Mute thread"
             } else {
                 "Follow thread"
             };
-            ui.thread_sub.set_tooltip_text(Some(label));
+            if ui.thread_sub.tooltip_text().as_deref() != Some(label) {
+                ui.thread_sub.set_tooltip_text(Some(label));
+            }
+            ui.thread_sub.set_visible(true);
+            ui.thread_sub.set_sensitive(!saving);
         } else {
             ui.thread_sub.set_visible(false);
         }
@@ -8596,8 +8609,12 @@ impl App {
         } else {
             "Checking file uploads…"
         };
-        ui.composer.attach.set_tooltip_text(Some(why));
-        ui.thread_composer.attach.set_tooltip_text(Some(why));
+        if ui.composer.attach.tooltip_text().as_deref() != Some(why) {
+            ui.composer.attach.set_tooltip_text(Some(why));
+        }
+        if ui.thread_composer.attach.tooltip_text().as_deref() != Some(why) {
+            ui.thread_composer.attach.set_tooltip_text(Some(why));
+        }
         ui.join_bar.set_visible(
             (!joined || send_denied)
                 && !replaced

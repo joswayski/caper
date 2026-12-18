@@ -572,7 +572,7 @@ internal data class VoiceJoinIntent(
         Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
         CompositionLocalProvider(
             LocalSettingsFocus provides settingsFocus,
-            LocalSpaceGlowPaused provides (settingsPage != null && homeVisible),
+            LocalSpaceGlowPaused provides ((settingsPage != null || overlay != null) && homeVisible),
         ) { when (val screen = state.screen) {
                 SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::requestCode)
@@ -963,8 +963,12 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                     travel = { width -> membersTravel(width, MEMBERS_MAX_WIDTH.toPx(), MEMBERS_END.toPx(), MEMBERS_MARGIN.toPx()) }) { membersVisible = it }
                                 .then(if (navigationOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                                 conversationState.SaveableStateProvider(state.selectedChannel?.id ?: if (state.feedbackShown) "feedback" else "empty") {
-                                    Conversation(state, voice, viewModel, show, true, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
-                                        { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels) { setNavigationOpen(true) }
+                                    CompositionLocalProvider(
+                                        LocalSpaceGlowPaused provides (LocalSpaceGlowPaused.current || navigationOpen || membersShown),
+                                    ) {
+                                        Conversation(state, voice, viewModel, show, true, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
+                                            { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels) { setNavigationOpen(true) }
+                                    }
                                 }
                                 // Composed while shown or sliding; it moves with the conversation over Browse.
                                 if (membersShown || membersInView) {

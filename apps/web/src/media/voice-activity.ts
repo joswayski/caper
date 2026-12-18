@@ -3,6 +3,8 @@ import { acquireAudioContext, releaseAudioContext } from "./audio-context.ts";
 // Processed speech can be clearly audible below the old 0.018 RMS cutoff.
 // -48 dBFS remains above the suppressed noise floor without hiding quiet speech.
 export const VOICE_ACTIVITY_THRESHOLD = 0.004;
+/** Sampling cadence for the speaking ring; stays ~3x finer than the 180 ms release hold. */
+export const VOICE_ACTIVITY_INTERVAL_MS = 64;
 
 export function hasVoiceActivity(samples: Float32Array) {
   let sum = 0;
@@ -40,7 +42,7 @@ function handleVisibilityChange() {
     for (const watcher of activeWatchers) watcher.pause();
   } else if (activeWatchers.size > 0 && sharedTimer === undefined) {
     tickWatchers();
-    sharedTimer = window.setInterval(tickWatchers, 32);
+    sharedTimer = window.setInterval(tickWatchers, VOICE_ACTIVITY_INTERVAL_MS);
   }
 }
 
@@ -55,8 +57,8 @@ function registerWatcher(watcher: VoiceWatcher) {
   } else {
     watcher.sample(performance.now());
     if (sharedTimer === undefined) {
-      // One shared 32 ms loop for all call participants instead of N separate timers.
-      sharedTimer = window.setInterval(tickWatchers, 32);
+      // One shared timer loop for all call participants instead of N separate timers.
+      sharedTimer = window.setInterval(tickWatchers, VOICE_ACTIVITY_INTERVAL_MS);
     }
   }
 }

@@ -3217,10 +3217,12 @@ function Chat({
   const virtuosoStartReached = useCallback(() => {
     if (!state.olderError) loadOlder();
   }, [state.olderError, loadOlder]);
+  const lastVisibleRowRef = useRef(-1);
   const virtuosoRangeChanged = useCallback(
-    ({ startIndex }: { startIndex: number }) => {
+    ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
       const localStart = Math.max(0, startIndex - firstItemIndex);
       firstVisibleRowRef.current = localStart;
+      lastVisibleRowRef.current = Math.max(0, endIndex - firstItemIndex);
       const idx = unreadIndexRef.current;
       const above = idx >= 0 && localStart > idx;
       setUnreadAboveViewport((prev) => (prev === above ? prev : above));
@@ -3862,6 +3864,7 @@ function Chat({
                   viewerId={viewerId}
                   blockedIds={blockedIds}
                   detached={state.hasNewer}
+                  lastVisibleIndexRef={lastVisibleRowRef}
                   onJump={jumpToLatest}
                 />
               )}

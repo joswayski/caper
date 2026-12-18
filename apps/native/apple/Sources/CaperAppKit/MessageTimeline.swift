@@ -1278,39 +1278,18 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
-    /// A newly sent or received row fades in and rises smoothly from below with
-    /// a brief vertical motion blur, easing out quickly without shifting layout.
+    /// A newly sent or received row fades in and rises smoothly from below,
+    /// easing out quickly with GPU-composited opacity and translation only.
     func animateArrival() {
         guard !CaperAccessibility.reduceMotion, let layer else { return }
         arrivalGeneration += 1
-        let gen = arrivalGeneration
         let duration: CFTimeInterval = 0.18
         let timing = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
 
         layer.removeAnimation(forKey: "caperArrivalOpacity")
         layer.removeAnimation(forKey: "caperArrivalRise")
-        layer.removeAnimation(forKey: "caperArrivalBlur")
-
-        let blur = CIFilter(name: "CIMotionBlur")
-        if let blur {
-            blur.name = "caperSendBlur"
-            blur.setValue(0.0, forKey: "inputRadius")
-            blur.setValue(Double.pi / 2, forKey: "inputAngle")
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layerUsesCoreImageFilters = true
-            layer.filters = [blur]
-            CATransaction.commit()
-        }
 
         CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.arrivalGeneration == gen else { return }
-                self.layer?.filters = nil
-                self.layerUsesCoreImageFilters = false
-            }
-        }
 
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0.0
@@ -1325,15 +1304,6 @@ enum PendingAction { case retry, edit, dismiss }
         rise.duration = duration
         rise.timingFunction = timing
         layer.add(rise, forKey: "caperArrivalRise")
-
-        if blur != nil {
-            let blurAnim = CABasicAnimation(keyPath: "filters.caperSendBlur.inputRadius")
-            blurAnim.fromValue = 3.5
-            blurAnim.toValue = 0.0
-            blurAnim.duration = duration
-            blurAnim.timingFunction = timing
-            layer.add(blurAnim, forKey: "caperArrivalBlur")
-        }
 
         CATransaction.commit()
     }

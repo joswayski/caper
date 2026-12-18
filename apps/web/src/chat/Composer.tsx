@@ -437,6 +437,7 @@ const Composer = memo(function Composer({
   }, [pendingId]);
 
   const baseHeightRef = useRef(0);
+  const lastMeasuredRef = useRef({ value: "", width: 0 });
   const resize = () =>
     onResize(() => {
       const composer = composerRef.current;
@@ -444,16 +445,52 @@ const Composer = memo(function Composer({
       const height = composer.offsetHeight;
       const clientHeight = composer.clientHeight;
       const scrollHeight = composer.scrollHeight;
+      const clientWidth = composer.clientWidth;
       const border = height - clientHeight;
-      // The one-line height is recorded only after measuring below: a draft just sent
-      // still has its multi-line height here, and recording that would keep it tall.
+      const prev = lastMeasuredRef.current;
+      // Record initial 1-line base height when freshly mounted without an explicit inline height.
+      if (baseHeightRef.current === 0 && composer.style.height === "" && scrollHeight <= clientHeight && height > 0) {
+        baseHeightRef.current = height;
+      }
       // Single-line typing that does not overflow needs no style writes or reflow.
-      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return false;
+      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) {
+        lastMeasuredRef.current = { value, width: clientWidth };
+        return false;
+      }
       // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
       if (scrollHeight > clientHeight) {
         const nextHeight = scrollHeight + border;
         composer.style.height = `${nextHeight}px`;
+        lastMeasuredRef.current = { value, width: clientWidth };
         return composer.offsetHeight !== height;
+      }
+      // Inserting non-breaking characters at the same width cannot shrink a wrapped textarea,
+      // so skip the height = "0px" shrink probe (avoids 2 forced synchronous layouts per keystroke).
+      if (clientWidth === prev.width && prev.value.length > 0 && value.length > prev.value.length) {
+        let start = 0;
+        while (start < prev.value.length && prev.value.charCodeAt(start) === value.charCodeAt(start)) start++;
+        let end = 0;
+        const maxEnd = prev.value.length - start;
+        while (
+          end < maxEnd &&
+          prev.value.charCodeAt(prev.value.length - 1 - end) === value.charCodeAt(value.length - 1 - end)
+        ) {
+          end++;
+        }
+        if (start + end >= prev.value.length) {
+          let hasBreak = false;
+          for (let i = start, limit = value.length - end; i < limit; i++) {
+            const ch = value.charCodeAt(i);
+            if (ch <= 32 || ch === 45 || ch === 47 || ch === 92) {
+              hasBreak = true;
+              break;
+            }
+          }
+          if (!hasBreak) {
+            lastMeasuredRef.current = { value, width: clientWidth };
+            return false;
+          }
+        }
       }
       // Collapsing the textarea to measure shrinking multi-line drafts must not shrink the form
       // for that moment: the conversation would grow and clamp its scroll position.
@@ -464,6 +501,7 @@ const Composer = memo(function Composer({
       if (form) form.style.minHeight = "";
       const next = composer.offsetHeight;
       if (value === "" && next > 0) baseHeightRef.current = next;
+      lastMeasuredRef.current = { value, width: clientWidth };
       return next !== height;
     });
   const resizeRef = useRef(resize);

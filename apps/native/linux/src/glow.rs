@@ -383,6 +383,79 @@ pub struct NavState {
     pub dm_colors: Vec<[Rgb; 2]>,
 }
 
+#[derive(PartialEq, Eq)]
+struct DrawnKey {
+    scale: i32,
+    rail_w: i32,
+    rail_h: i32,
+    sidebar_w: i32,
+    sidebar_h: i32,
+    floats: [u32; 40],
+    tiles: Vec<u32>,
+}
+
+impl DrawnKey {
+    fn from_frame(
+        scale: i32,
+        rail_w: i32,
+        rail_h: i32,
+        sidebar_w: i32,
+        sidebar_h: i32,
+        frame: &NavFrame<'_>,
+    ) -> Self {
+        Self {
+            scale,
+            rail_w,
+            rail_h,
+            sidebar_w,
+            sidebar_h,
+            floats: [
+                frame.rail_width.to_bits(),
+                frame.total_width.to_bits(),
+                frame.stage_height.to_bits(),
+                frame.header_height.to_bits(),
+                frame.rail_top.to_bits(),
+                frame.rail_bottom.to_bits(),
+                frame.tile_half.to_bits(),
+                frame.tile_radius.to_bits(),
+                frame.space_x.to_bits(),
+                frame.space_y.to_bits(),
+                frame.space_upper.to_bits(),
+                frame.space_lower.to_bits(),
+                frame.space_round.to_bits(),
+                frame.space_lean.to_bits(),
+                frame.space_presence.to_bits(),
+                frame.row_x.to_bits(),
+                frame.row_y.to_bits(),
+                frame.row_half_w.to_bits(),
+                frame.row_half_h.to_bits(),
+                frame.row_radius.to_bits(),
+                frame.row_upper.to_bits(),
+                frame.row_lower.to_bits(),
+                frame.row_round.to_bits(),
+                frame.row_lean.to_bits(),
+                frame.row_presence.to_bits(),
+                frame.since_select.to_bits(),
+                frame.seed.to_bits(),
+                frame.time.to_bits(),
+                frame.colors[0][0].to_bits(),
+                frame.colors[0][1].to_bits(),
+                frame.colors[0][2].to_bits(),
+                frame.colors[1][0].to_bits(),
+                frame.colors[1][1].to_bits(),
+                frame.colors[1][2].to_bits(),
+                frame.sidebar[0].to_bits(),
+                frame.sidebar[1].to_bits(),
+                frame.sidebar[2].to_bits(),
+                frame.pill_fill[0].to_bits(),
+                frame.pill_fill[1].to_bits(),
+                frame.pill_fill[2].to_bits(),
+            ],
+            tiles: frame.tiles.iter().map(|y| y.to_bits()).collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     tiles: Vec<gtk::Button>,
@@ -411,7 +484,7 @@ struct State {
     power: Option<gio::PowerProfileMonitor>,
     /// What the pictures show now, so a frame with the same inputs (a
     /// rebuilt sidebar, a still glow kicked again) isn't rasterised again.
-    drawn: Option<String>,
+    drawn: Option<DrawnKey>,
 }
 
 pub struct RailGlow {
@@ -936,7 +1009,7 @@ impl RailGlow {
 
         let scale = self.host.scale_factor().max(1);
         let scale_f = scale as f32;
-        let drawn = format!("{scale} {rail_w}x{rail_h} {sidebar_w}x{sidebar_h} {frame:?}");
+        let drawn = DrawnKey::from_frame(scale, rail_w, rail_h, sidebar_w, sidebar_h, &frame);
         if state.drawn.as_ref() == Some(&drawn) {
             return Some(pace);
         }
@@ -949,17 +1022,17 @@ impl RailGlow {
             if bottom > top {
                 let px_w = (rail_w * scale) as usize;
                 let rows = ((bottom - top) * scale) as usize;
-                let mut pixels = space_glow::render_nav_slice(
+                let mut pixels = Vec::new();
+                space_glow::render_nav_slice_into(
                     &frame,
                     scale_f,
                     0,
                     px_w,
                     (top * scale) as usize,
                     rows,
+                    true,
+                    &mut pixels,
                 );
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
                 let texture = gdk::MemoryTexture::new(
                     px_w as i32,
                     rows as i32,
@@ -992,17 +1065,17 @@ impl RailGlow {
                 let x_start = (rail_w * scale) as usize;
                 let px_w = (sidebar_w * scale) as usize;
                 let rows = ((bottom - top) * scale) as usize;
-                let mut pixels = space_glow::render_nav_slice(
+                let mut pixels = Vec::new();
+                space_glow::render_nav_slice_into(
                     &frame,
                     scale_f,
                     x_start,
                     px_w,
                     (top * scale) as usize,
                     rows,
+                    true,
+                    &mut pixels,
                 );
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
                 let texture = gdk::MemoryTexture::new(
                     px_w as i32,
                     rows as i32,

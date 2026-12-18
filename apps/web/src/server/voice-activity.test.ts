@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext, vi } from "vitest";
-import { hasVoiceActivity, watchVoiceActivity } from "../media/voice-activity.ts";
+import { VOICE_ACTIVITY_INTERVAL_MS, hasVoiceActivity, watchVoiceActivity } from "../media/voice-activity.ts";
 import { playbackDiagnostics } from "../media/audio-context.ts";
 
 function signal(rms: number) {
@@ -59,7 +59,7 @@ function audioEnvironment(t: TestContext) {
     AudioContext: Context,
     window: {
       setInterval(callback: () => void, delay: number) {
-        assert.equal(delay, 32);
+        assert.equal(delay, VOICE_ACTIVITY_INTERVAL_MS);
         const id = nextTimer++;
         timers.set(id, callback);
         return id;

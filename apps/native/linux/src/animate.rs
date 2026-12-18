@@ -33,6 +33,8 @@ struct Target {
 
 struct Animation {
     frames: Rc<Frames>,
+    /// Total duration of one full loop in microseconds, cached once.
+    total_us: i64,
     /// Where its timeline starts, in monotonic microseconds.
     start: i64,
     targets: Vec<Target>,
@@ -44,6 +46,7 @@ struct Player {
     timer: Option<glib::SourceId>,
     watched_windows: Vec<glib::WeakRef<gtk::Window>>,
     watched_toplevels: Vec<glib::WeakRef<gdk::Toplevel>>,
+    watched_adjustments: Vec<glib::WeakRef<gtk::Adjustment>>,
 }
 
 thread_local! {
@@ -61,9 +64,11 @@ pub fn play(
 ) -> gdk::Texture {
     let widget = widget.as_ref();
     let now = glib::monotonic_time();
-    let index = frame_at(frames, now - start);
+    let total_us = total_length(frames);
+    let index = frame_at_with_total(frames, total_us, now - start);
     PLAYER.with_borrow_mut(|player| {
         player.remove(widget);
+        player.watch(widget);
         let target = Target {
             widget: widget.downgrade(),
             set: Rc::new(set),
@@ -77,6 +82,7 @@ pub fn play(
             Some(animation) => animation.targets.push(target),
             None => player.animations.push(Animation {
                 frames: frames.clone(),
+                total_us,
                 start,
                 targets: vec![target],
             }),
@@ -115,6 +121,7 @@ impl Player {
     fn watch(&mut self, widget: &gtk::Widget) {
         self.watched_windows.retain(|w| w.upgrade().is_some());
         self.watched_toplevels.retain(|t| t.upgrade().is_some());
+        self.watched_adjustments.retain(|a| a.upgrade().is_some());
         if let Some(window) = widget
             .root()
             .and_then(|root| root.downcast::<gtk::Window>().ok())
@@ -137,6 +144,24 @@ impl Player {
         {
             self.watched_toplevels.push(toplevel.downgrade());
             toplevel.connect_state_notify(|_| wake());
+        }
+        let mut ancestor = widget.parent();
+        while let Some(parent) = ancestor {
+            if let Ok(scrolled) = parent.clone().downcast::<gtk::ScrolledWindow>() {
+                let adj = scrolled.vadjustment();
+                if !self
+                    .watched_adjustments
+                    .iter()
+                    .any(|a| a.upgrade().is_some_and(|existing| existing == adj))
+                {
+                    self.watched_adjustments.push(adj.downgrade());
+                    adj.connect_value_changed(|_| wake());
+                    adj.connect_page_size_notify(|_| wake());
+                    adj.connect_upper_notify(|_| wake());
+                }
+                break;
+            }
+            ancestor = parent.parent();
         }
     }
 }
@@ -200,6 +225,17 @@ pub fn visible(widget: &gtk::Widget) -> bool {
     true
 }
 
+fn in_scrolled_window(widget: &gtk::Widget) -> bool {
+    let mut ancestor = widget.parent();
+    while let Some(parent) = ancestor {
+        if parent.is::<gtk::ScrolledWindow>() {
+            return true;
+        }
+        ancestor = parent.parent();
+    }
+    false
+}
+
 /// Moves every visible picture whose frame changed, drops pictures that are
 /// gone, and arms the timer for the next change.
 fn advance() {
@@ -210,7 +246,8 @@ fn advance() {
             animation
                 .targets
                 .retain(|target| target.widget.upgrade().is_some());
-            let index = frame_at(&animation.frames, now - animation.start);
+            let index =
+                frame_at_with_total(&animation.frames, animation.total_us, now - animation.start);
             for target in &animation.targets {
                 let Some(widget) = target.widget.upgrade() else {
                     continue;
@@ -238,7 +275,7 @@ fn advance() {
 
 /// Arms the timer for the soonest frame change among visible pictures.
 /// Parks completely (no timer) when every live target sits in an inactive or
-/// minimized window, waking on `is-active` or toplevel state changes.
+/// minimized window, or is scrolled out of view in a watched ScrolledWindow.
 fn schedule() {
     let now = glib::monotonic_time();
     PLAYER.with_borrow_mut(|player| {
@@ -256,40 +293,45 @@ fn schedule() {
         if player.animations.is_empty() {
             return;
         }
-        let mut live_widgets: Vec<gtk::Widget> = Vec::new();
+        let mut next_visible: Option<i64> = None;
+        let mut any_unwatched_hidden = false;
+        let mut to_watch: Vec<gtk::Widget> = Vec::new();
         for animation in &player.animations {
+            let mut animation_visible = false;
             for target in &animation.targets {
-                if let Some(widget) = target.widget.upgrade() {
-                    live_widgets.push(widget);
+                let Some(widget) = target.widget.upgrade() else {
+                    continue;
+                };
+                if visible(&widget) {
+                    animation_visible = true;
+                } else if !window_inactive_or_minimized(&widget) {
+                    if widget.is_drawable() && in_scrolled_window(&widget) {
+                        to_watch.push(widget);
+                    } else {
+                        any_unwatched_hidden = true;
+                    }
                 }
             }
+            if animation_visible {
+                let wait = next_change_with_total(
+                    &animation.frames,
+                    animation.total_us,
+                    now - animation.start,
+                );
+                next_visible = Some(next_visible.map_or(wait, |prev| prev.min(wait)));
+            }
         }
-        for widget in &live_widgets {
+        for widget in &to_watch {
             player.watch(widget);
         }
-        let next_visible = player
-            .animations
-            .iter()
-            .filter(|animation| {
-                animation
-                    .targets
-                    .iter()
-                    .filter_map(|target| target.widget.upgrade())
-                    .any(|widget| visible(&widget))
-            })
-            .map(|animation| next_change(&animation.frames, now - animation.start))
-            .min();
         let wait = match next_visible {
             Some(micros) => Duration::from_micros(micros.max(0) as u64).max(MIN_WAIT),
             None => {
-                // Only poll if at least one widget is unmapped/hidden inside an
-                // active window (or not yet attached to a window). When every
-                // widget belongs to an inactive or minimized window, park until
-                // the window/toplevel signal wakes us.
-                let any_active_hidden = live_widgets
-                    .iter()
-                    .any(|widget| !window_inactive_or_minimized(widget));
-                if !any_active_hidden {
+                // Only poll if a widget is unmapped/hidden outside a watched
+                // ScrolledWindow in an active window. Widgets scrolled out of
+                // view wake via their ScrolledWindow vadjustment signals, and
+                // inactive/minimized windows wake via window/toplevel signals.
+                if !any_unwatched_hidden {
                     return;
                 }
                 HIDDEN_CHECK
@@ -306,11 +348,15 @@ fn length(delay: &Duration) -> i64 {
     delay.as_micros() as i64
 }
 
-/// The frame of `frames` (never empty) showing at `time` microseconds into
-/// its timeline, which loops. Avatars all share one timeline, as a browser
-/// plays one image: a picture moves in step wherever it shows.
-pub fn frame_at<T>(frames: &[(T, Duration)], time: i64) -> usize {
-    let total: i64 = frames.iter().map(|(_, delay)| length(delay)).sum();
+fn total_length<T>(frames: &[(T, Duration)]) -> i64 {
+    frames
+        .iter()
+        .map(|(_, delay)| length(delay))
+        .sum::<i64>()
+        .max(1)
+}
+
+fn frame_at_with_total<T>(frames: &[(T, Duration)], total: i64, time: i64) -> usize {
     let mut time = time.rem_euclid(total.max(1));
     for (index, (_, delay)) in frames.iter().enumerate() {
         if time < length(delay) {
@@ -321,9 +367,7 @@ pub fn frame_at<T>(frames: &[(T, Duration)], time: i64) -> usize {
     0
 }
 
-/// Microseconds from `time` until the frame showing then ends.
-fn next_change<T>(frames: &[(T, Duration)], time: i64) -> i64 {
-    let total: i64 = frames.iter().map(|(_, delay)| length(delay)).sum();
+fn next_change_with_total<T>(frames: &[(T, Duration)], total: i64, time: i64) -> i64 {
     let mut time = time.rem_euclid(total.max(1));
     for (_, delay) in frames {
         if time < length(delay) {
@@ -332,6 +376,18 @@ fn next_change<T>(frames: &[(T, Duration)], time: i64) -> i64 {
         time -= length(delay);
     }
     0
+}
+
+/// The frame of `frames` (never empty) showing at `time` microseconds into
+/// its timeline, which loops. Avatars all share one timeline, as a browser
+/// plays one image: a picture moves in step wherever it shows.
+pub fn frame_at<T>(frames: &[(T, Duration)], time: i64) -> usize {
+    frame_at_with_total(frames, total_length(frames), time)
+}
+
+#[cfg(test)]
+fn next_change<T>(frames: &[(T, Duration)], time: i64) -> i64 {
+    next_change_with_total(frames, total_length(frames), time)
 }
 
 #[cfg(test)]

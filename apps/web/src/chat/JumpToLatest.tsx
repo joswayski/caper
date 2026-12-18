@@ -1,5 +1,5 @@
 import { ArrowDown } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type RefObject } from "react";
 
 interface TimelineEntry {
   clientMessageId: string;
@@ -37,11 +37,22 @@ export function rowsBelow(scroller: HTMLElement, rows: string): number {
  * `JUMP_AFTER` messages lie below the viewport and stays until the reader is back at the bottom.
  */
 const position =
-  (scroller: HTMLElement, latest: string | undefined, rowSelector: string) =>
+  (
+    scroller: HTMLElement,
+    latest: string | undefined,
+    rowSelector: string,
+    messageCount: number,
+    lastVisibleIndexRef?: RefObject<number>,
+  ) =>
   (current: { key: string | undefined } | undefined) => {
     if (gap(scroller) <= AT_END) return undefined;
     if (current) return current;
-    return rowsBelow(scroller, rowSelector) >= JUMP_AFTER ? { key: latest } : undefined;
+    const knownLast = lastVisibleIndexRef?.current;
+    const below =
+      knownLast !== undefined && knownLast >= 0
+        ? Math.max(0, messageCount - 1 - knownLast)
+        : rowsBelow(scroller, rowSelector);
+    return below >= JUMP_AFTER ? { key: latest } : undefined;
   };
 
 /**
@@ -58,6 +69,7 @@ export default memo(function JumpToLatest({
   blockedIds,
   detached,
   rowSelector = "[data-item-index]",
+  lastVisibleIndexRef,
   onJump,
 }: {
   scroller: HTMLElement | null;
@@ -69,12 +81,16 @@ export default memo(function JumpToLatest({
   detached?: boolean;
   /** CSS selector matching message rows inside `scroller`. */
   rowSelector?: string;
+  /** Optional ref to the last rendered Virtuoso row index to avoid per-scroll DOM scans. */
+  lastVisibleIndexRef?: RefObject<number>;
   /** Scroll to the newest message and follow new ones again. */
   onJump: (smooth: boolean) => void;
 }) {
   const latest = messages.at(-1)?.clientMessageId;
   const latestRef = useRef(latest);
   latestRef.current = latest;
+  const countRef = useRef(messages.length);
+  countRef.current = messages.length;
   // The newest message when the reader left the live end; later ones are new.
   const [leftAt, setLeftAt] = useState<{ key: string | undefined }>();
   useEffect(() => {
@@ -82,7 +98,7 @@ export default memo(function JumpToLatest({
     let frame = 0;
     const measure = () => {
       frame = 0;
-      setLeftAt(position(scroller, latestRef.current, rowSelector));
+      setLeftAt(position(scroller, latestRef.current, rowSelector, countRef.current, lastVisibleIndexRef));
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(measure);
@@ -97,14 +113,16 @@ export default memo(function JumpToLatest({
       scroller.removeEventListener("scroll", schedule);
       observer.disconnect();
     };
-  }, [scroller, rowSelector]);
+  }, [scroller, rowSelector, lastVisibleIndexRef]);
   // Messages arriving under a reader who is not scrolling move the live end
   // without a scroll event: look again once the new rows are laid out.
   useEffect(() => {
     if (!scroller) return;
-    const frame = requestAnimationFrame(() => setLeftAt(position(scroller, latestRef.current, rowSelector)));
+    const frame = requestAnimationFrame(() =>
+      setLeftAt(position(scroller, latestRef.current, rowSelector, countRef.current, lastVisibleIndexRef)),
+    );
     return () => cancelAnimationFrame(frame);
-  }, [scroller, rowSelector, latest, messages.length]);
+  }, [scroller, rowSelector, latest, messages.length, lastVisibleIndexRef]);
   if (detached) return <JumpToast onJump={() => onJump(false)} />;
   if (!leftAt || !scroller) return null;
 

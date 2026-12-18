@@ -42,17 +42,31 @@ impl App {
             window.minimize();
             app.closed_away.set(true);
             app.announce_background();
-            let trim_app = Rc::downgrade(&app);
-            glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-                if let Some(app) = trim_app.upgrade()
-                    && !app.ui.window.is_active()
-                {
-                    app.images.release_hidden();
-                    app.ui.rail_glow.release_hidden();
-                }
-            });
+            app.schedule_hidden_trim();
             glib::Propagation::Stop
         });
+        let weak = Rc::downgrade(self);
+        let follow_minimize = move |window: &gtk::ApplicationWindow| {
+            if let Some(toplevel) = window
+                .surface()
+                .and_then(|surface| surface.downcast::<gtk::gdk::Toplevel>().ok())
+            {
+                let weak = weak.clone();
+                toplevel.connect_state_notify(move |toplevel| {
+                    if toplevel
+                        .state()
+                        .contains(gtk::gdk::ToplevelState::MINIMIZED)
+                        && let Some(app) = weak.upgrade()
+                    {
+                        app.schedule_hidden_trim();
+                    }
+                });
+            }
+        };
+        if self.ui.window.is_realized() {
+            follow_minimize(&self.ui.window);
+        }
+        self.ui.window.connect_realize(follow_minimize);
         let weak = Rc::downgrade(self);
         self.ui.window.connect_is_active_notify(move |window| {
             if window.is_active() {
@@ -63,6 +77,18 @@ impl App {
                 }
             } else {
                 window.add_css_class("window-inactive");
+            }
+        });
+    }
+
+    fn schedule_hidden_trim(self: &Rc<Self>) {
+        let trim_app = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(app) = trim_app.upgrade()
+                && !app.ui.window.is_active()
+            {
+                app.images.release_hidden();
+                app.ui.rail_glow.release_hidden();
             }
         });
     }

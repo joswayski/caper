@@ -3592,14 +3592,40 @@ export default function Spaces({
   const startupState = useRef({ account, spaces, invitations, limits, view, directs: initialDirects });
   // A saved screen is saved again only once the server confirms whose it is.
   const [verified, setVerified] = useState(!stale);
+  const startupFlushRef = useRef<{ timer?: ReturnType<typeof setTimeout>; pending?: PreparedSpace }>({});
+  const flushStartup = useCallback(() => {
+    const pending = startupFlushRef.current.pending;
+    if (startupFlushRef.current.timer !== undefined) {
+      clearTimeout(startupFlushRef.current.timer);
+      startupFlushRef.current.timer = undefined;
+    }
+    if (!pending) return;
+    startupFlushRef.current.pending = undefined;
+    const { account: owner, spaces: rail, invitations: invited, limits: caps, directs } = startupState.current;
+    if (!embedded && verified && owner?.username && caps)
+      saveStartup(owner, { spaces: rail, invitations: invited, limits: caps }, pending, directs);
+  }, [embedded, verified]);
   const persistStartup = useCallback(
     (shown: PreparedSpace) => {
-      const { account: owner, spaces: rail, invitations: invited, limits: caps, directs } = startupState.current;
-      if (!embedded && verified && owner?.username && caps)
-        saveStartup(owner, { spaces: rail, invitations: invited, limits: caps }, shown, directs);
+      if (embedded || !verified) return;
+      startupFlushRef.current.pending = shown;
+      if (startupFlushRef.current.timer !== undefined) return;
+      startupFlushRef.current.timer = setTimeout(flushStartup, 1_000);
     },
-    [embedded, verified],
+    [embedded, verified, flushStartup],
   );
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.hidden) flushStartup();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", flushStartup);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", flushStartup);
+      flushStartup();
+    };
+  }, [flushStartup]);
   const [directSnapshots, setDirects] = useState<DirectConversation[]>(initialDirects ?? []);
   const directs = useMemo(
     () =>

@@ -231,21 +231,14 @@ impl crate::App {
         // SAFETY: hides our own window.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
-                Some(self.hwnd),
-                crate::TIMER_MEDIA,
-            );
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
-                Some(self.hwnd),
-                crate::TIMER_AVATARS,
-            );
         }
-        self.gif_due = None;
-        self.avatar_due = None;
-        crate::files::release_fine_timers_now();
+        self.pause_background_timers();
         self.pause_clicker_timer();
+        self.sync_inbox_timer(false);
         self.set_glow_timer(false);
         self.set_unread_timer(false);
+        self.arm_playback();
+        self.arm_recording_timer();
         self.stop_web_player();
         self.inline_video_follow();
         self.g.trim();

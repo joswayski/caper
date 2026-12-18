@@ -832,7 +832,9 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_PINS);
             if let Some(ctx) = media {
-                if let Some(next) = ctx.next {
+                if let Some(next) = ctx.next
+                    && self.gifs_watched()
+                {
                     SetTimer(
                         Some(self.hwnd),
                         TIMER_PINS,
