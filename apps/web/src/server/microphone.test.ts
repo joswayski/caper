@@ -239,9 +239,9 @@ for (const browserSuppression of [true, false])
         onmessage?: (event: { data: unknown }) => void;
         terminated = false;
         constructor(url: string) {
-          if (url === "/audio/dpdfnet8-v2/worker-v2.js") worker = this;
+          if (url === "/audio/dpdfnet-engine-v1/worker.js?model=8") worker = this;
           else {
-            assert.equal(url, "/audio/dpdfnet2-v1/worker-v2.js");
+            assert.equal(url, "/audio/dpdfnet-engine-v1/worker.js?model=2");
             queueMicrotask(() => this.onmessage?.({ data: { type: "failed" } }));
           }
         }
@@ -459,7 +459,10 @@ test("all local initialization failures stop capture rather than returning raw a
   const rejected = assert.rejects(capturing, /DPDFNet-8 HR could not start/);
   await tick();
   for (let i = 0; i < 4; i++) {
-    assert.equal(workers[i].url, i < 2 ? "/audio/dpdfnet8-v2/worker-v2.js" : "/audio/dpdfnet2-v1/worker-v2.js");
+    assert.equal(
+      workers[i].url,
+      i < 2 ? "/audio/dpdfnet-engine-v1/worker.js?model=8" : "/audio/dpdfnet-engine-v1/worker.js?model=2",
+    );
     workers[i].onmessage!({ data: { type: "failed" } });
     await tick();
     assert.equal(Context.latest!.source.connections.length, 0);
@@ -502,7 +505,7 @@ for (const failure of ["startup", "overload", "processorerror", "workererror", "
     await tick();
     assert.equal(workers.length, 2);
     if (failure !== "overload") {
-      assert.equal(workers[1].url, "/audio/dpdfnet8-v2/worker-v2.js", "first error must retry 8 HR");
+      assert.equal(workers[1].url, "/audio/dpdfnet-engine-v1/worker.js?model=8", "first error must retry 8 HR");
       workers[1].onmessage!({ data: { type: "ready" } });
       const microphone = await capturing;
       await tick();
@@ -513,7 +516,7 @@ for (const failure of ["startup", "overload", "processorerror", "workererror", "
       assert.equal(workers.length, 3, "retry budget does not reset after successful recovery");
     }
     const smallerWorker = workers.at(-1)!;
-    assert.equal(smallerWorker.url, "/audio/dpdfnet2-v1/worker-v2.js");
+    assert.equal(smallerWorker.url, "/audio/dpdfnet-engine-v1/worker.js?model=2");
     const smaller = WorkletNode.latest!;
     smallerWorker.onmessage!({ data: { type: "ready" } });
     await tick();
@@ -568,7 +571,7 @@ test("2 HR and RNNoise each get one crash retry, then advance or stop", async (t
   await tick();
   WorkletNode.latest!.onprocessorerror!();
   await tick();
-  assert.equal(workers[2].url, "/audio/dpdfnet2-v1/worker-v2.js");
+  assert.equal(workers[2].url, "/audio/dpdfnet-engine-v1/worker.js?model=2");
   assert.equal(workers[1].terminateCalls, 1);
   workers[2].onmessage!({ data: { type: "ready" } });
   await tick();
@@ -614,7 +617,7 @@ test("DPDFNet startup timeout retries once; aborting the retry releases every tr
   vi.advanceTimersByTime(60_000);
   await tick();
   assert.equal(workers.length, 2);
-  assert.equal(workers[1].url, "/audio/dpdfnet8-v2/worker-v2.js");
+  assert.equal(workers[1].url, "/audio/dpdfnet-engine-v1/worker.js?model=8");
   assert.equal(workers[0].terminateCalls, 1);
   assert.deepEqual(Context.latest!.source.connections, []);
   const lateReady = workers[1].onmessage!;

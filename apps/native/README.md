@@ -22,7 +22,7 @@ API. No server or Cloudflare credentials belong in an app.
 `linux/` (package `caper-linux`) is the Linux client, in GTK 4 on the shared
 `client/` core. `desktop/build.sh` builds it into the Linux release packages
 under the earlier client's name and layout (`caper-desktop` beside
-`caper-updater`, FFmpeg, ONNX Runtime and `caper-web-player`), so existing
+`caper-updater`, FFmpeg and `caper-web-player`), so existing
 installs, saved sessions, launch at login, `caper://` links and self-updates
 carry over. Run it with `cargo run -p caper-linux` from `desktop/`
 (`CAPER_API_URL` or `--api-url` picks the server). It needs GTK 4.8 or later.

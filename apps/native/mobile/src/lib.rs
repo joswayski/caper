@@ -10,6 +10,8 @@
 //!   `CaperMobile.xcframework` (`build-apple.sh`).
 //! - Android: JNI functions for `chat.caper.android.data.CaperMobile`
 //!   (feature `jni`), built per ABI by cargo-ndk from Gradle.
+//! - Both: the microphone denoiser's C API (`denoise`), which the apps'
+//!   native audio pipelines call.
 
 /// Fenced code blocks, automatic language detection, and syntax highlighting.
 #[path = "../../../../shared/messages/code.rs"]
@@ -43,6 +45,8 @@ pub mod metadata;
 pub mod names;
 
 mod c_abi;
+/// DPDFNet noise suppression's C API (`CaperDpdfnet.h`), for both apps' audio.
+pub mod denoise;
 #[cfg(feature = "jni")]
 mod jni;
 

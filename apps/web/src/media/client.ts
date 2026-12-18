@@ -362,7 +362,7 @@ export class PublicCallClient {
   /** Carry user intent to a new channel without sharing session capabilities or media. */
   /** Detaches any warmed or in-flight DPDFNet worker before destroy() so a
    * replacement client (e.g. joining a different channel) can adopt it without
-   * compiling the WASM+ONNX runtime twice. */
+   * compiling the noise suppression engine and model twice. */
   detachPreparedNoise() {
     return this.dpdfnet.detach();
   }

@@ -2,8 +2,6 @@
 
 #[path = "dpdfnet.rs"]
 mod dpdfnet;
-#[path = "dpdfnet_dsp.rs"]
-mod dpdfnet_dsp;
 #[path = "input_processing.rs"]
 mod input_processing;
 #[path = "mic_test.rs"]

@@ -45,7 +45,7 @@ test("preparation shares one idle worker and only resolves after its warm-up ack
   });
   const second = preparation.prepare();
   assert.equal(workers.length, 1);
-  assert.equal(workers[0].url, "/audio/dpdfnet8-v2/worker-v2.js");
+  assert.equal(workers[0].url, "/audio/dpdfnet-engine-v1/worker.js?model=8");
   await Promise.resolve();
   assert.equal(ready, false);
   workers[0].emit("ready");

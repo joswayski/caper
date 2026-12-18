@@ -1,0 +1,37 @@
+[package]
+name = "caper-denoise"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+description = "DPDFNet noise suppression for every Caper client, without ONNX Runtime"
+publish = false
+
+# Its own workspace with the browser build (wasm/); the desktop and mobile
+# crates depend on it by path.
+[workspace]
+members = ["wasm"]
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints.rust]
+# Only the runtime AVX2 dispatch (exec.rs) needs it.
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "deny"
+
+[profile.release]
+codegen-units = 1
+# For the browser build; the desktop and mobile crates use their own profiles.
+lto = true
+panic = "abort"
+strip = true
+
+[profile.test]
+opt-level = 3

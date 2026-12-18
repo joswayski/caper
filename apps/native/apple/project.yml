@@ -53,7 +53,6 @@ targets:
       - path: Sources/CaperRTCBridge/CaperVoiceNoteProcessor.h
         headerVisibility: public
       - path: Sources/CaperRTCBridge/CaperVoiceNoteProcessor.m
-      - path: Sources/CaperRTCBridge/CaperDpdfnet.cpp
       - path: Sources/CaperRTCBridge/CaperDpdfnet.h
         headerVisibility: project
       - path: Sources/CaperRTCBridge/CaperDenoisePipeline.cpp
@@ -78,10 +77,6 @@ targets:
         buildPhase: resources
       - path: ../../web/public/audio/dpdfnet8-v2/LICENSE-APACHE-2.0
         buildPhase: resources
-      - path: .build/onnxruntime-osx-universal2-1.23.2/LICENSE
-        buildPhase: resources
-      - path: .build/onnxruntime-osx-universal2-1.23.2/ThirdPartyNotices.txt
-        buildPhase: resources
       - path: .build/rnnoise/COPYING
         buildPhase: resources
     dependencies:
@@ -89,7 +84,9 @@ targets:
         product: WebRTC
         link: true
         embed: false
-      - framework: .build/onnxruntime-osx-universal2-1.23.2/lib/libonnxruntime.1.23.2.dylib
+      # DPDFNet (CaperDpdfnet.h) runs in the shared Rust library
+      # (apps/native/mobile, src/denoise.rs).
+      - framework: .build/CaperMobile.xcframework
         link: true
         embed: false
     settings:
@@ -98,8 +95,7 @@ targets:
         PRODUCT_MODULE_NAME: CaperRTCBridge
         SKIP_INSTALL: YES
         GENERATE_INFOPLIST_FILE: YES
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/CaperRTCBridge $(SRCROOT)/.build/onnxruntime-osx-universal2-1.23.2/include $(SRCROOT)/.build/rnnoise/include $(SRCROOT)/.build/rnnoise/src"
-        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build/onnxruntime-osx-universal2-1.23.2/lib"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/CaperRTCBridge $(SRCROOT)/.build/rnnoise/include $(SRCROOT)/.build/rnnoise/src"
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) RNNOISE_BUILD=1 DISABLE_DEBUG_FLOAT=1"
         CLANG_CXX_LANGUAGE_STANDARD: c++17
   CaperCoreMacOS:
@@ -207,7 +203,6 @@ targets:
       - path: Sources/CaperRTCBridge/CaperVoiceNoteProcessor.h
         headerVisibility: public
       - Sources/CaperRTCBridge/CaperVoiceNoteProcessor.m
-      - Sources/CaperRTCBridge/CaperDpdfnet.cpp
       - Sources/CaperRTCBridge/CaperDenoisePipeline.cpp
       - Sources/CaperRTCBridge/CaperVoiceDSP.c
       - .build/rnnoise/src/denoise.c
@@ -226,10 +221,6 @@ targets:
         buildPhase: resources
       - path: ../../web/public/audio/dpdfnet8-v2/LICENSE-APACHE-2.0
         buildPhase: resources
-      - path: .build/onnxruntime-ios-1.23.2/LICENSE
-        buildPhase: resources
-      - path: .build/onnxruntime-ios-1.23.2/ThirdPartyNotices.txt
-        buildPhase: resources
       - path: .build/rnnoise/COPYING
         buildPhase: resources
     dependencies:
@@ -237,7 +228,9 @@ targets:
         product: WebRTC
         link: true
         embed: false
-      - framework: .build/onnxruntime-ios-1.23.2/onnxruntime.xcframework
+      # DPDFNet (CaperDpdfnet.h) runs in the shared Rust library
+      # (apps/native/mobile, src/denoise.rs).
+      - framework: .build/CaperMobile.xcframework
         link: true
         embed: false
     settings:
@@ -246,7 +239,7 @@ targets:
         PRODUCT_MODULE_NAME: CaperRTCBridgeIOS
         SKIP_INSTALL: YES
         GENERATE_INFOPLIST_FILE: YES
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/CaperRTCBridge $(SRCROOT)/.build/onnxruntime-ios-1.23.2/Headers $(SRCROOT)/.build/rnnoise/include $(SRCROOT)/.build/rnnoise/src"
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/CaperRTCBridge $(SRCROOT)/.build/rnnoise/include $(SRCROOT)/.build/rnnoise/src"
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) RNNOISE_BUILD=1 DISABLE_DEBUG_FLOAT=1"
         CLANG_CXX_LANGUAGE_STANDARD: c++17
   # The AppKit client under the shipping identity: same bundle ID, Info.plist
@@ -263,10 +256,6 @@ targets:
       - target: CaperCoreMacOS
       - target: CaperRTCBridge
         embed: true
-      - framework: .build/onnxruntime-osx-universal2-1.23.2/lib/libonnxruntime.1.23.2.dylib
-        link: false
-        embed: true
-        codeSign: true
       - package: WebRTC
         product: WebRTC
         link: true
@@ -392,10 +381,6 @@ targets:
     dependencies:
       - target: CaperCoreMacOS
       - target: CaperRTCBridge
-      - framework: .build/onnxruntime-osx-universal2-1.23.2/lib/libonnxruntime.1.23.2.dylib
-        link: false
-        embed: true
-        codeSign: true
       - package: WebRTC
         product: WebRTC
     settings:
