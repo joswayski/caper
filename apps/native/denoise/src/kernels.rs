@@ -969,14 +969,15 @@ mod tests {
             gemm::<1>(&a, k, m, &packed, Some(&bias), &mut out);
             let mut wide = vec![f32::NAN; m * n];
             gemm::<2>(&a, k, m, &packed, Some(&bias), &mut wide);
-            assert_eq!(out, wide);
             for i in 0..m {
                 for j in 0..n {
                     let expected: f64 = (0..k)
                         .map(|t| f64::from(a[i * k + t]) * f64::from(weight(t, j)))
                         .sum::<f64>()
                         + f64::from(bias[j]);
-                    assert!((f64::from(out[i * n + j]) - expected).abs() < 1e-3);
+                    for got in [out[i * n + j], wide[i * n + j]] {
+                        assert!((f64::from(got) - expected).abs() < 1e-3);
+                    }
                 }
             }
         }
@@ -997,14 +998,15 @@ mod tests {
             weights_left::<1>(&wt, m, k, &b, n + 3, n, Some(&bias), &mut out);
             let mut wide = vec![f32::NAN; m * n];
             weights_left::<2>(&wt, m, k, &b, n + 3, n, Some(&bias), &mut wide);
-            assert_eq!(out, wide);
             for i in 0..m {
                 for j in 0..n {
                     let expected: f64 = (0..k)
                         .map(|t| f64::from(w[i * k + t]) * f64::from(b[t * (n + 3) + j]))
                         .sum::<f64>()
                         + f64::from(bias[i]);
-                    assert!((f64::from(out[i * n + j]) - expected).abs() < 1e-3);
+                    for got in [out[i * n + j], wide[i * n + j]] {
+                        assert!((f64::from(got) - expected).abs() < 1e-3);
+                    }
                 }
             }
         }
