@@ -40,6 +40,7 @@ import {
   barsFor,
   getVoiceSendOnStop,
   loudness,
+  measureVoiceAudio,
   microphoneError,
   resampleWaveform,
   setVoiceSendOnStop,
@@ -94,6 +95,44 @@ test("the waveform is 64 slices of RMS loudness, smoothed and scaled so the loud
   assert.equal(loudness(1), 1);
   assert.equal(loudness(0.001), 0, "−60 dB is below the −50 dB floor");
   assert.ok(Math.abs(loudness(10 ** (-25 / 20)) - 0.5) < 1e-9, "−25 dB is halfway");
+});
+
+test("a recording's length and waveform come from its decoded audio", async () => {
+  // 1.25 s of silence, then 0.75 s of speech: the waveform must put the speech
+  // in its last 24 of 64 slices, wherever the recorder's clock thought it was.
+  const rate = 16_000;
+  const samples = Float32Array.from({ length: 2 * rate }, (_, i) => (i < 1.25 * rate ? 0 : 0.5 * Math.sin(i / 3)));
+  let decodeFails = false;
+  vi.stubGlobal(
+    "OfflineAudioContext",
+    class {
+      async decodeAudioData() {
+        if (decodeFails) throw new Error("unsupported");
+        return {
+          length: samples.length,
+          sampleRate: rate,
+          duration: samples.length / rate,
+          getChannelData: () => samples,
+        };
+      }
+    },
+  );
+  try {
+    const measured = await measureVoiceAudio(new Blob([new Uint8Array(8)]));
+    assert.equal(measured?.durationMs, 2_000);
+    const bars = Array.from(decodeWaveform(measured?.waveform) ?? []);
+    assert.equal(bars.length, WAVEFORM_SLICES);
+    // The 3-tap smoothing reaches one slice into the silence, no further.
+    assert.deepEqual(bars.slice(0, 39), Array(39).fill(0));
+    assert.ok(
+      bars.slice(41).every((bar) => bar > 200),
+      String(bars),
+    );
+    decodeFails = true;
+    assert.equal(await measureVoiceAudio(new Blob([new Uint8Array(8)])), undefined);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("waveforms travel as standard base64 and decode only within the server's 1–256 bytes", () => {

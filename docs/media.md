@@ -2547,9 +2547,13 @@ setting "Send voice messages as soon as I stop recording" (off by default) sends
 on stop instead. The profile card's quick message works the same way.
 
 Waveforms are per-slice RMS loudness on a -50..0 dB scale, lightly smoothed and
-normalised (Android approximates RMS from MediaRecorder's amplitude readings).
-Players draw evenly spaced rounded bars by linear interpolation, with per-frame
-progress.
+normalised (Android approximates RMS from peaks per 25 ms). Every client
+measures the waveform and `durationMs` from the recorded audio itself (the
+encoded samples, or the finished or stitched file decoded), not from the
+recording clock or a level timer, so the playhead meets the words where the
+waveform draws them; only a file that can't be read back falls back to the live
+meter's readings and the clock. Players draw evenly spaced rounded bars by
+linear interpolation, with per-frame progress.
 
 The live recording meter is the same on every client. It adds a bar every 75 ms
 (80 px a second) holding the loudest level in that slice, and a bar may fall to

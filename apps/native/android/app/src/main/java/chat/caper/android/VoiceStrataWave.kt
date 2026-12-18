@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import chat.caper.android.data.VoiceMessages
+import chat.caper.android.voice.VoiceNoteCapture
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -416,6 +417,14 @@ internal fun mergeVoiceRecordingsBlocking(
         muxer?.release()
         muxer = null
 
+        // Measured from the stitched file, so each take gets the share of the waveform it plays for.
+        VoiceNoteCapture.measure(outFile)?.let { (durationMs, envelope) ->
+            return VoiceRecording(
+                outFile,
+                durationMs.coerceAtMost(VoiceMessages.MAX_DURATION_MS),
+                VoiceMessages.encodeWaveform(VoiceMessages.waveform(envelope)),
+            )
+        }
         val combinedDurationMs = (first.durationMs + second.durationMs).coerceAtMost(VoiceMessages.MAX_DURATION_MS)
         val waveA = VoiceMessages.decodeWaveform(first.waveform)
         val waveB = VoiceMessages.decodeWaveform(second.waveform)

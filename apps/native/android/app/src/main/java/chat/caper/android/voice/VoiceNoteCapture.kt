@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
@@ -86,6 +87,9 @@ internal class VoiceNoteCapture private constructor(
      * uploaded waveform lines up with what was recorded even while the model was still loading.
      */
     fun envelope(): IntArray = envelope.values()
+
+    /** The saved audio's length, read after [finish]: what was encoded, not how long the microphone was open. */
+    fun durationMs(): Long = encodedFrames * 1000 / RATE
 
     /** Stops, pushes the tail through and closes the file; false (file deleted) when nothing usable was written. */
     fun finish(): Boolean {
@@ -318,6 +322,82 @@ internal class VoiceNoteCapture private constructor(
         /** WebRTC leaves AOSP's software effects off and uses the device's own (`WebRtcAudioEffects`). */
         private val AOSP_ECHO_CANCELER: UUID = UUID.fromString("bb392ec0-8d4d-11e0-a896-0002a5d5c51b")
         private val AOSP_NOISE_SUPPRESSOR: UUID = UUID.fromString("c06c8400-8e06-11e0-9cb6-0002a5d5c51b")
+        /** Longest [measure] may take before giving up on a stuck decoder. */
+        private const val MEASURE_WAIT_MS = 15_000L
+
+        /**
+         * A recorded file's length and [envelope] (loudest sample per 25 ms), read back by decoding
+         * it, so a recording made without this capture, or stitched from takes, gets a waveform that
+         * lines up with what plays. Null when it can't be decoded. Blocking; call off Main.
+         */
+        fun measure(file: File): Pair<Long, IntArray>? {
+            val extractor = MediaExtractor()
+            var decoder: MediaCodec? = null
+            return try {
+                extractor.setDataSource(file.absolutePath)
+                val track = (0 until extractor.trackCount).firstOrNull {
+                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                } ?: return null
+                extractor.selectTrack(track)
+                val format = extractor.getTrackFormat(track)
+                val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+                decoder = codec
+                codec.configure(format, null, null, 0)
+                codec.start()
+                var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                var envelope: PeakEnvelope? = null
+                var frames = 0L
+                var samples = ShortArray(0)
+                var inputDone = false
+                val info = MediaCodec.BufferInfo()
+                val deadline = SystemClock.elapsedRealtime() + MEASURE_WAIT_MS
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (!inputDone) {
+                        val index = codec.dequeueInputBuffer(10_000)
+                        if (index >= 0) {
+                            val size = extractor.readSampleData(codec.getInputBuffer(index)!!, 0)
+                            if (size < 0) {
+                                codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val index = codec.dequeueOutputBuffer(info, 10_000)
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    } else if (index >= 0) {
+                        val pcm = codec.getOutputBuffer(index)!!
+                        pcm.position(info.offset)
+                        pcm.limit(info.offset + info.size)
+                        val shorts = pcm.order(ByteOrder.nativeOrder()).asShortBuffer()
+                        val count = shorts.remaining()
+                        if (samples.size < count) samples = ShortArray(count)
+                        shorts.get(samples, 0, count)
+                        // Interleaved channels: one slot holds 25 ms of every channel.
+                        (envelope ?: PeakEnvelope(rate / 1000 * VOICE_SLOT_MS * channels).also { envelope = it })
+                            .add(samples, count)
+                        frames += count / channels
+                        codec.releaseOutputBuffer(index, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            return envelope?.takeIf { frames > 0 }?.let { frames * 1000 / rate to it.values() }
+                        }
+                    }
+                }
+                null
+            } catch (error: Exception) {
+                Log.w(TAG, "Couldn't measure a voice message", error)
+                null
+            } finally {
+                runCatching { decoder?.stop() }
+                runCatching { decoder?.release() }
+                extractor.release()
+            }
+        }
 
         /**
          * Opens the microphone and the encoder and starts recording; throws (holding nothing) when

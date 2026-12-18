@@ -221,26 +221,53 @@ export async function mergeVoiceRecordings(first: VoiceRecording, second: VoiceR
     const combined = new Int16Array(pcmA.length + pcmB.length);
     combined.set(pcmA, 0);
     combined.set(pcmB, pcmA.length);
-    const sliceSamples = Math.max(1, Math.floor(rate / 50)); // 20 ms RMS frames
-    const rmsLevels: number[] = [];
-    for (let offset = 0; offset < combined.length; offset += sliceSamples) {
-      const end = Math.min(combined.length, offset + sliceSamples);
-      let energy = 0;
-      for (let i = offset; i < end; i++) {
-        const s = combined[i] / 32_768;
-        energy += s * s;
-      }
-      rmsLevels.push(Math.sqrt(energy / Math.max(1, end - offset)));
-    }
     const durationMs = Math.min(MAX_VOICE_MS, Math.round((combined.length / rate) * 1_000));
     return {
       blob: encodeWav(combined, rate),
       contentType: "audio/wav",
       durationMs,
-      waveform: encodeWaveform(waveformFromLevels(rmsLevels)),
+      waveform: encodeWaveform(waveformFromLevels(frameLevels(combined, rate, 1 / 32_768))),
     };
   } finally {
     releaseAudioContext(context);
+  }
+}
+
+/** The RMS of each 20 ms frame of `samples`, each multiplied by `scale` into −1…1. */
+function frameLevels(samples: ArrayLike<number>, rate: number, scale = 1): number[] {
+  const frame = Math.max(1, Math.floor(rate / 50));
+  const levels: number[] = [];
+  for (let offset = 0; offset < samples.length; offset += frame) {
+    const end = Math.min(samples.length, offset + frame);
+    let energy = 0;
+    for (let i = offset; i < end; i++) {
+      const s = samples[i] * scale;
+      energy += s * s;
+    }
+    levels.push(Math.sqrt(energy / (end - offset)));
+  }
+  return levels;
+}
+
+/** Decoding rate for measuring a recording: plenty for loudness, and a quarter
+ * of the memory of decoding a ten-minute recording at 48 kHz. */
+const MEASURE_RATE = 16_000;
+
+/** The length and waveform of a recorded file, measured from its decoded audio
+ * so the waveform's shape and the playhead line up with what plays. Undefined
+ * when this browser can't decode it. */
+export async function measureVoiceAudio(blob: Blob): Promise<{ durationMs: number; waveform: string } | undefined> {
+  if (typeof OfflineAudioContext === "undefined") return;
+  try {
+    const context = new OfflineAudioContext(1, 1, MEASURE_RATE);
+    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    if (!buffer.length) return;
+    return {
+      durationMs: Math.max(1, Math.round(buffer.duration * 1_000)),
+      waveform: encodeWaveform(waveformFromLevels(frameLevels(buffer.getChannelData(0), buffer.sampleRate))),
+    };
+  } catch {
+    return;
   }
 }
 
@@ -862,24 +889,28 @@ export async function startVoiceRecording({
         const durationMs = Math.min(MAX_VOICE_MS, Math.round(now() - startedAt));
         if (finished) return resolve(undefined);
         finished = true;
-        const done = () => {
+        const done = async () => {
           cleanup();
           if (durationMs < MIN_VOICE_MS) return resolve(undefined);
           if (!chunks.length) return reject(new VoiceRecordingError("No audio was recorded. Try again."));
           const contentType = voiceContentType(recorder.mimeType || mimeType || chunks[0]?.type);
+          const blob = new Blob(chunks, { type: contentType });
+          // The clock and the level timer only approximate the file; the
+          // live levels are the fallback when it can't be decoded here.
+          const measured = await measureVoiceAudio(blob);
           resolve({
-            blob: new Blob(chunks, { type: contentType }),
+            blob,
             contentType,
-            durationMs,
-            waveform: encodeWaveform(waveformFromLevels(levels)),
+            durationMs: Math.min(MAX_VOICE_MS, measured?.durationMs ?? durationMs),
+            waveform: measured?.waveform ?? encodeWaveform(waveformFromLevels(levels)),
           });
         };
-        recorder.onstop = done;
+        recorder.onstop = () => void done();
         recorder.onerror = () => {
           cleanup();
           reject(new VoiceRecordingError("Recording failed. Try again."));
         };
-        if (recorder.state === "inactive") done();
+        if (recorder.state === "inactive") void done();
         else recorder.stop();
       });
       return stopping;

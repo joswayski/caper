@@ -707,8 +707,12 @@ private class ActiveVoiceRecording(
             file.delete()
             return null
         }
-        val envelope = capture?.envelope() ?: fallbackSamples
-        return VoiceRecording(file, durationMs, VoiceMessages.encodeWaveform(VoiceMessages.waveform(envelope)))
+        // The saved audio's own length and shape, so the playhead meets the words it draws;
+        // the clock and the meter's samples only when the file can't be read back.
+        val (savedMs, envelope) = (if (capture != null) capture.durationMs() to capture.envelope() else VoiceNoteCapture.measure(file))
+            ?.takeIf { it.first > 0 } ?: (durationMs to fallbackSamples)
+        val duration = savedMs.coerceAtMost(VoiceMessages.MAX_DURATION_MS)
+        return VoiceRecording(file, duration, VoiceMessages.encodeWaveform(VoiceMessages.waveform(envelope)))
     }
 
     /** Stops and deletes the recording without keeping anything. IO thread. */
