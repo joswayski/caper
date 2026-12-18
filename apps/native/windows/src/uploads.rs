@@ -886,15 +886,20 @@ pub fn draw(
 /// The system file dialog on its own thread (it blocks while open), its
 /// choice posted back to the window.
 pub fn pick(hwnd: HWND) -> Receiver<Vec<PathBuf>> {
-    pick_files_or_picture(hwnd, false)
+    pick_files_or_picture(hwnd, false, "Upload a file")
 }
 
 /// One private profile picture; uploading still waits for Save profile.
 pub fn pick_picture(hwnd: HWND) -> Receiver<Vec<PathBuf>> {
-    pick_files_or_picture(hwnd, true)
+    pick_files_or_picture(hwnd, true, "Choose profile picture")
 }
 
-fn pick_files_or_picture(hwnd: HWND, picture: bool) -> Receiver<Vec<PathBuf>> {
+/// One picture, under the file dialog's `title`.
+pub fn pick_picture_titled(hwnd: HWND, title: &'static str) -> Receiver<Vec<PathBuf>> {
+    pick_files_or_picture(hwnd, true, title)
+}
+
+fn pick_files_or_picture(hwnd: HWND, picture: bool, title: &'static str) -> Receiver<Vec<PathBuf>> {
     let (tx, rx) = channel();
     let raw = hwnd.0 as isize;
     std::thread::spawn(move || {
@@ -903,7 +908,7 @@ fn pick_files_or_picture(hwnd: HWND, picture: bool) -> Receiver<Vec<PathBuf>> {
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 Vec::new()
             } else {
-                let files = dialog(owner, picture).unwrap_or_default();
+                let files = dialog(owner, picture, title).unwrap_or_default();
                 CoUninitialize();
                 files
             }
@@ -917,7 +922,7 @@ fn pick_files_or_picture(hwnd: HWND, picture: bool) -> Receiver<Vec<PathBuf>> {
 }
 
 /// "Upload a file": any files, several at once. Cancel chooses none.
-unsafe fn dialog(owner: HWND, picture: bool) -> Result<Vec<PathBuf>> {
+unsafe fn dialog(owner: HWND, picture: bool, title: &str) -> Result<Vec<PathBuf>> {
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let options = d.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM;
@@ -933,14 +938,13 @@ unsafe fn dialog(owner: HWND, picture: bool) -> Result<Vec<PathBuf>> {
                 .collect::<Vec<_>>()
                 .join(";"),
         );
+        let title = HSTRING::from(title);
+        d.SetTitle(PCWSTR(title.as_ptr()))?;
         if picture {
-            d.SetTitle(w!("Choose profile picture"))?;
             d.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: w!("Pictures"),
                 pszSpec: PCWSTR(filter.as_ptr()),
             }])?;
-        } else {
-            d.SetTitle(w!("Upload a file"))?;
         }
         if d.Show(Some(owner)).is_err() {
             return Ok(Vec::new());

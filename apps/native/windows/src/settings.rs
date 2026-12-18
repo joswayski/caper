@@ -254,11 +254,14 @@ pub enum SPart {
     Pause(usize),
     Logout,
     /// The inbox: a filter (`Filter::ALL`), Unread only, a shown row
-    /// (opens it), a row's mark read check, Load more and Retry.
+    /// (opens it), a row's mark read check, its Reply and React (rows you
+    /// can answer), Load more and Retry.
     Filter(usize),
     UnreadOnly,
     Open(usize),
     MarkRead(usize),
+    Reply(usize),
+    React(usize),
     LoadMore,
     RetryInbox,
     /// The Audio test: a microphone or speaker choice (the system
@@ -398,6 +401,8 @@ impl SPart {
             Self::Unblock(k) => 1000 + k,
             Self::Open(k) => 1_000_000 + 2 * k,
             Self::MarkRead(k) => 1_000_001 + 2 * k,
+            Self::Reply(k) => 3_000_000 + 2 * k,
+            Self::React(k) => 3_000_001 + 2 * k,
             Self::PrivacyPolicy => 5200,
             Self::Terms => 5201,
         }
@@ -459,6 +464,8 @@ impl SPart {
                 | Self::Unblock(_)
                 | Self::LoadMore
                 | Self::RetryInbox
+                | Self::Reply(_)
+                | Self::React(_)
                 | Self::RefreshDevices
                 | Self::SpeakerTest
                 | Self::MicTest
@@ -488,6 +495,8 @@ impl SPart {
     fn icon(self) -> Option<Icon> {
         match self {
             Self::CopyReport => Some(Icon::Copy),
+            Self::Reply(_) => Some(Icon::Reply),
+            Self::React(_) => Some(Icon::SmilePlus),
             _ => None,
         }
     }
@@ -620,6 +629,8 @@ pub struct InboxRow {
     pub body: String,
     /// Its space and channel.
     pub place: String,
+    /// It offers Reply and React: its conversation takes your messages.
+    pub answerable: bool,
 }
 
 /// Which card is shown.
@@ -804,7 +815,9 @@ impl Settings {
             }
             SPart::Privacy(_) => s.privacy.is_some(),
             SPart::Unblock(_) => !s.block_busy,
-            SPart::Open(_) | SPart::MarkRead(_) => inbox.is_some_and(|i| !i.stale),
+            SPart::Open(_) | SPart::MarkRead(_) | SPart::Reply(_) | SPart::React(_) => {
+                inbox.is_some_and(|i| !i.stale)
+            }
             SPart::LoadMore => inbox.is_some_and(|i| !i.loading),
             SPart::RetryInbox => inbox.is_some_and(|i| i.retry),
             SPart::Input(_) | SPart::Output(_) => audio.is_some_and(|a| {
@@ -1765,6 +1778,17 @@ impl Builder<'_> {
                 self.text(&row.place, Style::Detail)?;
             }
             self.items[open].rect.3 = self.y - top + 4.0;
+            // Reply and React sit under the row, outside what opens it.
+            if row.answerable {
+                self.y += 8.0;
+                let mut x = 0.0;
+                for (part, label) in [(SPart::Reply(k), "Reply"), (SPart::React(k), "React")] {
+                    let w = self.width(label, Style::Label)? + 24.0 + crate::overlay::BUTTON_ICON_W;
+                    self.push(part, (x, self.y, w, BUTTON_H), label);
+                    x += w + 8.0;
+                }
+                self.y += BUTTON_H;
+            }
             self.y += 10.0;
             self.separators.push(self.y);
             self.y += 10.0;
@@ -3437,6 +3461,9 @@ impl App {
             SPart::PrivacyPolicy => crate::open_link(PRIVACY_URL),
             SPart::Terms => crate::open_link(TERMS_URL),
             SPart::Logout => return self.logout(),
+            // The reply dialog replaces the inbox, which closes here.
+            SPart::Reply(k) => return self.open_inbox_reply(k, false),
+            SPart::React(k) => return self.open_inbox_reply(k, true),
             // Closing the dialog comes back here (`dismiss_dialog`).
             SPart::TypingStatus => {
                 self.save_settings_return(part);

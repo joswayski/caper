@@ -125,6 +125,8 @@ pub struct Editor {
     color_picker: Option<Receiver<Option<[u8; 3]>>>,
     /// A private profile photo, not an eager message upload.
     profile_picture: Option<Arc<Scratch>>,
+    /// A space's icon (its id and the picture), uploaded on Done.
+    space_icon: Option<(String, crate::space_icon::Picked)>,
     /// Whether this staged message attachment is marked as a spoiler.
     spoiler: bool,
 }
@@ -134,12 +136,22 @@ fn inside(r: D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 impl Editor {
-    fn new(hwnd: HWND, key: u64, name: String, path: PathBuf, initial: Option<Edit>) -> Self {
+    /// `still`: an animated picture opens as its first frame, which is what
+    /// its edit saves (a space icon's Edit still image).
+    fn new(
+        hwnd: HWND,
+        key: u64,
+        name: String,
+        path: PathBuf,
+        initial: Option<Edit>,
+        still: bool,
+    ) -> Self {
         let (tx, loading) = channel();
         let window = hwnd.0 as isize;
         let source = path.clone();
         std::thread::spawn(move || {
-            let loaded = edit::editable(&source).and_then(|kind| {
+            let kind = edit::editable(&source).or(still.then_some(Kind::Image));
+            let loaded = kind.and_then(|kind| {
                 let mut still = edit::load_still(&source, kind)?;
                 // Only the display copy is reduced. Export re-reads the original.
                 still.image = image::imageops::thumbnail(&still.image, 1200, 1200);
@@ -188,8 +200,14 @@ impl Editor {
             opening: None,
             color_picker: None,
             profile_picture: None,
+            space_icon: None,
             spoiler: false,
         }
+    }
+
+    /// A profile picture or space icon rather than a message attachment.
+    fn picture(&self) -> bool {
+        self.profile_picture.is_some() || self.space_icon.is_some()
     }
 
     fn remember(&mut self, before: Edit) {
@@ -434,7 +452,7 @@ impl Editor {
                 && (!self.initial.is_edited() || self.prepared.is_some());
         }
         if matches!(p, Part::Spoiler | Part::Remove) {
-            return !self.busy && self.profile_picture.is_none();
+            return !self.busy && !self.picture();
         }
         if self.busy || self.still.is_none() {
             return false;
@@ -515,7 +533,7 @@ impl Editor {
             Part::Reset,
             Part::Open,
         ];
-        if self.profile_picture.is_none() {
+        if !self.picture() {
             buttons.extend([Part::Spoiler, Part::Remove]);
         }
         // Reserve tool options even in viewing mode: choosing Draw or Text
@@ -758,7 +776,14 @@ impl App {
             }
             return synced;
         };
-        let mut editor = Editor::new(self.hwnd, key, u.source_name.clone(), path, u.edit.clone());
+        let mut editor = Editor::new(
+            self.hwnd,
+            key,
+            u.source_name.clone(),
+            path,
+            u.edit.clone(),
+            false,
+        );
         editor.spoiler = u.spoiler;
         self.set_composer_focus(false);
         self.set_thread_focus(false);
@@ -773,7 +798,7 @@ impl App {
 
     pub fn close_attachment_editor(&mut self) {
         if let Some(e) = self.attachment_editor.take() {
-            if e.profile_picture.is_none()
+            if !e.picture()
                 && let Some(live) = &mut self.live
             {
                 live.cancel_draft_edit(e.key);
@@ -784,7 +809,7 @@ impl App {
             self.dirty.overlay = true;
             self.need = true;
             self.events |= EV_SCREEN | EV_FOCUS;
-            if e.profile_picture.is_some() {
+            if e.picture() {
                 self.dialog_changed();
             } else {
                 self.set_composer_focus(true);
@@ -799,8 +824,26 @@ impl App {
             "Profile picture".into(),
             scratch.path().to_owned(),
             None,
+            false,
         );
         editor.profile_picture = Some(scratch);
+        self.attachment_editor = Some(editor);
+        self.attachment_editor_changed();
+        self.events |= EV_SCREEN | EV_FOCUS;
+    }
+
+    /// Manage space's icon: the picked picture, cropped and marked up here,
+    /// uploads on Done.
+    pub fn open_space_icon_editor(&mut self, space: String, picked: crate::space_icon::Picked) {
+        let mut editor = Editor::new(
+            self.hwnd,
+            0,
+            "Space icon".into(),
+            picked.path.clone(),
+            None,
+            true,
+        );
+        editor.space_icon = Some((space, picked));
         self.attachment_editor = Some(editor);
         self.attachment_editor_changed();
         self.events |= EV_SCREEN | EV_FOCUS;
@@ -844,7 +887,7 @@ impl App {
         let Some(e) = &mut self.attachment_editor else {
             return;
         };
-        if e.profile_picture.is_none()
+        if !e.picture()
             && !self
                 .live
                 .as_ref()
@@ -853,7 +896,7 @@ impl App {
             self.close_attachment_editor();
             return;
         }
-        if e.profile_picture.is_none() {
+        if !e.picture() {
             e.prepared = self
                 .live
                 .as_ref()
@@ -907,7 +950,7 @@ impl App {
         let Some(e) = self
             .attachment_editor
             .as_mut()
-            .filter(|e| e.key == key && e.profile_picture.is_none())
+            .filter(|e| e.key == key && !e.picture())
         else {
             return;
         };
@@ -972,6 +1015,13 @@ impl App {
         let before = e.edit.clone();
         match p {
             Part::Done => {
+                // A space icon uploads on Done, edited or not, as on web.
+                if let Some((space, mut picked)) = e.space_icon.clone() {
+                    picked.edit = e.edit.is_edited().then(|| e.edit.clone());
+                    self.close_attachment_editor();
+                    self.space_icon_edited(space, picked);
+                    return;
+                }
                 if e.edit == e.initial {
                     return self.close_attachment_editor();
                 }

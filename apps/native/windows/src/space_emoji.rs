@@ -198,6 +198,7 @@ impl Part {
     pub(crate) fn emoji_button(self) -> bool {
         match self {
             Part::EmojiForm(k) => k == CHOOSE || k >= SPACE,
+            Part::SpaceIcon(k) => Dialog::space_icon_button(k),
             Part::SpaceEmoji(k) => {
                 k == ADD || k == SHARING || row_of(k).is_some_and(|(_, a)| a != ROW)
             }

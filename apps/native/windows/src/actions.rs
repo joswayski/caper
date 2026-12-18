@@ -281,6 +281,8 @@ pub enum InsertTarget {
     Category,
     /// Typing status's Add emoji (`typing_settings`): the choice joins it.
     TypingStatus,
+    /// An inbox row's Add reaction (`inbox_reply`): the choice reacts.
+    InboxReact,
 }
 
 /// "Add a reaction" for message `id`, or insert into a composer's selection.
@@ -358,6 +360,8 @@ impl Picker {
             Some((InsertTarget::Category | InsertTarget::TypingStatus, ..))
         ) {
             "Choose an emoji"
+        } else if matches!(self.insert, Some((InsertTarget::InboxReact, ..))) {
+            "Add a reaction"
         } else if self.insert.is_some() {
             "Insert emoji"
         } else {
@@ -2237,9 +2241,10 @@ impl App {
             .is_some_and(|(r, ..)| match r {
                 InsertTarget::Channel => root.is_none(),
                 InsertTarget::Thread(id) => root == Some(id),
-                InsertTarget::Profile(_) | InsertTarget::Category | InsertTarget::TypingStatus => {
-                    false
-                }
+                InsertTarget::Profile(_)
+                | InsertTarget::Category
+                | InsertTarget::TypingStatus
+                | InsertTarget::InboxReact => false,
             })
     }
 
@@ -2302,6 +2307,7 @@ impl App {
             Some((InsertTarget::Channel, ..)) => self.set_composer_focus(true),
             Some((InsertTarget::Category, ..)) => self.focus_category_field(),
             Some((InsertTarget::TypingStatus, ..)) => self.focus_typing_field(),
+            Some((InsertTarget::InboxReact, ..)) => self.focus_inbox_field(),
             None => {}
         }
     }
@@ -2332,6 +2338,7 @@ impl App {
             InsertTarget::Channel => Some(&mut self.composer),
             InsertTarget::Category => return self.choose_category_emoji(emoji),
             InsertTarget::TypingStatus => return self.choose_typing_emoji(emoji),
+            InsertTarget::InboxReact => return self.choose_inbox_react(emoji),
         };
         let Some(c) = c else { return };
         let len = c.text.len();
@@ -2341,7 +2348,7 @@ impl App {
             InsertTarget::Profile(_) => self.profile_changed(),
             InsertTarget::Thread(_) => self.thread_composer_changed(),
             InsertTarget::Channel => self.composer_changed(),
-            InsertTarget::Category | InsertTarget::TypingStatus => {}
+            InsertTarget::Category | InsertTarget::TypingStatus | InsertTarget::InboxReact => {}
         }
     }
 
@@ -2490,7 +2497,11 @@ impl App {
                         Some(InsertTarget::Channel) => {
                             self.box_part_at(x, y) == Some(crate::uploads::Part::Emoji)
                         }
-                        Some(InsertTarget::Category | InsertTarget::TypingStatus) => self
+                        Some(
+                            InsertTarget::Category
+                            | InsertTarget::TypingStatus
+                            | InsertTarget::InboxReact,
+                        ) => self
                             .dialog
                             .as_ref()
                             .is_some_and(|d| d.hit(x, y) == Some(crate::overlay::Part::Emoji)),

@@ -1216,6 +1216,11 @@ fn name(a: &App, id: Id) -> String {
             {
                 return name;
             }
+            if d.kind == Kind::InboxReply
+                && let Some(name) = d.inbox_part_name(p)
+            {
+                return name;
+            }
             match p {
                 DPart::Title => d.title(),
                 DPart::Note => d.note(),
@@ -1230,6 +1235,7 @@ fn name(a: &App, id: Id) -> String {
                 DPart::CategoryChoice(k) => d.category_choice_name(k),
                 DPart::EmojiForm(k) => d.emoji_form_name(k),
                 DPart::SpaceEmoji(k) => d.space_emoji_name(k),
+                DPart::SpaceIcon(k) => d.space_icon_text(k),
                 DPart::Field if d.kind == Kind::AddEmoji => "Emoji name".into(),
                 DPart::Field | DPart::Label if d.kind == Kind::StartDirect => "To".into(),
                 DPart::Field if d.is_search() => {
@@ -1543,7 +1549,9 @@ fn control_type(id: Id) -> UIA_CONTROLTYPE_ID {
         ) => UIA_TextControlTypeId,
         Id::Dialog(DPart::Toggle) => UIA_CheckBoxControlTypeId,
         // Add emoji's previews, the space's emoji rows and their texts.
-        Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) if !p.emoji_button() => {
+        Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_) | DPart::SpaceIcon(_)))
+            if !p.emoji_button() =>
+        {
             UIA_TextControlTypeId
         }
         Id::Dialog(DPart::Roles(k)) if crate::roles::is_text(k) => UIA_TextControlTypeId,
@@ -2309,7 +2317,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 | DPart::Release
                 | DPart::Changes,
             ) => pattern == UIA_InvokePatternId,
-            Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_))) => {
+            Id::Dialog(p @ (DPart::EmojiForm(_) | DPart::SpaceEmoji(_) | DPart::SpaceIcon(_))) => {
                 pattern == UIA_InvokePatternId && p.emoji_button()
             }
             Id::Sign(Part::Primary | Part::OtherEmail | Part::Resend | Part::Clicker) => {
@@ -3858,7 +3866,8 @@ fn editable() -> Option<Id> {
                         | Kind::CreateChannel
                         | Kind::Category
                         | Kind::InvitePeople
-                        | Kind::TypingStatus,
+                        | Kind::TypingStatus
+                        | Kind::InboxReply,
                     ),
                     _,
                     _,

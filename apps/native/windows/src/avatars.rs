@@ -286,6 +286,35 @@ pub fn local(key: String, image: caper_client::Rgba) {
     });
 }
 
+/// A space icon just uploaded: its decoded `frames` (all of them, so an
+/// animated icon plays) and glow colours stand in for `asset` until the
+/// cache fetches it like any other picture.
+pub fn seed_icon(asset: &str, frames: caper_client::pictures::Frames) {
+    let colors = frames.first().and_then(|(image, _)| glow(image));
+    let frames: Vec<BgraFrame> = frames
+        .into_iter()
+        .filter(|(image, _)| image.size[0] > 0 && image.size[1] > 0)
+        .map(|(image, delay)| BgraFrame {
+            width: image.size[0] as u32,
+            height: image.size[1] as u32,
+            pixels: premultiplied(&image.pixels),
+            delay,
+        })
+        .collect();
+    if frames.is_empty() {
+        return;
+    }
+    CACHE.with_borrow_mut(|c| {
+        c.pictures.remove(asset);
+        c.failed.remove(asset);
+        c.want_glow.insert(asset.to_owned());
+        c.glows.insert(asset.to_owned(), colors);
+        c.touch(asset);
+        c.decoded.insert(asset.to_owned(), frames);
+        c.trim_decoded();
+    });
+}
+
 pub fn forget_local(key: &str) {
     CACHE.with_borrow_mut(|c| {
         c.local_keys.remove(key);

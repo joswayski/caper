@@ -70,6 +70,8 @@ pub struct Picker {
     pub root: Option<String>,
     /// The person whose profile card opened it, to send them the GIF.
     pub profile: Option<String>,
+    /// The inbox reply dialog opened it, to send the GIF to the row.
+    pub inbox: bool,
     pub x: f32,
     pub y: f32,
     pub kind: Kind,
@@ -140,6 +142,7 @@ impl Picker {
         Self {
             root: None,
             profile: None,
+            inbox: false,
             x: (anchor.0 + 14.0 - W).min(window.0 - W).max(0.0),
             y: (anchor.1 - 18.0 - H).min(window.1 - H).max(0.0),
             kind: Kind::Gif,
@@ -762,6 +765,38 @@ impl App {
         self.events |= EV_SCREEN | EV_FOCUS;
     }
 
+    pub fn inbox_gifs_open(&self) -> bool {
+        self.gifs.as_ref().is_some_and(|p| p.inbox)
+    }
+
+    /// The inbox reply dialog's GIF button toggles the picker beside it. A
+    /// chosen GIF goes on its own to the row's conversation.
+    pub fn toggle_inbox_gifs(&mut self) {
+        if self.inbox_gifs_open() {
+            return self.close_gifs(true);
+        }
+        let Some((x, y, w, h)) = self
+            .dialog
+            .as_ref()
+            .and_then(|d| d.part_rect(crate::overlay::Part::LinkAction(crate::inbox_reply::GIF)))
+        else {
+            return;
+        };
+        self.close_gifs(false);
+        self.close_picker();
+        if let Some(d) = &mut self.dialog {
+            d.field.focused = false;
+        }
+        let mut picker = Picker::new((x + w / 2.0, y + h / 2.0), (self.w, self.h));
+        picker.inbox = true;
+        self.prefill_gifs(&mut picker);
+        self.gifs = Some(picker);
+        self.gifs_poll();
+        self.gifs_changed(true);
+        self.dialog_changed();
+        self.events |= EV_SCREEN | EV_FOCUS;
+    }
+
     /// The pointer reached a GIF button: fetch trending GIFs now, unless
     /// fresh ones are here or on their way.
     pub fn warm_gifs(&mut self) {
@@ -857,7 +892,12 @@ impl App {
         self.dirty.thread_box = true;
         self.need = true;
         self.events |= EV_SCREEN | EV_FOCUS;
-        if p.profile.is_some() {
+        if p.inbox {
+            self.dialog_changed();
+            if focus {
+                self.focus_inbox_field();
+            }
+        } else if p.profile.is_some() {
             self.profile_changed();
             if focus {
                 self.set_profile_focus(true);
@@ -906,14 +946,20 @@ impl App {
         }
         // A card's picker lasts while its card is open.
         let profile = self.gifs.as_ref().and_then(|p| p.profile.clone());
+        let inbox = self.gifs.as_ref().is_some_and(|p| p.inbox);
         let card_open = profile
             .as_ref()
-            .is_none_or(|id| self.profile.as_ref().is_some_and(|c| &c.id == id));
+            .is_none_or(|id| self.profile.as_ref().is_some_and(|c| &c.id == id))
+            && (!inbox
+                || self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::overlay::Kind::InboxReply));
         let config = self
             .live
             .as_ref()
             .filter(|l| {
-                if profile.is_some() {
+                if profile.is_some() || inbox {
                     l.can_profile_gif()
                 } else {
                     l.can_gif()
@@ -977,6 +1023,15 @@ impl App {
                 let Some((gif, share)) = config.as_ref().and_then(|c| p.choose(i, c)) else {
                     return;
                 };
+                // The inbox reply's GIF goes on its own to the row's
+                // conversation; the reply's draft stays.
+                if p.inbox {
+                    self.close_gifs(true);
+                    if let Some(live) = &mut self.live {
+                        live.send_activity_reply(String::new(), Some((gif, share)));
+                    }
+                    return self.inbox_reply_changed(false);
+                }
                 // A card's GIF goes on its own to the person's DM; the
                 // card's draft stays.
                 if let Some(person) = p.profile.clone() {
@@ -1070,6 +1125,21 @@ impl App {
                     // An outside click closes only the picker and still
                     // reaches what it landed on (its own GIF button
                     // toggles; the other composer's moves it).
+                    if p.inbox {
+                        // Its own GIF button toggles it; a click off the
+                        // dialog's card only closes it.
+                        let (own, card) = self.dialog.as_ref().map_or((false, false), |d| {
+                            (
+                                d.hit(x, y)
+                                    == Some(crate::overlay::Part::LinkAction(
+                                        crate::inbox_reply::GIF,
+                                    )),
+                                d.on_card(x, y),
+                            )
+                        });
+                        self.close_gifs(own);
+                        return if own || !card { done } else { None };
+                    }
                     let own = if p.profile.is_some() {
                         self.profile_parts().into_iter().any(|(part, r)| {
                             part == crate::profile::PPart::Gif && contains(r, x, y)
