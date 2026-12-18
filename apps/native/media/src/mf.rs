@@ -392,6 +392,15 @@ impl VideoReader {
         &self.track
     }
 
+    /// Decodes fewer frames from here on, when the decoder can: libde265
+    /// skips the stream's top temporal layer. Returns whether it did.
+    pub fn lighten(&mut self) -> bool {
+        match &mut self.decoder {
+            Decoder::Hevc(hevc) => hevc.drop_top_layer(),
+            _ => false,
+        }
+    }
+
     pub fn decoder_name(&self) -> &'static str {
         match self.decoder {
             Decoder::Native { .. } => "windows",
@@ -667,6 +676,8 @@ pub struct Writer {
     pub audio_copied: bool,
     part: std::path::PathBuf,
     target: std::path::PathBuf,
+    /// Whether [`Self::write_video`] still waits for a backlog to clear.
+    paced: std::cell::Cell<bool>,
 }
 
 pub struct VideoOut {
@@ -720,6 +731,7 @@ impl Writer {
                 audio_copied: false,
                 part,
                 target: path.into(),
+                paced: std::cell::Cell::new(true),
             };
             if let Some(video) = video {
                 created.video = Some(created.add_video(video)?);
@@ -874,7 +886,44 @@ impl Writer {
     }
 
     pub fn write_video(&self, nv12: &[u8], time: i64, duration: i64) -> Result<()> {
-        self.write(self.video.ok_or("no video")?, nv12, time, duration)
+        let stream = self.video.ok_or("no video")?;
+        self.write(stream, nv12, time, duration)?;
+        self.pace(stream);
+        Ok(())
+    }
+
+    /// Waits while the encoder is more than a few frames behind. Throttling
+    /// is off, so the writer queues whatever it is handed, and frames that
+    /// arrive faster than it encodes would otherwise pile up in memory. If
+    /// the encoder makes no progress for a second (its counts may not be
+    /// kept), pacing stops rather than slowing every frame.
+    fn pace(&self, stream: u32) {
+        const BACKLOG: u64 = 8;
+        let mut last = None;
+        let mut stalled = std::time::Instant::now();
+        while self.paced.get() {
+            let mut stats = MF_SINK_WRITER_STATISTICS {
+                cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: a valid out pointer, its size in `cb`.
+            if unsafe { self.writer.GetStatistics(stream, &mut stats) }.is_err() {
+                self.paced.set(false);
+                return;
+            }
+            let encoded = stats.qwNumSamplesEncoded;
+            if stats.qwNumSamplesReceived.saturating_sub(encoded) <= BACKLOG {
+                return;
+            }
+            if last != Some(encoded) {
+                last = Some(encoded);
+                stalled = std::time::Instant::now();
+            } else if stalled.elapsed() > std::time::Duration::from_secs(1) {
+                self.paced.set(false);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     pub fn write_pcm(&self, pcm: &[i16], time: i64, duration: i64) -> Result<()> {

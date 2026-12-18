@@ -25,6 +25,9 @@ unsafe extern "C" {
     fn de265_free_decoder(decoder: *mut c_void) -> de265_error;
     fn de265_start_worker_threads(decoder: *mut c_void, threads: c_int) -> de265_error;
     fn de265_set_security_limits(decoder: *mut c_void, limits: *const SecurityLimits);
+    fn de265_get_highest_TID(decoder: *mut c_void) -> c_int;
+    fn de265_get_current_TID(decoder: *mut c_void) -> c_int;
+    fn de265_change_framerate(decoder: *mut c_void, more_vs_less: c_int) -> c_int;
     fn de265_push_NAL(
         decoder: *mut c_void,
         data: *const c_void,
@@ -116,6 +119,22 @@ impl Hevc {
             }
         }
         Some(Self { decoder })
+    }
+
+    /// Stops decoding the stream's top temporal layer, if it has more than
+    /// one: for a phone's 60 fps video that skips every other frame (the
+    /// ones nothing else refers to), halving the work, and leaves an even
+    /// 30 fps. Returns whether a layer was dropped.
+    pub fn drop_top_layer(&mut self) -> bool {
+        // SAFETY: `decoder` is live; called between decodes on its thread.
+        unsafe {
+            let top = de265_get_current_TID(self.decoder).min(de265_get_highest_TID(self.decoder));
+            if top <= 0 {
+                return false;
+            }
+            de265_change_framerate(self.decoder, -1);
+        }
+        true
     }
 
     /// One NAL unit without a start code (HEIF and MP4 `hvcC` style).

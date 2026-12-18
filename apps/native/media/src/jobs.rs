@@ -284,41 +284,76 @@ pub fn transcode(input: &str, output: &str, plan_json: &str) -> Result<()> {
     };
     let (writer, mut audio) =
         open_writer(input, output, &source, &video_out, plan.audio_kbps * 1000)?;
-    let mut reader = VideoReader::open(input)?;
     let frame_duration = (10_000_000.0 / f64::from(fps)).round() as i64;
-    let mut stdout = std::io::stdout().lock();
-    let mut previous: Option<Frame> = None;
-    let mut write = |frame: &Frame, next_pts: Option<i64>, audio: &mut AudioIn| -> Result<()> {
-        let image = match plan.edit {
-            Some((turn, [left, top, width, height])) => frame
-                .rotate(track.rotation)
-                .rotate(turn)
-                .crop(left, top, width, height)
-                .scale(plan.width, plan.height, Kernel::Bicubic),
-            None => upright(
-                frame,
-                track.rotation,
-                plan.width,
-                plan.height,
-                Kernel::Bicubic,
-            ),
+    // Decoding, converting and encoding run side by side, a couple of frames
+    // apart, so a frame takes as long as the slowest of them, not all three.
+    let (sender, decoded) = std::sync::mpsc::sync_channel::<Result<Frame>>(2);
+    let path = input.to_owned();
+    std::thread::spawn(move || {
+        let decode = || -> Result<()> {
+            mf::enter_thread()?;
+            let mut reader = VideoReader::open(&path)?;
+            while let Some(frame) = reader.next()? {
+                if sender.send(Ok(frame)).is_err() {
+                    return Ok(());
+                }
+            }
+            Ok(())
         };
-        let time = frame.pts.max(0);
-        let duration = next_pts.map_or(frame_duration, |next| (next - frame.pts).max(1));
+        if let Err(error) = decode() {
+            let _ = sender.send(Err(error));
+        }
+    });
+    // NV12 for the encoder, with its time and duration (until the next
+    // frame, or one frame's worth for the last).
+    let (sender, converted) = std::sync::mpsc::sync_channel::<Result<(Vec<u8>, i64, i64)>>(2);
+    let (width, height, edit, rotation) = (plan.width, plan.height, plan.edit, track.rotation);
+    std::thread::spawn(move || {
+        let convert = |frame: &Frame, next_pts: Option<i64>| {
+            let image = match edit {
+                Some((turn, [left, top, crop_width, crop_height])) => frame
+                    .rotate(rotation)
+                    .rotate(turn)
+                    .crop(left, top, crop_width, crop_height)
+                    .scale(width, height, Kernel::Bicubic),
+                None => upright(frame, rotation, width, height, Kernel::Bicubic),
+            };
+            let duration = next_pts.map_or(frame_duration, |next| (next - frame.pts).max(1));
+            (image.to_nv12(), frame.pts.max(0), duration)
+        };
+        let mut previous: Option<Frame> = None;
+        for frame in decoded {
+            let frame = match frame {
+                Ok(frame) => frame,
+                Err(error) => {
+                    let _ = sender.send(Err(error));
+                    return;
+                }
+            };
+            if let Some(last) = previous.take()
+                && sender.send(Ok(convert(&last, Some(frame.pts)))).is_err()
+            {
+                return;
+            }
+            previous = Some(frame);
+        }
+        if let Some(last) = previous {
+            let _ = sender.send(Ok(convert(&last, None)));
+        }
+    });
+    let mut stdout = std::io::stdout().lock();
+    let mut any = false;
+    for item in converted {
+        let (nv12, time, duration) = item?;
+        any = true;
         audio.pump(&writer, Some(time))?;
-        writer.write_video(&image.to_nv12(), time, duration)?;
+        writer.write_video(&nv12, time, duration)?;
         let _ = writeln!(stdout, "out_time_us={}", (time + duration) / 10);
         let _ = stdout.flush();
-        Ok(())
-    };
-    while let Some(frame) = reader.next()? {
-        if let Some(last) = previous.take() {
-            write(&last, Some(frame.pts), &mut audio)?;
-        }
-        previous = Some(frame);
     }
-    let last = previous.ok_or("no frames")?;
-    write(&last, None, &mut audio)?;
+    if !any {
+        return Err("no frames".into());
+    }
     audio.pump(&writer, None)?;
     writer.finish()?;
     let _ = writeln!(stdout, "out_time_us={}", plan.duration_ms * 1000);
@@ -371,12 +406,15 @@ pub fn video(
             }
             // Each pass through the file adds its length to the timestamps.
             let (mut offset, mut last_pts, mut any) = (0_i64, 0_i64, false);
+            let mut pace = Pace::default();
             loop {
+                let started = std::time::Instant::now();
                 let mut frame = match reader.next()? {
                     Some(frame) => frame,
                     None if looping && any => {
                         offset += last_pts + interval as i64;
                         reader.seek(0)?;
+                        pace = Pace::default();
                         match reader.next()? {
                             Some(frame) => frame,
                             None => return Ok(()),
@@ -384,6 +422,9 @@ pub fn video(
                     }
                     None => return Ok(()),
                 };
+                if pace.behind(frame.pts, started.elapsed()) && reader.lighten() {
+                    pace = Pace::default();
+                }
                 any = true;
                 last_pts = frame.pts;
                 frame.pts += offset;
@@ -441,6 +482,40 @@ pub fn video(
         }
     }
     Ok(())
+}
+
+/// Whether decoding keeps up with playback: over each stretch of about
+/// half a second of video, the time spent decoding against the video time
+/// it covered. Waiting for the player to take frames does not count.
+#[derive(Default)]
+struct Pace {
+    /// The stretch's first frame time, once one has decoded.
+    from: Option<i64>,
+    busy: std::time::Duration,
+}
+
+impl Pace {
+    /// Adds a frame at `pts` that took `took` to decode. True when a full
+    /// stretch took more than 90% of its own length, leaving too little time
+    /// to convert frames and no room for slower moments.
+    fn behind(&mut self, pts: i64, took: std::time::Duration) -> bool {
+        let Some(from) = self.from else {
+            // The first frame includes opening the decoder.
+            self.from = Some(pts);
+            return false;
+        };
+        self.busy += took;
+        let span = pts - from;
+        if span < 500 * MS {
+            return false;
+        }
+        let behind = self.busy.as_nanos() > (span as u128 * 100) * 9 / 10;
+        *self = Self {
+            from: Some(pts),
+            busy: std::time::Duration::ZERO,
+        };
+        behind
+    }
 }
 
 /// The player's sound: 48 kHz stereo float PCM from `start_ms`. A video
@@ -516,4 +591,26 @@ pub fn voice(input: &str, output: &str) -> Result<()> {
             .map_err(|error| format!("{failure}; {bitrate}: {error}"));
     }
     Err(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MS, Pace};
+    use std::time::Duration;
+
+    /// Feeds a second of 60 fps frames that each took `took` to decode and
+    /// says whether the pace fell behind.
+    fn falls_behind(took: Duration) -> bool {
+        let mut pace = Pace::default();
+        (0..60).any(|index| pace.behind(index * 1000 * MS / 60, took))
+    }
+
+    #[test]
+    fn decoding_falls_behind_only_when_it_is_slower_than_the_video() {
+        // 60 fps leaves 16.7 ms a frame; 90% of that is 15 ms.
+        assert!(!falls_behind(Duration::from_millis(10)));
+        assert!(!falls_behind(Duration::from_millis(14)));
+        assert!(falls_behind(Duration::from_millis(16)));
+        assert!(falls_behind(Duration::from_millis(40)));
+    }
 }

@@ -547,23 +547,36 @@ fn limited_chroma([r, g, b]: [f32; 3]) -> [u8; 2] {
 
 fn rotate_plane(source: &[u16], width: usize, height: usize, clockwise: u16) -> Vec<u16> {
     let mut out = vec![0; source.len()];
-    match clockwise {
-        90 => out.par_chunks_mut(height).enumerate().for_each(|(y, row)| {
-            for (x, value) in row.iter_mut().enumerate() {
-                *value = source[(height - 1 - x) * width + y];
-            }
-        }),
-        180 => out.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+    if clockwise == 180 {
+        out.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
             for (x, value) in row.iter_mut().enumerate() {
                 *value = source[(height - 1 - y) * width + (width - 1 - x)];
             }
-        }),
-        _ => out.par_chunks_mut(height).enumerate().for_each(|(y, row)| {
-            for (x, value) in row.iter_mut().enumerate() {
-                *value = source[x * width + (width - 1 - y)];
-            }
-        }),
+        });
+        return out;
     }
+    // A quarter turn makes source columns into rows. Bands of output rows
+    // read a short contiguous run of each source row in turn, instead of
+    // striding down a whole column per output row.
+    const BAND: usize = 16;
+    out.par_chunks_mut(height * BAND)
+        .enumerate()
+        .for_each(|(band, rows)| {
+            let top = band * BAND;
+            let lines = rows.len() / height;
+            for x in 0..height {
+                let line = if clockwise == 90 { height - 1 - x } else { x };
+                let at = line * width;
+                for dy in 0..lines {
+                    let column = if clockwise == 90 {
+                        top + dy
+                    } else {
+                        width - 1 - top - dy
+                    };
+                    rows[dy * height + x] = source[at + column];
+                }
+            }
+        });
     out
 }
 
@@ -652,50 +665,48 @@ fn resample(
 ) -> Vec<u16> {
     let columns = weights(width, target_width, kernel);
     let rows = weights(height, target_height, kernel);
-    let mut wide = vec![0.0_f32; target_width * height];
-    wide.par_chunks_mut(target_width)
-        .enumerate()
-        .for_each(|(y, out)| {
-            let line = &source[y * width..(y + 1) * width];
-            let count = columns.count;
-            for ((value, first), taps) in out
-                .iter_mut()
-                .zip(&columns.first)
-                .zip(columns.weights.chunks_exact(count))
-            {
-                *value = line[*first..*first + count]
-                    .iter()
-                    .zip(taps)
-                    .map(|(sample, weight)| f32::from(*sample) * weight)
-                    .sum();
-            }
-        });
     // Ringing never goes past the source's own range; bilinear weights are
     // never negative, so only bicubic rings.
     let max = match kernel {
         Kernel::Bicubic => f32::from(source.par_iter().copied().max().unwrap_or(0)).max(1.0),
         Kernel::Bilinear => f32::from(u16::MAX),
     };
+    // Each output row resamples vertically first, over whole contiguous
+    // source rows (which vectorizes), then horizontally over just that row,
+    // so the slower horizontal pass runs on output rows only.
     let mut out = vec![0_u16; target_width * target_height];
     out.par_chunks_mut(target_width)
         .zip(rows.first.par_iter())
         .zip(rows.weights.par_chunks_exact(rows.count))
-        .for_each(|((row, first), taps)| {
-            let mut sums = vec![0.0_f32; target_width];
-            for (tap, weight) in taps.iter().enumerate() {
-                if *weight == 0.0 {
-                    continue;
+        .for_each_init(
+            || vec![0.0_f32; width],
+            |tall, ((row, first), taps)| {
+                tall.fill(0.0);
+                for (tap, weight) in taps.iter().enumerate() {
+                    if *weight == 0.0 {
+                        continue;
+                    }
+                    let line = &source[(first + tap) * width..(first + tap + 1) * width];
+                    for (sum, sample) in tall.iter_mut().zip(line) {
+                        *sum += f32::from(*sample) * weight;
+                    }
                 }
-                let line = &wide[(first + tap) * target_width..(first + tap + 1) * target_width];
-                for (sum, value) in sums.iter_mut().zip(line) {
-                    *sum += value * weight;
+                let count = columns.count;
+                for ((value, first), taps) in row
+                    .iter_mut()
+                    .zip(&columns.first)
+                    .zip(columns.weights.chunks_exact(count))
+                {
+                    let sum: f32 = tall[*first..*first + count]
+                        .iter()
+                        .zip(taps)
+                        .map(|(sample, weight)| sample * weight)
+                        .sum();
+                    // Rounds; `as` takes negatives to 0.
+                    *value = (sum + 0.5).min(max) as u16;
                 }
-            }
-            for (value, sum) in row.iter_mut().zip(&sums) {
-                // Rounds; `as` takes negatives to 0.
-                *value = (sum + 0.5).min(max) as u16;
-            }
-        });
+            },
+        );
     out
 }
 
