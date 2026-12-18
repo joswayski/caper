@@ -125,7 +125,15 @@ import Observation
         super.init(title: "Message actions", close: { close(nil) })
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func viewDidLoad() { super.viewDidLoad(); body.accessibilityIdentifier = "message-actions-sheet"; observe() }
+    override func viewDidLoad() {
+        super.viewDidLoad(); body.accessibilityIdentifier = "message-actions-sheet"
+        // Once, outside render's observation: each step of a prefetch would
+        // otherwise rebuild the sheet under the finger and start another.
+        if !inThread, !original.isDeleted || original.threadRootId != nil || (original.thread?.replyCount ?? 0) > 0 {
+            model.chat.prefetchThread(original.threadRootId ?? original.id)
+        }
+        observe()
+    }
     private var current: ChatMessage {
         let chat = model.chat
         return (chat.displayedMessages + chat.displayedThreadMessages + chat.displayedPins).first { $0.id == original.id } ?? original
@@ -173,7 +181,6 @@ import Observation
                 self.afterClosing { chat.reply(to: self.current, inThread: self.inThread) }
             }
             if !inThread {
-                chat.prefetchThread(message.threadRootId ?? message.id)
                 button("Reply in thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } }
             }
             if chat.canForward { button("Forward message", icon: "forward") { [weak self] in self?.afterClosing { chat.forwardTarget = message } } }
@@ -201,7 +208,6 @@ import Observation
                 }
             }
         } else if !inThread, message.threadRootId != nil || (message.thread?.replyCount ?? 0) > 0 {
-            chat.prefetchThread(message.threadRootId ?? message.id)
             button("View thread", icon: "thread") { [weak self] in self?.afterClosing { chat.replyInThread(to: message) } }
         }
         endGroup()

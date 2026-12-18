@@ -323,7 +323,7 @@ enum PendingAction { case retry, edit, dismiss }
             if entries[oldIndex] != entry || !samePredecessorGrouping(oldPredecessor, predecessor)
                 || continues(at: oldIndex, in: entries, pending: oldActivePending, author: oldPendingAuthor)
                     != continues(at: index, in: next, pending: nextActivePending, author: pendingAuthor)
-                || errorsChanged || self.canInteract != canInteract
+                || errorsChanged || self.canInteract != canInteract || self.viewerID != viewerID
                 || self.canReact != canReact || self.canReply != canReply { invalid.insert(id) }
         }
         // A message link's card answered: rows quoting links rebuild theirs.
