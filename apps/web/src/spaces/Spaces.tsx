@@ -121,6 +121,8 @@ import {
 } from "./navigation";
 import { transitionBrowse } from "./browseTransition";
 import type { SwitcherItem } from "./QuickSwitcher";
+// The channel header's search button uses these styles before the dialog loads.
+import "./search.css";
 import type { SearchHit } from "./search";
 import { adjacentConversation, primaryModifier } from "./shortcuts";
 import {
