@@ -95,6 +95,12 @@ public final class AppModel {
     var activityUnreadOnly = true { didSet { if activityUnreadOnly != oldValue { activityLoaded = false } } }
     var activityUnread = 0
     var activityCursor: String?
+    /// The empty inbox's title and line under it, as web says them.
+    var activityEmptyTitle: String { activityUnreadOnly ? "You’re all caught up" : "No notifications here yet" }
+    var activityEmptyDetail: String {
+        activityUnreadOnly ? "No unread notifications in this view."
+            : "Messages, mentions, replies, reactions, and invitations will appear here."
+    }
     var activityLoading = false
     /// The current filter and unread choice have answered at least once
     /// (rows, none or an error). `activityLoading` also covers background

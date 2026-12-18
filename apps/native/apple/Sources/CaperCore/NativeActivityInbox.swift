@@ -36,6 +36,7 @@ import AppKit
     private let rows = AppKitKit.stack([], spacing: 12)
     private var cards: [String: AppKitActivityRow] = [:]
     private let status = AppKitKit.label("", size: 13, color: AppKitKit.muted)
+    private let emptyTitle = AppKitKit.label("", size: 15, weight: .bold)
     private lazy var emptyCaper: AppKitSquishyCaperView = {
         let view = AppKitSquishyCaperView()
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -94,9 +95,9 @@ import AppKit
         let controls = AppKitKit.stack([header, filterScroll, toggle, failures], spacing: 12)
         for view in [header, filterScroll, failures] as [NSView] { AppKitKit.fillWidth(view, of: controls) }
         more = AppKitKitButton("Load more") { [model] in Task { await model.loadActivity(reset: false) } }
-        let emptyWrap = NSStackView(views: [emptyCaper, status])
+        let emptyWrap = NSStackView(views: [emptyCaper, emptyTitle, status])
         emptyWrap.orientation = .vertical; emptyWrap.alignment = .centerX; emptyWrap.spacing = 6
-        status.alignment = .center
+        status.alignment = .center; emptyTitle.alignment = .center
         let content = AppKitKit.stack([emptyWrap, rows, more], spacing: 12)
         AppKitKit.fillWidth(emptyWrap, of: content); AppKitKit.fillWidth(rows, of: content)
         let scroll = appKitKitScroll(content, insets: NSEdgeInsets(top: 0, left: 20, bottom: 20, right: 20))
@@ -154,11 +155,12 @@ import AppKit
         error.stringValue = model.activityError ?? ""; error.isHidden = model.activityError == nil
         retry.isHidden = model.activityError == nil; retry.isEnabled = !model.activityLoading
         let groups = model.activityVisibleGroups
-        let showEmpty = groups.isEmpty && model.activityLoaded && model.activityError == nil
+        let showEmpty = groups.isEmpty && model.activityLoaded && model.activityError == nil && model.activityCursor == nil
         emptyCaper.isHidden = !showEmpty
         emptyCaper.isActive = showEmpty
+        emptyTitle.stringValue = model.activityEmptyTitle; emptyTitle.isHidden = !showEmpty
         status.stringValue = groups.isEmpty ? !model.activityLoaded ? "Loading notifications…"
-            : model.activityError == nil ? "No notifications match these filters." : "" : ""
+            : showEmpty ? model.activityEmptyDetail : "" : ""
         status.isHidden = status.stringValue.isEmpty
         let ids = Set(groups.map(\.id))
         for id in cards.keys.filter({ !ids.contains($0) }) { cards.removeValue(forKey: id)?.removeFromSuperview() }
@@ -583,10 +585,10 @@ import Observation
         // A first load with nothing to show yet stays blank instead of spinning;
         // rows loaded ahead are already here. Background refreshes leave the
         // empty note alone: it waits only for the first answer.
-        empty.isHidden = !groups.isEmpty || !model.activityLoaded || model.activityError != nil
+        empty.isHidden = !groups.isEmpty || !model.activityLoaded || model.activityError != nil || model.activityCursor != nil
         emptyCaper?.isActive = !empty.isHidden
-        emptyTitle.text = model.activityUnreadOnly && model.activityFilter == .all ? "You’re all caught up" : "Nothing here"
-        emptyDetail.text = "No notifications match these filters."
+        emptyTitle.text = model.activityEmptyTitle
+        emptyDetail.text = model.activityEmptyDetail
         let ids = Set(groups.map(\.id))
         for id in cards.keys.filter({ !ids.contains($0) }) {
             guard let card = cards.removeValue(forKey: id) else { continue }

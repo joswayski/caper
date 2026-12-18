@@ -8552,7 +8552,15 @@ impl App {
                     && pending.thread.is_some()
                     && pending.thread.as_ref() == state.thread.as_ref().map(|thread| &thread.root)
             }));
-        ui.thread_composer.placeholder.set_label(if send_denied {
+        // A box that takes no reply says why, as web: a previewed channel
+        // must be joined, a DM request or block takes none.
+        ui.thread_composer.placeholder.set_label(if !joined {
+            if state.direct.is_some() {
+                "You can\u{2019}t reply in this conversation."
+            } else {
+                "Join the channel to reply."
+            }
+        } else if send_denied {
             permissions::SEND_DENIED
         } else {
             "Reply to thread…"

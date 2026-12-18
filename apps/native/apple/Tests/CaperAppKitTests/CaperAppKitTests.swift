@@ -369,7 +369,7 @@ import XCTest
         let retry = app.buttons["Retry"]
         let mention = app.buttons["activity-open-inbox0000002"]
         let reaction = app.buttons["activity-open-inbox0000001"]
-        let empty = app.staticTexts["No notifications match these filters."]
+        let empty = app.staticTexts["You’re all caught up"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5)); XCTAssertEqual(entry.label, "Notifications")
         entry.hover(); app.buttons["selected-space-name"].hover(); entry.click()
         XCTAssertTrue(dialog.waitForExistence(timeout: 5)); XCTAssertTrue(retry.waitForExistence(timeout: 10))
@@ -599,7 +599,7 @@ import XCTest
         XCTAssertFalse(try XCTUnwrap(afterCancel["spaces"] as? [[String: Any]]).contains { $0["id"] as? String == "space0000008" })
         XCTAssertTrue(try XCTUnwrap(afterCancel["invitations"] as? [[String: Any]]).contains { $0["id"] as? String == "space0000008" })
         entry.click()
-        XCTAssertTrue(app.staticTexts["No notifications match these filters."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["You’re all caught up"].waitForExistence(timeout: 10))
         app.descendants(matching: .any)["activity-unread-only"].firstMatch.click()
         XCTAssertTrue(openInvitation.waitForExistence(timeout: 10)); openInvitation.click()
         XCTAssertTrue(invitationTitle.waitForExistence(timeout: 10))

@@ -2315,10 +2315,11 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
         }
     }
     val accountId = state.account?.id
-    val ownServerPresence by remember(viewModel, accountId, accountPresence) {
-        if (accountPresence && accountId != null) viewModel.presence.map { it[accountId] }.distinctUntilChanged()
-        else kotlinx.coroutines.flow.flowOf<String?>(null)
-    }.collectAsStateWithLifecycle(initialValue = if (accountPresence && accountId != null) viewModel.presence.value[accountId] else null)
+    // Collected as state (it starts at the current presence); only your own entry recomposes the avatar.
+    val presence = viewModel.presence.collectAsStateWithLifecycle()
+    val ownServerPresence by remember(accountId, accountPresence) {
+        derivedStateOf { if (accountPresence && accountId != null) presence.value[accountId] else null }
+    }
     Box {
         Avatar(
             name, 30.dp,

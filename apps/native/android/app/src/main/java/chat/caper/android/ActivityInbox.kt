@@ -147,7 +147,7 @@ private data class ActivityInboxAccountSlice(
             ) {
                 SquishyCaperMascot(size = 124.dp, onReportSquishes = viewModel::reportSquishes)
                 Text(if (inbox.unreadOnly) "You’re all caught up" else "No notifications here yet", color = Text, fontWeight = FontWeight.Bold)
-                Text(if (inbox.unreadOnly) "No unread notifications in this view." else "Messages, mentions, replies and reactions will appear here.",
+                Text(if (inbox.unreadOnly) "No unread notifications in this view." else "Messages, mentions, replies, reactions, and invitations will appear here.",
                     color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
             // The previous filter's rows stay put until the new page replaces them: dimmed after a beat

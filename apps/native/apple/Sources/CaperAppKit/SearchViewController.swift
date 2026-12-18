@@ -51,7 +51,11 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     private var inFilterButtons: [String: NSButton] = [:]
     private var authorFilterButtons: [String: NSButton] = [:]
     private var pinnedFilterButtons: [String: NSButton] = [:]
-    private let dateStatusLabel = NSTextField(labelWithString: "")
+    private var afterButton: NSButton!
+    private var beforeButton: NSButton!
+    private let datePicker = NSDatePicker()
+    /// Which date the calendar picks while it shows: After (`true`) or Before.
+    private var datePicking: Bool?
 
     private let typeaheadContainer = NSView()
     private let typeaheadStack = NSStackView()
@@ -528,9 +532,21 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         let d7 = makePillButton(title: "Last 7 days", target: self, action: #selector(setDate7d))
         let d30 = makePillButton(title: "Last 30 days", target: self, action: #selector(setDate30d))
         let dClr = makePillButton(title: "Clear dates", target: self, action: #selector(clearDates))
-        dateStatusLabel.font = NativeStyle.font(11.5)
-        dateStatusLabel.textColor = NativeStyle.muted
-        let dateRow = NSStackView(views: [d7, d30, dClr, dateStatusLabel])
+        // After and Before pick any day, as web's date fields.
+        afterButton = makePillButton(title: "After", target: self, action: #selector(pickAfterDate))
+        beforeButton = makePillButton(title: "Before", target: self, action: #selector(pickBeforeDate))
+        let pickRow = NSStackView(views: [afterButton, beforeButton])
+        pickRow.orientation = .horizontal
+        pickRow.spacing = 6
+        filtersStack.addArrangedSubview(pickRow)
+        datePicker.datePickerStyle = .clockAndCalendar
+        datePicker.datePickerElements = .yearMonthDay
+        datePicker.timeZone = TimeZone(secondsFromGMT: 0)
+        datePicker.isHidden = true
+        datePicker.target = self
+        datePicker.action = #selector(datePicked)
+        filtersStack.addArrangedSubview(datePicker)
+        let dateRow = NSStackView(views: [d7, d30, dClr])
         dateRow.orientation = .horizontal
         dateRow.spacing = 6
         filtersStack.addArrangedSubview(dateRow)
@@ -743,7 +759,11 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         for (h, btn) in hasFilterButtons { stylePill(btn, active: draftFilters.has.contains(h)) }
         for (a, btn) in authorFilterButtons { stylePill(btn, active: draftFilters.authorType == a) }
         for (p, btn) in pinnedFilterButtons { stylePill(btn, active: draftFilters.pinned == p) }
-        dateStatusLabel.stringValue = draftFilters.after.isEmpty ? "" : "After \(draftFilters.after)"
+        afterButton.title = searchDateLabel("After", draftFilters.after)
+        stylePill(afterButton, active: datePicking == true || !draftFilters.after.isEmpty)
+        beforeButton.title = searchDateLabel("Before", draftFilters.before)
+        stylePill(beforeButton, active: datePicking == false || !draftFilters.before.isEmpty)
+        datePicker.isHidden = datePicking == nil
     }
 
     private func renderHistory() {
@@ -948,6 +968,28 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     @objc private func clearDates() {
         draftFilters.after = ""
         draftFilters.before = ""
+        datePicking = nil
+        syncFiltersDrawer()
+    }
+
+    @objc private func pickAfterDate() { toggleDatePicker(after: true) }
+    @objc private func pickBeforeDate() { toggleDatePicker(after: false) }
+
+    /// Shows the calendar at After's or Before's day (or today), or hides it
+    /// when it already picks that one.
+    private func toggleDatePicker(after: Bool) {
+        datePicking = datePicking == after ? nil : after
+        if datePicking != nil {
+            datePicker.dateValue = searchDay(after ? draftFilters.after : draftFilters.before) ?? Date()
+        }
+        syncFiltersDrawer()
+    }
+
+    @objc private func datePicked() {
+        guard let after = datePicking else { return }
+        let day = searchDayString(datePicker.dateValue)
+        // Stays open: the calendar's month arrows move the date too.
+        if after { draftFilters.after = day } else { draftFilters.before = day }
         syncFiltersDrawer()
     }
 

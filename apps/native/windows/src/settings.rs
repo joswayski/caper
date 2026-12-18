@@ -592,8 +592,10 @@ pub struct InboxSnap {
     pub rows: Vec<InboxRow>,
     pub loading: bool,
     /// Said in place of rows: loading until the filter first answers, then
-    /// that none match (a poll keeps it).
+    /// the empty state's title (a poll keeps it).
     pub placeholder: Option<&'static str>,
+    /// The empty state's line under its title.
+    pub empty_detail: Option<&'static str>,
     /// The rows are the previous filter's, dimmed and inert until its page
     /// answers.
     pub stale: bool,
@@ -1712,7 +1714,12 @@ impl Builder<'_> {
             self.y += 6.0;
         }
         if let Some(placeholder) = s.placeholder {
-            self.text(placeholder, Style::Detail)?;
+            if let Some(detail) = s.empty_detail {
+                self.text(placeholder, Style::Title)?;
+                self.text(detail, Style::Detail)?;
+            } else {
+                self.text(placeholder, Style::Detail)?;
+            }
         }
         for (k, row) in s.rows.iter().enumerate() {
             let top = self.y;

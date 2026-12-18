@@ -216,13 +216,14 @@ struct ActivityInboxView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if !model.activityLoaded && model.activityVisibleItems.isEmpty { ProgressView("Loading notifications…") }
-                    if model.activityLoaded && model.activityVisibleItems.isEmpty && model.activityError == nil {
+                    if model.activityLoaded && model.activityVisibleItems.isEmpty && model.activityError == nil && model.activityCursor == nil {
                         VStack(spacing: 8) {
                             SquishyCaperView { squishes, flings in
                                 model.reportSquishes(squishes: squishes, flings: flings)
                             }
                             .frame(width: 124, height: 124)
-                            Text("No notifications match these filters.").foregroundStyle(CaperTheme.muted)
+                            Text(model.activityEmptyTitle).font(CaperTheme.font(15, weight: .bold))
+                            Text(model.activityEmptyDetail).foregroundStyle(CaperTheme.muted).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity).padding(.vertical, 24)
                     }
                     ForEach(model.activityVisibleGroups) { group in
