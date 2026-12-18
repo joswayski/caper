@@ -1,10 +1,16 @@
-//! The FFmpeg executable shipped next to the app (see `build.sh`/`build.ps1`):
-//! video compression before upload and decoding for the in-app player.
+//! The media program shipped next to the app (see `build.sh`/`build.ps1`):
+//! video compression before upload, decoding for the in-app player, and
+//! HEIC/AVIF stills. Linux ships FFmpeg; Windows ships `caper-media`
+//! (`apps/native/media`: Media Foundation plus bundled HEVC and AV1
+//! decoders), which takes the same jobs as one-word commands and answers in
+//! the same shapes. [`is_helper`] tells them apart by name, so
+//! `CAPER_FFMPEG` may name either.
 //!
 //! It runs as a separate program over pipes, never linked in, so the app stays
-//! free of `unsafe` and of FFmpeg's GPL. When it is missing (a development
-//! build without `CAPER_FFMPEG`), videos upload unchanged and the player
-//! offers the browser instead.
+//! free of `unsafe` (and of FFmpeg's GPL), and a malformed file can crash
+//! only that program. When it is missing (a development build without
+//! `CAPER_FFMPEG`), videos upload unchanged and the player offers the browser
+//! instead.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -27,7 +33,7 @@ pub fn binary() -> Option<&'static Path> {
     BINARY
         .get_or_init(|| {
             let name = if cfg!(windows) {
-                "ffmpeg.exe"
+                "caper-media.exe"
             } else {
                 "ffmpeg"
             };
@@ -59,12 +65,20 @@ pub fn fixture_binary() -> PathBuf {
         .expect("set CAPER_FFMPEG")
 }
 
+/// Whether `binary` is Caper's media helper rather than an FFmpeg.
+pub fn is_helper(binary: &Path) -> bool {
+    binary
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("caper-media"))
+}
+
 /// A quiet, windowless invocation with no stdin.
 pub fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
-    command
-        .args(["-nostdin", "-hide_banner"])
-        .stdin(Stdio::null());
+    if !is_helper(binary) {
+        command.args(["-nostdin", "-hide_banner"]);
+    }
+    command.stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -95,6 +109,17 @@ pub fn decode_still(
     };
     let scratch = crate::uploads::Scratch::new(extension);
     std::fs::write(scratch.path(), bytes).ok()?;
+    if is_helper(binary) {
+        let output = command(binary)
+            .arg("still")
+            .arg(scratch.path())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let (image, display_p3) =
+            helper_still(&output.stdout).filter(|_| output.status.success())?;
+        return finish_still(image, display_p3 || colr_is_display_p3(bytes), max_edge);
+    }
     let stream = probe(binary, scratch.path()).ok()?.video?;
     let (width, height) = (stream.width as usize, stream.height as usize);
     if width == 0
@@ -123,11 +148,48 @@ pub fn decode_still(
     if !output.status.success() || output.stdout.len() != width * height * 4 {
         return None;
     }
-    let mut image = image::RgbaImage::from_raw(stream.width, stream.height, output.stdout)?;
+    let image = image::RgbaImage::from_raw(stream.width, stream.height, output.stdout)?;
+    finish_still(
+        image,
+        stream.display_p3 || colr_is_display_p3(bytes),
+        max_edge,
+    )
+}
+
+/// The helper's `still` answer: a `width height p3` line, then RGBA.
+pub fn helper_still(output: &[u8]) -> Option<(image::RgbaImage, bool)> {
+    let end = output.iter().take(64).position(|byte| *byte == b'\n')?;
+    let header = std::str::from_utf8(&output[..end]).ok()?;
+    let mut fields = header.split(' ').map(str::parse::<u32>);
+    let (width, height, p3) = (
+        fields.next()?.ok()?,
+        fields.next()?.ok()?,
+        fields.next()?.ok()?,
+    );
+    let pixels = output[end + 1..].to_vec();
+    if width == 0
+        || height == 0
+        || width > 16_384
+        || height > 16_384
+        || pixels.len() != width as usize * height as usize * 4
+        || pixels.len() > MAX_STILL_BYTES
+    {
+        return None;
+    }
+    Some((image::RgbaImage::from_raw(width, height, pixels)?, p3 == 1))
+}
+
+/// Scaled to `max_edge` and, from Display P3, converted to sRGB.
+fn finish_still(
+    mut image: image::RgbaImage,
+    display_p3: bool,
+    max_edge: Option<u32>,
+) -> Option<image::RgbaImage> {
+    let (source_width, source_height) = image.dimensions();
     if let Some(edge) = max_edge {
         let [width, height] =
-            crate::player::output_size(stream.width, stream.height, [edge as f32, edge as f32]);
-        if [width, height] != [stream.width as usize, stream.height as usize] {
+            crate::player::output_size(source_width, source_height, [edge as f32, edge as f32]);
+        if [width, height] != [source_width as usize, source_height as usize] {
             image = image::imageops::resize(
                 &image,
                 width as u32,
@@ -136,7 +198,7 @@ pub fn decode_still(
             );
         }
     }
-    if stream.display_p3 || colr_is_display_p3(bytes) {
+    if display_p3 {
         display_p3_to_srgb(&mut image);
     }
     Some(image)
@@ -205,7 +267,7 @@ pub fn display_p3_to_srgb(image: &mut image::RgbaImage) {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct Probe {
     pub duration_ms: Option<u64>,
     /// Whole-file bitrate.
@@ -214,7 +276,7 @@ pub struct Probe {
     pub audio: Option<AudioStream>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct VideoStream {
     pub codec: String,
     /// Display size, after rotation.
@@ -228,7 +290,7 @@ pub struct VideoStream {
     pub display_p3: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct AudioStream {
     pub codec: String,
     pub channels: u32,
@@ -379,6 +441,20 @@ fn parse_audio(details: &str) -> AudioStream {
 
 /// `ffmpeg -i`: prints the summary and exits non-zero (no output was named).
 pub fn probe(binary: &Path, input: &Path) -> Result<Probe, String> {
+    if is_helper(binary) {
+        let output = command(binary)
+            .arg("probe")
+            .arg(input)
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|error| format!("Could not start the media helper: {error}"))?;
+        let probe: Probe = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "The media helper could not read this file.".to_owned())?;
+        if probe.video.is_none() {
+            return Err("No video stream.".into());
+        }
+        return Ok(probe);
+    }
     let output = command(binary)
         .args(["-loglevel", "info", "-i"])
         .arg(input)
@@ -768,6 +844,39 @@ pub fn transcode_args(
     args
 }
 
+/// The helper's `transcode`: the plan as JSON. Its frames are turned
+/// upright, then edited (turned and cropped), then scaled to the plan's size
+/// and tone mapped, as [`transcode_filter`] tells FFmpeg.
+pub fn helper_transcode_args(
+    input: &Path,
+    output: &Path,
+    probe: &Probe,
+    plan: &VideoPlan,
+    settings: &Compression,
+) -> Vec<std::ffi::OsString> {
+    let edit = plan.edit.as_ref().map(|edit| {
+        let crop = edit.crop;
+        serde_json::json!({
+            "rotation": edit.rotation,
+            "crop": [crop.left, crop.top, crop.width, crop.height],
+        })
+    });
+    let job = serde_json::json!({
+        "width": plan.width,
+        "height": plan.height,
+        "kbps": plan.kbps,
+        "audio_kbps": settings.audio_bitrate_kbps,
+        "duration_ms": probe.duration_ms.unwrap_or(0),
+        "edit": edit,
+    });
+    vec![
+        "transcode".into(),
+        input.into(),
+        output.into(),
+        job.to_string().into(),
+    ]
+}
+
 /// Encode `input` to `output` per the plan, reporting 0–1 progress. Stops
 /// (and removes the partial output) as soon as `cancel` is set.
 #[allow(clippy::too_many_arguments)]
@@ -782,7 +891,13 @@ pub fn transcode(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut failure = "FFmpeg could not compress this video.".to_owned();
-    for &encoder in Encoder::candidates() {
+    // The helper has one encoder, Windows' own.
+    let encoders = if is_helper(binary) {
+        &[Encoder::MediaFoundation][..]
+    } else {
+        Encoder::candidates()
+    };
+    for &encoder in encoders {
         match run_transcode(
             binary, input, output, probe, plan, settings, encoder, progress, cancel,
         ) {
@@ -811,10 +926,13 @@ fn run_transcode(
     progress: &dyn Fn(f32),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let args = if is_helper(binary) {
+        helper_transcode_args(input, output, probe, plan, settings)
+    } else {
+        transcode_args(input, output, probe, plan, settings, encoder)
+    };
     let mut child = command(binary)
-        .args(transcode_args(
-            input, output, probe, plan, settings, encoder,
-        ))
+        .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -877,6 +995,19 @@ pub fn poster(binary: &Path, input: &Path, probe: &Probe, edge: u32) -> Option<i
     let at = probe
         .duration_ms
         .map_or(0, |duration| (duration / 2).min(1000));
+    if is_helper(binary) {
+        let output = command(binary)
+            .arg("poster")
+            .arg(input)
+            .args([at.to_string(), width.to_string(), height.to_string()])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let expected = width as usize * height as usize * 3;
+        return (output.status.success() && output.stdout.len() == expected)
+            .then(|| image::RgbImage::from_raw(width, height, output.stdout))
+            .flatten();
+    }
     let filter = video_filter(&plan, video.hdr).replace("format=yuv420p", "format=rgb24");
     let output = command(binary)
         .args(["-loglevel", "error", "-ss", &format!("{}ms", at), "-i"])
@@ -898,6 +1029,10 @@ pub fn poster(binary: &Path, input: &Path, probe: &Probe, edge: u32) -> Option<i
 /// (`CAPER_FFMPEG`); crops and turns use only the bundled filters. Asked
 /// once per run, off the UI thread.
 pub fn overlays(binary: &Path) -> bool {
+    // The helper lays nothing over frames.
+    if is_helper(binary) {
+        return false;
+    }
     static OVERLAYS: OnceLock<bool> = OnceLock::new();
     *OVERLAYS.get_or_init(|| {
         let list = |what: &str| {
@@ -1341,6 +1476,80 @@ mod tests {
             "png_pipe"
         ));
         assert!(!lists("", "overlay"));
+    }
+
+    #[test]
+    fn the_media_helper_is_told_apart_by_name_and_read_as_json() {
+        assert!(is_helper(Path::new("caper-media.exe")));
+        assert!(is_helper(Path::new("/opt/caper-media")));
+        assert!(!is_helper(Path::new("/usr/lib/caper-desktop/ffmpeg")));
+        // The helper's probe of a turned phone clip.
+        let probe: Probe = serde_json::from_str(
+            r#"{"duration_ms":12530,"total_kbps":25471,
+                "video":{"codec":"hevc","width":2160,"height":3840,"kbps":25032,"fps":29.98,"hdr":true,"display_p3":false},
+                "audio":{"codec":"aac","channels":2,"kbps":172}}"#,
+        )
+        .unwrap();
+        assert_eq!(probe, parse_probe(IPHONE_HDR));
+        let silent: Probe = serde_json::from_str(
+            r#"{"duration_ms":null,"total_kbps":null,"video":{"codec":"vp9","width":640,"height":360,"kbps":null,"fps":null,"hdr":false,"display_p3":false},"audio":null}"#,
+        )
+        .unwrap();
+        assert_eq!(silent.audio, None);
+        // Stills: a size line, then exactly that many RGBA pixels.
+        let mut answer = b"2 1 1\n".to_vec();
+        answer.extend([1, 2, 3, 255, 4, 5, 6, 255]);
+        let (image, p3) = helper_still(&answer).unwrap();
+        assert_eq!((image.dimensions(), p3), ((2, 1), true));
+        assert_eq!(image.get_pixel(1, 0).0, [4, 5, 6, 255]);
+        assert!(helper_still(&answer[..answer.len() - 1]).is_none());
+        assert!(helper_still(b"0 0 0\n").is_none());
+    }
+
+    #[test]
+    fn the_media_helper_gets_the_plan_with_the_edit() {
+        use crate::attachment_edit::{Crop, Edit};
+        let android = parse_probe(ANDROID);
+        let edit = Edit {
+            rotation: 270,
+            crop: Crop {
+                x: 0.1,
+                y: 0.0,
+                width: 0.5,
+                height: 1.0,
+            },
+            marks: Vec::new(),
+        };
+        let plan = edited_plan(&android, &edit, &Compression::default()).unwrap();
+        let args = helper_transcode_args(
+            Path::new("in.mp4"),
+            Path::new("out.mp4"),
+            &android,
+            &plan,
+            &Compression::default(),
+        );
+        assert_eq!(
+            args[..3],
+            ["transcode", "in.mp4", "out.mp4"].map(std::ffi::OsString::from)
+        );
+        let job: serde_json::Value = serde_json::from_str(&args[3].to_string_lossy()).unwrap();
+        assert_eq!(
+            job,
+            serde_json::json!({
+                "width": 540, "height": 1920, "kbps": 4000, "audio_kbps": 128,
+                "duration_ms": 4000,
+                "edit": {"rotation": 270, "crop": [108, 0, 540, 1920]},
+            })
+        );
+        let plain = video_plan(&android, true, &Compression::default()).unwrap();
+        let args = helper_transcode_args(
+            Path::new("in.mp4"),
+            Path::new("out.mp4"),
+            &android,
+            &plain,
+            &Compression::default(),
+        );
+        assert!(args[3].to_string_lossy().contains(r#""edit":null"#));
     }
 
     /// End to end with a real FFmpeg (`CAPER_FFMPEG=/usr/bin/ffmpeg`), when one

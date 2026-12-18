@@ -67,7 +67,7 @@ export default function DropOverlay({
             </span>
           ))}
           <span ref={caper} className="chat-drop-character">
-            <img src={dailyIconUrl(character)} alt="" width="256" height="256" draggable={false} />
+            <img src={dailyIconUrl(character)} alt="" width="256" height="256" draggable={false} decoding="async" />
           </span>
         </div>
         <strong>{title}</strong>

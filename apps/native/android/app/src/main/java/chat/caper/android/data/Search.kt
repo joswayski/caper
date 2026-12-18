@@ -448,12 +448,28 @@ data class SearchHit(
 }
 
 @Serializable
+data class SearchCorrection(
+    val from: String = "",
+    val to: String = "",
+)
+
+@Serializable
+data class SearchDidYouMean(
+    val query: String = "",
+    val corrections: List<SearchCorrection> = emptyList(),
+) {
+    val displayLabel: String
+        get() = if (corrections.size == 1) corrections[0].to else query
+}
+
+@Serializable
 data class SearchPage(
     val results: List<SearchHit> = emptyList(),
     val hasMore: Boolean = false,
     val nextOffset: Int? = null,
     val engine: String = "",
     val sort: String = "relevant",
+    val didYouMean: SearchDidYouMean? = null,
 )
 
 @Serializable

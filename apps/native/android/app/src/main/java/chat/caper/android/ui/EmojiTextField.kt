@@ -32,7 +32,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import chat.caper.android.R
 import chat.caper.android.data.FormatStyle
-import chat.caper.android.data.selectionStyles
+import chat.caper.android.data.selectionToolbarMasks
 import chat.caper.android.data.toggleFormat
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -40,8 +40,10 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -72,10 +74,6 @@ import kotlin.math.roundToInt
 
 private val FormatEnterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val FormatExitEase = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
-private val FORMAT_STYLE_BITS = intArrayOf(
-    FormatStyle.BOLD, FormatStyle.ITALIC, FormatStyle.UNDERLINE, FormatStyle.STRIKETHROUGH,
-    FormatStyle.CODE, FormatStyle.CODE_BLOCK, FormatStyle.QUOTE, FormatStyle.SPOILER,
-)
 
 /** Material's usual composer decoration, with non-consuming emoji inspection on its actual text. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,12 +147,18 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var name by remember(value.text) { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf<String?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var pending by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
-    val transformed = remember(value.annotatedString, visualTransformation) { visualTransformation.filter(value.annotatedString) }
+    val transformedCache = remember {
+        object {
+            var annotated: AnnotatedString? = null
+            var transformation: VisualTransformation? = null
+            var result: TransformedText? = null
+        }
+    }
     /**
      * The selection with [style] (a [FormatStyle] bit) toggled through the shared toolbar logic, or null when it
      * can't be formatted without changing its text or a link, or would pass the 4,000-character limit.
@@ -167,15 +171,29 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         onValueChange(TextFieldValue(result.text, TextRange(result.start, result.end)))
     }
     val currentRanges by rememberUpdatedState(ranges)
-    val currentTransformed by rememberUpdatedState(transformed)
+    val currentAnnotated by rememberUpdatedState(value.annotatedString)
+    val currentTransformation by rememberUpdatedState(visualTransformation)
     LaunchedEffect(scroll.value, enabled) { pending?.cancel(); name = null }
+    LaunchedEffect(value.text) { pending?.cancel(); name = null }
     LaunchedEffect(focused) { if (!focused) { pending?.cancel(); name = null } }
     DisposableEffect(Unit) { onDispose { pending?.cancel() } }
     fun at(point: Offset): Triple<Int, Int, String>? {
+        val activeRanges = currentRanges
+        if (activeRanges.isEmpty()) return null
         val result = layout ?: return null
-        val t = currentTransformed
+        val annotated = currentAnnotated
+        val transformation = currentTransformation
+        val t = if (transformedCache.annotated == annotated && transformedCache.transformation == transformation) {
+            transformedCache.result!!
+        } else {
+            transformation.filter(annotated).also {
+                transformedCache.annotated = annotated
+                transformedCache.transformation = transformation
+                transformedCache.result = it
+            }
+        }
         if (result.layoutInput.text.text != t.text.text) return null
-        return currentRanges.firstOrNull { range ->
+        return activeRanges.firstOrNull { range ->
             (range.first until range.second).any {
                 result.getBoundingBox(t.offsetMapping.originalToTransformed(it)).contains(point)
             }
@@ -187,6 +205,7 @@ private val FORMAT_STYLE_BITS = intArrayOf(
             if (next.text != value.text) {
                 pending?.cancel()
                 pending = null
+                name = null
             }
             // Never rewrite a live IME composition. Normal edits discard only delimiters
             // that were previously hidden and are no longer valid after the edit.
@@ -278,21 +297,12 @@ private val FORMAT_STYLE_BITS = intArrayOf(
                                         val lastMasks = remember { IntArray(2) }
                                         val currentMasks = remember(showFormat, value.text, value.selection.min, value.selection.max) {
                                             if (!showFormat) null
-                                            else {
-                                                val styleMask = selectionStyles(value.text, value.selection.min, value.selection.max)
-                                                var allowedMask = 0
-                                                for (bit in FORMAT_STYLE_BITS) {
-                                                    if (toggleFormat(value.text, value.selection.min, value.selection.max, bit) != null) {
-                                                        allowedMask = allowedMask or bit
-                                                    }
-                                                }
-                                                styleMask to allowedMask
-                                            }
+                                            else selectionToolbarMasks(value.text, value.selection.min, value.selection.max)
                                         }
                                         SideEffect {
                                             if (currentMasks != null) {
-                                                lastMasks[0] = currentMasks.first
-                                                lastMasks[1] = currentMasks.second
+                                                lastMasks[0] = currentMasks and 0xFF
+                                                lastMasks[1] = (currentMasks ushr 8) and 0xFF
                                             }
                                         }
                                         AnimatedVisibility(
@@ -309,8 +319,8 @@ private val FORMAT_STYLE_BITS = intArrayOf(
                                             Surface(Modifier.padding(top = 6.dp), color = Surface, shape = PopoverShape) {
                                                 // Eight buttons can outgrow a narrow composer: scroll rather than squeeze them.
                                                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                                    val styles = currentMasks?.first ?: lastMasks[0]
-                                                    val allowedMask = currentMasks?.second ?: lastMasks[1]
+                                                    val styles = currentMasks?.and(0xFF) ?: lastMasks[0]
+                                                    val allowedMask = currentMasks?.ushr(8)?.and(0xFF) ?: lastMasks[1]
                                                     // Pressed when some of the selection already has the style; unavailable when formatting
                                                     // would change its text or split a link (web).
                                                     @Composable fun StyleButton(style: Int, label: String, icon: Int) {

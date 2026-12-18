@@ -50,9 +50,25 @@ pub struct Requests {
     /// drain, not another immediate WM_LIVE (Voice requests its release
     /// deadline every time it is read).
     draining: bool,
+    /// Coalesces bursts of `PostMessageW(..., WM_LIVE)` into a single queued
+    /// message until `drain_live` starts draining (mirroring Linux `Wakes`).
+    posted: bool,
 }
 
-/// The window as the worker's host: every call posts `WM_LIVE`.
+impl Requests {
+    /// Takes pending UI requests while preserving `posted` / `draining` flags.
+    pub fn take_actions(&mut self) -> Self {
+        Self {
+            wake_after: self.wake_after.take(),
+            front: std::mem::take(&mut self.front),
+            title: self.title.take(),
+            draining: false,
+            posted: false,
+        }
+    }
+}
+
+/// The window as the worker's host: coalesced wakes post `WM_LIVE`.
 #[derive(Clone)]
 pub struct WinHost {
     hwnd: isize,
@@ -60,17 +76,43 @@ pub struct WinHost {
 }
 
 impl WinHost {
-    fn post(&self) {
+    /// Clears the coalescing flag before draining so any wake arriving while
+    /// draining posts another `WM_LIVE`.
+    pub fn clear_pending(&self) {
+        if let Ok(mut r) = self.requests.lock() {
+            r.posted = false;
+        }
+    }
+
+    fn post_raw(&self) {
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_LIVE, WPARAM(0), LPARAM(0));
         }
     }
 
-    fn request(&self, f: impl FnOnce(&mut Requests)) {
-        if let Ok(mut r) = self.requests.lock() {
-            f(&mut r);
+    fn post(&self) {
+        let send = self
+            .requests
+            .lock()
+            .map(|mut r| !std::mem::replace(&mut r.posted, true))
+            .unwrap_or(true);
+        if send {
+            self.post_raw();
         }
-        self.post();
+    }
+
+    fn request(&self, f: impl FnOnce(&mut Requests)) {
+        let send = self
+            .requests
+            .lock()
+            .map(|mut r| {
+                f(&mut r);
+                !std::mem::replace(&mut r.posted, true)
+            })
+            .unwrap_or(true);
+        if send {
+            self.post_raw();
+        }
     }
 }
 
@@ -228,6 +270,8 @@ pub enum Update {
     /// Voice changed: who is in a channel's voice, whether a channel can be
     /// joined, or your call's state.
     Voice,
+    /// Who is speaking in your call changed (lightweight speaking-ring update).
+    VoiceSpeaking,
     /// Something for the header's status line that leaves the sign-in
     /// screen alone (a toast that failed to show, say).
     Warning(String),
@@ -918,6 +962,10 @@ pub struct Live {
     /// gateway last listed them (egui's `channel_rosters`), and when each
     /// session started.
     rosters: HashMap<String, (Vec<core::VoiceOccupant>, Option<u64>)>,
+    /// Dedicated media-watch epoch so same-space channel switches keep the
+    /// same `MediaWatch` and reuse the live WebSocket via `switch_channel`.
+    media_epoch: u64,
+    media_watched: Option<Vec<gateway::MediaChannel>>,
     /// Account-wide activity, including spaces whose gateway isn't open.
     voice_spaces: HashSet<String>,
     voice_activity_at: Option<Instant>,
@@ -1315,6 +1363,8 @@ impl Live {
             space_icon: Default::default(),
             focus: None,
             rosters: HashMap::new(),
+            media_epoch: 0,
+            media_watched: None,
             voice_spaces: HashSet::new(),
             voice_activity_at: None,
             voice_activity_pending: false,
@@ -1362,6 +1412,9 @@ impl Live {
         }
         let generation = self.generation + 1;
         self.worker.send(Command::StopNotifications);
+        self.media_watched = None;
+        self.media_epoch += 1;
+        self.rosters.clear();
         self.worker.send(Command::StopGateway);
         self.worker.send(Command::ClearCredential { generation });
         if let Some(token) = self.token.clone() {
@@ -2187,12 +2240,32 @@ impl Live {
         });
     }
 
+    /// Whether this signed-in account still needs initial profile setup.
+    pub fn needs_profile(&self) -> bool {
+        self.username.is_none() || self.name.trim().is_empty()
+    }
+
+    /// Whether the account has loaded its space list and belongs to none.
+    pub fn has_no_spaces(&self) -> bool {
+        self.spaces.as_ref().is_some_and(|s| s.spaces.is_empty())
+    }
+
+    /// Whether the open view is a solo non-demo space where the viewer can invite people.
+    pub fn solo_space_can_invite(&self) -> bool {
+        self.direct.is_none()
+            && self.detail.as_ref().is_some_and(|d| {
+                !d.space.demo && d.member_count.unwrap_or(d.members.len() as i64) <= 1
+            })
+            && self.can(caper_client::permissions::CREATE_INVITES)
+    }
+
     /// Apply the saved identity to retained snapshots without navigating or
     /// resetting cursors, pending sends, or composer drafts.
     pub fn profile_saved(&mut self, account: &core::Account) {
         if self.account_id.as_deref() != Some(&account.id) {
             return;
         }
+        let was_unset = self.needs_profile();
         let update = core::PersonUpdate::from(account);
         self.feedback_team = account.feedback_team;
         self.debug_enabled = account.debug_enabled;
@@ -2205,6 +2278,9 @@ impl Live {
             .cloned()
             .unwrap_or_default();
         self.account_name.clone_from(&self.name);
+        if was_unset && !self.needs_profile() {
+            self.account(AccountOperation::LoadOfficialSpace);
+        }
         if let Some(author) = &mut self.author {
             author.apply_person(&update);
         }
@@ -2284,8 +2360,10 @@ impl Live {
         });
         self.token = Some(token);
         self.check_klipy();
-        // Whether to offer the official Caper space, once the spaces are in.
-        self.account(AccountOperation::LoadOfficialSpace);
+        // Whether to offer the official Caper space, once profile setup is complete.
+        if !self.needs_profile() {
+            self.account(AccountOperation::LoadOfficialSpace);
+        }
         // The DM list arrives with the account (`SignedInDirects`).
         // Blocked people's DMs show the blocked bar; muted ones their bell.
         self.load_blocks();
@@ -3999,12 +4077,12 @@ impl Live {
         }
         let mut root = None;
         let mut deleted = false;
-        for m in self.timeline.messages() {
-            if m.id == id {
-                root = m.thread_root_id.clone();
-                deleted = m.is_deleted();
-            }
-            if m.seq.parse::<u64>().is_ok_and(|seq| seq > old) && m.id != id && self.in_channel(m) {
+        if let Some(m) = self.timeline.get(id) {
+            root = m.thread_root_id.clone();
+            deleted = m.is_deleted();
+        }
+        for m in self.timeline.messages_after(old) {
+            if m.id != id && self.in_channel(m) {
                 out.push(Update::Message(Box::new(self.shown(m))));
             }
         }
@@ -4023,11 +4101,7 @@ impl Live {
         }
         // A thread reply also changes its root's summary.
         for id in [Some(id), root.as_deref()].into_iter().flatten() {
-            if let Some(m) = self
-                .timeline
-                .messages()
-                .find(|m| m.id == id && self.in_channel(m))
-            {
+            if let Some(m) = self.timeline.get(id).filter(|m| self.in_channel(m)) {
                 out.push(Update::Message(Box::new(self.shown(m))));
             }
         }
@@ -4119,8 +4193,8 @@ impl Live {
         id == t.root
             || self
                 .timeline
-                .messages()
-                .any(|m| m.id == id && m.thread_root_id.as_deref() == Some(&t.root))
+                .get(id)
+                .is_some_and(|m| m.thread_root_id.as_deref() == Some(&t.root))
     }
 
     /// A message as the viewer sees it: your pending reactions drawn over
@@ -5802,6 +5876,21 @@ impl Live {
     }
 
     /// Removes the reply dialog's staged file `k`, cancelling its upload.
+    pub fn drop_activity_reply(&mut self) -> bool {
+        let Some(r) = self.activity_reply.take() else {
+            return false;
+        };
+        if r.editable() {
+            let ids = r
+                .files
+                .iter()
+                .filter_map(|file| file.uploaded_id())
+                .collect();
+            self.cancel_assets(ids);
+        }
+        true
+    }
+
     pub fn remove_activity_file(&mut self, k: usize) {
         let Some(r) = self.activity_reply.as_mut().filter(|r| r.editable()) else {
             return;
@@ -5858,6 +5947,7 @@ impl Live {
             .retry_id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        r.active_client_id = Some(client_id.clone());
         self.worker.send(Command::SendActivity {
             epoch: self.account_epoch,
             item: r.item.clone(),
@@ -6071,6 +6161,21 @@ impl Live {
                 }
             })
             .collect()
+    }
+
+    /// When channel `id`'s voice session started (ms since the epoch), for
+    /// its card's shared timer: your call's clock once it is connected, else
+    /// the gateway's for anyone else's room. None while you are joining.
+    pub fn voice_started(&self, id: &str) -> Option<u64> {
+        if self.own_call(id) {
+            return self
+                .voice
+                .session_started_at
+                .filter(|_| matches!(self.voice.state.phase, Phase::Connected(_)));
+        }
+        self.rosters
+            .get(id)
+            .and_then(|(people, started)| started.filter(|_| !people.is_empty()))
     }
 
     pub fn voice_speaking(&self, channel: &str, p: &core::VoiceOccupant) -> bool {
@@ -6752,8 +6857,20 @@ impl Live {
     /// still be in older history: its read sequence and unread count. Not in
     /// a View original window, which has no divider.
     pub fn unread_snapshot(&self) -> Option<(u64, u64)> {
+        let marked_here = self
+            .marked
+            .as_ref()
+            .is_some_and(|(c, root, _)| root.is_none() && self.channel.as_ref() == Some(c));
+        if self.window.is_some() || self.unread_pending || marked_here {
+            return None;
+        }
+        let oldest_seq = self
+            .timeline
+            .messages()
+            .next()
+            .and_then(|m| m.seq.parse::<u64>().ok());
         self.unread
-            .filter(|_| self.window.is_none() && !self.unread_pending)
+            .filter(|(read, _, _)| oldest_seq.is_none_or(|oldest| oldest > read.saturating_add(1)))
             .map(|(read, _, count)| (read, count))
     }
 
@@ -7653,6 +7770,9 @@ impl Live {
                 self.release_parked();
                 self.generation += 1;
                 self.navigation += 1;
+                self.media_watched = None;
+                self.media_epoch += 1;
+                self.rosters.clear();
                 self.worker.send(Command::StopGateway);
                 self.detail = None;
                 self.pending_space = None;
@@ -8273,11 +8393,12 @@ impl Live {
         })
     }
 
-    /// Reads the call's reports (egui's `receive`). Whether what voice
-    /// shows changed.
-    fn receive_voice(&mut self) -> bool {
+    /// Reads the call's reports (egui's `receive`). Returns `(voice_changed, speaking_changed)`.
+    fn receive_voice(&mut self) -> (bool, bool) {
         let input = self.voice.preferences.input.clone();
+        let prev_speaking_rev = self.voice.speaking_revision();
         self.voice.receive();
+        let speaking_changed = self.voice.speaking_revision() != prev_speaking_rev;
         if let Some(sound) = self.voice.take_sound() {
             sound.play(self.voice.preferences.master_percent);
         }
@@ -8295,10 +8416,10 @@ impl Live {
         // And what the Audio test shows.
         let seen = Some(VoiceSeen::of(self));
         if seen == self.voice_seen {
-            return false;
+            return (false, speaking_changed);
         }
         self.voice_seen = seen;
-        true
+        (true, speaking_changed)
     }
 
     /// What the inbox card shows (egui's `activity_dialog` rows).
@@ -8462,11 +8583,13 @@ impl Live {
         {
             self.refresh_membership();
         }
-        let voice = self.receive_voice();
+        let (voice, voice_speaking) = self.receive_voice();
         let events: Vec<Event> = self.worker.events.try_iter().collect();
         let mut out = std::mem::take(&mut self.queued);
         if voice {
             out.push(Update::Voice);
+        } else if voice_speaking {
+            out.push(Update::VoiceSpeaking);
         }
         for event in events {
             self.handle(event, &mut out);
@@ -8660,6 +8783,9 @@ impl Live {
                         self.discard_voice_sends();
                         self.release_parked();
                         self.generation += 1;
+                        self.media_watched = None;
+                        self.media_epoch += 1;
+                        self.rosters.clear();
                         self.worker.send(Command::StopGateway);
                         self.feedback_visit = None;
                         self.reactions.clear();
@@ -8860,7 +8986,6 @@ impl Live {
                     }
                     // The space's joined channels' voice rosters, as egui
                     // watches them; none in a request or a blocked DM.
-                    self.rosters.clear();
                     let quiet = direct
                         && self.directs.iter().any(|d| {
                             d.id == channel
@@ -8875,22 +9000,31 @@ impl Live {
                             demo: false,
                         }
                     });
+                    let channels: Vec<gateway::MediaChannel> = call
+                        .into_iter()
+                        .chain(
+                            detail
+                                .iter()
+                                .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
+                                .filter(|(_, c)| c.joined && !quiet)
+                                .map(|(d, c)| gateway::MediaChannel {
+                                    id: c.id.clone(),
+                                    demo: d.space.demo,
+                                }),
+                        )
+                        .take(gateway::MAX_MEDIA_CHANNELS)
+                        .collect();
+                    // Keep the media epoch and rosters intact across same-space
+                    // channel switches so `worker.rs` reuses the open WebSocket
+                    // via `switch_channel` instead of reconnecting from scratch.
+                    if self.media_watched.as_ref() != Some(&channels) {
+                        self.media_epoch += 1;
+                        self.rosters.clear();
+                        self.media_watched = Some(channels.clone());
+                    }
                     let media = gateway::MediaWatch {
-                        epoch: current,
-                        channels: call
-                            .into_iter()
-                            .chain(
-                                detail
-                                    .iter()
-                                    .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
-                                    .filter(|(_, c)| c.joined && !quiet)
-                                    .map(|(d, c)| gateway::MediaChannel {
-                                        id: c.id.clone(),
-                                        demo: d.space.demo,
-                                    }),
-                            )
-                            .take(gateway::MAX_MEDIA_CHANNELS)
-                            .collect(),
+                        epoch: self.media_epoch,
+                        channels,
                     };
                     out.push(Update::Loaded(Box::new((conversation, ids))));
                     if let Some((_, channel)) =
@@ -9735,17 +9869,25 @@ impl Live {
                 channel,
                 participants,
                 session_started_at,
-            }) if generation == current => {
+            }) if generation == self.media_epoch => {
                 let started = session_started_at.filter(|_| !participants.is_empty());
-                self.rosters.insert(channel, (participants, started));
-                out.push(Update::Voice);
+                let changed =
+                    self.rosters
+                        .get(&channel)
+                        .is_none_or(|(existing, existing_started)| {
+                            existing != &participants || *existing_started != started
+                        });
+                if changed {
+                    self.rosters.insert(channel, (participants, started));
+                    out.push(Update::Voice);
+                }
             }
             // A channel whose voice you lost access to; a call in it ends.
             Event::Gateway(gateway::GatewayEvent::VoiceUnavailable {
                 generation,
                 channel,
                 revoked,
-            }) if generation == current => {
+            }) if generation == self.media_epoch => {
                 self.rosters.remove(&channel);
                 if revoked {
                     self.voice.revoke_channel(&channel);
@@ -9753,7 +9895,7 @@ impl Live {
                 out.push(Update::Voice);
             }
             Event::Gateway(gateway::GatewayEvent::VoiceReset { generation })
-                if generation == current =>
+                if generation == self.media_epoch =>
             {
                 self.rosters.clear();
                 out.push(Update::Voice);
@@ -9844,12 +9986,16 @@ impl Live {
                 members,
                 ..
             }) if generation == current => {
-                self.presence_space = self.detail.as_ref().map(|d| d.space.id.clone());
-                self.presence_first = members
+                let next_space = self.detail.as_ref().map(|d| d.space.id.clone());
+                let next_first: HashMap<String, model::Presence> = members
                     .into_iter()
                     .map(|p| (p.user_id, model::Presence::from_status(&p.status)))
                     .collect();
-                out.push(Update::Presence(self.presence()));
+                if self.presence_space != next_space || self.presence_first != next_first {
+                    self.presence_space = next_space;
+                    self.presence_first = next_first;
+                    out.push(Update::Presence(self.presence()));
+                }
             }
             Event::Gateway(gateway::GatewayEvent::ExtraPresence {
                 generation,
@@ -10601,14 +10747,15 @@ impl Live {
                 send,
                 result,
             } if epoch == self.account_epoch => {
-                let Some(r) = self
-                    .activity_reply
-                    .as_mut()
-                    .filter(|r| r.item.draft_key() == send.person)
-                else {
+                let Some(r) = self.activity_reply.as_mut().filter(|r| {
+                    r.sending
+                        && r.item.draft_key() == send.person
+                        && r.active_client_id.as_deref() == Some(send.client_id.as_str())
+                }) else {
                     return;
                 };
                 r.sending = false;
+                r.active_client_id = None;
                 r.status = None;
                 let share = r.share.take();
                 let gif = share.is_some();

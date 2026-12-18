@@ -1,72 +1,133 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { performance } from "node:perf_hooks";
 import { test } from "vitest";
-import * as ort from "onnxruntime-web";
-import { DpdfnetStream } from "../../public/audio/dpdfnet8-v2/dsp.js";
 
-const assets = new URL("../../public/audio/dpdfnet8-v2/", import.meta.url);
+const audio = new URL("../../public/audio/", import.meta.url);
+const assets = new URL("dpdfnet8-v2/", audio);
+const reference = new URL("../../../native/denoise/tests/data/", import.meta.url);
+const models = {
+  8: [
+    "dpdfnet8-v2/dpdfnet8_48khz_hr.onnx",
+    14_857_107,
+    "7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631",
+  ],
+  2: [
+    "dpdfnet2-v1/dpdfnet2_48khz_hr.onnx",
+    10_493_337,
+    "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b",
+  ],
+} as const;
 
-test("shipped browser ONNX runtime is the intact pinned WASM binary", async () => {
-  // Model inference below uses node_modules; also verify the bytes actually served to browsers.
-  const wasm = await readFile(new URL("ort-wasm-simd-threaded.wasm", assets));
-  assert.equal(wasm.length, 11_905_541);
-  assert.equal(
-    createHash("sha256").update(wasm).digest("hex"),
-    "45eaee27761ad883742a8d4b8fce1538d60ce43b51adf1726fafccc59b8c1a15",
-  );
-  assert.equal(WebAssembly.validate(wasm), true);
+/** Recorded speech in noise and ONNX Runtime 1.23.2's output for it
+ * (apps/native/denoise/tests/data/reference.py). */
+async function speechInNoise(profile: 8 | 2) {
+  const pcm = await readFile(new URL("speech-noise.s16", reference));
+  const input = Float32Array.from(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2), (v) => v / 32768);
+  const expected = await readFile(new URL(`ort-dpdfnet${profile}.f32`, reference));
+  return { input, expected: new Float32Array(expected.buffer, expected.byteOffset, expected.length / 4) };
+}
+
+/** Every output sample within half a 16-bit step of ONNX Runtime's: capture
+ * leaves the device as 16-bit PCM, so a smaller difference moves a sent
+ * sample by at most one 16-bit step, if at all. */
+function assertMatchesOnnxRuntime(actual: Float32Array, expected: Float32Array) {
+  assert.equal(actual.length, expected.length);
+  let largest = 0;
+  for (let i = 0; i < actual.length; i++) largest = Math.max(largest, Math.abs(actual[i] - expected[i]));
+  assert.ok(largest < 0.5 / 32768, `largest difference ${largest}`);
+}
+
+test("pinned models are the intact CEVA exports", async () => {
+  for (const [path, size, hash] of Object.values(models)) {
+    const model = await readFile(new URL(path, audio));
+    assert.equal(model.length, size);
+    assert.equal(createHash("sha256").update(model).digest("hex"), hash);
+  }
 });
 
-test("pinned DPDFNet-8 model performs stateful inference on real spectra", async () => {
-  ort.env.wasm.numThreads = 1;
-  const model = await readFile(new URL("dpdfnet8_48khz_hr.onnx", assets));
-  assert.equal(model.length, 14_857_107);
-  assert.equal(
-    createHash("sha256").update(model).digest("hex"),
-    "7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631",
-  );
-  const metadata = JSON.parse(await readFile(new URL("metadata.json", assets), "utf8"));
-  assert.equal(metadata.erbNormInit.length, 481);
-  assert.equal(metadata.specNormInit.length, 96);
-  const state = new Float32Array(metadata.stateSize);
-  state.set(metadata.erbNormInit);
-  state.set(metadata.specNormInit, metadata.erbNormStateSize);
-  const session = await ort.InferenceSession.create(model, { executionProviders: ["wasm"] });
-  let calls = 0;
-  const stream = new DpdfnetStream(async (spec: Float32Array, current: Float32Array) => {
-    const result = await session.run({
-      spec: new ort.Tensor("float32", spec, [1, 1, 481, 2]),
-      state_in: new ort.Tensor("float32", current, [metadata.stateSize]),
-    });
-    calls++;
-    return { spec: result.spec_e.data as Float32Array, state: result.state_out.data as Float32Array };
-  }, state);
-  const started = performance.now();
-  let energy = 0;
-  for (let frame = 0; frame < 8; frame++) {
-    const input = Float32Array.from(
-      { length: 480 },
-      (_, i) => 0.05 * Math.sin((2 * Math.PI * 440 * (frame * 480 + i)) / 48_000),
-    );
-    const output = await stream.process(input);
-    assert.equal(output.length, 480);
-    assert.ok(output.every(Number.isFinite));
-    if (frame > 1) for (const sample of output) energy += sample * sample;
+test("browser engine is self-contained WebAssembly", async () => {
+  const module = await WebAssembly.compile(await readFile(new URL("dpdfnet-engine-v1/caper_denoise.wasm", audio)));
+  assert.deepEqual(WebAssembly.Module.imports(module), []);
+  const exports = WebAssembly.Module.exports(module).map(({ name }) => name);
+  for (const name of [
+    "memory",
+    "caper_alloc",
+    "caper_engine_new",
+    "caper_engine_hop",
+    "caper_engine_reset",
+    "caper_engine_process",
+  ])
+    assert.ok(exports.includes(name), name);
+});
+
+test("DPDFNet-8 worker matches ONNX Runtime on recorded speech in noise", async (t) => {
+  const messages: any[] = [];
+  const globals = {
+    location: { href: "https://caper.test/audio/dpdfnet-engine-v1/worker.js?model=8" },
+    postMessage: (message: unknown) => messages.push(message),
+    onmessage: null as null | ((event: { data: unknown }) => void),
+    // The worker downloads its engine and model relative to its own URL.
+    fetch: async (url: URL) => new Response(await readFile(url)),
+  };
+  const saved = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  t.onTestFinished(() => {
+    for (const [key, descriptor] of saved)
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+  });
+  for (const [key, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  await import(/* @vite-ignore */ new URL("dpdfnet-engine-v1/worker.js", audio).href);
+  assert.deepEqual(messages.splice(0), [{ type: "ready" }]);
+
+  // The page sends the first hops; then the worklet's port takes over
+  // mid-stream, as when a prepared worker is handed to a live capture.
+  const { input, expected } = await speechInNoise(8);
+  const output = new Float32Array(input.length);
+  const worklet: any[] = [];
+  const port = { onmessage: null as any, postMessage: (message: unknown) => worklet.push(message), close() {} };
+  const worker = globalThis as unknown as typeof globals;
+  for (let hop = 0, at = 0; at < input.length; hop++, at += 480) {
+    const samples = input.slice(at, at + 480);
+    if (hop === 20) worker.onmessage!({ data: { type: "port", port } });
+    if (hop < 20) worker.onmessage!({ data: { type: "process", samples: samples.buffer } });
+    else port.onmessage({ data: { type: "process", samples: samples.buffer } });
+    const { type, samples: processed, duration } = hop < 20 ? messages.pop() : worklet.pop();
+    assert.equal(type, "output");
+    if (hop < 20) assert.ok(duration >= 0);
+    output.set(new Float32Array(processed), at);
   }
-  const elapsed = performance.now() - started;
-  assert.equal(calls, 8);
-  assert.ok(energy > 0, "actual model output must not remain silent");
-  // Diagnostic only: shared CI/orb CPU speed is not a correctness gate.
-  console.log(
-    `DPDFNet-8: ${(elapsed / calls).toFixed(1)} ms/hop (${elapsed.toFixed(0)} ms total; includes startup, not a sustained benchmark)`,
+  assertMatchesOnnxRuntime(output, expected);
+  assert.deepEqual(
+    messages.map(({ type, hops }) => ({ type, hops })),
+    [{ type: "stats", hops: 50 }],
   );
-  await session.release();
+});
+
+test("DPDFNet-2 matches ONNX Runtime through the browser engine, and reset starts a fresh capture", async () => {
+  const wasm = await readFile(new URL("dpdfnet-engine-v1/caper_denoise.wasm", audio));
+  const exports = (await WebAssembly.instantiate(wasm, {})).instance.exports as Record<string, any>;
+  const model = await readFile(new URL(models[2][0], audio));
+  const at = exports.caper_alloc(model.length);
+  new Uint8Array(exports.memory.buffer, at, model.length).set(model);
+  const engine = exports.caper_engine_new(at, model.length);
+  assert.ok(engine);
+  const { input, expected } = await speechInNoise(2);
+  for (let pass = 0; pass < 2; pass++) {
+    const output = new Float32Array(input.length);
+    for (let at = 0; at < input.length; at += 480) {
+      new Float32Array(exports.memory.buffer, exports.caper_engine_hop(engine), 480).set(input.subarray(at, at + 480));
+      assert.equal(exports.caper_engine_process(engine), 1);
+      output.set(new Float32Array(exports.memory.buffer, exports.caper_engine_hop(engine), 480), at);
+    }
+    assertMatchesOnnxRuntime(output, expected);
+    exports.caper_engine_reset(engine);
+  }
 });
 
 async function loadWorklet() {
-  const code = await readFile(new URL("worklet-v4.js", assets), "utf8");
+  const code = await readFile(new URL("worklet-v5.js", assets), "utf8");
   const messages: unknown[] = [];
   let Processor: any;
   new Function("AudioWorkletProcessor", "registerProcessor", code)(
@@ -79,20 +140,6 @@ async function loadWorklet() {
   );
   return { processor: new Processor(), messages };
 }
-
-test("DPDFNet identity STFT has one-hop alignment and unity gain", async () => {
-  const identity = new DpdfnetStream(async (spec, state) => ({ spec, state }), new Float32Array());
-  const input = Float32Array.from(
-    { length: 480 * 8 },
-    (_, i) => 0.13 * Math.sin((2 * Math.PI * 997 * i) / 48_000) + (i === 731 ? 0.7 : 0),
-  );
-  const output = new Float32Array(input.length);
-  for (let at = 0; at < input.length; at += 480) output.set(await identity.process(input.subarray(at, at + 480)), at);
-  assert.ok(output.subarray(0, 480).every((sample) => sample === 0));
-  let maxError = 0;
-  for (let i = 480; i < output.length; i++) maxError = Math.max(maxError, Math.abs(output[i] - input[i - 480]));
-  assert.ok(maxError < 2e-6, `identity reconstruction error ${maxError}`);
-});
 
 test("DPDFNet adapter prebuffers three hops and stays continuous across variable callbacks and response jitter", async () => {
   const { processor, messages } = await loadWorklet();

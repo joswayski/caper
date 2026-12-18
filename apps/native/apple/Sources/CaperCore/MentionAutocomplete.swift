@@ -274,6 +274,7 @@ enum MentionAutocomplete {
 
     /// Complete locally known names, without changing the editable text or its UTF-16 offsets.
     static func draftHighlights(in text: String, source: MentionSource) -> [NSRange] {
+        guard text.utf8.contains(0x40) else { return [] }
         let people = Set(source.members.map { $0.username.lowercased() })
         return tokens(in: text).filter { token in
             switch token.name {
@@ -289,6 +290,7 @@ enum MentionAutocomplete {
     /// Every grammar token in `text`, in order (names of 1–32 characters):
     /// shared/messages/mentions.rs, through Rust.
     static func tokens(in text: String) -> [MentionToken] {
+        guard text.utf8.contains(0x40) else { return [] }
         var source = text
         return source.withUTF8 { bytes in
             let spans = caper_mobile_mention_spans(bytes.baseAddress, bytes.count)

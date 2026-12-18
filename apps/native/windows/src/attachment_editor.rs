@@ -480,7 +480,7 @@ impl Editor {
                 } else if self.kind == Some(Kind::Video)
                     && !self.still.as_ref().is_some_and(|s| s.marks)
                 {
-                    "Drawing on videos needs a newer FFmpeg than this build includes."
+                    "Drawing on videos isn\u{2019}t available in this build yet."
                 } else if self.kind == Some(Kind::Video) {
                     "Edits apply to the whole video; preview shows one frame."
                 } else {
@@ -1016,8 +1016,10 @@ impl App {
         match p {
             Part::Done => {
                 // A space icon uploads on Done, edited or not, as on web.
+                // Passing Some(edit) even when unedited ensures "Edit still
+                // image" on an animated icon saves a still frame.
                 if let Some((space, mut picked)) = e.space_icon.clone() {
-                    picked.edit = e.edit.is_edited().then(|| e.edit.clone());
+                    picked.edit = Some(e.edit.clone());
                     self.close_attachment_editor();
                     self.space_icon_edited(space, picked);
                     return;

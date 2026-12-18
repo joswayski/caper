@@ -147,9 +147,19 @@ import QuartzCore
     }()
     private let emptyTitle = NativeStyle.label("", size: 16, bold: true)
     private let emptyNote = NativeStyle.label("", size: 12)
-    /// Message <owner>, when the open space has no channels to browse and you can't create one.
+    /// Primary CTA on the empty stage or solo empty channel:
+    /// Message <owner>, Create your first space, or Invite people.
     private lazy var emptyAction = NativeButton("", primary: true) { [weak self] in
-        guard let self else { return }; Task { await self.model.messageSpaceOwner() }
+        guard let self else { return }
+        if self.model.chat.channelID == nil && self.model.selectedDirectMessageID == nil && self.model.visit == nil {
+            if self.model.spaces.isEmpty {
+                self.dialogs.show(.createSpace, in: self)
+            } else {
+                Task { await self.model.messageSpaceOwner() }
+            }
+        } else if self.model.soloSpaceCanInvite, let spaceID = self.model.detail?.space.id {
+            self.dialogs.show(.invitePeople(spaceID: spaceID, channelID: self.model.chat.channelID), in: self)
+        }
     }
     private var shownEmptyCaperKey: String?
     /// Under the status row and composer, which float over the timeline's end.
@@ -260,6 +270,20 @@ import QuartzCore
     /// clears it, since replacing text resets its attributes even when the
     /// text comes out the same.
     private var highlighted: (text: String, source: MentionSource)?
+    private struct SuggestionRefreshKey: Equatable {
+        let text: String
+        let selection: NSRange
+        let mentions: MentionSource
+        let editable: Bool
+        let fieldHidden: Bool
+        let focused: Bool
+        let hasMarkedText: Bool
+        let dismissed: Bool
+        let formatDismissed: Bool
+        let selectingDeletion: Bool
+    }
+    private var lastSuggestionRefreshKey: SuggestionRefreshKey?
+    private var lastDraftSuggestionState: (text: String, selection: NSRange)?
     /// The style web carries between typed keys (shared/messages/composer.rs).
     private var typing = ComposerTyping()
     private lazy var send = NativeButton("Send") { [weak self] in self?.submit() }
@@ -339,7 +363,10 @@ import QuartzCore
         emptyNote.textColor = NativeStyle.muted
         emptyNote.lineBreakMode = .byWordWrapping
         emptyNote.maximumNumberOfLines = 0
-        emptyAction.isHidden = true
+        let canInvite = model.soloSpaceCanInvite && model.detail?.space.id != nil
+        emptyAction.title = canInvite ? "Invite people" : ""
+        emptyAction.setAccessibilityLabel(emptyAction.title)
+        emptyAction.isHidden = !canInvite
         [emptyCaper, emptyTitle, emptyNote, emptyAction].forEach { emptyState.addSubview($0) }
         browse.setAccessibilityIdentifier("open-navigation")
         searchButton.setAccessibilityIdentifier("channel-search")
@@ -523,11 +550,13 @@ import QuartzCore
                 _ = self.model.chat.discardRejected()
             }
         }
-        timeline.visibleMessagesChanged = { [weak self] ids in
-            guard let self, self.inThread, self.visibleReplyIDs != ids else { return }
-            self.visibleReplyIDs = ids
-            // Model observations never run inside the timeline's layout pass.
-            DispatchQueue.main.async { [weak self] in self?.acknowledgeVisibleThread() }
+        if inThread {
+            timeline.visibleMessagesChanged = { [weak self] ids in
+                guard let self, self.inThread, self.visibleReplyIDs != ids else { return }
+                self.visibleReplyIDs = ids
+                // Model observations never run inside the timeline's layout pass.
+                DispatchQueue.main.async { [weak self] in self?.acknowledgeVisibleThread() }
+            }
         }
         timeline.messageMenu = { [weak self] message, anchor in self?.messageMenu(message, anchor: anchor) }
         timeline.messageAction = { [weak self] message, action, anchor in self?.messageAction(message, action: action, anchor: anchor) }
@@ -604,10 +633,15 @@ import QuartzCore
             self.timeline.canLoadOlder = self.inThread ? chat.threadHasMore && !chat.threadLoading && chat.threadError == nil
                 : chat.hasMore && !chat.loading && !chat.loadingOlder && chat.olderError == nil
             let root = self.inThread ? chat.threadRootID : nil
-            let ids = Set((self.inThread ? chat.threadMessages : chat.channelMessages).map(\.id))
-            let projected = chat.displayedMessages
-            let visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
-                + projected.filter { ids.contains($0.id) }
+            let visible: [ChatMessage]
+            if self.inThread {
+                let ids = Set(chat.threadMessages.map(\.id))
+                let projected = chat.displayedMessages
+                visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
+                    + projected.filter { ids.contains($0.id) }
+            } else {
+                visible = chat.displayedChannelMessages
+            }
             let identity = [self.dialogs.conversationContext, root ?? "channel"].joined(separator: ":")
             let newMessagesID = self.inThread ? nil : self.model.channelNewMessagesDividerID()
             self.timeline.newMessagesID = newMessagesID
@@ -1107,9 +1141,9 @@ import QuartzCore
                     : (manage ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
             emptyNote.textColor = NativeStyle.muted
             emptyNote.isHidden = false
-            emptyAction.title = owner.map { "Message \($0.displayName)" } ?? ""
+            emptyAction.title = noSpaces ? "Create your first space" : (owner.map { "Message \($0.displayName)" } ?? "")
             emptyAction.setAccessibilityLabel(emptyAction.title)
-            emptyAction.isHidden = owner == nil
+            emptyAction.isHidden = !noSpaces && owner == nil
             emptyState.isHidden = false
             layoutEmptyState()
             return
@@ -1124,7 +1158,10 @@ import QuartzCore
             shownEmptyCaperKey = channelID
             emptyCaper.reset(error: false)
         }
-        emptyAction.isHidden = true
+        let canInvite = model.soloSpaceCanInvite && model.detail?.space.id != nil
+        emptyAction.title = canInvite ? "Invite people" : ""
+        emptyAction.setAccessibilityLabel(emptyAction.title)
+        emptyAction.isHidden = !canInvite
         emptyCaper.isHidden = false
         emptyCaper.isActive = true
         if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {
@@ -1200,6 +1237,8 @@ import QuartzCore
         if composer.string != draft, !composer.hasMarkedText() {
             typing.end()
             highlighted = nil
+            lastSuggestionRefreshKey = nil
+            lastDraftSuggestionState = nil
             composer.string = draft
             composerUndo.removeAllActions()
             composer.setSelectedRange(NSRange(location: composer.string.utf16.count, length: 0))
@@ -1375,7 +1414,22 @@ import QuartzCore
         if chat.composerFocusRequest(inThread: inThread) != nil {
             view.needsLayout = true
         }
-        refreshSuggestions()
+        let mentions = model.composerMentions
+        let currentKey = SuggestionRefreshKey(
+            text: composer.string,
+            selection: composer.selectedRange(),
+            mentions: mentions,
+            editable: composer.isEditable,
+            fieldHidden: composerField.isHidden,
+            focused: composer.isEditable && composer.window?.firstResponder === composer,
+            hasMarkedText: composer.hasMarkedText(),
+            dismissed: suggestionsDismissed,
+            formatDismissed: formatToolbarDismissed,
+            selectingDeletion: composer.selectingDeletion
+        )
+        if lastSuggestionRefreshKey != currentKey {
+            refreshSuggestions(mentions: mentions)
+        }
         if startedRecording {
             typing.end()
             picker.close(restoringFocus: false)
@@ -1837,35 +1891,46 @@ import QuartzCore
     private func draftChanged() {
         composer.needsDisplay = true
         relayoutIfDraftResized()
-        if inThread { model.chat.threadDraft = composer.string }
-        else { model.chat.draft = composer.string; model.chat.draftChanged(composer.string) }
+        let text = composer.string
+        if inThread { model.chat.threadDraft = text }
+        else { model.chat.draft = text; model.chat.draftChanged(text) }
         suggestionsDismissed = false
         refreshSuggestions()
+        lastDraftSuggestionState = (composer.string, composer.selectedRange())
     }
     func textDidEndEditing(_ notification: Notification) {
         if notification.object as? NSTextView === composer {
             typing.end()
+            lastSuggestionRefreshKey = nil
+            lastDraftSuggestionState = nil
             formatToolbar.dismiss()
         }
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !formattingDraft else { return }
-        typing.observe(composer.string, selection: composer.selectedRange())
+        let text = composer.string
+        let selection = composer.selectedRange()
+        typing.observe(text, selection: selection)
+        if let last = lastDraftSuggestionState, last.text == text, last.selection == selection {
+            lastDraftSuggestionState = nil
+            return
+        }
+        lastDraftSuggestionState = nil
         suggestionsDismissed = false
         formatToolbarDismissed = false
         refreshSuggestions()
     }
-    private func refreshSuggestions() {
+    private func refreshSuggestions(mentions precomputedMentions: MentionSource? = nil) {
         guard !formattingDraft else { return }
-        var mentionSource: MentionSource?
+        var mentionSource: MentionSource? = precomputedMentions
         if !composer.hasMarkedText(), let storage = composer.textStorage {
             formattingDraft = true
             let selection = MessageFormatting.normalizedSelection(composer.string, selection: composer.selectedRange())
             if selection != composer.selectedRange() {
                 composer.setSelectedRange(selection, affinity: composer.selectionAffinity, stillSelecting: false)
             }
-            let source = model.composerMentions
+            let source = mentionSource ?? model.composerMentions
             mentionSource = source
             let text = composer.string
             if highlighted.map({ $0.text == text && $0.source == source }) != true {
@@ -1883,20 +1948,35 @@ import QuartzCore
             if !(attributes as NSDictionary).isEqual(to: composer.typingAttributes) { composer.typingAttributes = attributes }
             formattingDraft = false
         }
+        let resolvedMentions = mentionSource ?? model.composerMentions
         let focused = composer.isEditable && composer.window?.firstResponder === composer
         let active = focused && !suggestionsDismissed
-        suggestions.update(active ? NativePresentation.autocomplete(text: composer.string, selection: composer.selectedRange(),
-            markedText: composer.hasMarkedText(), mentions: mentionSource ?? model.composerMentions) : nil)
-        layoutSuggestions()
+        let currentText = composer.string
         let range = composer.selectedRange()
-        let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed
+        let hasMarkedText = composer.hasMarkedText()
+        suggestions.update(active ? NativePresentation.autocomplete(text: currentText, selection: range,
+            markedText: hasMarkedText, mentions: resolvedMentions) : nil)
+        layoutSuggestions()
+        let showFormat = focused && !composerField.isHidden && !hasMarkedText && range.length > 0 && !formatToolbarDismissed
             && !composer.selectingDeletion
         if showFormat {
-            formatToolbar.update(text: composer.string, selection: range)
+            formatToolbar.update(text: currentText, selection: range)
             formatToolbar.present(frame: formatToolbarFrame())
         } else {
             formatToolbar.dismiss()
         }
+        lastSuggestionRefreshKey = SuggestionRefreshKey(
+            text: currentText,
+            selection: range,
+            mentions: resolvedMentions,
+            editable: composer.isEditable,
+            fieldHidden: composerField.isHidden,
+            focused: focused,
+            hasMarkedText: hasMarkedText,
+            dismissed: suggestionsDismissed,
+            formatDismissed: formatToolbarDismissed,
+            selectingDeletion: composer.selectingDeletion
+        )
     }
     private func layoutSuggestions() {
         let width = suggestions.match?.isMention == true ? composerField.frame.width : min(260, composerField.frame.width)
@@ -2086,7 +2166,7 @@ import QuartzCore
             guard !event.modifierFlags.contains(.shift) else { return false }
             acceptSuggestion(suggestions.selected); return true
         case 53:
-            suggestionsDismissed = true; suggestions.update(nil); return true
+            suggestionsDismissed = true; lastSuggestionRefreshKey = nil; lastDraftSuggestionState = nil; suggestions.update(nil); return true
         default: return false
         }
     }
@@ -2102,6 +2182,8 @@ import QuartzCore
         composer.breakUndoCoalescing()
         composer.setSelectedRange(result.selection)
         suggestionsDismissed = true
+        lastSuggestionRefreshKey = nil
+        lastDraftSuggestionState = nil
         suggestions.update(nil)
     }
     private func applyComposerChrome() {
@@ -2118,6 +2200,8 @@ import QuartzCore
 
     @objc private func handleThemeChange() {
         highlighted = nil
+        lastSuggestionRefreshKey = nil
+        lastDraftSuggestionState = nil
         applyComposerChrome()
         emptyTitle.textColor = NativeStyle.text
         emptyNote.textColor = NativeStyle.muted
@@ -2548,7 +2632,7 @@ private final class AppKitTypingDots: NSView {
             x += buttonSize
         }
         setVisibleToAccessibility(false)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
                                        owner: self, userInfo: nil))
         applyTheme()
     }

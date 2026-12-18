@@ -21,7 +21,7 @@ let package = Package(
         // Shared Rust logic (apps/native/mobile), a static XCFramework built by prepare.sh.
         .binaryTarget(name: "CaperMobile", path: ".build/CaperMobile.xcframework"),
         .target(name: "CaperCore", dependencies: [.product(name: "WebRTC", package: "WebRTC"), .product(name: "libwebp", package: "libwebp-Xcode"), "libavif", "CaperMobile"],
-                resources: [.process("EmojiAssets"), .process("CaperAvatars.xcassets"), .process("InvitationAssets.xcassets"), .process("InvitationAssets")]),
+                resources: [.process("EmojiAssets"), .process("AvatarAssets"), .process("CaperAvatars.xcassets"), .process("InvitationAssets.xcassets"), .process("InvitationAssets")]),
         .executableTarget(name: "CaperIOS", dependencies: ["CaperCore"]),
         .testTarget(name: "CaperCoreTests", dependencies: ["CaperCore", .product(name: "WebRTC", package: "WebRTC")]),
     ]

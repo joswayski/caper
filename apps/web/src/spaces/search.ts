@@ -80,12 +80,18 @@ export function formatMatchTimestamp(seconds: number | null | undefined): string
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+export interface SearchDidYouMean {
+  query: string;
+  corrections: { from: string; to: string }[];
+}
+
 export interface SearchResponse {
   results: SearchHit[];
   hasMore: boolean;
   nextOffset: number | null;
   engine: "turbopuffer" | "postgres_fallback" | string;
   sort: SearchSort;
+  didYouMean?: SearchDidYouMean | null;
 }
 
 export interface SearchHistoryItem {

@@ -79,33 +79,40 @@ import QuartzCore
 }
 
 /// Draws a static Multi-strata prismatic waveform for sent and staged voice messages
-/// on both AppKit and UIKit.
+/// on both AppKit and UIKit. Static strata bitmaps are rasterized once per
+/// (waveform, pixel size) and playback progress updates only a CALayer clip mask
+/// and playhead position on the GPU (avoiding 20–30 Hz CPU re-rasterization).
 @MainActor final class NativeVoiceWaveform {
     let layer = CALayer()
+    private let idleLayer = CALayer()
+    private let unplayedLayer = CALayer()
+    private let playedLayer = CALayer()
+    private let playedMask = CALayer()
+    private let playheadLayer = CALayer()
     private var lastBytes: [UInt8]?
     private var seed: VoiceStrataSeed?
+    private var cachedWidth = 0
+    private var cachedHeight = 0
+    private var idleImage: CGImage?
+    private var unplayedImage: CGImage?
+    private var playedImage: CGImage?
+
     init(playedColor: CGColor, unplayedColor: CGColor) {
         _ = (playedColor, unplayedColor)
         layer.contentsScale = 2
-        layer.contentsGravity = .resize
+        for sub in [idleLayer, unplayedLayer, playedLayer] {
+            sub.contentsScale = 2
+            sub.contentsGravity = .resize
+            layer.addSublayer(sub)
+        }
+        playedMask.backgroundColor = CGColor(gray: 1, alpha: 1)
+        playedLayer.mask = playedMask
+        playheadLayer.backgroundColor = CGColor(srgbRed: 0.957, green: 0.957, blue: 0.965, alpha: 0.92)
+        playheadLayer.cornerRadius = 0.75
+        layer.addSublayer(playheadLayer)
     }
-    func update(_ voice: ChatAttachment?, frame: CGRect) {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        layer.frame = frame; layer.isHidden = voice == nil
-        guard let voice, frame.width > 2, frame.height > 2 else {
-            layer.contents = nil
-            return
-        }
-        let bytes = voice.waveformBytes
-        if bytes != lastBytes || seed == nil {
-            lastBytes = bytes
-            seed = VoiceStrataSeed.fromWaveform(bytes)
-        }
-        let fraction = VoicePlaybackPosition.progress(elapsedMs: VoiceMessagePlayer.shared.preciseElapsedMs(for: voice) ?? 0, durationMs: voice.durationMs)
-        let scale: CGFloat = 2
-        let pw = max(1, Int((frame.width * scale).rounded()))
-        let ph = max(1, Int((frame.height * scale).rounded()))
+
+    private func renderBitmap(size: CGSize, pw: Int, ph: Int, bytes: [UInt8]?, intensity: Double) -> CGImage? {
         guard let ctx = CGContext(
             data: nil,
             width: pw,
@@ -114,16 +121,77 @@ import QuartzCore
             bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return }
-        ctx.scaleBy(x: scale, y: scale)
-        VoiceStrataMeter.drawPreviewWave(
+        ) else { return nil }
+        ctx.scaleBy(x: 2, y: 2)
+        VoiceStrataMeter.drawPreviewStrata(
             in: ctx,
-            rect: CGRect(origin: .zero, size: frame.size),
+            rect: CGRect(origin: .zero, size: size),
             waveform: bytes,
-            progress: fraction,
+            intensity: intensity,
             seed: seed
         )
-        layer.contents = ctx.makeImage()
+        return ctx.makeImage()
+    }
+
+    func update(_ voice: ChatAttachment?, frame: CGRect) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        layer.frame = frame; layer.isHidden = voice == nil
+        guard let voice, frame.width > 2, frame.height > 2 else {
+            idleLayer.contents = nil
+            unplayedLayer.contents = nil
+            playedLayer.contents = nil
+            playheadLayer.isHidden = true
+            return
+        }
+        let bytes = voice.waveformBytes
+        let pw = max(1, Int((frame.width * 2).rounded()))
+        let ph = max(1, Int((frame.height * 2).rounded()))
+        if bytes != lastBytes || seed == nil || pw != cachedWidth || ph != cachedHeight {
+            lastBytes = bytes
+            seed = VoiceStrataSeed.fromWaveform(bytes)
+            cachedWidth = pw
+            cachedHeight = ph
+            idleImage = nil
+            unplayedImage = nil
+            playedImage = nil
+        }
+        let localBounds = CGRect(origin: .zero, size: frame.size)
+        idleLayer.frame = localBounds
+        unplayedLayer.frame = localBounds
+        playedLayer.frame = localBounds
+        let fraction = min(1.0, max(0.0, VoicePlaybackPosition.progress(elapsedMs: VoiceMessagePlayer.shared.preciseElapsedMs(for: voice) ?? 0, durationMs: voice.durationMs)))
+        if fraction <= 0.002 {
+            if idleImage == nil {
+                idleImage = renderBitmap(size: frame.size, pw: pw, ph: ph, bytes: bytes, intensity: 0.92)
+            }
+            idleLayer.contents = idleImage
+            idleLayer.isHidden = false
+            unplayedLayer.isHidden = true
+            playedLayer.isHidden = true
+            playheadLayer.isHidden = true
+            return
+        }
+        if unplayedImage == nil {
+            unplayedImage = renderBitmap(size: frame.size, pw: pw, ph: ph, bytes: bytes, intensity: 0.42)
+        }
+        if playedImage == nil {
+            playedImage = renderBitmap(size: frame.size, pw: pw, ph: ph, bytes: bytes, intensity: 1.0)
+        }
+        idleLayer.isHidden = true
+        unplayedLayer.contents = unplayedImage
+        unplayedLayer.isHidden = false
+        playedLayer.contents = playedImage
+        playedLayer.isHidden = false
+        let splitX = CGFloat(fraction) * frame.width
+        playedMask.frame = CGRect(x: 0, y: 0, width: splitX, height: frame.height)
+        if fraction < 0.998 {
+            let lineX = min(frame.width - 1.5, max(1.5, splitX))
+            playheadLayer.frame = CGRect(x: lineX - 0.75, y: 3, width: 1.5, height: max(0, frame.height - 6))
+            playheadLayer.isHidden = false
+        } else {
+            playheadLayer.isHidden = true
+        }
     }
 }
 

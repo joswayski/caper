@@ -125,6 +125,7 @@ pub fn blur(image: &Rgba) -> Option<Rgba> {
 
 struct FetchPool {
     shared: Arc<(std::sync::Mutex<FetchPoolState>, std::sync::Condvar)>,
+    prefix: &'static str,
 }
 
 struct FetchPoolState {
@@ -135,9 +136,8 @@ struct FetchPoolState {
 }
 
 impl FetchPool {
-    fn global() -> &'static Self {
-        static POOL: std::sync::OnceLock<FetchPool> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| Self {
+    fn new(prefix: &'static str) -> Self {
+        Self {
             shared: Arc::new((
                 std::sync::Mutex::new(FetchPoolState {
                     queue: VecDeque::new(),
@@ -147,7 +147,18 @@ impl FetchPool {
                 }),
                 std::sync::Condvar::new(),
             )),
-        })
+            prefix,
+        }
+    }
+
+    fn global() -> &'static Self {
+        static POOL: std::sync::OnceLock<FetchPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| Self::new("caper-media"))
+    }
+
+    fn pictures() -> &'static Self {
+        static POOL: std::sync::OnceLock<FetchPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| Self::new("caper-picture"))
     }
 
     fn submit(&self, job: Box<dyn FnOnce() + Send>) {
@@ -172,8 +183,9 @@ impl FetchPool {
         };
         if let Some(index) = spawn_index {
             let shared = self.shared.clone();
+            let prefix = self.prefix;
             let spawned = std::thread::Builder::new()
-                .name(format!("caper-media-{index}"))
+                .name(format!("{prefix}-{index}"))
                 .spawn(move || {
                     let (lock, condvar) = &*shared;
                     loop {
@@ -214,6 +226,13 @@ impl FetchPool {
             }
         }
     }
+}
+
+/// Runs a short picture/avatar/icon/emoji fetch on a shared bounded worker pool
+/// (exits idle threads after 30 s) so opening large spaces does not spawn and
+/// tear down dozens of OS threads.
+pub fn spawn_picture_fetch(job: impl FnOnce() + Send + 'static) {
+    FetchPool::pictures().submit(Box::new(job));
 }
 
 enum Entry<T> {

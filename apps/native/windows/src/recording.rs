@@ -652,16 +652,25 @@ impl App {
         self.rec_changed();
     }
 
-    /// Updates composer layout and arms the 60 fps waveform timer while recording.
-    fn rec_changed(&mut self) {
+    /// Arms the recording timer: 60 fps while visible, or 5 Hz while minimized/hidden
+    /// in the tray so recorder events and max-duration still fire without burning CPU.
+    pub(crate) fn arm_recording_timer(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
         let needs_timer = matches!(self.rec, Some(Rec::Recording(_) | Rec::Dictation(_)));
         unsafe {
             if needs_timer {
-                SetTimer(Some(self.hwnd), TIMER_RECORDING, 16, None);
+                let shown = !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool();
+                let ms = if shown { 16 } else { 200 };
+                SetTimer(Some(self.hwnd), TIMER_RECORDING, ms, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_RECORDING);
             }
         }
+    }
+
+    /// Updates composer layout and arms the waveform timer while recording.
+    fn rec_changed(&mut self) {
+        self.arm_recording_timer();
         if self.rec().is_some() {
             self.set_composer_focus(false);
         }

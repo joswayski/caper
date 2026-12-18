@@ -154,6 +154,7 @@ internal fun SearchDialog(
     var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var hasMore by remember { mutableStateOf(false) }
     var nextOffset by remember { mutableStateOf<Int?>(null) }
+    var didYouMean by remember { mutableStateOf<chat.caper.android.data.SearchDidYouMean?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
@@ -261,6 +262,7 @@ internal fun SearchDialog(
             hits = emptyList()
             hasMore = false
             nextOffset = null
+            didYouMean = null
             error = null
             loading = false
             return@LaunchedEffect
@@ -273,6 +275,7 @@ internal fun SearchDialog(
             hits = page.results
             hasMore = page.hasMore
             nextOffset = page.nextOffset
+            didYouMean = page.didYouMean
         } catch (t: Throwable) {
             error = t.message ?: "Couldn’t run search. Try again."
         } finally {
@@ -452,6 +455,39 @@ internal fun SearchDialog(
                     }
                     HorizontalDivider(thickness = 1.dp, color = Border)
                 }
+            }
+
+            didYouMean?.let { suggestion ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceSidebar)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Did you mean", color = TextMuted, fontSize = 12.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(ControlShape)
+                            .background(TerracottaWash)
+                            .border(1.dp, TerracottaBorder, ControlShape)
+                            .clickable(role = Role.Button) {
+                                query = suggestion.query
+                                didYouMean = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            suggestion.displayLabel,
+                            color = TerracottaLight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text("?", color = TextMuted, fontSize = 12.sp)
+                }
+                HorizontalDivider(thickness = 1.dp, color = Border)
             }
 
             // 2. Controls Row: Scope dropdown on left + Segmented Sort on right

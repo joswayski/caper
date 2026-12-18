@@ -25,10 +25,17 @@ import CaperCore
     private var searching = false
     private var spaceID: String?
     private var entries: [Entry] = []
-    private var realized: [Int: NSView] = [:]
+    private var realized: [EntryKey: (entry: Entry, view: NSView)] = [:]
     private var rendering = false
 
+    private enum EntryKey: Hashable {
+        case member(String)
+        case heading(String)
+        case loadMore
+    }
+
     private struct Entry: Equatable {
+        let key: EntryKey
         let y: CGFloat
         let height: CGFloat
         let text: String
@@ -42,6 +49,19 @@ import CaperCore
         var unwatched = false
         /// A large space's Show more members control.
         var loadMore = false
+
+        func sameContent(as other: Entry) -> Bool {
+            key == other.key
+                && height == other.height
+                && text == other.text
+                && member == other.member
+                && status == other.status
+                && color == other.color
+                && quiet == other.quiet
+                && raised == other.raised
+                && unwatched == other.unwatched
+                && loadMore == other.loadMore
+        }
     }
 
     init(model: AppModel) {
@@ -151,7 +171,6 @@ import CaperCore
             scroll.contentView.scroll(to: .zero)
         }
         let presence = model.presence
-        let previous = entries
         let demo = model.detail?.space.demo == true
         // A large space's payload lists only its first page; the header counts everyone.
         count.stringValue = demo ? "" : "\(model.detail.map { $0.memberCount ?? $0.members.count } ?? 0)"
@@ -161,41 +180,36 @@ import CaperCore
             scroll.contentView.scroll(to: .zero)
         }
         entries.removeAll(keepingCapacity: true)
-        if demo { append("General is open to everyone. People in voice appear in the channel sidebar.", height: 70) }
-        else if model.detail?.members.isEmpty != false { append("No members to show.", height: 32) }
-        else if presence.loading { append("Loading members…", height: 32) }
-        else if presence.searching { append("Searching…", height: 32) }
+        if demo { append("General is open to everyone. People in voice appear in the channel sidebar.", key: .heading("notice-demo"), height: 70) }
+        else if model.detail?.members.isEmpty != false { append("No members to show.", key: .heading("notice-empty"), height: 32) }
+        else if presence.loading { append("Loading members…", key: .heading("notice-loading"), height: 32) }
+        else if presence.searching { append("Searching…", key: .heading("notice-searching"), height: 32) }
         else {
             let visible = presence.visibleMembers
-            if visible.isEmpty { append("No matching members.", height: 32) }
+            if visible.isEmpty { append("No matching members.", key: .heading("notice-none"), height: 32) }
             if let groups = model.detail?.memberGroups(channelID: model.selectedChannelID) {
                 let ids = Set(groups.inChannel.map(\.id))
                 let top = visible.filter { ids.contains($0.id) }
                 let rest = visible.filter { !ids.contains($0.id) }
                 if !top.isEmpty {
                     let channel = model.detail?.channels.first { $0.id == model.selectedChannelID }?.name ?? ""
-                    append("In #\(channel)  \(top.count)", raised: true)
-                    appendSections(top, raised: true)
+                    append("In #\(channel)  \(top.count)", key: .heading("group-top"), raised: true)
+                    appendSections(top, scope: "top", raised: true)
                 }
                 if !rest.isEmpty {
-                    append("Others in this space  \(rest.count)")
-                    appendSections(rest, quiet: true)
+                    append("Others in this space  \(rest.count)", key: .heading("group-rest"))
+                    appendSections(rest, scope: "rest", quiet: true)
                 }
-            } else { appendSections(visible) }
+            } else { appendSections(visible, scope: "all") }
             // Reaching it loads the next page too; the button serves keyboards and VoiceOver.
             if presence.canLoadMore {
-                append(presence.loadingMore ? "Loading members…" : "Show more members", height: MemberLoadMore.height, loadMore: true)
+                append(presence.loadingMore ? "Loading members…" : "Show more members", key: .loadMore, height: MemberLoadMore.height, loadMore: true)
             }
-        }
-        // A presence snapshot changes few rows, if any: unchanged rows keep
-        // their views, and their avatars keep their decoded frames and motion.
-        for (index, row) in realized where index >= previous.count || index >= entries.count || previous[index] != entries[index] {
-            realized.removeValue(forKey: index); row.removeFromSuperview()
         }
         realize()
     }
 
-    private func append(_ text: String, height: CGFloat = MemberHeading.height, member: Member? = nil,
+    private func append(_ text: String, key: EntryKey, height: CGFloat = MemberHeading.height, member: Member? = nil,
                         status: PresenceStatus = .unknown, color: Int? = nil, quiet: Bool = false, raised: Bool = false,
                         unwatched: Bool = false, loadMore: Bool = false) {
         let y = entries.last.map { $0.y + $0.height } ?? 4
@@ -203,11 +217,11 @@ import CaperCore
         // as web's sections; the gap belongs to the heading, so a raised group's
         // wash stays continuous.
         let gap: CGFloat = member == nil && entries.last?.member != nil ? MemberHeading.gap : 0
-        entries.append(Entry(y: y, height: height + gap, text: text, member: member, status: status, color: color, quiet: quiet, raised: raised,
+        entries.append(Entry(key: key, y: y, height: height + gap, text: text, member: member, status: status, color: color, quiet: quiet, raised: raised,
                              unwatched: unwatched, loadMore: loadMore))
     }
 
-    private func appendSections(_ members: [Member], quiet: Bool = false, raised: Bool = false) {
+    private func appendSections(_ members: [Member], scope: String, quiet: Bool = false, raised: Bool = false) {
         let presence = model.presence
         let roleColors = model.detail?.roleColorMap() ?? [:]
         var online: [(Member, PresenceStatus)] = []
@@ -225,26 +239,26 @@ import CaperCore
             }
         }
         for (label, rows) in [("Online", online), ("Offline", offline), ("Status unavailable", unknown)] where !rows.isEmpty {
-            append("\(label)  \(rows.count)", raised: raised)
+            append("\(label)  \(rows.count)", key: .heading("\(scope)-\(label)"), raised: raised)
             for (snapshot, status) in rows {
                 let member = model.profiled(snapshot)
-                append(member.displayName, height: MemberRow.height, member: member, status: status,
+                append(member.displayName, key: .member(member.id), height: MemberRow.height, member: member, status: status,
                     color: SpaceDetail.roleColor(of: member, using: roleColors), quiet: quiet, raised: raised)
             }
         }
         // A large space's loaded members past the 400 watched by id: listed, without status.
         guard !unwatched.isEmpty else { return }
-        append("More members  \(unwatched.count)", raised: raised)
+        append("More members  \(unwatched.count)", key: .heading("\(scope)-More"), raised: raised)
         for snapshot in unwatched {
             let member = model.profiled(snapshot)
-            append(member.displayName, height: MemberRow.height, member: member,
+            append(member.displayName, key: .member(member.id), height: MemberRow.height, member: member,
                    color: SpaceDetail.roleColor(of: member, using: roleColors),
                    quiet: quiet, raised: raised, unwatched: true)
         }
     }
 
     private func discardRows() {
-        realized.values.forEach { $0.removeFromSuperview() }
+        realized.values.forEach { $0.view.removeFromSuperview() }
         realized.removeAll(keepingCapacity: true)
     }
     @objc private func scrolled() { realize() }
@@ -265,7 +279,12 @@ import CaperCore
         var end = low
         while end < entries.count, entries[end].y < clip.maxY { end += 1 }
         let range = low..<end
-        for index in Array(realized.keys) where !range.contains(index) { realized.removeValue(forKey: index)?.removeFromSuperview() }
+        var visibleKeys = Set<EntryKey>()
+        visibleKeys.reserveCapacity(range.count)
+        for index in range { visibleKeys.insert(entries[index].key) }
+        for key in Array(realized.keys) where !visibleKeys.contains(key) {
+            realized.removeValue(forKey: key)?.view.removeFromSuperview()
+        }
         // The list's end is in view: a large space loads its next page (once per page; a failure waits for the button).
         if let last = entries.last, last.loadMore, range.contains(entries.count - 1), !model.presence.loadingMore {
             Task { [weak self] in await self?.model.presence.loadMoreAtEnd() }
@@ -273,8 +292,14 @@ import CaperCore
         for index in range {
             let entry = entries[index]
             let row: NSView
-            if let existing = realized[index] { row = existing }
-            else {
+            // A presence snapshot changes few rows, if any: unchanged rows keep
+            // their views by stable identity, and their avatars keep their
+            // decoded frames and motion even when rows above shift.
+            if let existing = realized[entry.key], existing.entry.sameContent(as: entry) {
+                row = existing.view
+                realized[entry.key] = (entry, row)
+            } else {
+                realized.removeValue(forKey: entry.key)?.view.removeFromSuperview()
                 if let member = entry.member {
                     row = MemberRow(member: member, status: entry.status, quiet: entry.quiet, raised: entry.raised,
                                     unwatched: entry.unwatched, color: entry.color) { [weak self] view in
@@ -287,7 +312,7 @@ import CaperCore
                 } else {
                     row = MemberHeading(entry.text, raised: entry.raised)
                 }
-                realized[index] = row
+                realized[entry.key] = (entry, row)
                 document.addSubview(row)
             }
             // Web's list: 8 points in, each row's content 8 further, so headings,

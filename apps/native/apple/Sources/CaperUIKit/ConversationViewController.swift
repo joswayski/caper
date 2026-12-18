@@ -72,7 +72,18 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         button.accessibilityIdentifier = "chat-try-again"
         return button
     }()
-    private lazy var statusStack = UIStackView(arrangedSubviews: [emptyCaper, statusTitle, status, tryAgain])
+    private lazy var invitePeople: CaperButton = {
+        let button = CaperButton("Invite people", kind: .primary, size: 13) { [weak self] in
+            guard let self, let spaceID = self.model.detail?.space.id else { return }
+            self.present(
+                UIKitHosting.workspaceDialog(model: self.model, .invitePeople(spaceID: spaceID, channelID: self.model.chat.channelID)),
+                animated: false
+            )
+        }
+        button.accessibilityIdentifier = "chat-empty-invite"
+        return button
+    }()
+    private lazy var statusStack = UIStackView(arrangedSubviews: [emptyCaper, statusTitle, status, tryAgain, invitePeople])
     private let skeleton = MessageSkeletonView(rows: 5, label: "Loading messages")
     private let typing = TypingIndicatorView()
     private let composer = ComposerView()
@@ -114,6 +125,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// Blocked messages the reader chose to show, in memory only.
     private var revealedBlocked: Set<String> = []
     private var edge: TimelineEdge?
+    private var lastEdge: TimelineEdge?
+    private var lastNewerLoading = false
     /// The conversation whose rows are shown, and whether it is the live one.
     private var shownKey: String?
     /// The conversation whose whole loaded page is shown, not just its first window.
@@ -1038,6 +1051,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         status.text = note
         status.isHidden = note == nil
         tryAgain.isHidden = !(live && chat.loadFailed)
+        invitePeople.isHidden = !(live && messages.isEmpty && pending == nil && !chat.loadFailed && chat.error == nil && model.soloSpaceCanInvite && model.detail?.space.id != nil)
         statusStack.isHidden = emptyTitle == nil && note == nil
         // The first page's skeleton, as SwiftUI's MessageSkeleton.
         skeleton.isHidden = !(live && chat.loading && messages.isEmpty && chat.error == nil)
@@ -1113,7 +1127,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             case let .row(id): return rows[id] != nextRows[id]
             case let .day(day): return days[day] != nextDays[day]
             case let .blocked(run): return blockedRuns[run] != nextRuns[run]
-            case .edge, .newer: return true
+            case .edge: return edge != lastEdge
+            case .newer: return newerLoading != lastNewerLoading
             case .newMessages: return false
             }
         }
@@ -1124,6 +1139,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         rows = nextRows
         days = nextDays
         blockedRuns = nextRuns
+        lastEdge = edge
+        lastNewerLoading = newerLoading
         shownKey = key
         self.live = live
         arriving.formUnion(appended)
@@ -1165,19 +1182,58 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// The "New messages" divider's cell, while the timeline has one.
     private var newMessagesPath: IndexPath? { dataSource.indexPath(for: .newMessages) }
 
+    private struct UnreadBannerInputs: Equatable {
+        let live: Bool
+        let hasNewer: Bool
+        let loading: Bool
+        let dividerID: String?
+        let dividerIndex: Int?
+        let rows: Int
+        let above: Bool
+        let snapshot: UnreadChannel?
+        let hasMore: Bool
+        let loadingOlder: Bool
+        let dismissed: String?
+    }
+    private var lastUnreadBannerInputs: UnreadBannerInputs?
+
     /// Shown while the divider is wholly above the viewport, or the unread
     /// messages are still in older history; never in a detached window.
     private func refreshUnreadBanner() {
         let chat = model.chat
-        guard live, !chat.hasNewer, !chat.loading else { return unreadBanner.update(nil) }
-        let index = newMessagesPath == nil ? nil : unreadDivider?.index
+        guard live, !chat.hasNewer, !chat.loading else {
+            lastUnreadBannerInputs = nil
+            return unreadBanner.update(nil)
+        }
+        let snapshot = model.unreadBannerSnapshot
+        if unreadDivider == nil, snapshot == nil {
+            lastUnreadBannerInputs = nil
+            return unreadBanner.update(nil)
+        }
+        let path = newMessagesPath
+        let index = path == nil ? nil : unreadDivider?.index
         let top = collection.contentOffset.y + collection.adjustedContentInset.top
-        let above = newMessagesPath
+        let above = path
             .flatMap { collection.layoutAttributesForItem(at: $0) }
             .map { $0.frame.maxY <= top } ?? false
+        let inputs = UnreadBannerInputs(
+            live: live,
+            hasNewer: chat.hasNewer,
+            loading: chat.loading,
+            dividerID: unreadDivider?.id,
+            dividerIndex: index,
+            rows: shownMessageCount,
+            above: above,
+            snapshot: snapshot,
+            hasMore: chat.hasMore,
+            loadingOlder: chat.loadingOlder,
+            dismissed: unreadDismissed
+        )
+        guard inputs != lastUnreadBannerInputs else { return }
+        lastUnreadBannerInputs = inputs
         unreadBanner.update(UnreadBanner.make(
             dividerID: unreadDivider?.id, dividerIndex: index, rows: shownMessageCount, above: above,
-            snapshot: model.unreadBannerSnapshot, hasMore: chat.hasMore, loadingOlder: chat.loadingOlder,
+            snapshot: snapshot, hasMore: chat.hasMore, loadingOlder: chat.loadingOlder,
             dismissed: unreadDismissed))
     }
 

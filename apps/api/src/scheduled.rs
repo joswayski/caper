@@ -1057,7 +1057,7 @@ pub(crate) async fn send_due(chat: &Chat) -> Result<bool, ()> {
     tx.commit().await.map_err(|_| ())?;
     if let Some((_, written, read_by)) = outcome {
         chat.wake.notify_one();
-        chat::after_send(&chat.pool, written, read_by).await;
+        chat::after_send(&chat.pool, Some(chat), written, read_by).await;
         tracing::info!(event_name = "scheduled_sent", "scheduled message sent");
     } else {
         tracing::info!(

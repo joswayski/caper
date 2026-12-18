@@ -1005,7 +1005,7 @@ async fn deleting_a_forward_revokes_its_original_and_frees_its_slot(pool: PgPool
         text: "Look".into(),
     };
     let key = Uuid::new_v4();
-    let forward = persist_forward(&pool, "shared", "sharer", input(key))
+    let forward = persist_forward(&pool, None, "shared", "sharer", input(key))
         .await
         .unwrap();
     let forward_id = forward["id"].as_str().unwrap();
@@ -1048,7 +1048,7 @@ async fn deleting_a_forward_revokes_its_original_and_frees_its_slot(pool: PgPool
     assert_eq!(history["messages"][0]["forward"], unavailable_forward());
     assert!(!history.to_string().contains("Shared original"));
     // A retry of the deleted forward gets its tombstone, not the original.
-    let retried = persist_forward(&pool, "shared", "sharer", input(key))
+    let retried = persist_forward(&pool, None, "shared", "sharer", input(key))
         .await
         .unwrap();
     assert_eq!(retried["id"], forward_id);
@@ -1124,14 +1124,14 @@ async fn deleting_a_forward_revokes_its_original_and_frees_its_slot(pool: PgPool
             .bind(format!("slot-{n}")).bind(channels[1]).bind(sharer).bind(sharer_user).bind(Uuid::new_v4())
             .bind(b"hash".as_slice()).bind(10_000 + n).bind(source).execute(&pool).await.unwrap();
     }
-    let last = persist_forward(&pool, "shared", "sharer", input(Uuid::new_v4()))
+    let last = persist_forward(&pool, None, "shared", "sharer", input(Uuid::new_v4()))
         .await
         .unwrap();
     assert_eq!(
         last["forward"]["message"]["content"]["text"],
         "Shared original"
     );
-    let capped = persist_forward(&pool, "shared", "sharer", input(Uuid::new_v4()))
+    let capped = persist_forward(&pool, None, "shared", "sharer", input(Uuid::new_v4()))
         .await
         .unwrap_err();
     assert_eq!(capped.status, StatusCode::CONFLICT);

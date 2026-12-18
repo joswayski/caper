@@ -35,9 +35,11 @@ the avatars (web, Apple `caper-change-me`, Android `caper_change_me`, Rust
 `CHANGE_ME`). Keep it to paths with a fill and an optional round-joined stroke.
 
 Website wordmarks and rotating favicons use `/images/branding/v1/{id}.svg`.
-Native in-app wordmarks bundle the same transparent artwork: Rust's `BRANDING`
-table, Apple's `caper-branding-{id}` assets and Android's `caper_branding_{id}`
-drawables. The generator removes only the background path and circular crop;
+Native clients bundle the 100 designs once (`shared/avatars/characters.json`)
+and draw every ID from them; in-app wordmarks draw the same layers without the
+first (Rust `avatar_images::branding`, Apple `CaperDailyIcon.brandingImage`,
+Android `AvatarArtwork.vector(branding = true)`). Only the background path and
+circular crop are removed;
 character paths, hues and daily selections are unchanged. Profile avatars and
 external window/Dock/launcher icons still use the original circular artwork.
 Installed website touch/manifest icons and the iOS home-screen icon stay fixed.

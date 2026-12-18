@@ -39,6 +39,12 @@ jobs:
     name: Rust
     runs-on: ${{ needs.route.outputs.linux == 'true' && fromJSON('["self-hosted","joselinux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
@@ -47,15 +53,19 @@ jobs:
           components: rustfmt, clippy
           # Pull requests restore main's cache but do not upload their own.
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
+      - name: Install audio test tools and fast linker
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ffmpeg lld
+          cache-key: ci-rust-apt-v2
       - run: cargo fmt --all -- --check
       # Clippy type-checks every workspace target (a superset of
       # `cargo check --workspace --all-targets`), so no separate check step.
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Install audio test tools
-        uses: ./.github/actions/apt-install
-        with:
-          packages: ffmpeg
-          cache-key: ci-rust-apt-v1
       - run: cargo test --workspace
 
   account-database:
@@ -63,6 +73,9 @@ jobs:
     name: Accounts and durable chat (Postgres + Valkey)
     runs-on: ${{ needs.route.outputs.linux == 'true' && fromJSON('["self-hosted","joselinux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:17
@@ -77,17 +90,23 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://postgres:local-test-only@localhost:5432/postgres
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: 1.99.1
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install media privacy tools
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
+      - name: Install media privacy tools and fast linker
         uses: ./.github/actions/apt-install
         with:
-          packages: ffmpeg libimage-exiftool-perl util-linux
-          cache-key: ci-accounts-apt-v1
+          packages: ffmpeg libimage-exiftool-perl util-linux lld
+          cache-key: ci-accounts-apt-v2
       - name: Start cluster-mode Valkey for chat
         # A single primary owns all slots, enforcing CROSSSLOT rules like the
         # virtual shard exposed by ElastiCache Serverless (not an HA test).
@@ -97,14 +116,14 @@ jobs:
           docker run --detach --name chat-valkey --publish 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1.2-alpine valkey-server --cluster-enabled yes \
             --bind 0.0.0.0 --protected-mode no
-          for attempt in {1..30}; do
+          for attempt in {1..60}; do
             if docker exec chat-valkey valkey-cli ping | grep -q PONG; then break; fi
-            sleep 1
+            sleep 0.25
           done
           docker exec chat-valkey sh -c 'valkey-cli cluster addslots $(seq 0 16383)' | grep -qx OK
-          for attempt in {1..30}; do
+          for attempt in {1..60}; do
             if docker exec chat-valkey valkey-cli cluster info | grep -q 'cluster_state:ok'; then break; fi
-            sleep 1
+            sleep 0.25
           done
           docker exec chat-valkey valkey-cli cluster info | grep -q 'cluster_state:ok'
       - run: CHAT_TEST_DATABASE_URL="$DATABASE_URL" CHAT_TEST_VALKEY_URL=redis://127.0.0.1:6379 TEST_VALKEY_URL=redis://127.0.0.1:6379 FORWARD_TEST_VALKEY_URL=redis://127.0.0.1:6379 cargo test --locked -p caper-api -- --ignored --skip tests::shared
@@ -114,6 +133,9 @@ jobs:
     name: Cross-pod media (Valkey)
     runs-on: ${{ needs.route.outputs.linux == 'true' && fromJSON('["self-hosted","joselinux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
     services:
       valkey:
         image: mirror.gcr.io/valkey/valkey:9.1.2-alpine
@@ -126,12 +148,17 @@ jobs:
           --health-retries 10
     env:
       TEST_VALKEY_URL: redis://127.0.0.1:6379
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: 1.99.1
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
       - run: cargo test --locked -p caper-api tests::shared -- --ignored
 
   native-contracts:
@@ -151,8 +178,72 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked python -m unittest discover -s tests -p 'test_*.py' -v
-      - name: Verify bundled Apple emoji match the shared artwork and licenses
-        run: diff -qr shared/emoji apps/native/apple/Sources/CaperCore/EmojiAssets
+      - name: Verify bundled Apple emoji and avatars match the shared artwork and licenses
+        run: |
+          diff -qr shared/emoji apps/native/apple/Sources/CaperCore/EmojiAssets
+          diff -qr shared/avatars apps/native/apple/Sources/CaperCore/AvatarAssets
+
+  # The DPDFNet engine every client runs (apps/native/denoise): ONNX Runtime
+  # parity on x86-64 (AVX2 and baseline paths) and AArch64 (NEON), and the
+  # web's committed WebAssembly against a fresh, reproducible build.
+  denoise:
+    name: Denoise engine / ${{ matrix.os }}
+    needs: route
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.route.outputs.linux == 'true' && fromJSON('["self-hosted","joselinux"]') || matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/native/denoise
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+          target: wasm32-unknown-unknown
+          cache-workspaces: apps/native/denoise
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - if: runner.arch == 'X64'
+        run: CAPER_DENOISE_BASELINE=1 cargo test --locked --test onnx_runtime_parity
+      - name: Committed browser engine matches a fresh build
+        if: runner.arch == 'X64'
+        run: |
+          # The toolchain action's RUSTFLAGS would replace the crate's +simd128.
+          env -u RUSTFLAGS cargo build --locked --release -p caper-denoise-wasm --target wasm32-unknown-unknown
+          cmp target/wasm32-unknown-unknown/release/caper_denoise_wasm.wasm ../../web/public/audio/dpdfnet-engine-v1/caper_denoise.wasm
+
+  # 32-bit ARM (Android armeabi-v7a) runs NEON assembly that no other job
+  # executes: its tests and the ONNX Runtime parity check, under QEMU.
+  denoise-armv7:
+    name: Denoise engine / armv7 (QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/native/denoise
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: 1.99.1
+          target: armv7-unknown-linux-gnueabihf
+          cache-workspaces: apps/native/denoise
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          rustflags: ''
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gcc-arm-linux-gnueabihf libc6-dev-armhf-cross > /dev/null
+      - name: Tests and ONNX Runtime parity (Thumb-2, as Android)
+        env:
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUNNER: qemu-arm -L /usr/arm-linux-gnueabihf
+          RUSTFLAGS: -C target-feature=+thumb-mode
+        run: cargo test --locked --release --target armv7-unknown-linux-gnueabihf
 
   # The shared mobile library (apps/native/mobile); the Android and Apple
   # builds compile it again for their own targets.
@@ -161,6 +252,11 @@ jobs:
     needs: route
     runs-on: ${{ needs.route.outputs.linux == 'true' && fromJSON('["self-hosted","joselinux"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     defaults:
       run:
         working-directory: apps/native/mobile
@@ -172,12 +268,21 @@ jobs:
           components: rustfmt, clippy
           cache-workspaces: apps/native/mobile
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets --features jni -- -D warnings
       - run: cargo test --locked --features jni
 
   updater:
     name: Native updater / ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
     strategy:
       fail-fast: false
       matrix:
@@ -200,6 +305,10 @@ jobs:
           cache-workspaces: apps/native/updater
           # Pull requests restore main's cache but do not upload their own.
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
       - run: cargo fmt -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

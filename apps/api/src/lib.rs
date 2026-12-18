@@ -1405,6 +1405,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(updates::routes())
         .merge(whats_new::routes())
         .merge(stats::routes())
+        .merge(search::demo_routes())
         .merge(limits::routes())
         .merge(public_api::routes())
         .merge(protected)
@@ -3366,9 +3367,48 @@ fn sdp_restart_valid(sdp: &str, p: &Participant) -> bool {
         }
         let sends = direction == "sendonly";
         !sends
-            || (p.tracks.contains_key(mid)
+            || (p.tracks.get(mid).is_some_and(|t| t.sender.is_none())
                 && !p.monitor.is_some_and(|m| m.role == MonitorRole::Receiver))
     })
+}
+
+fn sdp_share_audio_restart_valid(sdp: &str, expected_mid: &str) -> bool {
+    if !valid_text(sdp, 200_000) {
+        return false;
+    }
+    let mut section: Option<(bool, Option<&str>, Option<&str>)> = None;
+    let mut sections = vec![];
+    for line in sdp.lines().map(|l| l.trim_end_matches('\r')) {
+        if line.starts_with("m=") {
+            if let Some(v) = section.take() {
+                sections.push(v);
+            }
+            section = Some((line.starts_with("m=audio "), None, None));
+        } else if let Some(current) = section.as_mut() {
+            if let Some(mid) = line.strip_prefix("a=mid:") {
+                if current.1.is_some() {
+                    return false;
+                }
+                current.1 = Some(mid);
+            }
+            if matches!(
+                line,
+                "a=sendonly" | "a=recvonly" | "a=sendrecv" | "a=inactive"
+            ) {
+                if current.2.is_some() {
+                    return false;
+                }
+                current.2 = Some(&line[2..]);
+            }
+        }
+    }
+    if let Some(v) = section {
+        sections.push(v);
+    }
+    sections.len() == 1
+        && sections[0].0
+        && sections[0].1 == Some(expected_mid)
+        && sections[0].2 == Some("sendonly")
 }
 
 async fn restart_ice(
@@ -3699,6 +3739,7 @@ async fn publish(
 fn valid_offer(mid: &str, description: &Sdp) -> bool {
     matches!(description.ty, SdpType::Offer)
         && valid_text(mid, 64)
+        && !mid.starts_with("sound:")
         && valid_text(&description.sdp, 200_000)
 }
 
@@ -3820,7 +3861,7 @@ async fn share(
     if !valid_offer(&i.mid, &i.session_description)
         || i.audio_mid
             .as_ref()
-            .is_some_and(|m| !valid_text(m, 64) || *m == i.mid)
+            .is_some_and(|m| !valid_text(m, 64) || m.starts_with("sound:") || *m == i.mid)
     {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
     }
@@ -4040,7 +4081,9 @@ async fn share_audio(
     let committed = s
         .update(|r| {
             let p = r.participants.get_mut(&id).filter(|p| {
-                p.share.is_some_and(|share_now| share_now.id == share) && !has_sound(p)
+                p.share.is_some_and(|share_now| share_now.id == share)
+                    && !has_sound(p)
+                    && !p.tracks.contains_key(&key)
             });
             // The share stopped, or the caller left, while this was publishing.
             let Some(p) = p else {
@@ -4102,14 +4145,21 @@ async fn share_audio_restart(
         .update(|r| {
             let id = authenticate(r, token)?;
             let p = r.participants.get_mut(&id).unwrap();
-            let session = p
+            let (session, mid) = p
                 .tracks
                 .values()
                 .filter(|t| t.kind == Kind::ScreenAudio)
-                .find_map(|t| t.sender.as_ref().map(|sender| sender.session.clone()))
+                .find_map(|t| {
+                    t.sender
+                        .as_ref()
+                        .map(|sender| (sender.session.clone(), sender.mid.clone()))
+                })
                 .ok_or_else(|| {
                     ApiError::new(StatusCode::NOT_FOUND, "no share sound").with_code("not_sharing")
                 })?;
+            if !sdp_share_audio_restart_valid(&i.session_description.sdp, &mid) {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
+            }
             if p.turn.as_ref().is_none_or(|t| t.generation != i.generation) {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
@@ -4770,7 +4820,8 @@ async fn close(
         let p = r.participants.get_mut(&id).unwrap();
         let separate = p.receive_session.is_some();
         // Without a receive session one MID space holds both, as before.
-        let publication = !i.subscription && p.tracks.contains_key(&i.mid);
+        let publication =
+            !i.subscription && p.tracks.get(&i.mid).is_some_and(|t| t.sender.is_none());
         let subscription = (i.subscription || !separate) && p.subscriptions.contains_key(&i.mid);
         if !publication && !subscription {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "track not found"));

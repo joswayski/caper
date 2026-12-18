@@ -54,6 +54,9 @@ CaperMobileInts caper_mobile_composer_toggle(const uint8_t *utf8, size_t len, in
                                              int32_t style);
 // The style bits any visible character of the UTF-16 selection start..end has.
 int32_t caper_mobile_selection_styles(const uint8_t *utf8, size_t len, int32_t start, int32_t end);
+// Packed formatting toolbar masks for UTF-16 selection start..end: active styles in bits 0..7,
+// allowed toggle styles in bits 8..15.
+int32_t caper_mobile_selection_toolbar_masks(const uint8_t *utf8, size_t len, int32_t start, int32_t end);
 // Loads shared/emoji/catalog.json as the app ships it; false when the bytes are not a catalog.
 bool caper_mobile_emoji_catalog(const uint8_t *json, size_t len);
 // The `:` token with the caret at UTF-16 offset `caret`: its UTF-16 source range, then its query.

@@ -256,7 +256,8 @@ pub enum VoiceSound {
 
 impl VoiceSound {
     /// Plays the chime on the default speaker at the call's output volume
-    /// (percent), on its own thread.
+    /// (percent), reusing one idle-closing output stream instead of opening a
+    /// fresh OS audio stream and thread per sound.
     pub fn play(self, volume_percent: u16) {
         let wav: &'static [u8] = match self {
             Self::Join => include_bytes!("../../../../shared/sounds/voice-join.wav"),
@@ -271,19 +272,55 @@ impl VoiceSound {
             Self::Ringtone => include_bytes!("../../../../shared/sounds/voice-ringtone.wav"),
             Self::NoAnswer => include_bytes!("../../../../shared/sounds/voice-no-answer.wav"),
         };
-        std::thread::spawn(move || {
-            let Ok(stream) = rodio::OutputStreamBuilder::open_default_stream() else {
-                return;
-            };
-            let Ok(chime) = rodio::Decoder::new(std::io::Cursor::new(wav)) else {
-                return;
-            };
-            let sink = rodio::Sink::connect_new(stream.mixer());
-            sink.set_volume(f32::from(volume_percent) / 100.0);
-            sink.append(chime);
-            sink.sleep_until_end();
-        });
+        voice_sound_player(wav, volume_percent);
     }
+}
+
+/// A sound's encoded bytes and its volume.
+type Sound = (std::borrow::Cow<'static, [u8]>, f32);
+
+/// One shared sound player thread for voice chimes and Squishy Caper taps so
+/// both reuse a single audio output stream and idle-close timer.
+fn sound_player(sound: Option<Sound>) {
+    use std::sync::OnceLock;
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+
+    const IDLE_CLOSE: Duration = Duration::from_secs(30);
+    static PLAYER: OnceLock<Sender<Option<Sound>>> = OnceLock::new();
+    let player = PLAYER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Option<Sound>>();
+        let _ = std::thread::Builder::new()
+            .name("caper-sound-player".into())
+            .spawn(move || {
+                while let Ok(mut next) = rx.recv() {
+                    let Ok(mut stream) = rodio::OutputStreamBuilder::open_default_stream() else {
+                        continue;
+                    };
+                    stream.log_on_drop(false);
+                    loop {
+                        if let Some((bytes, gain)) = next
+                            && let Ok(source) = rodio::Decoder::new(std::io::Cursor::new(bytes))
+                        {
+                            stream.mixer().add(rodio::Source::amplify(source, gain));
+                        }
+                        next = match rx.recv_timeout(IDLE_CLOSE) {
+                            Ok(more) => more,
+                            Err(RecvTimeoutError::Timeout) => break,
+                            Err(RecvTimeoutError::Disconnected) => return,
+                        };
+                    }
+                }
+            });
+        tx
+    });
+    let _ = player.send(sound);
+}
+
+fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
+    sound_player(Some((
+        std::borrow::Cow::Borrowed(wav),
+        f32::from(volume_percent) / 100.0,
+    )));
 }
 
 /// Plays a tiny subtle Squishy Caper interaction sound on the default output
@@ -305,51 +342,16 @@ pub fn play_squishy_sound(sound: crate::squishy::SquishySound, poke_index: u32) 
         return;
     }
 
-    squishy_player(Some(crate::squishy::synthesize_wav(sound, poke_index)));
+    sound_player(Some((
+        std::borrow::Cow::Owned(crate::squishy::synthesize_wav(sound, poke_index)),
+        0.85,
+    )));
 }
 
 /// Opens the Squishy Caper output ahead of the first squish (as the clicker
 /// opens), so a cold audio device does not swallow it.
 pub fn warm_squishy_sounds() {
-    squishy_player(None);
-}
-
-/// Hands a sound (or `None`, just to open the output) to the one thread that
-/// plays every Squishy Caper sound. It keeps a single output stream open until
-/// the sounds stop for a while: a fresh stream per 75 ms blip lost most of it
-/// to device start-up and stopped before the tail played (silent on Windows).
-fn squishy_player(wav: Option<Vec<u8>>) {
-    use std::sync::OnceLock;
-    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-    use std::time::Duration;
-
-    const IDLE_CLOSE: Duration = Duration::from_secs(30);
-    static PLAYER: OnceLock<Sender<Option<Vec<u8>>>> = OnceLock::new();
-    let player = PLAYER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
-        std::thread::spawn(move || {
-            while let Ok(mut next) = rx.recv() {
-                let Ok(mut stream) = rodio::OutputStreamBuilder::open_default_stream() else {
-                    continue;
-                };
-                stream.log_on_drop(false);
-                loop {
-                    if let Some(source) =
-                        next.and_then(|wav| rodio::Decoder::new(std::io::Cursor::new(wav)).ok())
-                    {
-                        stream.mixer().add(rodio::Source::amplify(source, 0.85));
-                    }
-                    next = match rx.recv_timeout(IDLE_CLOSE) {
-                        Ok(more) => more,
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    };
-                }
-            }
-        });
-        tx
-    });
-    let _ = player.send(wav);
+    sound_player(None);
 }
 
 /// What the chimes compare between updates.
@@ -424,6 +426,7 @@ pub struct Voice {
     pub activity: VoiceActivity,
     /// Active speaking set pushed by the call worker only when it changes.
     live_speaking: Option<SpeakingSet>,
+    speaking_rev: u64,
     /// True while a UI surface is displaying connection diagnostics.
     watch_diagnostics: Arc<AtomicBool>,
     pub inputs: Vec<(String, String)>,
@@ -589,6 +592,7 @@ impl Voice {
             join_times: None,
             activity: VoiceActivity::default(),
             live_speaking: None,
+            speaking_rev: 0,
             watch_diagnostics: Arc::new(AtomicBool::new(false)),
             inputs: vec![],
             outputs: vec![],
@@ -900,8 +904,8 @@ impl Voice {
                 if control.is_cancelled() {
                     break;
                 }
-                // Until the call is ready, check its readiness often.
-                let wait = Duration::from_millis(if ready { 100 } else { 10 });
+                // Until the call is ready, check its readiness promptly.
+                let wait = Duration::from_millis(if ready { 100 } else { 25 });
                 if capturing.as_ref().is_some_and(|task| task.is_finished()) {
                     let captured = runtime
                         .block_on(capturing.take().unwrap())
@@ -1116,7 +1120,7 @@ impl Voice {
                             Report::Inputs(generation, current.1, current.0),
                         );
                     }
-                    next_inputs = Instant::now() + Duration::from_secs(2);
+                    next_inputs = Instant::now() + Duration::from_secs(4);
                 }
                 if ready
                     && !control.is_cancelled()
@@ -1171,6 +1175,7 @@ impl Voice {
         self.join_times = None;
         self.activity = VoiceActivity::default();
         self.live_speaking = None;
+        self.speaking_rev = self.speaking_rev.wrapping_add(1);
         self.participant_playback.clear();
         self.clear_lost_microphone();
         self.input_reopened = None;
@@ -1428,8 +1433,7 @@ impl Voice {
             let send = |state| report(&events, &repaint, Report::Microphone(generation, state));
             let done = |event| report(&events, &repaint, event);
             let result = (|| -> Result<(), String> {
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
@@ -1724,8 +1728,7 @@ impl Voice {
             let result = (|| -> Result<(), String> {
                 let pcm = crate::speaker_test::speaker_test_pcm()
                     .ok_or("speaker test sound is unavailable")?;
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
+                tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?
@@ -1811,6 +1814,11 @@ impl Voice {
             self.activity.participants.get(participant).copied()
         };
         speaking_at(last_loud, muted, now)
+    }
+
+    /// Monotonically incremented whenever the active speaking set changes.
+    pub fn speaking_revision(&self) -> u64 {
+        self.speaking_rev
     }
 
     /// When the next lit voice releases, so the UI repaints on time.
@@ -2348,6 +2356,7 @@ impl Voice {
                 Report::Activity(g, activity, speaking) if g == self.state.generation => {
                     self.activity = activity;
                     self.live_speaking = Some(speaking);
+                    self.speaking_rev = self.speaking_rev.wrapping_add(1);
                 }
                 Report::InputLost(g) if g == self.state.generation => {
                     self.input_lost(Instant::now());
@@ -2581,10 +2590,12 @@ fn system_devices() -> SystemDevices {
 }
 
 /// The system default input's name, so a call can notice that device
-/// leaving. As in `system_devices`.
+/// leaving. As in `system_devices`, without querying the output endpoint.
 #[cfg(all(target_os = "windows", not(test)))]
 fn default_input_name(_inputs: &[(String, String)]) -> Option<String> {
-    windows_default_names().0.filter(|name| !name.is_empty())
+    windows_default_names_for(false)
+        .0
+        .filter(|name| !name.is_empty())
 }
 
 #[cfg(not(all(target_os = "windows", not(test))))]
@@ -2600,30 +2611,39 @@ fn default_input_name(inputs: &[(String, String)]) -> Option<String> {
 /// and crashed with STATUS_ACCESS_VIOLATION.
 #[cfg(all(target_os = "windows", not(test)))]
 pub fn windows_default_names() -> (Option<String>, Option<String>) {
+    windows_default_names_for(true)
+}
+
+#[cfg(all(target_os = "windows", not(test)))]
+fn windows_default_names_for(include_output: bool) -> (Option<String>, Option<String>) {
     use std::sync::OnceLock;
-    type Reply = Sender<(Option<String>, Option<String>)>;
-    static LOOKUPS: OnceLock<Sender<Reply>> = OnceLock::new();
+    type Lookup = (bool, Sender<(Option<String>, Option<String>)>);
+    static LOOKUPS: OnceLock<Sender<Lookup>> = OnceLock::new();
     let lookups = LOOKUPS.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel::<Reply>();
+        let (sender, receiver) = mpsc::channel::<Lookup>();
         // The sender is never dropped, so this thread (and COM on it) stays.
         let _ = std::thread::Builder::new()
             .name("caper-audio-endpoints".into())
             .spawn(move || {
                 use rodio::cpal::traits::{DeviceTrait, HostTrait};
                 let host = rodio::cpal::default_host();
-                for reply in receiver {
-                    let _ = reply.send((
-                        host.default_input_device()
-                            .and_then(|device| device.name().ok()),
-                        host.default_output_device()
-                            .and_then(|device| device.name().ok()),
-                    ));
+                for (want_output, reply) in receiver {
+                    let input = host
+                        .default_input_device()
+                        .and_then(|device| device.name().ok());
+                    let output = want_output
+                        .then(|| {
+                            host.default_output_device()
+                                .and_then(|device| device.name().ok())
+                        })
+                        .flatten();
+                    let _ = reply.send((input, output));
                 }
             });
         sender
     });
     let (reply, answer) = mpsc::channel();
-    if lookups.send(reply).is_err() {
+    if lookups.send((include_output, reply)).is_err() {
         return (None, None);
     }
     answer

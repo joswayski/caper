@@ -434,7 +434,12 @@ public final class AppModel {
     /// messages are still in older history: the open channel's, never a DM's
     /// or a feedback visit's (those have no snapshot divider).
     public var unreadBannerSnapshot: UnreadChannel? {
-        guard selectedDirectMessageID == nil, visit == nil, selectedChannelID == chat.channelID else { return nil }
+        guard selectedDirectMessageID == nil, visit == nil, selectedChannelID == chat.channelID,
+              let unreadVisit, unreadVisit.unreadCount != 0 else { return nil }
+        if let marked = markedUnread, marked.rootID == nil, marked.channelID == chat.channelID { return nil }
+        if let readSeq = unreadVisit.readSeq, let read = UInt64(readSeq),
+           let oldestSeq = chat.oldestChannelSeq, let oldest = UInt64(oldestSeq),
+           oldest <= (read == UInt64.max ? read : read + 1) { return nil }
         return unreadVisit
     }
 
@@ -630,6 +635,73 @@ public final class AppModel {
     private var peopleSnapshot: [Person]? { didSet { peopleSnapshotRev &+= 1 } }
     @ObservationIgnored private var peopleSnapshotRev = 0
     @ObservationIgnored private var peopleCache: (snapRev: Int, profileEpoch: UUID, profileRev: Int, result: [Person]?)?
+    @ObservationIgnored private var composerMentionsCache: (viewerID: String?, visit: FeedbackVisit?, selectedDMID: String?, sourceRev: Int, peopleRev: Int, profileEpoch: UUID, profileRev: Int, account: Account?, result: MentionSource)?
+    /// Single context source for SwiftUI, AppKit and UIKit composers. The
+    /// viewer is excluded; channel specials never leak into DMs or visits.
+    public var composerMentions: MentionSource {
+        let viewerID = chat.currentAuthor?.id ?? account?.id
+        let profiles = profileUpdates
+        let own = account
+        if let visit {
+            let messages = chat.messages
+            let currentPeople = people
+            let snapRev = chat.messagesRevision
+            let pRev = peopleSnapshotRev
+            if let cache = composerMentionsCache,
+               cache.viewerID == viewerID,
+               cache.visit == visit,
+               cache.selectedDMID == nil,
+               cache.sourceRev == snapRev,
+               cache.peopleRev == pRev,
+               cache.profileEpoch == profiles.epoch,
+               cache.profileRev == profiles.revision,
+               cache.account == own {
+                return cache.result
+            }
+            let result = MentionSource.visit(reporter: visit.reporter, messages: messages, people: currentPeople, accountID: viewerID)
+            composerMentionsCache = (viewerID, visit, nil, snapRev, pRev, profiles.epoch, profiles.revision, own, result)
+            return result
+        }
+        if let selectedDirectMessageID {
+            let dms = directMessages
+            let dmRev = directMessageSnapshotsRev
+            let currentPeople = people
+            let pRev = peopleSnapshotRev
+            if let cache = composerMentionsCache,
+               cache.viewerID == viewerID,
+               cache.visit == nil,
+               cache.selectedDMID == selectedDirectMessageID,
+               cache.sourceRev == dmRev,
+               cache.peopleRev == pRev,
+               cache.profileEpoch == profiles.epoch,
+               cache.profileRev == profiles.revision,
+               cache.account == own {
+                return cache.result
+            }
+            let conversation = dms.first { $0.id == selectedDirectMessageID }
+            let result: MentionSource
+            if let group = conversation?.group { result = .group(group, accountID: viewerID) }
+            else { result = .direct(peer: conversation?.peer, people: currentPeople, accountID: viewerID) }
+            composerMentionsCache = (viewerID, nil, selectedDirectMessageID, dmRev, pRev, profiles.epoch, profiles.revision, own, result)
+            return result
+        }
+        let currentDetail = detail
+        let dRev = detailSnapshotRev
+        if let cache = composerMentionsCache,
+           cache.viewerID == viewerID,
+           cache.visit == nil,
+           cache.selectedDMID == nil,
+           cache.sourceRev == dRev,
+           cache.peopleRev == 0,
+           cache.profileEpoch == profiles.epoch,
+           cache.profileRev == profiles.revision,
+           cache.account == own {
+            return cache.result
+        }
+        let result = MentionSource.space(members: currentDetail?.members ?? [], excluding: viewerID)
+        composerMentionsCache = (viewerID, nil, nil, dRev, 0, profiles.epoch, profiles.revision, own, result)
+        return result
+    }
     /// Other spaces' details for the open quick switcher, read again each time
     /// it opens (as on web); see `loadSwitcherSpaces()`.
     public internal(set) var switcherSpaces: [SpaceDetail] = []
@@ -747,8 +819,11 @@ public final class AppModel {
     /// Shows the Feedback inbox and opens feedback notifications as visits.
     public var isFeedbackTeam: Bool { account?.isFeedbackTeam == true }
     /// An invite link the system opened the app with, until the join dialog
-    /// takes it (see `openInviteLink`). Memory only: never kept across launches.
+    /// takes it (see `openInviteLink`). Persisted briefly so switching to Mail
+    /// for a sign-in code does not lose it if the OS terminates the app.
     public private(set) var openedInviteLink: OpenedInviteLink?
+    private static let pendingInviteKey = "caper.pendingInvite"
+    private static let pendingInviteTTL: TimeInterval = 1800
     @ObservationIgnored private var lastOpenedInvite: (code: String, at: Date)?
     @ObservationIgnored private var placingShare = false
     @ObservationIgnored private var shareRecentsAt: Date?
@@ -883,6 +958,7 @@ public final class AppModel {
     /// (docs/media.md, "Scheduled messages"), and the system zone's observer.
     @ObservationIgnored private var reportedTimeZone: String?
     @ObservationIgnored private var timeZoneObserver: NSObjectProtocol?
+    @ObservationIgnored private var memoryTrimObserver: NSObjectProtocol?
     /// The account's gateway notifications feed is live: its events refresh
     /// unread state about a second after they happen, so the shell polls
     /// only as a backstop (`shellPollInterval`).
@@ -927,6 +1003,16 @@ public final class AppModel {
         whatsNew = WhatsNewModel(api: api)
         self.preferredInitialSpaceID = preferredInitialSpaceID
         self.landingDefaults = landingDefaults
+        if let saved = landingDefaults.dictionary(forKey: Self.pendingInviteKey),
+           let link = saved["link"] as? String,
+           let savedAt = saved["savedAt"] as? TimeInterval,
+           Date().timeIntervalSince1970 - savedAt < Self.pendingInviteTTL,
+           let url = URL(string: link),
+           InviteLinks.code(opening: url) != nil {
+            openedInviteLink = OpenedInviteLink(link: link)
+        } else {
+            landingDefaults.removeObject(forKey: Self.pendingInviteKey)
+        }
         let chatModel = ChatModel(api: api)
         let voiceClient = VoiceClient(api: api)
         chat = chatModel
@@ -969,6 +1055,14 @@ public final class AppModel {
                 self?.reportTimeZone()
             }
         }
+        #if os(macOS) || os(iOS)
+        memoryTrimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.visited.removeAll()
+                self?.visitedOrder.removeAll()
+            }
+        }
+        #endif
         // Message link cards ask this account's API and jump like an opened link.
         let cards = MessageLinkCards.shared
         cards.resolve = { [api] target in try await api.messageLink(target) }
@@ -992,6 +1086,7 @@ public final class AppModel {
 
     isolated deinit {
         if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
+        if let memoryTrimObserver { NotificationCenter.default.removeObserver(memoryTrimObserver) }
     }
 
     #if os(macOS)
@@ -1465,6 +1560,7 @@ public final class AppModel {
         openingSpaceID = nil; openingChannelID = nil
         limits = nil; navigationOpen = false; restoringWorkspace = false
         openedInviteLink = nil; lastOpenedInvite = nil
+        landingDefaults.removeObject(forKey: Self.pendingInviteKey)
         dismissIncomingCall(); rungCalls = []
         MessageLinkCards.shared.clear()
         ShareInbox.saveRecents(nil); shareRecentsAt = nil
@@ -3622,6 +3718,17 @@ public final class AppModel {
         if let last = lastOpenedInvite, last.code == code, now.timeIntervalSince(last.at) < 1 { return }
         lastOpenedInvite = (code, now)
         openedInviteLink = OpenedInviteLink(link: url.absoluteString)
+        landingDefaults.set(
+            ["link": url.absoluteString, "savedAt": now.timeIntervalSince1970],
+            forKey: Self.pendingInviteKey
+        )
+    }
+
+    /// Whether the open view is a solo non-demo space where the viewer can invite people.
+    public var soloSpaceCanInvite: Bool {
+        guard selectedDirectMessageID == nil, visit == nil, let detail, detail.space.demo != true else { return false }
+        let count = detail.memberCount ?? detail.members.count
+        return count <= 1 && can(Permission.createInvites)
     }
 
     /// The opened link, once the workspace (signed in, profile finished,
@@ -3635,6 +3742,7 @@ public final class AppModel {
     public func takeInviteLink() -> OpenedInviteLink? {
         guard let link = deliverableInviteLink else { return nil }
         openedInviteLink = nil
+        landingDefaults.removeObject(forKey: Self.pendingInviteKey)
         return link
     }
 
@@ -5120,6 +5228,7 @@ public final class ChatModel {
     private static let eventDecoder = JSONDecoder()
     private var messageSnapshots: [ChatMessage] = [] { didSet { snapshotsRevision &+= 1 } }
     @ObservationIgnored private var snapshotsRevision = 0
+    var messagesRevision: Int { snapshotsRevision }
     /// Authors (and their nested copies) show other people's live profile
     /// updates and your own saved profile.
     public var messages: [ChatMessage] {
@@ -5142,6 +5251,7 @@ public final class ChatModel {
     }
     @ObservationIgnored private var profiledCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, own: ChatAuthor?, result: [ChatMessage])?
     @ObservationIgnored private var displayedCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, mutations: Int, own: ChatAuthor?, result: [ChatMessage])?
+    @ObservationIgnored private var channelMessagesCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, own: ChatAuthor?, threadOnlyRev: Int, start: String?, end: String?, result: [ChatMessage])?
     @ObservationIgnored private var displayedChannelCache: (snapshotsRev: Int, profileEpoch: UUID, profileRev: Int, mutations: Int, own: ChatAuthor?, threadOnlyRev: Int, start: String?, end: String?, result: [ChatMessage])?
     @ObservationIgnored private var mutationsRevision = 0
     private var pinnedMessageSnapshots: [ChatMessage] = []
@@ -5507,7 +5617,32 @@ public final class ChatModel {
     private var draftChannels: [String: String] = [:]
     private var restoredDraft: String?
     private var threadBroadcasts: [String: Bool] = [:]
-    public var channelMessages: [ChatMessage] { messages.filter { $0.isChannelMessage && !threadOnlyRows.contains($0.id) && Self.inWindow($0, start: windowStart, end: windowEnd) } }
+    /// Sequence of the oldest channel message in the current window, without
+    /// profiling or filtering the full history.
+    public var oldestChannelSeq: String? {
+        let start = windowStart, end = windowEnd
+        return messageSnapshots.first {
+            $0.isChannelMessage && !threadOnlyRows.contains($0.id) && Self.inWindow($0, start: start, end: end)
+        }?.seq
+    }
+    public var channelMessages: [ChatMessage] {
+        let source = messages
+        let profiles = profileDirectory(), own = profileAuthor
+        let start = windowStart, end = windowEnd
+        _ = threadOnlyRows.count
+        let snapRev = snapshotsRevision, threadRev = threadOnlyRevision
+        if let cache = channelMessagesCache, cache.snapshotsRev == snapRev,
+           cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+           cache.own == own, cache.threadOnlyRev == threadRev,
+           cache.start == start, cache.end == end {
+            return cache.result
+        }
+        let result = source.filter {
+            $0.isChannelMessage && !threadOnlyRows.contains($0.id) && Self.inWindow($0, start: start, end: end)
+        }
+        channelMessagesCache = (snapRev, profiles.epoch, profiles.revision, own, threadRev, start, end, result)
+        return result
+    }
     public var displayedChannelMessages: [ChatMessage] {
         let displayed = displayedMessages
         let profiles = profileDirectory(), own = profileAuthor
@@ -7243,9 +7378,8 @@ public final class ChatModel {
         if type == "message.reactions" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
                   let reactionEvent = try? Self.eventDecoder.decode(MessageReactionsEvent.self, from: data),
-                  reactionEvent.isValid,
-                  let seq = ReactionEvent.sequence(event, channelID: eventChannelID),
-                  delivery.receive(seq: seq) else {
+                  reactionEvent.isValid, reactionEvent.channelId == eventChannelID,
+                  delivery.receive(seq: reactionEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID)
                 return
             }
@@ -7315,7 +7449,7 @@ public final class ChatModel {
         if type == "message.pin" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
                   let pinEvent = try? Self.eventDecoder.decode(MessagePinEvent.self, from: data), pinEvent.isValid,
-                  let seq = PinEvent.sequence(event, channelID: eventChannelID), delivery.receive(seq: seq) else {
+                  pinEvent.channelId == eventChannelID, delivery.receive(seq: pinEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
             applyPin(pinEvent.message)
@@ -7333,8 +7467,18 @@ public final class ChatModel {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
             forwardSnapshots.seed([update.message])
-            messages = messages.map { forwardSnapshots.overlay($0) }
-            pinnedMessages = pinnedMessages.map { forwardSnapshots.overlay($0) }
+            if let index = messageSnapshots.lastIndex(where: { $0.id == update.message.id }) {
+                let updated = forwardSnapshots.overlay(messageSnapshots[index])
+                if updated != messageSnapshots[index] {
+                    messageSnapshots[index] = updated
+                }
+            }
+            if let index = pinnedMessageSnapshots.lastIndex(where: { $0.id == update.message.id }) {
+                let updated = forwardSnapshots.overlay(pinnedMessageSnapshots[index])
+                if updated != pinnedMessageSnapshots[index] {
+                    pinnedMessageSnapshots[index] = updated
+                }
+            }
             onReadCursor?()
             if let subscriptionID {
                 let cursor = delivery.cursor
@@ -8076,33 +8220,52 @@ public final class ChatModel {
     public func localCopy(for attachmentID: String) -> URL? { localAttachmentCopies[attachmentID] }
     private func applyReactions(_ event: MessageReactionsEvent) {
         guard reactionSnapshots.apply(messageID: event.messageId, seq: event.seq, reactions: event.reactions) else { return }
-        renderReactions()
+        updateReactions(for: event.messageId)
+    }
+
+    private func projectReactions(_ message: ChatMessage, authorID: String?) -> ChatMessage {
+        var result = attachmentSnapshots.overlay(reactionSnapshots.overlay(message))
+        guard let authorID, let pending = pendingReactions[message.id], !pending.isEmpty else { return result }
+        var reactions = result.reactions ?? []
+        for (emoji, intent) in pending {
+            if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
+                var authors = reactions[index].authorIds.filter { $0 != authorID }
+                if intent.active { authors.append(authorID) }
+                // Keep a custom emoji's picture from the snapshot.
+                if authors.isEmpty { reactions.remove(at: index) }
+                else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors, custom: reactions[index].custom) }
+            } else if intent.active {
+                // A group this choice starts takes a custom emoji's picture from the picker's catalog.
+                reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID],
+                                                 custom: CustomEmojiCatalog.shared.custom(forKey: emoji)))
+            }
+        }
+        result.reactions = reactions
+        return result
+    }
+
+    /// Updates only the single affected message (and pinned copy, if any) instead
+    /// of remapping the full timeline and pinned lists on every reaction event.
+    private func updateReactions(for messageID: String) {
+        let authorID = session?.author.id
+        if let index = messageSnapshots.firstIndex(where: { $0.id == messageID }) {
+            let updated = projectReactions(messageSnapshots[index], authorID: authorID)
+            if updated != messageSnapshots[index] {
+                messageSnapshots[index] = updated
+            }
+        }
+        if let index = pinnedMessageSnapshots.firstIndex(where: { $0.id == messageID }) {
+            let updated = projectReactions(pinnedMessageSnapshots[index], authorID: authorID)
+            if updated != pinnedMessageSnapshots[index] {
+                pinnedMessageSnapshots[index] = updated
+            }
+        }
     }
 
     private func renderReactions() {
         let authorID = session?.author.id
-        let project: (ChatMessage) -> ChatMessage = { [self] message in
-            var result = attachmentSnapshots.overlay(reactionSnapshots.overlay(message))
-            guard let authorID, let pending = pendingReactions[message.id], !pending.isEmpty else { return result }
-            var reactions = result.reactions ?? []
-            for (emoji, intent) in pending {
-                if let index = reactions.firstIndex(where: { $0.emoji == emoji }) {
-                    var authors = reactions[index].authorIds.filter { $0 != authorID }
-                    if intent.active { authors.append(authorID) }
-                    // Keep a custom emoji's picture from the snapshot.
-                    if authors.isEmpty { reactions.remove(at: index) }
-                    else { reactions[index] = MessageReaction(emoji: emoji, authorIds: authors, custom: reactions[index].custom) }
-                } else if intent.active {
-                    // A group this choice starts takes a custom emoji's picture from the picker's catalog.
-                    reactions.append(MessageReaction(emoji: emoji, authorIds: [authorID],
-                                                     custom: CustomEmojiCatalog.shared.custom(forKey: emoji)))
-                }
-            }
-            result.reactions = reactions
-            return result
-        }
-        messages = messages.map(project)
-        pinnedMessages = pinnedMessages.map(project)
+        messages = messages.map { projectReactions($0, authorID: authorID) }
+        pinnedMessages = pinnedMessages.map { projectReactions($0, authorID: authorID) }
     }
 
     private func savePendingReactions(messageID: String, channelID: String, generation requestGeneration: Int) async {
@@ -8612,13 +8775,16 @@ public final class ChatModel {
     private func refreshTypers() {
         let now = Date()
         typers = typers.filter { $0.value.expires > now }
-        typingAuthors = typers.values.compactMap { entry in
+        let next = typers.values.compactMap { entry in
             // Stop tombstones remain to reject delayed frames but are not shown.
             entry.typing && entry.expires > now && entry.author.id != session?.author.id
                 && !blockedAuthorIDs.contains(entry.author.id) ? entry.author : nil
         }.sorted { lhs, rhs in
             if lhs.name != rhs.name { return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending }
             return lhs.id < rhs.id
+        }
+        if next != typingAuthors {
+            typingAuthors = next
         }
         typingExpiryTask?.cancel()
         guard let expiry = typers.values.map(\.expires).min() else { return }

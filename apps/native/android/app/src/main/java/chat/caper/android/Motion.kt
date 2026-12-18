@@ -85,6 +85,48 @@ internal fun Modifier.displacement(motion: TimelineDisplacement, list: LazyListS
     graphicsLayer { translationY = motion.offset(list, key) }
 
 /**
+ * Combines [displacement] and [recede] into a single hardware [graphicsLayer]
+ * RenderNode per visible timeline row so scrolling allocates half as many layers.
+ */
+internal fun Modifier.timelineRowMotion(
+    motion: TimelineDisplacement,
+    list: LazyListState,
+    key: Any,
+    recedes: Boolean,
+): Modifier = graphicsLayer {
+    var ty = motion.offset(list, key)
+    if (recedes) {
+        val info = list.layoutInfo
+        val visible = info.visibleItemsInfo
+        if (visible.isNotEmpty()) {
+            val rest = info.viewportEndOffset - info.afterContentPadding
+            val zoneStart = rest - 16.dp.toPx()
+            var item: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+            for (i in visible.lastIndex downTo 0) {
+                val candidate = visible[i]
+                if (candidate.key == key) {
+                    item = candidate
+                    break
+                }
+                if (candidate.offset + candidate.size <= zoneStart) break
+            }
+            if (item != null) {
+                val top = item.offset + item.size - size.height
+                val t = ((rest + 24.dp.toPx() - top) / 40.dp.toPx()).coerceIn(0f, 1f)
+                if (t < 1f) {
+                    alpha = 0.7f + 0.3f * t
+                    scaleX = 0.98f + 0.02f * t
+                    scaleY = scaleX
+                    ty += 4.dp.toPx() * (1f - t)
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                }
+            }
+        }
+    }
+    translationY = ty
+}
+
+/**
  * A message recedes a little, dimmer, 2% smaller and 4dp lower, as it slides under the typing row and composer
  * floating over [list]'s end (web's `caper-recede` in motion.css), tracking the scroll: over the 40dp its top edge
  * travels before it reaches 24dp below where the newest row rests at the live end (the viewport's end less the list's
@@ -247,8 +289,8 @@ internal class JumpHighlight {
 @Composable internal fun Modifier.easedHeight(): Modifier =
     if (reducedMotion()) this else animateContentSize(tween(MOTION_BASE, easing = EaseOut))
 
-/** A message that [arrivals] saw arrive at the live end rises 10dp up into place with a brief vertical motion blur. */
+/** A message that [arrivals] saw arrive at the live end rises 10dp up into place. */
 @Composable internal fun Modifier.arrival(arrivals: Arrivals, clientMessageId: String): Modifier {
     val elapsed = remember(clientMessageId) { arrivals.elapsed(clientMessageId) } ?: return this
-    return entrance(MOTION_BASE, dy = 10.dp, verticalBlur = 2.5.dp, elapsedMillis = elapsed)
+    return entrance(MOTION_BASE, dy = 10.dp, elapsedMillis = elapsed)
 }

@@ -67,3 +67,19 @@ export function forgetStartup(accountId?: string) {
     /* Storage is optional. */
   }
 }
+
+let pendingStartupDirects: Promise<DirectConversation[] | undefined> | undefined;
+
+/** Shares an in-flight DM list started by the route loader so Spaces can hydrate without re-fetching. */
+export function trackStartupDirects(promise: Promise<DirectConversation[] | undefined>) {
+  pendingStartupDirects = promise;
+  void promise.finally(() => {
+    if (pendingStartupDirects === promise) pendingStartupDirects = undefined;
+  });
+}
+
+export function takeStartupDirects(): Promise<DirectConversation[] | undefined> | undefined {
+  const promise = pendingStartupDirects;
+  pendingStartupDirects = undefined;
+  return promise;
+}

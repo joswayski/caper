@@ -69,13 +69,13 @@ export function useTimelineMotion(
       animations.clear();
     };
     let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
-    const measure = () => {
+    const measure = (knownRows?: HTMLElement[]) => {
       if (far) return;
       const now = performance.now();
       // Hold the live end before reading rows, so a carried resize glides from
       // where the rows were painted rather than first jumping to the end.
       if (now < pinUntil && near) scroller.scrollTop = scroller.scrollHeight;
-      const current = rows();
+      const current = knownRows ?? rows();
       const bounds = scroller.getBoundingClientRect();
       const scale = bounds.height / scroller.offsetHeight || 1;
       const next = new Map<string, number>();
@@ -87,7 +87,8 @@ export function useTimelineMotion(
         const offset = shift(row);
         const top = (row.getBoundingClientRect().top - bounds.top) / scale - offset;
         next.set(key, top);
-        if (!seen.has(key) && row.querySelector(".chat-message-arrive")) arriving = true;
+        if (!seen.has(key) && (row.dataset.motionArrive !== undefined || row.querySelector(".chat-message-arrive")))
+          arriving = true;
         seen.add(key);
         // Use a retained row, never the incoming row's independent entrance.
         if (delta === undefined && positions.has(key)) {
@@ -104,7 +105,11 @@ export function useTimelineMotion(
         until = now + duration;
         // Confirmation can remeasure a pending row after its entrance ends.
         // Keep observing it without running animation frames while at rest.
-        watchUntil = now + (current.some((row) => row.querySelector(".chat-message-pending")) ? ARRIVAL_MS : duration);
+        watchUntil =
+          now +
+          (current.some((row) => row.dataset.motionPending !== undefined || row.querySelector(".chat-message-pending"))
+            ? ARRIVAL_MS
+            : duration);
       }
       if (now < watchUntil && delta !== undefined && Math.abs(delta) > 0.25) {
         const from = carried + delta;
@@ -118,6 +123,11 @@ export function useTimelineMotion(
         until = now + duration;
       }
       positions = next;
+      if (seen.size > 256) {
+        for (const key of seen) {
+          if (!next.has(key)) seen.delete(key);
+        }
+      }
       near = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 80;
       clearTimeout(cleanupTimer);
       cleanupTimer = undefined;
@@ -136,10 +146,11 @@ export function useTimelineMotion(
       }
     };
     // Observe only DOM/layout changes: idle timelines do no per-frame work.
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(() => measure());
     resize.observe(scroller);
     const syncObserved = () => {
-      const current = new Set(rows());
+      const list = rows();
+      const current = new Set(list);
       const added: HTMLElement[] = [];
       for (const row of observed) {
         if (!current.has(row)) {
@@ -147,14 +158,14 @@ export function useTimelineMotion(
           observed.delete(row);
         }
       }
-      for (const row of current) {
+      for (const row of list) {
         if (!observed.has(row)) {
           resize.observe(row);
           observed.add(row);
           added.push(row);
         }
       }
-      return added;
+      return { current: list, added };
     };
     const changed = (records?: MutationRecord[]) => {
       if (far) return;
@@ -166,7 +177,7 @@ export function useTimelineMotion(
         records.every((record) => {
           if (
             record.target instanceof Element &&
-            record.target.closest(".chat-message-tools, .chat-reactions-menu") !== null
+            record.target.closest(".chat-message-tools, .chat-reactions-menu, .caper-picture, .chat-code-pre") !== null
           )
             return true;
           const isTooltipNode = (node: Node) => node instanceof Element && node.classList.contains("top-layer-tooltip");
@@ -178,7 +189,7 @@ export function useTimelineMotion(
         })
       )
         return;
-      const added = syncObserved();
+      const { current, added } = syncObserved();
       // Newly observed rows trigger ResizeObserver before paint; avoid a duplicate
       // synchronous measure() while scrolling unless an arrival or carry is active.
       if (added.length && records) {
@@ -187,11 +198,15 @@ export function useTimelineMotion(
           now < watchUntil ||
           now < pinUntil ||
           animations.size > 0 ||
-          added.some((row) => !seen.has(row.dataset.motionKey!) && !!row.querySelector(".chat-message-arrive")) ||
+          added.some(
+            (row) =>
+              !seen.has(row.dataset.motionKey!) &&
+              (row.dataset.motionArrive !== undefined || !!row.querySelector(".chat-message-arrive")),
+          ) ||
           Array.from(scroller.querySelectorAll(".chat-embed[data-arrive]")).some((card) => !cards.has(card));
         if (!active) return;
       }
-      measure();
+      measure(current);
     };
     const mutations = new MutationObserver(changed);
     changed();
@@ -213,8 +228,9 @@ export function useTimelineMotion(
     const inputs = ["wheel", "touchmove", "keydown"] as const;
     for (const input of inputs) scroller.addEventListener(input, interrupt, { passive: true });
     const scrolled = () => {
+      const distance = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
       const wasFar = far;
-      far = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > FAR_DISTANCE;
+      far = distance > FAR_DISTANCE;
       if (far && !wasFar) {
         // Coming back measures afresh, so the scroll itself never glides.
         stop();
@@ -223,7 +239,9 @@ export function useTimelineMotion(
         positions = new Map();
         near = false;
       } else if (!far) {
-        if (wasFar) changed();
+        const wasNear = near;
+        near = distance <= 80;
+        if (wasFar || (near && !wasNear)) changed();
         else if (!scrollFrame && (animations.size || until || watchUntil || pinUntil)) {
           scrollFrame = requestAnimationFrame(() => {
             scrollFrame = 0;

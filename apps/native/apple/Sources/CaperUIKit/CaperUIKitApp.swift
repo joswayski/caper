@@ -109,13 +109,18 @@ final class CaperUIKitSceneDelegate: UIResponder, UIWindowSceneDelegate {
         measureFirstFrame(cached: cached != nil)
         let push = CaperUIKitAppDelegate.push
         push.model = model
-        // A new account (sign-in, switch) re-reads the server's push configuration.
-        var accountID = model.account?.id
+        // Wait until onboarding and first-space setup finish before prompting for
+        // push authorization, so the OS alert never covers profile setup.
+        var pushConfiguredAccountID: String?
         accountObserver.start { [weak model] in
             guard let model else { return }
-            let current = model.account?.id
-            guard current != accountID else { return }
-            accountID = current
+            guard let current = model.account?.id else {
+                pushConfiguredAccountID = nil
+                return
+            }
+            guard model.phase == .ready, !model.spaces.isEmpty || model.selectedDirectMessageID != nil else { return }
+            guard current != pushConfiguredAccountID else { return }
+            pushConfiguredAccountID = current
             Task { await push.refreshConfiguration() }
         }
         // A link that launched the app; the model holds it until the workspace is ready.

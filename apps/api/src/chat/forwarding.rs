@@ -44,8 +44,7 @@ async fn destinations(
          WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
            AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
            AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL)
-           AND public.can_view_channel(c.id,$1)
-           AND public.channel_permissions(c.id,$1)&$2<>0
+           AND (public.channel_permissions(c.id,$1) & ($2 | 1::bigint)) = ($2 | 1::bigint)
          UNION ALL
          SELECT jsonb_build_object('id',c.external_id,'name',u.display_name,'spaceName','Direct messages','direct',true),
            (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), u.display_name
@@ -56,9 +55,10 @@ async fn destinations(
            AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
              AND ((b.blocker_id=$1 AND b.blocked_id=u.id) OR (b.blocker_id=u.id AND b.blocked_id=$1)))
          UNION ALL
-         SELECT jsonb_build_object('id',c.external_id,'name',public.direct_group_title(c.id,$1),'spaceName','Direct messages','direct',true,'group',true),
-           (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), public.direct_group_title(c.id,$1)
+         SELECT jsonb_build_object('id',c.external_id,'name',gt.title,'spaceName','Direct messages','direct',true,'group',true),
+           (SELECT max(m.created_at) FROM public.messages m WHERE m.channel_id=c.id), gt.title
          FROM public.direct_groups g JOIN public.channels c ON c.id=g.channel_id
+         CROSS JOIN LATERAL (SELECT public.direct_group_title(c.id,$1) AS title) gt
          WHERE c.deleted_at IS NULL AND public.direct_group_member(c.id,$1)
          ) destinations ORDER BY latest DESC NULLS LAST, name",
     )
@@ -85,14 +85,24 @@ async fn send_forward(
     Path(channel): Path<String>,
     headers: HeaderMap,
     Json(input): Json<ForwardInput>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
-    let payload = persist_forward(&chat.pool, &channel, sender_token(&headers)?, input).await?;
+    let payload = persist_forward(
+        &chat.pool,
+        Some(chat),
+        &channel,
+        sender_token(&headers)?,
+        input,
+    )
+    .await?;
     chat.wake.notify_one();
-    Ok(Json(assets::sign_attachments(
-        crate::chat::with_pictures(&chat.pool, payload).await,
+    Ok(crate::pictures::signed_json(
+        assets::sign_attachments(
+            crate::chat::with_pictures(&chat.pool, payload).await,
+            chat.cdn.as_deref(),
+        ),
         chat.cdn.as_deref(),
-    )))
+    ))
 }
 
 // Match membership mutations' space -> channel order. Opposite-direction
@@ -108,6 +118,7 @@ pub(super) async fn lock_spaces(
 
 async fn persist_forward(
     pool: &PgPool,
+    chat: Option<&Chat>,
     channel: &str,
     token: &str,
     input: ForwardInput,
@@ -116,7 +127,7 @@ async fn persist_forward(
     let sender = authorize_sender(&mut tx, token).await?;
     let (payload, written, read_by) = forward_as(&mut tx, sender, channel, input, true).await?;
     tx.commit().await.map_err(database_error)?;
-    after_send(pool, written, read_by).await;
+    after_send(pool, chat, written, read_by).await;
     Ok(payload)
 }
 
@@ -378,7 +389,7 @@ async fn thread(
     Path((channel, message)): Path<(String, String)>,
     Query(query): Query<HistoryQuery>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let user = request_user(&chat.pool, &headers).await?;
     let before = query.before.as_deref().map(cursor).transpose()?;
@@ -455,47 +466,35 @@ async fn thread(
         source["message"] = messages.pop().unwrap_or_default();
     }
     let root = messages.pop().unwrap_or_default();
-    Ok(Json(
+    Ok(crate::pictures::signed_json(
         json!({"root":root,"messages":messages,"cursor":head,"hasMore":more,"source":source}),
+        chat.cdn.as_deref(),
     ))
 }
 
-/// Project source edits, reactions and replies into destination replay logs.
-/// The publisher commits this before publishing the source events, which stay
-/// pending until then, so a crash cannot permanently lose an update; repeating
-/// it is a no-op. Forward events never recurse: every reference is flattened.
-pub(super) type PreviewEvent = (
-    i64,
-    i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-/// Extracts source message IDs whose forwarded copies need projection from a
-/// lightweight outbox preview batch `(channel_id, seq, type, message_id, thread_root_id, event_message_id)`.
-pub(super) fn preview_targets(events: &[PreviewEvent]) -> Vec<String> {
+/// Extracts source message IDs whose forwarded copies may need projection from
+/// already-claimed outbox payloads.
+pub(super) fn event_targets<'a>(payloads: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
     let mut targets = Vec::new();
-    for (_, _, event_type, message_id, thread_root_id, event_message_id) in events {
-        match event_type.as_deref() {
+    for payload in payloads {
+        match payload["type"].as_str() {
             Some("message.created") => {
                 // Newly created messages cannot have pre-existing forwards,
                 // but a thread reply updates a forwarded parent's thread count.
-                if let Some(id) = thread_root_id.as_deref() {
+                if let Some(id) = payload["message"]["threadRootId"].as_str() {
                     targets.push(id.to_owned());
                 }
             }
             Some("message.edited") => {
-                if let Some(id) = message_id.as_deref() {
+                if let Some(id) = payload["message"]["id"].as_str() {
                     targets.push(id.to_owned());
                 }
-                if let Some(id) = thread_root_id.as_deref() {
+                if let Some(id) = payload["message"]["threadRootId"].as_str() {
                     targets.push(id.to_owned());
                 }
             }
             Some("message.reactions") | Some("message.attachments") => {
-                if let Some(id) = event_message_id.as_deref() {
+                if let Some(id) = payload["messageId"].as_str() {
                     targets.push(id.to_owned());
                 }
             }
@@ -505,25 +504,44 @@ pub(super) fn preview_targets(events: &[PreviewEvent]) -> Vec<String> {
     targets
 }
 
+/// Read-only check for whether any message in `targets` (or its thread root)
+/// currently has a live forward in a non-deleted destination channel.
+pub(super) async fn has_live_forwards<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    targets: &[String],
+) -> Result<bool, ApiError> {
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "WITH expanded(external_id) AS (
+           SELECT unnest($1::text[])
+           UNION
+           SELECT root.external_id FROM public.messages m
+           JOIN public.messages root ON root.id=m.thread_root_id
+           WHERE m.external_id=ANY($1)
+         )
+         SELECT EXISTS(
+           SELECT 1
+           FROM public.messages f
+           JOIN public.messages source ON source.id=f.forward_source_id
+           JOIN expanded e ON e.external_id=source.external_id
+           JOIN public.channels c ON c.id=f.channel_id
+           WHERE f.deleted_at IS NULL AND c.deleted_at IS NULL
+         )",
+    )
+    .bind(targets)
+    .fetch_one(executor)
+    .await
+    .map_err(database_error)
+}
+
 #[cfg(test)]
 pub(super) async fn project_events(
     tx: &mut Transaction<'_, Postgres>,
     events: &[super::PendingEvent],
 ) -> Result<bool, ApiError> {
-    let preview: Vec<_> = events
-        .iter()
-        .map(|(channel_id, seq, event, _, _)| {
-            (
-                *channel_id,
-                *seq,
-                event["type"].as_str().map(str::to_owned),
-                event["message"]["id"].as_str().map(str::to_owned),
-                event["message"]["threadRootId"].as_str().map(str::to_owned),
-                event["messageId"].as_str().map(str::to_owned),
-            )
-        })
-        .collect();
-    project_sources(tx, &preview_targets(&preview)).await
+    project_sources(tx, &event_targets(events.iter().map(|e| &e.2))).await
 }
 
 /// Projects current snapshots (including embeds, transcripts, and deleted-channel

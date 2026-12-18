@@ -9,6 +9,8 @@ import AppKit
     private let initial = AppKitKit.label("", size: 11, weight: .bold, wraps: false)
     private let pictureLayer = CALayer()
     private var picture: CaperPicture?
+    private var avatarID: Int?
+    private var avatarSide: CGFloat = 0
     private var requestID: String?
     private var frames: ProfilePictureFrames?
     private var loading: Task<Void, Never>?
@@ -56,7 +58,10 @@ import AppKit
 
     public func update(name: String, avatarId: Int?, picture: CaperPicture?) {
         self.picture = picture
-        saved.image = CaperAvatar.image(for: avatarId)
+        self.avatarID = avatarId
+        let side = bounds.width > 0 ? bounds.width : 64
+        self.avatarSide = side
+        saved.image = CaperAvatar.image(for: avatarId, side: side)
         initial.stringValue = String(name.prefix(1)).uppercased()
         initial.isHidden = frames?.images.first != nil || saved.image != nil
         refreshPicture()
@@ -66,6 +71,10 @@ import AppKit
         super.layout()
         saved.frame = bounds
         initial.frame = NSRect(x: 0, y: (bounds.height - 17) / 2, width: bounds.width, height: 17)
+        if avatarID != nil, bounds.width > 0, bounds.width != avatarSide {
+            avatarSide = bounds.width
+            saved.image = CaperAvatar.image(for: avatarID, side: bounds.width)
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         pictureLayer.frame = bounds
         layer?.cornerRadius = corner ?? (frames == nil ? bounds.width / 2 : ProfilePicturePolicy.cornerRadius(side: bounds.width))

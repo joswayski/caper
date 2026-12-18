@@ -670,18 +670,17 @@ pub fn draw(
                 radiusX: RADIUS_ITEM,
                 radiusY: RADIUS_ITEM,
             })?;
-            dc.PushLayer(
-                &D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: b,
-                    geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: std::mem::ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                },
-                None,
-            );
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: b,
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
     }
     let mut result = Ok(());
@@ -853,16 +852,15 @@ fn tile(
                 })?
         };
         unsafe {
-            dc.PushLayer(
-                &D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: r,
-                    geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    ..Default::default()
-                },
-                None,
-            );
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: r,
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask.cast()?)),
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                ..Default::default()
+            };
+            dc.PushLayer(&params, None);
+            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
         let result = crate::video::draw(g, dc, a, playing.as_ref(), video_focus, copied, r);
         unsafe {

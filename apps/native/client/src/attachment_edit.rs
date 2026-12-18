@@ -456,7 +456,7 @@ pub enum Kind {
 
 /// Whether a picked file can be edited before sending: stills the `image`
 /// codecs decode, without animation (GIF and animated WebP/PNG would lose
-/// every frame but the first), HEIC and AVIF stills, which the bundled FFmpeg
+/// every frame but the first), HEIC and AVIF stills, which the bundled media program
 /// decodes (`compress::decode`), and videos when FFmpeg can re-encode them.
 pub fn editable(path: &Path) -> Option<Kind> {
     let name = path.file_name()?.to_string_lossy().into_owned();

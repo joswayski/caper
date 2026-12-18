@@ -47,6 +47,7 @@ final class BroadcastConnection: @unchecked Sendable {
     private var finished = false
     private let writes = DispatchQueue(label: "chat.caper.broadcast-writes")
     private let repeats = DispatchQueue(label: "chat.caper.broadcast-repeat")
+    private let delivery = DispatchQueue(label: "chat.caper.broadcast-delivery")
     private var last: (pixels: CVPixelBuffer, rotation: RTCVideoRotation)?
     private var lastSentNs: UInt64 = 0
     private var repeater: DispatchSourceTimer?
@@ -60,7 +61,10 @@ final class BroadcastConnection: @unchecked Sendable {
     func start(source: RTCVideoSource, maxHeight: Int, frameRate: Int) {
         let capturer = RTCVideoCapturer(delegate: source)
         let fd = fd
-        writes.async { _ = BroadcastFrames.write(fd, BroadcastFrames.encode(.settings(maxHeight: maxHeight, frameRate: frameRate))) }
+        writes.async { [self] in
+            _ = BroadcastFrames.write(fd, BroadcastFrames.encode(.settings(maxHeight: maxHeight, frameRate: frameRate)))
+            _ = self // deinit closes the socket, so it lives until the message is out.
+        }
         let timer = DispatchSource.makeTimerSource(queue: repeats)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in self?.repeatStill(source: source, capturer: capturer) }
@@ -101,7 +105,9 @@ final class BroadcastConnection: @unchecked Sendable {
             // Scale on the frame's own aspect ratio: the adapter crops to the one it's given.
             let size = BroadcastFrames.scaledSize(width: header.width, height: header.height, maxHeight: maxHeight)
             if adapted.map({ $0 != (size.width, size.height) }) ?? true {
-                source.adaptOutputFormat(toWidth: Int32(size.width), height: Int32(size.height), fps: Int32(frameRate))
+                delivery.sync {
+                    source.adaptOutputFormat(toWidth: Int32(size.width), height: Int32(size.height), fps: Int32(frameRate))
+                }
                 adapted = (size.width, size.height)
             }
             var pixels: CVPixelBuffer?
@@ -127,9 +133,11 @@ final class BroadcastConnection: @unchecked Sendable {
             CVPixelBufferUnlockBaseAddress(pixels, [])
             guard complete else { break }
             let rotation: RTCVideoRotation = switch header.rotation { case 90: ._90; case 180: ._180; case 270: ._270; default: ._0 }
-            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            lock.withLock { last = (pixels, rotation); lastSentNs = now }
-            send(pixels, rotation: rotation, at: now, source: source, capturer: capturer)
+            delivery.sync {
+                let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                lock.withLock { last = (pixels, rotation); lastSentNs = now }
+                send(pixels, rotation: rotation, at: now, source: source, capturer: capturer)
+            }
         }
         let (asked, timer) = lock.withLock { () -> (Bool, DispatchSourceTimer?) in
             defer { repeater = nil; last = nil }
@@ -141,13 +149,15 @@ final class BroadcastConnection: @unchecked Sendable {
     }
 
     private func repeatStill(source: RTCVideoSource, capturer: RTCVideoCapturer) {
-        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let frame = lock.withLock { () -> (pixels: CVPixelBuffer, rotation: RTCVideoRotation)? in
-            guard let last, now - lastSentNs >= 1_000_000_000 else { return nil }
-            lastSentNs = now
-            return last
+        delivery.sync {
+            let ready = lock.withLock { () -> (pixels: CVPixelBuffer, rotation: RTCVideoRotation, at: UInt64)? in
+                let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                guard let last, now >= lastSentNs, now - lastSentNs >= 1_000_000_000 else { return nil }
+                lastSentNs = now
+                return (last.pixels, last.rotation, now)
+            }
+            if let ready { send(ready.pixels, rotation: ready.rotation, at: ready.at, source: source, capturer: capturer) }
         }
-        if let frame { send(frame.pixels, rotation: frame.rotation, at: now, source: source, capturer: capturer) }
     }
 
     private func send(_ pixels: CVPixelBuffer, rotation: RTCVideoRotation, at time: UInt64, source: RTCVideoSource, capturer: RTCVideoCapturer) {

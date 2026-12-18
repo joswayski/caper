@@ -240,7 +240,16 @@ async function refresh() {
   } finally {
     if (createController === controller) createController = undefined;
     creating = false;
-    if (root && !current && !timer && !unsupported) schedule(0);
+    if (
+      root &&
+      !current &&
+      !timer &&
+      !unsupported &&
+      !idleClosed &&
+      (typeof document === "undefined" || document.visibilityState !== "hidden")
+    ) {
+      schedule(0);
+    }
   }
 }
 

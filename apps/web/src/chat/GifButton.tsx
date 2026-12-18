@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   autoUpdate,
   flip,
@@ -56,7 +56,7 @@ export function useKlipy() {
  * drawer on touch layouts. Choosing a GIF sends it at once; `onSelect` gets the
  * search that found it, for KLIPY's share report. Hidden without a KLIPY key.
  */
-export default function GifButton({
+const GifButton = memo(function GifButton({
   disabled,
   onSelect,
   onOpenChange,
@@ -156,7 +156,9 @@ export default function GifButton({
       )}
     </FloatingNode>
   );
-}
+});
+
+export default GifButton;
 
 type Results = { key: string; items: KlipyItem[]; page: number; hasNext: boolean; loading: boolean; error?: boolean };
 
@@ -185,9 +187,48 @@ export function GifPicker({
   const [results, setResults] = useState<Results>();
   const grid = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const [tabHidden, setTabHidden] = useState(() => (typeof document !== "undefined" ? document.hidden : false));
+  const tileCallbacks = useRef(new WeakMap<Element, (visible: boolean) => void>());
+  const tileObserver = useRef<IntersectionObserver | null>(null);
   // One controller per tab and search: switching cancels every page it started.
   const requests = useRef<AbortController>(undefined);
   const key = `${kind}\n${search}\n${attempt}`;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => setTabHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      tileObserver.current?.disconnect();
+      tileObserver.current = null;
+    };
+  }, []);
+
+  const observeTile = useCallback((node: HTMLElement, onChange: (visible: boolean) => void) => {
+    if (typeof IntersectionObserver === "undefined") return () => {};
+    let observer = tileObserver.current;
+    if (!observer) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            tileCallbacks.current.get(entry.target)?.(entry.isIntersecting);
+          }
+        },
+        { root: grid.current, rootMargin: "120px 0px" },
+      );
+      tileObserver.current = observer;
+    }
+    tileCallbacks.current.set(node, onChange);
+    observer.observe(node);
+    return () => {
+      tileCallbacks.current.delete(node);
+      observer.unobserve(node);
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), query.trim() ? 300 : 0);
@@ -298,7 +339,7 @@ export function GifPicker({
               disabled={disabled}
               onClick={() => onSelect(item.gif, search)}
             >
-              <GifTile item={item} />
+              <GifTile item={item} observe={observeTile} tabHidden={tabHidden} />
             </button>
           ),
         )}
@@ -322,13 +363,34 @@ export function GifPicker({
   );
 }
 
-function GifTile({ item }: { item: Extract<KlipyItem, { type: "item" }> }) {
+const GifTile = memo(function GifTile({
+  item,
+  observe,
+  tabHidden,
+}: {
+  item: Extract<KlipyItem, { type: "item" }>;
+  observe: (node: HTMLElement, onChange: (visible: boolean) => void) => () => void;
+  tabHidden: boolean;
+}) {
   const [failed, setFailed] = useState(false);
+  const [visible, setVisible] = useState(true);
+  const mediaRef = useRef<HTMLSpanElement>(null);
   const reduced = useReducedMotion();
+  useEffect(() => {
+    const node = mediaRef.current;
+    if (!node || !item.tile.still) return;
+    return observe(node, setVisible);
+  }, [observe, item.tile.still]);
   if (failed) return <span className="chat-gif-tile-failed">GIF unavailable</span>;
-  const showStill = reduced && Boolean(item.tile.still);
+  const paused = !visible || tabHidden;
+  const showStill = (reduced || paused) && Boolean(item.tile.still);
   return (
-    <span className="chat-gif-tile-media" data-still={item.tile.still ? true : undefined}>
+    <span
+      ref={mediaRef}
+      className="chat-gif-tile-media"
+      data-still={item.tile.still ? true : undefined}
+      data-paused={paused && item.tile.still ? true : undefined}
+    >
       {showStill ? (
         <img
           className="chat-gif-tile-still"
@@ -355,7 +417,7 @@ function GifTile({ item }: { item: Extract<KlipyItem, { type: "item" }> }) {
       )}
     </span>
   );
-}
+});
 
 /** A KLIPY ad, isolated from Caper: a sandboxed frame with no same-origin
  * access, whose links open in a new tab. App-install ads open the App Store

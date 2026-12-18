@@ -24,16 +24,18 @@
   cursor: grabbing;
 }
 
-.live-glow {
+.live-caption {
   position: absolute;
-  inset: 14% 10%;
-  border-radius: 50%;
-  background: rgb(99 122 67 / 0.16);
-  filter: blur(90px);
+  right: 12px;
+  bottom: -20px;
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  opacity: 0.72;
   pointer-events: none;
-  transition:
-    opacity 0.5s ease,
-    transform 0.25s var(--ease-out);
+}
+.live-stage:not([data-demo-state="revealed"]) .live-caption {
+  opacity: 0;
 }
 
 .live-scene {
@@ -62,9 +64,6 @@
   pointer-events: none;
   scale: 0.38 0.38 0.38;
   translate: 0 18px -110px;
-}
-.live-stage[data-demo-state="popping"] .live-glow {
-  transform: scale(1.12);
 }
 
 /* Reveal, once, as soon as /demo paints its first messages. Never animate

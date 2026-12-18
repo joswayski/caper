@@ -47,6 +47,9 @@ pub(super) struct SearchView {
     results_box: gtk::Box,
     list: gtk::ListBox,
     status: gtk::Label,
+    did_you_mean_bar: gtk::Box,
+    did_you_mean_btn: gtk::Button,
+    did_you_mean_query: Rc<RefCell<Option<String>>>,
     load_more: gtk::Button,
     next_offset: Cell<Option<usize>>,
     render_history: Rc<dyn Fn()>,
@@ -213,6 +216,31 @@ impl App {
         close_btn.set_tooltip_text(Some("Close search (Esc)"));
         header.append(&close_btn);
         root.append(&header);
+
+        // 1b. "Did you mean?" typo hint bar
+        let did_you_mean_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        did_you_mean_bar.add_css_class("search-active-chips");
+        did_you_mean_bar.set_visible(false);
+        did_you_mean_bar.append(&label("Did you mean", &["dim"]));
+        let did_you_mean_btn = gtk::Button::with_label("");
+        did_you_mean_btn.add_css_class("search-has-pill");
+        did_you_mean_bar.append(&did_you_mean_btn);
+        did_you_mean_bar.append(&label("?", &["dim"]));
+        let did_you_mean_query: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        {
+            let entry_c = entry.clone();
+            let bar_c = did_you_mean_bar.clone();
+            let q_c = did_you_mean_query.clone();
+            did_you_mean_btn.connect_clicked(move |_| {
+                if let Some(fixed) = q_c.borrow_mut().take() {
+                    bar_c.set_visible(false);
+                    entry_c.set_text(&fixed);
+                    entry_c.set_position(-1);
+                    entry_c.grab_focus();
+                }
+            });
+        }
+        root.append(&did_you_mean_bar);
 
         // Inline Typeahead Suggestions Revealer (animated slide-down)
         let typeahead_revealer = gtk::Revealer::new();
@@ -1825,6 +1853,9 @@ impl App {
             results_box,
             list,
             status,
+            did_you_mean_bar,
+            did_you_mean_btn,
+            did_you_mean_query,
             load_more,
             next_offset: Cell::new(None),
             render_history,
@@ -1887,6 +1918,19 @@ impl App {
                 view.load_more.set_visible(false);
             }
             Ok(page) => {
+                if let Some(suggestion) = page.did_you_mean {
+                    let display = if suggestion.corrections.len() == 1 {
+                        suggestion.corrections[0].to.clone()
+                    } else {
+                        suggestion.query.clone()
+                    };
+                    view.did_you_mean_btn.set_label(&display);
+                    *view.did_you_mean_query.borrow_mut() = Some(suggestion.query);
+                    view.did_you_mean_bar.set_visible(true);
+                } else {
+                    *view.did_you_mean_query.borrow_mut() = None;
+                    view.did_you_mean_bar.set_visible(false);
+                }
                 if !append {
                     while let Some(child) = view.list.first_child() {
                         view.list.remove(&child);

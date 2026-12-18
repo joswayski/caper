@@ -29,6 +29,7 @@ mod drop_overlay;
 mod embeds;
 mod emoji;
 mod files;
+mod fill_bar;
 mod forward;
 mod gifs;
 mod glow;
@@ -823,7 +824,7 @@ pub struct App {
 }
 
 /// Syncs the Win32 title bar's dark/light chrome and caption color with the active theme.
-fn apply_window_theme(hwnd: HWND) {
+pub(crate) fn apply_window_theme(hwnd: HWND) {
     let dark = BOOL::from(!theme::is_light());
     let rgb = theme::blackout();
     // Win32 COLORREF is 0x00BBGGRR.
@@ -854,6 +855,12 @@ impl App {
         self.g.apply_theme();
         text::release_hidden();
         apply_window_theme(self.hwnd);
+        if let Some(view) = &self.own_screen_view {
+            view.refresh_theme();
+        }
+        for view in &self.screen_views {
+            view.refresh_theme();
+        }
         if let Ok(solid) = self.g.surface(1, 1) {
             let _ = gfx::draw(&solid, 1.0, |dc| {
                 unsafe { dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0))) };
@@ -1347,6 +1354,7 @@ impl App {
         self.at_end = true;
         self.reset_jump();
         self.unread_kb = None;
+        self.unread_hover = None;
         self.drawn = None;
         self.dirty = Dirty::all();
         self.events |= EV_ROWS;
@@ -1362,6 +1370,23 @@ impl App {
                 && !IsIconic(self.hwnd).as_bool()
                 && IsWindowVisible(self.hwnd).as_bool()
         }
+    }
+
+    /// Stops all animation/UI-polling timers when unfocused, minimized, or hidden
+    /// in the tray so idle background Caper holds no fine timers (`timeBeginPeriod(1)`).
+    pub(crate) fn pause_background_timers(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
+            let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
+            let _ = KillTimer(Some(self.hwnd), thread::TIMER_MEDIA);
+            let _ = KillTimer(Some(self.hwnd), TIMER_GIF_FRAMES);
+            let _ = KillTimer(Some(self.hwnd), pins::TIMER_PINS);
+            let _ = KillTimer(Some(self.hwnd), updates::TIMER_SHINE);
+            let _ = KillTimer(Some(self.hwnd), settings::audio::TIMER_AUDIO);
+        }
+        self.gif_due = None;
+        self.avatar_due = None;
+        files::release_fine_timers_now();
     }
 
     fn drain_live(&mut self) -> Result<()> {
@@ -1390,6 +1415,7 @@ impl App {
         let Some(live) = self.live.as_mut() else {
             return Ok(());
         };
+        live.host.clear_pending();
         // A toast asks whether its conversation is being read by waking the
         // window; renewing the lease here answers without drawing a frame.
         live.showing(showing && front);
@@ -1400,7 +1426,7 @@ impl App {
             .host
             .requests
             .lock()
-            .map(|mut r| std::mem::take(&mut *r))
+            .map(|mut r| r.take_actions())
             .unwrap_or_default();
         unsafe {
             if let Some(delay) = requests.wake_after {
@@ -1423,8 +1449,22 @@ impl App {
         }
         // A link card's answer arrives through the same wake.
         self.preview_tick();
-        // Who `@` can name changes only through the worker's updates.
-        self.tint_due |= !updates.is_empty();
+        // Who `@` can name changes only when membership, profiles, or the open
+        // conversation changes — not on typing, presence, messages, or voice ticks.
+        self.tint_due |= updates.iter().any(|u| {
+            matches!(
+                u,
+                live::Update::Loaded(_)
+                    | live::Update::Members(_)
+                    | live::Update::SignedIn
+                    | live::Update::SignedOut(_)
+                    | live::Update::DirectHead
+                    | live::Update::Spaces(_)
+                    | live::Update::Permissions
+                    | live::Update::Profile(_)
+                    | live::Update::Roles(_, _)
+            )
+        });
         // Every thread reply or reaction asks for a refresh, and each one
         // rebuilds the whole thread pane from the final live state: run one
         // for a run of them, before any update that might depend on the pane.
@@ -1595,6 +1635,11 @@ impl App {
                     }
                     self.refresh_paging();
                     self.bar_changed();
+                    if self.live.as_ref().is_some_and(live::Live::needs_profile)
+                        && self.dialog.as_ref().map(|d| d.kind) != Some(overlay::Kind::Profile)
+                    {
+                        self.open_profile_setup();
+                    }
                 }
                 live::Update::Older(older) => {
                     let (c, ids) = *older;
@@ -1693,7 +1738,6 @@ impl App {
                     self.dirty.sidebar = true;
                     // The narrow account panel's Feedback count.
                     self.dirty.narrow = true;
-                    self.events |= EV_ROWS;
                     self.need = true;
                 }
                 live::Update::Unread(id) => self.mark_unread(&id)?,
@@ -1854,6 +1898,7 @@ impl App {
                     self.arm_typing();
                 }
                 live::Update::Voice => self.voice_changed(),
+                live::Update::VoiceSpeaking => self.call_tick(),
                 live::Update::Notified => {
                     self.close_attachment_editor();
                     self.close_viewer();
@@ -2781,8 +2826,11 @@ impl App {
 
     /// The focused text field and its text origin (client DIPs).
     pub fn focused_field(&self) -> Option<(&Composer, (f32, f32))> {
-        // A dialog's emoji search (category or typing status), over its dialog.
+        // A dialog's emoji or GIF search, over its dialog.
         if let Some(p) = self.picker.as_ref().filter(|_| self.dialog_emoji_open()) {
+            return p.search.focused.then(|| (&p.search, p.text_origin()));
+        }
+        if let Some(p) = self.gifs.as_ref().filter(|_| self.inbox_gifs_open()) {
             return p.search.focused.then(|| (&p.search, p.text_origin()));
         }
         if let Some(e) = &self.attachment_editor {
@@ -2841,6 +2889,13 @@ impl App {
         if self.dialog_emoji_open() {
             return self
                 .picker
+                .as_mut()
+                .map(|p| &mut p.search)
+                .filter(|f| f.focused);
+        }
+        if self.inbox_gifs_open() {
+            return self
+                .gifs
                 .as_mut()
                 .map(|p| &mut p.search)
                 .filter(|f| f.focused);
@@ -2915,6 +2970,8 @@ impl App {
     fn caret_dirty(&mut self) {
         if self.dialog_emoji_open() {
             self.dirty.picker = true;
+        } else if self.inbox_gifs_open() {
+            self.dirty.gifs = true;
         } else if self.dialog.is_some() || self.attachment_editor.is_some() {
             self.dirty.overlay = true;
         } else if self.signin.is_some() {
@@ -3002,7 +3059,11 @@ impl App {
 
     /// After an edit or caret move in the focused field.
     fn field_changed(&mut self, text: bool) {
-        if self.attachment_editor.is_some() {
+        if self.dialog_emoji_open() {
+            self.picker_changed(text);
+        } else if self.inbox_gifs_open() {
+            self.gifs_changed(text);
+        } else if self.attachment_editor.is_some() {
             self.attachment_editor_changed();
         } else if self.dialog.is_some() {
             self.dialog_changed();
@@ -4142,6 +4203,7 @@ impl App {
             if wp.0 & 0xffff != 0 {
                 self.resume_gifs();
                 self.shine_tick();
+                self.arm_typing();
                 self.arm_signin_timer();
                 self.resume_clicker_timer();
                 self.set_unread_timer(true);
@@ -4159,12 +4221,7 @@ impl App {
                     let _ = PostMessageW(Some(self.hwnd), live::WM_LIVE, WPARAM(0), LPARAM(0));
                 }
             } else {
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
-                    let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
-                }
-                self.gif_due = None;
-                self.avatar_due = None;
+                self.pause_background_timers();
                 if !self.gif_rows.is_empty()
                     || self.avatar_panels.rail
                     || self.avatar_panels.sidebar
@@ -4178,11 +4235,14 @@ impl App {
                 {
                     self.gifs_paused = true;
                 }
-                files::release_fine_timers_now();
                 self.pause_clicker_timer();
+                self.set_empty_squishy_timer(false);
                 self.sync_inbox_timer(false);
                 self.set_glow_timer(false);
                 self.set_unread_timer(false);
+                self.shine_tick();
+                self.arm_typing();
+                self.arm_signin_timer();
                 self.arm_call_timer();
                 self.arm_playback();
                 self.inline_video_follow();
@@ -4408,16 +4468,13 @@ impl App {
                 let (pw, ph) = ((lp.0 & 0xffff) as f32, ((lp.0 >> 16) & 0xffff) as f32);
                 self.resized(pw, ph);
                 if wp.0 == SIZE_MINIMIZED as usize {
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
-                        let _ = KillTimer(Some(self.hwnd), TIMER_AVATARS);
-                    }
-                    self.gif_due = None;
-                    self.avatar_due = None;
-                    files::release_fine_timers_now();
+                    self.pause_background_timers();
                     self.pause_clicker_timer();
+                    self.sync_inbox_timer(false);
                     self.set_glow_timer(false);
                     self.set_unread_timer(false);
+                    self.arm_playback();
+                    self.arm_recording_timer();
                     self.inline_video_follow();
                     self.g.trim();
                     self.arm_release_hidden();
@@ -4425,6 +4482,8 @@ impl App {
                     self.resume_caret();
                     self.resume_gifs();
                     self.arm_call_timer();
+                    self.arm_playback();
+                    self.arm_recording_timer();
                     self.resume_clicker_timer();
                     if self.in_front() {
                         self.set_unread_timer(true);
@@ -4516,6 +4575,8 @@ impl App {
                     }
                     self.need = true;
                 }
+                // Live channels' session timers, once a second while one shows.
+                call::TIMER_ROOMS => self.room_tick(),
                 // Speaking rings, their release and the call's running time;
                 // a minimized or hidden-to-tray window stops the step until restored.
                 call::TIMER_CALL => {
@@ -4610,7 +4671,6 @@ impl App {
                 self.empty_squishy_leave();
                 self.update_hover();
                 self.track_jump_hover();
-                self.track_unread_hover();
                 self.track_unread_hover();
                 self.track_ring_hover();
                 self.track_tool_hover();
@@ -4778,7 +4838,7 @@ impl App {
                         }
                     } else if let Some(p) = self.voice_at(x, y) {
                         self.voice_activate(p);
-                    } else if self.on_call(x, y) || self.open_call_people_at(x, y) {
+                    } else if self.on_call(x, y) || self.open_call_people_at(x, y, false) {
                     } else if let Some(spot) = self.hover_invite {
                         self.invite_activate(spot);
                     } else if self.space_options_hover {
@@ -4821,6 +4881,8 @@ impl App {
                     // link and Open image, as on the profile card.
                     self.open_image_menu(picture, x, y);
                 } else if self.in_history(x, y)
+                    && !self.unread_at(x, y)
+                    && !self.jump_at(x, y)
                     && let Some(i) = self
                         .rows
                         .row_at(self.scroll_top + (y - self.history_y()) as f64)
@@ -4831,7 +4893,7 @@ impl App {
                     && let Some(thread::Part::Row(i)) = self.thread_hit(x, y)
                 {
                     self.open_thread_context_menu(i, x, y);
-                } else if self.open_call_people_at(x, y) {
+                } else if self.open_call_people_at(x, y, true) {
                 } else if let Some(i) = self.hover_space {
                     // Right-click, or press and hold on a touch screen: the
                     // space name's menu, out from the tile.
@@ -4902,12 +4964,14 @@ impl App {
                     || self.rec_hover.is_some()
                     || list.is_some_and(|k| !schedule::is_list_field(k));
                 let bar = self.dm_bar().is_some() || self.rec().is_some();
+                let in_hist = self.in_history(x, y);
+                let over_banner = in_hist && (self.unread_at(x, y) || self.jump_at(x, y));
                 let hand = part
                     || self.voice_hover.is_some()
                     || self.hover_member.is_some()
                     || self.member_more_hover
                     || self.on_call(x, y)
-                    || self.voice_message_at(x, y).is_some()
+                    || (in_hist && !over_banner && self.voice_message_at(x, y).is_some())
                     || self.hover_channel.is_some()
                     || self.space_options_hover
                     || self
@@ -4916,11 +4980,9 @@ impl App {
                     || self.hover_space.is_some()
                     || self.hover_invite.is_some()
                     || self.pointer.is_some_and(|(x, y)| {
-                        self.link_at(x, y).is_some()
-                            || self.action_at(x, y).is_some()
-                            || self.tool_at(x, y).is_some()
-                            || self.on_head_button(x, y)
-                            || self.on_gear(x, y)
+                        let ptr_in_hist = self.in_history(x, y);
+                        let on_banner = ptr_in_hist && (self.unread_at(x, y) || self.jump_at(x, y));
+                        self.on_gear(x, y)
                             || self.on_me(x, y)
                             || self.foot_button_at(x, y).is_some()
                             || self.inbox_at(x, y).is_some()
@@ -4931,18 +4993,24 @@ impl App {
                             || self.on_call_button(x, y)
                             || self.on_dm_title(x, y)
                             || self.on_update_dock(x, y)
-                            || self.thread_link_at(x, y).is_some()
-                            || self.foot_at(x, y)
                             || self.jump_button_at(x, y)
                             || self.unread_button_at(x, y).is_some()
-                            || self.quote_link_at(x, y).is_some()
-                            || self.forward_at(x, y).is_some()
-                            || self.edited_at(x, y).is_some()
-                            || self.file_at(x, y).is_some()
-                            || self.embed_at(x, y).is_some()
-                            || self.code_copy_at(x, y).is_some()
-                            || self.spoiler_at(x, y).is_some()
-                            || self.person_at(x, y).is_some()
+                            || (ptr_in_hist
+                                && (self.on_head_button(x, y)
+                                    || self.foot_at(x, y)
+                                    || (!on_banner
+                                        && (self.link_at(x, y).is_some()
+                                            || self.action_at(x, y).is_some()
+                                            || self.tool_at(x, y).is_some()
+                                            || self.thread_link_at(x, y).is_some()
+                                            || self.quote_link_at(x, y).is_some()
+                                            || self.forward_at(x, y).is_some()
+                                            || self.edited_at(x, y).is_some()
+                                            || self.file_at(x, y).is_some()
+                                            || self.embed_at(x, y).is_some()
+                                            || self.code_copy_at(x, y).is_some()
+                                            || self.spoiler_at(x, y).is_some()
+                                            || self.person_at(x, y).is_some()))))
                             || self.empty_squishy_hit(x, y)
                             || self.empty_message_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
@@ -4956,25 +5024,27 @@ impl App {
                 let beam = !hand
                     && (list.is_some_and(schedule::is_list_field)
                         || (self.in_box(x, y) && !bar)
-                        || (self.in_history(x, y)
-                            && (self.selecting
-                                || (!self.jump_at(x, y)
-                                    && !self.unread_at(x, y)
-                                    && self.over_text(x, y)))));
-                unsafe {
-                    SetCursor(
-                        LoadCursorW(
-                            None,
-                            if hand {
-                                IDC_HAND
-                            } else if beam {
-                                IDC_IBEAM
-                            } else {
-                                IDC_ARROW
-                            },
+                        || (in_hist && (self.selecting || (!over_banner && self.over_text(x, y)))));
+                thread_local! {
+                    static CURSORS: (Option<HCURSOR>, Option<HCURSOR>, Option<HCURSOR>) = unsafe {
+                        (
+                            LoadCursorW(None, IDC_HAND).ok(),
+                            LoadCursorW(None, IDC_IBEAM).ok(),
+                            LoadCursorW(None, IDC_ARROW).ok(),
                         )
-                        .ok(),
-                    );
+                    };
+                }
+                let cursor = CURSORS.with(|(h, b, a)| {
+                    if hand {
+                        *h
+                    } else if beam {
+                        *b
+                    } else {
+                        *a
+                    }
+                });
+                unsafe {
+                    SetCursor(cursor);
                 }
                 return Some(LRESULT(1));
             }
@@ -5276,7 +5346,7 @@ impl App {
     /// The reaction chip or Retry/Dismiss button under client point (x, y),
     /// on a live message you can react to.
     fn action_at(&self, x: f32, y: f32) -> Option<(usize, list::Action)> {
-        if !self.in_history(x, y) {
+        if !self.in_history(x, y) || self.unread_at(x, y) || self.jump_at(x, y) {
             return None;
         }
         let ay = self.scroll_top + (y - self.history_y()) as f64;
@@ -6043,11 +6113,13 @@ impl App {
         }
         let lw = self.list_w();
         let (hover, sel) = (self.bar_row(), self.sel);
-        let tops: Vec<(usize, f32, f32, Option<(u32, u32)>, f32)> = range
+        let scroll_top = self.scroll_top;
+        let tops: Vec<(usize, f32, f64, f32, Option<(u32, u32)>, f32)> = range
             .map(|i| {
                 (
                     i,
                     ((self.row_px(self.rows.top[i]) - y0 as f64) / s as f64) as f32,
+                    self.rows.top[i] - scroll_top,
                     self.rows.height(i),
                     Self::sel_for(sel, i, self.row_len(i)),
                     motion::recede_t(line, self.rows.top[i]),
@@ -6104,7 +6176,7 @@ impl App {
                     list::draw_head_row(g, dc, foot, lw, *y, *lit)?;
                 }
                 let editing_id = self.edit.as_ref().map(|e| e.original.id.as_str());
-                for (i, y, h, rs, t) in tops {
+                for (i, y, screen_y, h, rs, t) in tops {
                     // A row near the composer recedes with its highlights.
                     motion::recede(dc, rect(0.0, y, lw, y + h), t, || {
                         // Date dividers and inter-group gaps stay outside the highlight.
@@ -6165,7 +6237,17 @@ impl App {
                                 &g.brushes.terracotta,
                             );
                         }
-                        list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
+                        list::draw_row_with_screen_y(
+                            g,
+                            dc,
+                            c,
+                            rows,
+                            i,
+                            y,
+                            screen_y,
+                            rs,
+                            media.as_mut(),
+                        )?;
                         if hover == Some(i) || focused == Some(i) {
                             list::draw_grouped_time(g, dc, c, rows, i, y)?;
                         }
@@ -6236,6 +6318,7 @@ impl App {
         // DirectComposition surfaces, so taskbar minimize can free them too.
         self.stop_web_player();
         self.stop_inline_video();
+        self.call_ui.preview_bitmap = None;
         avatars::release_hidden();
         if let Some(live) = &mut self.live {
             live.media.release_hidden();
@@ -6446,11 +6529,12 @@ impl App {
                 self.draw_strip(y0, y1)?;
             }
         }
-        // Rows whose hover or selection changed.
+        // Rows whose hover or selection changed, coalesced into contiguous pixel strips.
         let mut redraw = std::mem::take(&mut self.redraw);
         redraw.sort_unstable();
         redraw.dedup();
         if let Some((d0, d1)) = self.drawn {
+            let mut merged: Option<(i64, i64)> = None;
             for i in redraw {
                 if i < self.rows.lo || self.rows.row(i).is_none() {
                     continue;
@@ -6460,7 +6544,20 @@ impl App {
                     .row_px(self.rows.top[i] + self.rows.height(i) as f64)
                     .ceil() as i64)
                     .min(d1);
-                self.draw_strip(y0, y1)?;
+                if y1 <= y0 {
+                    continue;
+                }
+                match merged {
+                    Some((m0, m1)) if y0 <= m1 => merged = Some((m0, m1.max(y1))),
+                    Some((m0, m1)) => {
+                        self.draw_strip(m0, m1)?;
+                        merged = Some((y0, y1));
+                    }
+                    None => merged = Some((y0, y1)),
+                }
+            }
+            if let Some((m0, m1)) = merged {
+                self.draw_strip(m0, m1)?;
             }
         }
         // Rows whose recede (`motion::recede_t`) changed as the line moved
@@ -6680,7 +6777,7 @@ impl App {
                             dc,
                             rect(r.left - 3.0, r.top - 3.0, r.right + 3.0, r.bottom + 3.0),
                             RAIL_TILE_RADIUS + 3.0,
-                            &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.26), None)?,
+                            &g.solid_alpha(theme::text(), 0.26)?,
                         );
                     }
                     // egui dims a muted space's tile and badges its corner
@@ -6692,10 +6789,7 @@ impl App {
                                 dc,
                                 r,
                                 RAIL_TILE_RADIUS,
-                                &dc.CreateSolidColorBrush(
-                                    &gfx::color(theme::blackout(), 0.5),
-                                    None,
-                                )?,
+                                &g.solid_alpha(theme::blackout(), 0.5)?,
                             );
                         }
                     } else {
@@ -6705,13 +6799,7 @@ impl App {
                         emoji::apply(&l, &initial, 13.0, 1.0)?;
                         l.SetMaxHeight(h)?;
                         if muted {
-                            text::draw(
-                                dc,
-                                &l,
-                                r.left,
-                                r.top,
-                                &dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?,
-                            );
+                            text::draw(dc, &l, r.left, r.top, &g.solid_alpha(theme::text(), 0.5)?);
                         } else {
                             text::draw(dc, &l, r.left, r.top, &g.brushes.text);
                         }
@@ -6944,7 +7032,7 @@ impl App {
                 .collect();
             let options_hover = self.hover_channel_options;
             // A hovered quiet row's Join headphones; live rows show their
-            // Join/Switch pill inside the nested presence sub-row instead.
+            // Join/Switch pill on their card's second row instead.
             let joins: Vec<Option<(bool, bool)>> = (0..c.channels.len())
                 .map(|i| {
                     self.join_action(i)
@@ -6952,6 +7040,8 @@ impl App {
                 })
                 .collect();
             let voice_hover = self.voice_hover;
+            // Cards' timers step while one shows (a space or Browse just opened).
+            self.arm_room_timer();
             let side_ring = self
                 .side_focus
                 .filter(|_| self.side_ring && !self.is_narrow());
@@ -6984,9 +7074,8 @@ impl App {
                     }
                 }
                 // egui halves a muted row's colours.
-                let dim_text = dc.CreateSolidColorBrush(&gfx::color(theme::text(), 0.5), None)?;
-                let dim_muted =
-                    dc.CreateSolidColorBrush(&gfx::color(theme::text_muted(), 0.5), None)?;
+                let dim_text = g.solid_alpha(theme::text(), 0.5)?;
+                let dim_muted = g.solid_alpha(theme::text_muted(), 0.5)?;
                 let title = c.spaces.get(c.space).map_or("Caper", |s| s.name.as_str());
                 let official = c.spaces.get(c.space).is_some_and(|s| s.official);
                 let t = g.layout(&gfx::wide(title), &g.formats.space, 10_000.0)?;
@@ -7032,12 +7121,24 @@ impl App {
                     };
                     let (w, h) = (self.sidebar_w() - 24.0, CHANNEL_H - 2.0);
                     let r = rect(12.0, y, 12.0 + w, y + h);
+                    // A live channel is one card; its row's highlight sits
+                    // inside the card's edge.
+                    let card = self.channel_live(i);
+                    let (fill_r, fill_radius) = if card {
+                        self.draw_channel_card_surface(g, dc, i)?;
+                        (
+                            rect(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom),
+                            RADIUS - 1.0,
+                        )
+                    } else {
+                        (r, RADIUS)
+                    };
                     if i == c.channel && c.direct.is_none() {
                         if !glow_active {
-                            fill_round(dc, r, RADIUS, &g.brushes.selected);
+                            fill_round(dc, fill_r, fill_radius, &g.brushes.selected);
                         }
                     } else if hover == Some(i) {
-                        fill_round(dc, r, RADIUS, &g.brushes.hover);
+                        fill_round(dc, fill_r, fill_radius, &g.brushes.hover);
                     }
                     let (menu, muted, error, shown) = &channel_menus[i];
                     let cy = y + h / 2.0;
@@ -7057,6 +7158,10 @@ impl App {
                             1.0,
                         );
                         right = b.left - 4.0;
+                    }
+                    // The room's shared session timer, right-aligned.
+                    if card {
+                        right = self.draw_channel_timer(g, dc, i, right, y, h)?;
                     }
                     if let Some((_, enabled)) = joins[i] {
                         let b = rect(r.right - 58.0, cy - 12.0, r.right - 34.0, cy + 12.0);
@@ -7141,7 +7246,11 @@ impl App {
                         l,
                         40.0,
                         y + 6.0,
-                        if i == c.channel { bright } else { quiet },
+                        if i == c.channel || card {
+                            bright
+                        } else {
+                            quiet
+                        },
                     );
                     dc.PopAxisAlignedClip();
                     // A failed notification change, after the name.
@@ -7153,8 +7262,8 @@ impl App {
                             text::draw(dc, &el, nx, y + 7.0, &g.brushes.error);
                         }
                     }
-                    if self.channel_live(i) {
-                        self.draw_channel_presence(g, dc, i)?;
+                    if card {
+                        self.draw_channel_card(g, dc, i)?;
                     }
                 }
                 invites::draw_channel_plus(g, dc, channel_plus, invite_hover, sw);
@@ -7501,7 +7610,7 @@ impl App {
                 Ok(())
             })?;
         }
-        if d.members {
+        if d.members && self.members.surface.is_some() {
             avatars::take_due();
             let mw = self.member_width();
             let (hover, layouts) = (self.hover_member, &self.member_layouts);
@@ -7778,7 +7887,10 @@ impl App {
             };
             let comp = &self.composer;
             let (drafts, tiles, top, notice) = self.box_files(bw);
-            let open = self.gifs.as_ref().is_some_and(|p| p.root.is_none());
+            let open = self
+                .gifs
+                .as_ref()
+                .is_some_and(|p| p.root.is_none() && p.profile.is_none() && !p.inbox);
             let gif = self.gif_shown().then_some((bw, open));
             let emoji = self.emoji_open_for(None);
             let live = self.live.as_ref();

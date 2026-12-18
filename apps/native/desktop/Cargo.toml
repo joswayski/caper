@@ -1,5 +1,5 @@
 [workspace]
-members = ["../client", "../rtc", "../linux", "../windows", "voice-spike/vendor/libwebrtc", "voice-spike/vendor/webrtc-sys", "voice-spike/vendor/webrtc-sys/build", "web-player"]
+members = ["../client", "../linux", "../media", "../rtc", "../windows", "voice-spike/vendor/libwebrtc", "voice-spike/vendor/webrtc-sys", "voice-spike/vendor/webrtc-sys/build", "web-player"]
 resolver = "3"
 
 [workspace.package]

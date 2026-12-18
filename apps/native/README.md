@@ -22,7 +22,7 @@ API. No server or Cloudflare credentials belong in an app.
 `linux/` (package `caper-linux`) is the Linux client, in GTK 4 on the shared
 `client/` core. `desktop/build.sh` builds it into the Linux release packages
 under the earlier client's name and layout (`caper-desktop` beside
-`caper-updater`, FFmpeg, ONNX Runtime and `caper-web-player`), so existing
+`caper-updater`, FFmpeg and `caper-web-player`), so existing
 installs, saved sessions, launch at login, `caper://` links and self-updates
 carry over. Run it with `cargo run -p caper-linux` from `desktop/`
 (`CAPER_API_URL` or `--api-url` picks the server). It needs GTK 4.8 or later.
@@ -47,8 +47,8 @@ against the parity fixture (`scripts/native-parity-fixture.mjs`).
   conversation view). Lists include pins outside loaded history.
 - Editing an attached photo or video before sending (crop, rotate, draw, text,
   colour and size, undo/redo/reset), re-uploading the original with the edits.
-  Rust desktop cannot draw on videos because its bundled FFmpeg lacks the
-  `overlay` filter. See [editing attachments](../../docs/media.md#editing-attachments-before-sending).
+  Rust desktop cannot draw on videos: its bundled media program (FFmpeg on
+  Linux, `caper-media` on Windows) does not lay marks over frames. See [editing attachments](../../docs/media.md#editing-attachments-before-sending).
 - Sharing into Caper from other apps' share sheets: a recent-first, searchable
   conversation picker, then that composer with the files staged and the text in
   place. Android has a share target with Sharing Shortcuts; macOS a Share
@@ -349,20 +349,24 @@ management, using real clicks and keyboard input.
 
 - Signed-out, expired or logged-out states show email sign-in only, with no
   Guest account, composer, or public General fallback.
-- Voice (design H): channels are text and voice together, and the conversation
-  header has no voice controls. A live channel's row grows in place into a card
-  (no "Live now" heading); pressing the card outside its controls opens that
-  chat. Your call's card shows "You're in · N" or Connecting…, a timer, faces
-  (you first, at most two rows, "+N" past ten), and Mute, Deafen and Leave (or
-  Cancel). Right-click, long press or the accessibility action on a face opens
-  the full list with per-person volume (beside the sidebar when wide, a sheet on
-  phones). Other live rows add faces, names, timer and Join/Switch. Only voice
-  with no row in the listed space (your call elsewhere, a visited feedback
-  channel) sits above Channels; collapsing Channels keeps live cards. Quiet rows
-  keep a headphones join (hover-revealed on Mac and Rust desktop; dimmed with a
-  44-point target on touch and in Rust desktop windows 760px or narrower).
+- Voice (channel cards): channels are text and voice together, and the
+  conversation header has no voice controls. A live channel's row becomes one
+  card in place (no "Live" label): the channel and the shared session timer
+  (green on your call, muted on others), then up to three faces, a summary
+  ("Just you", names, or Connecting…) and Join/Switch on others' cards.
+  Pressing your card's faces expands it into the people list (a sheet on
+  phones); a row opens Input and Output fill bars for you, or Volume and Mute
+  for others. Only voice with no row in the listed space (your call
+  elsewhere, a visited feedback channel) sits above Channels; collapsing
+  Channels keeps live cards. Quiet rows keep a headphones join (hover-revealed
+  on Mac and Rust desktop; dimmed with a 44-point target on touch and in Rust
+  desktop windows 760px or narrower). While your call's card is listed, the
+  account box's call part is one slim row (dot, `#channel`, small Share and
+  Leave icons); otherwise it keeps the timer, space name and others' faces.
   Phones add a 56-point strip under the chat header: your call's faces (up to
-  five, or four and "+N") and Mute, or who is talking there with Join.
+  five, or four and "+N") and Mute, or who is talking there with the timer
+  and Join. Every input, output and per-person volume control is the 0–200%
+  fill bar described in `docs/media.md`.
 - Members stay on the right: a column when there is room, an overlay below the
   chat header otherwise; never under the composer.
 - Desktop sidebar drag, arrow keys, bounds, double-click reset and restored

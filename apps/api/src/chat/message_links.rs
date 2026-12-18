@@ -18,7 +18,7 @@ async fn resolve(
     State(state): State<AppState>,
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let user = request_user(&chat.pool, &headers).await?;
     let mut tx = chat.pool.begin().await.map_err(database_error)?;
@@ -49,5 +49,8 @@ async fn resolve(
     drop(tx);
     deliver(&chat.pool, chat.cdn.as_deref(), &mut messages).await?;
     let [message] = messages;
-    Ok(Json(json!({"spaceId": space, "message": message})))
+    Ok(crate::pictures::signed_json(
+        json!({"spaceId": space, "message": message}),
+        chat.cdn.as_deref(),
+    ))
 }

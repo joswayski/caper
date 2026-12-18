@@ -60,13 +60,16 @@ final class NotificationService: UNNotificationServiceExtension {
         else { for attachment in content.attachments { try? FileManager.default.removeItem(at: attachment.url) } }
     }
 
+    /// The mascots, from this extension's own copy of the designs.
+    private static let avatars = AvatarArtwork(bundle: Bundle(for: NotificationService.self))
+
     static func intent(for content: UNNotificationContent) -> INSendMessageIntent? {
         let data = content.userInfo
         if let kind = data["kind"] as? String, kind == "space.invitation" || kind == "channel.invitation" || kind == "direct.request" || kind == "voice.started" { return nil }
         guard let senderID = data["senderId"] as? String, !senderID.isEmpty,
               let name = data["sender"] as? String, !name.isEmpty,
               let index = data["senderAvatarId"] as? Int, (0..<800).contains(index),
-              let image = UIImage(named: "caper-avatar-\(index)", in: Bundle(for: NotificationService.self), compatibleWith: nil),
+              let image = avatars.image(index),
               let png = image.pngData() else { return nil }
         let direct = data["conversationId"] as? String
         let channel = data["channelId"] as? String

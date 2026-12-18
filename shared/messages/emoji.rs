@@ -31,6 +31,9 @@ fn space(c: char) -> bool {
 /// The open `:` token with the caret at source offset `caret`, read in the
 /// visible text, so delimiters around or inside the query don't hide it.
 pub fn token(text: &str, caret: usize) -> Option<Token> {
+    if !text.as_bytes().contains(&b':') {
+        return None;
+    }
     let starts: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
     if caret > starts.len() {
         return None;
@@ -149,11 +152,15 @@ impl Search {
             })
             .collect();
         // Within a rank the shorter name is the closer match: ":fi" offers fire before film-frames.
-        matches.sort_by_key(|(rank, index)| (*rank, self.lengths[*index]));
-        matches
-            .into_iter()
-            .take(6)
-            .map(|(_, index)| index)
-            .collect()
+        // Only the top 6 suggestions are returned; preserve catalog index order on ties.
+        const LIMIT: usize = 6;
+        if matches.len() > LIMIT {
+            matches.select_nth_unstable_by_key(LIMIT - 1, |&(rank, index)| {
+                (rank, self.lengths[index], index)
+            });
+            matches.truncate(LIMIT);
+        }
+        matches.sort_unstable_by_key(|&(rank, index)| (rank, self.lengths[index], index));
+        matches.into_iter().map(|(_, index)| index).collect()
     }
 }

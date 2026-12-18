@@ -137,10 +137,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -149,6 +150,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -294,9 +296,12 @@ class MainActivity : ComponentActivity() {
         // system bars and the keyboard itself, with light bar icons over the dark app.
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        // The emoji catalog (~700 KB of JSON) is decoded off the main thread while the account loads;
-        // the composer's first frame would otherwise decode it there.
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) { EmojiArtwork.catalog(applicationContext) }
+        // The emoji catalog (~700 KB) and mascot vectors (~513 KB) are read off the main thread
+        // while the account loads so the first frame never stalls UI composition.
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            EmojiArtwork.catalog(applicationContext)
+            AvatarArtwork.preload(applicationContext)
+        }
         // A recreated activity or a relaunch from Recents must not reopen an old tap or link.
         if (savedInstanceState == null) openFromIntent(intent)
         setContent { CompositionLocalProvider(LocalBrandAvatar provides brandingAvatar) { CaperTheme { CaperApp(viewModel) } } }
@@ -310,6 +315,7 @@ class MainActivity : ComponentActivity() {
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             EmojiArtwork.trimMemory()
+            AvatarArtwork.trimMemory()
             AttachDrawerCache.trimMemory()
             AttachmentImages.trimMemory(this)
             VoiceCallService.releaseIdleSoundsNow()
@@ -571,12 +577,16 @@ internal data class VoiceJoinIntent(
         Box(Modifier.fillMaxSize().then(if (settingsPage != null && homeVisible) Modifier.clearAndSetSemantics {} else Modifier)) {
         CompositionLocalProvider(
             LocalSettingsFocus provides settingsFocus,
-            LocalSpaceGlowPaused provides (settingsPage != null && homeVisible),
+            LocalSpaceGlowPaused provides ((settingsPage != null || overlay != null) && homeVisible),
         ) { when (val screen = state.screen) {
                 SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::requestCode)
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
-                is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
+                is SessionScreen.Profile -> ProfileScreen(
+                    screen.account, state.busy, state.error, null,
+                    logout = viewModel::logout, loggingOut = state.loggingOut,
+                    submit = viewModel::saveProfile,
+                )
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
                 SessionScreen.Home, is SessionScreen.Spaces -> {
                     val reduceMotion = reducedMotion()
@@ -590,7 +600,7 @@ internal data class VoiceJoinIntent(
                         // Web's first-space page: an account with no spaces names one.
                         else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
                             state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
-                            FirstSpaceScreen(state, viewModel)
+                            FirstSpaceScreen(state, viewModel) { overlay = Overlay.JoinInvite }
                         else HomeScreen(
                             state, voice, navigationOpen, { navigationOpen = it },
                             { if (it == Overlay.Settings) settingsPage = SettingsPage.Root else overlay = it }, viewModel,
@@ -808,9 +818,11 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             pushPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(voice, pendingVoiceJoin, state) {
-        val requested = pendingVoiceJoin ?: return@LaunchedEffect
-        if (!requested.isCurrent(state, viewModel.accountEpoch) || !VoiceCallService.joinAuthorizationCurrent(requested.controlEpoch)) pendingVoiceJoin = null
+    if (pendingVoiceJoin != null) {
+        LaunchedEffect(voice, pendingVoiceJoin, state) {
+            val requested = pendingVoiceJoin ?: return@LaunchedEffect
+            if (!requested.isCurrent(state, viewModel.accountEpoch) || !VoiceCallService.joinAuthorizationCurrent(requested.controlEpoch)) pendingVoiceJoin = null
+        }
     }
     val joinVoiceNow: (Channel) -> Unit = joinVoiceNow@{ channel ->
         // A DM's call: any DM you can call, open or not (Accept may come before it opens). The
@@ -956,8 +968,12 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
                                     travel = { width -> membersTravel(width, MEMBERS_MAX_WIDTH.toPx(), MEMBERS_END.toPx(), MEMBERS_MARGIN.toPx()) }) { membersVisible = it }
                                 .then(if (navigationOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                                 conversationState.SaveableStateProvider(state.selectedChannel?.id ?: if (state.feedbackShown) "feedback" else "empty") {
-                                    Conversation(state, voice, viewModel, show, true, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
-                                        { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels) { setNavigationOpen(true) }
+                                    CompositionLocalProvider(
+                                        LocalSpaceGlowPaused provides (LocalSpaceGlowPaused.current || navigationOpen || membersShown),
+                                    ) {
+                                        Conversation(state, voice, viewModel, show, true, membersVisible, { membersVisible = !membersVisible }, voicePermissionError,
+                                            { voicePermissionError = null }, joinVoice, pendingVoiceJoin, ::pickFiles, browseChannels) { setNavigationOpen(true) }
+                                    }
                                 }
                                 // Composed while shown or sliding; it moves with the conversation over Browse.
                                 if (membersShown || membersInView) {
@@ -1532,8 +1548,46 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     }
     val navGlow = LocalNavGlow.current
     val openChannel: () -> Unit = { viewModel.selectChannel(channel); closeNavigation?.invoke() }
+    // The channel options menu, at the end of the row or of its voice card's title.
+    val options: @Composable RowScope.() -> Unit = {
+        val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
+        val canOpenSettings = spaceBits and (Permission.MANAGE_CHANNELS or Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L
+        if (canInvite || canOpenSettings || notifiable || (channel.joined && !demo)) Box {
+            LabelTooltip("Channel options") {
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
+            }
+            DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
+                val settingsItem: @Composable () -> Unit = {
+                    if (canInvite && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
+                    if (canOpenSettings) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
+                }
+                val leaveItem: @Composable () -> Unit = {
+                    if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) })
+                }
+                if (notifiable) ScopeMenuContent(
+                    channelMenuPage, { channelMenuPage = it }, "channel", settings?.override(channelKey(channel.id)), settings?.inheritedLevel(spaceId),
+                    { viewModel.setChannelNotifications(spaceId, channel.id, it) }, closeChannelMenu,
+                    saving = channelKey(channel.id) in notificationSaving,
+                    spaceMuted = settings?.spaceMuted(spaceId, now) == true, fontSize = 13.sp, before = settingsItem, after = leaveItem,
+                ) else { settingsItem(); leaveItem() }
+            }
+        }
+    }
+    val marks: @Composable RowScope.() -> Unit = {
+        if (unread) Box(Modifier.padding(horizontal = 6.dp).size(6.dp).background(Text, CircleShape).semantics { contentDescription = "Unread activity" })
+        if (ownMute) MutedBell(Modifier.padding(horizontal = 6.dp))
+    }
+    val rowState: SemanticsPropertyReceiver.() -> Unit = {
+        if (selected) this.selected = true
+        listOfNotNull("Private".takeIf { channel.private }, "Muted".takeIf { channelMuted }).joinToString(", ").takeIf { it.isNotEmpty() }?.let { stateDescription = it }
+    }
     Column(Modifier.fillMaxWidth()) {
-        Row(
+        // A live channel is one card in its place (its title row carries the marks and menu); a quiet one is a row.
+        if (kind == RowVoice.QUIET) Row(
             Modifier.fillMaxWidth().height(48.dp).clip(MaterialTheme.shapes.small)
                 .navGlowRowBounds(navGlow, "ch:${channel.id}")
                 .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent),
@@ -1543,76 +1597,39 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             Row(Modifier.weight(1f).fillMaxHeight().alpha(if (channelMuted) MUTED_ALPHA else 1f)
                 .clickable(onClickLabel = "Preview".takeUnless { channel.joined }, role = Role.Button, onClick = openChannel).padding(start = 9.dp)
                 // The lock icon is decorative: a private channel says so (web: ", private").
-                .semantics {
-                    if (selected) this.selected = true
-                    listOfNotNull("Private".takeIf { channel.private }, "Muted".takeIf { channelMuted }).joinToString(", ").takeIf { it.isNotEmpty() }?.let { stateDescription = it }
-                }, verticalAlignment = Alignment.CenterVertically) {
+                .semantics(properties = rowState), verticalAlignment = Alignment.CenterVertically) {
                 // In a 26dp column like the DM avatars', so a selected or pressed row's wash is about as wide
                 // beside the icon as above and below it, and channel names share the DM names' left edge.
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                     Icon(if (channel.private) painterResource(R.drawable.lucide_lock_keyhole) else painterResource(R.drawable.lucide_hash), null, Modifier.size(17.dp), tint = if (selected) TerracottaBright else TextMuted)
                 }
                 Spacer(Modifier.width(9.dp)); Text(channel.name, Modifier.weight(1f), color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (unread) Box(Modifier.padding(horizontal = 6.dp).size(6.dp).background(Text, CircleShape).semantics { contentDescription = "Unread activity" })
-                if (ownMute) MutedBell(Modifier.padding(horizontal = 6.dp))
+                marks()
             }
-            // Quiet rows keep their one-tap headphones join; live channels carry presence + Join in their nested sub-row below.
-            if (channelVoice && kind == RowVoice.QUIET) RowVoiceJoin(channel.name, joinAction,
+            // Quiet rows keep their one-tap headphones join; live channels carry presence and Join on their card.
+            if (channelVoice) RowVoiceJoin(channel.name, joinAction,
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
-            val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
-            val canOpenSettings = spaceBits and (Permission.MANAGE_CHANNELS or Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L
-            if (canInvite || canOpenSettings || notifiable || (channel.joined && !demo)) Box {
-                LabelTooltip("Channel options") {
-                    val interactions = remember { MutableInteractionSource() }
-                    IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
-                }
-                DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
-                    val settingsItem: @Composable () -> Unit = {
-                        if (canInvite && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
-                        if (canOpenSettings) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
-                    }
-                    val leaveItem: @Composable () -> Unit = {
-                        if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) })
-                    }
-                    if (notifiable) ScopeMenuContent(
-                        channelMenuPage, { channelMenuPage = it }, "channel", settings?.override(channelKey(channel.id)), settings?.inheritedLevel(spaceId),
-                        { viewModel.setChannelNotifications(spaceId, channel.id, it) }, closeChannelMenu,
-                        saving = channelKey(channel.id) in notificationSaving,
-                        spaceMuted = settings?.spaceMuted(spaceId, now) == true, fontSize = 13.sp, before = settingsItem, after = leaveItem,
-                    ) else { settingsItem(); leaveItem() }
-                }
-            }
+            options()
         }
-        when (kind) {
-            RowVoice.CALL -> ChannelVoiceSubRow(
-                channelName = channel.name,
-                people = people,
-                isOwnCall = true,
-                sessionStartedAt = callStartedAt,
-                voice = voice,
-                account = account,
-                joinAction = null,
-                open = openChannel,
-                join = {},
-                prepare = {},
-            )
-            RowVoice.ROOM -> ChannelVoiceSubRow(
-                channelName = channel.name,
-                people = people,
-                isOwnCall = false,
-                sessionStartedAt = roomStartedAt,
-                voice = null,
-                account = account,
-                joinAction = joinAction,
-                open = openChannel,
-                join = { joinVoice(channel) },
-                prepare = { viewModel.prepareVoiceJoin(channel) },
-            )
-            RowVoice.QUIET -> Unit
-        }
+        else ChannelVoiceCard(
+            channelName = channel.name,
+            people = people,
+            isOwnCall = kind == RowVoice.CALL,
+            sessionStartedAt = if (kind == RowVoice.CALL) callStartedAt else roomStartedAt,
+            voice = voice,
+            account = account,
+            joinAction = joinAction.takeIf { kind == RowVoice.ROOM },
+            open = openChannel,
+            join = { joinVoice(channel) },
+            prepare = { viewModel.prepareVoiceJoin(channel) },
+            isPrivate = channel.private,
+            selected = selected,
+            titleModifier = Modifier.clip(MaterialTheme.shapes.small).navGlowRowBounds(navGlow, "ch:${channel.id}")
+                .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent)
+                .alpha(if (channelMuted) MUTED_ALPHA else 1f).semantics(properties = rowState),
+            titleMarks = marks,
+            titleActions = options,
+        )
         NotificationSaveError(notificationError, Modifier.padding(start = 35.dp)) { viewModel.dismissNotificationError(channelKey(channel.id)) }
     }
 }
@@ -2407,6 +2424,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     narrow = narrow,
                     open = { viewModel.openVoiceChannel(voice) { closeNavigation?.invoke() } },
                     leave = leaveVoice,
+                    // Your call's card in the channel list carries its timer and people.
+                    listed = callRowChannelId(state.selectedSpace, voice) != null,
                 )
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
             }
@@ -2508,9 +2527,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         val width = preferredWidth.coerceIn(minimum, maximum)
         fun saveWidth() { preferences.edit().putFloat("threadWidth", preferredWidth.coerceIn(300f, 600f)).apply() }
         fun resize(value: Float) { preferredWidth = value.coerceIn(minimum, maximum).coerceAtLeast(300f); saveWidth() }
+        val conversationCovered = LocalSpaceGlowPaused.current || (narrow && state.thread != null)
         Row(Modifier.fillMaxSize()) {
-            ChannelConversation(state, voice, viewModel, show, narrow, membersVisible, toggleMembers, voicePermissionError, dismissVoiceError,
-                joinVoice, pendingVoiceJoin, pickFiles, browseChannels, Modifier.weight(1f), openNavigation)
+            CompositionLocalProvider(LocalSpaceGlowPaused provides conversationCovered) {
+                ChannelConversation(state, voice, viewModel, show, narrow, membersVisible, toggleMembers, voicePermissionError, dismissVoiceError,
+                    joinVoice, pendingVoiceJoin, pickFiles, browseChannels, Modifier.weight(1f), openNavigation)
+            }
             // The thread opens beside the conversation (web's `.chat-thread-panel`).
             if (!narrow && state.thread != null) Box(Modifier.entrance(MOTION_FAST, dx = 8.dp).width(width.dp).fillMaxHeight()) {
                 threadDrafts.SaveableStateProvider("${state.selectedChannel?.id}:${state.thread.rootId}") {
@@ -2763,7 +2785,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     // Its own scope: a keystroke recomposes the composer, not the thread's timeline.
                     // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
                     if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) { OwnRecomposeScope {
-                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.let(viewModel::currentComposerEditText).orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
                             if (edit != null) { editDraft = value; viewModel.updateComposerEditText(value.text) }
@@ -3159,11 +3181,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 if (inVoice(voice)) VoiceCallStrip(voice, state.account, callSessionStartedAt(state, voice), openNavigation, stripSwipe)
                 else if (voicePeople.isNotEmpty()) VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
                     { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, stripSwipe,
-                    label = if (channel.direct) "${voicePeople.size} in call" else "${voicePeople.size} talking")
+                    label = if (channel.direct) "${voicePeople.size} in call" else "${voicePeople.size} talking",
+                    sessionStartedAt = state.voiceSessionStartedAt[voiceRootKey(demo, channel.id)])
             } else if (callable != null && voicePeople.isNotEmpty() && !activeHere) {
                 // Wider layouts have no row for a DM's call: its Join strip shows here too (in another call, it offers Switch).
                 VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
-                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call")
+                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call",
+                    sessionStartedAt = state.voiceSessionStartedAt[voiceRootKey(demo, channel.id)])
             }
             // Shares show above the call's own channel; leaving it stops watching.
             // Watching needs the call's video setup, which comes with its share settings.
@@ -3207,10 +3231,16 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             var composerHeight by remember(channel.id) { mutableStateOf(0.dp) }
             val density = LocalDensity.current
             Box(Modifier.weight(1f)) {
+                val soloInvite: (() -> Unit)? = if (
+                    !channel.direct &&
+                    visit == null &&
+                    state.selectedSpace?.let { !it.space.demo && (it.memberCount ?: it.members.size) <= 1 } == true &&
+                    state.spaceBits.holds(Permission.CREATE_INVITES)
+                ) ({ show(Overlay.InvitePeople(channel.id)) }) else null
                 MessageTimeline(state, viewModel, Modifier.fillMaxSize().browseSwipeRegion(LocalBrowseDrawer.current, enabled = narrow && !membersVisible && !channelMenuOpen)
                     // A left swipe opens the member list, as a right one opens Browse.
                     .browseSwipeRegion(LocalMembersDrawer.current, enabled = narrow && !membersVisible && !channelMenuOpen && !channel.direct && joined && visit == null),
-                    listState = timelineState, follow = timelineFollow, overlap = composerHeight) {
+                    listState = timelineState, follow = timelineFollow, overlap = composerHeight, onInvitePeople = soloInvite) {
                     channelPending?.error?.let { pending ->
                         val editable = canEditRejectedMessage(draft.text, channelPending.text)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3245,7 +3275,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
                     // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) { OwnRecomposeScope {
-                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.let(viewModel::currentComposerEditText).orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
                             if (edit != null) {
@@ -3750,7 +3780,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
 }
 
-@Composable private fun MessageTimeline(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, inThread: Boolean = false, listState: LazyListState = rememberLazyListState(), follow: TimelineFollow = remember { TimelineFollow() }, overlap: Dp = 0.dp, pendingStatus: @Composable () -> Unit = {}) {
+@Composable private fun MessageTimeline(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, inThread: Boolean = false, listState: LazyListState = rememberLazyListState(), follow: TimelineFollow = remember { TimelineFollow() }, overlap: Dp = 0.dp, onInvitePeople: (() -> Unit)? = null, pendingStatus: @Composable () -> Unit = {}) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
@@ -3833,14 +3863,11 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 val layout = listState.layoutInfo
                 val bottomLimit = layout.viewportEndOffset - layout.afterContentPadding
                 var maxSeq: String? = null
-                var maxVal: java.math.BigInteger? = null
                 for (item in layout.visibleItemsInfo) {
                     val bottom = item.offset + item.size
                     if (bottom > layout.viewportStartOffset && bottom <= bottomLimit) {
                         val reply = repliesById[item.key] ?: continue
-                        val seqVal = reply.seq.toBigInteger()
-                        if (maxVal == null || seqVal > maxVal) {
-                            maxVal = seqVal
+                        if (maxSeq == null || chat.caper.android.data.compareSeqStrings(reply.seq, maxSeq) > 0) {
                             maxSeq = reply.seq
                         }
                     }
@@ -4025,7 +4052,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             val revealed = if (row is TimelineRow.Blocked) row.run.revealed else collapsesFor(message, blocked, selfId)
             // The initial date stays outside the group; later dates stay within it.
             if (divider && row is TimelineRow.Blocked) DateDivider(message.createdAt)
-            Column(Modifier.fillMaxWidth().displacement(displacement, listState, row.key).recede(listState, row.key, recedes).drawBehind {
+            Column(Modifier.fillMaxWidth().timelineRowMotion(displacement, listState, row.key, recedes).drawBehind {
                 if (revealed) {
                     drawRect(chat.caper.android.ui.Surface)
                     drawRect(Border, size = Size(2.dp.toPx(), size.height))
@@ -4161,6 +4188,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 } else {
                     Text("No messages yet.", color = TextMuted)
                     if (emptyDetail != null) Text(emptyDetail, color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    if (!inThread && onInvitePeople != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Button(onInvitePeople, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                            Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Invite people")
+                        }
+                    }
                 }
             }
         } }
@@ -4180,16 +4215,23 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
         // Web's unread banner over the list's top, while the visit's first unread message is above the viewport or
         // still in older history. Its own scope reads the scroll position, so scrolling recomposes only the banner.
-        if (!inThread && !newer) {
+        if (!inThread && !newer && !state.messagesLoading) {
             val dividerMessage = remember(messages, newMessagesId) {
                 newMessagesId?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
             }
             val dividerItem = remember(rows, newMessagesId, firstRow) {
                 newMessagesId?.let { id -> rows.indexOfFirst { it is TimelineRow.Message && it.first.id == id }.takeIf { it >= 0 }?.plus(firstRow) }
             }
+            val oldestLoadedSeq = remember(messages) { messages.firstOrNull()?.seq?.toLongOrNull() }
+            val visitSnapshot = state.channelVisitUnread?.takeIf { visit ->
+                val readSeq = visit.readSeq?.toLongOrNull()
+                state.selectedChannel?.direct == false && state.visit == null &&
+                    visit.unreadCount != 0 &&
+                    (oldestLoadedSeq == null || readSeq == null || oldestLoadedSeq > readSeq + 1L)
+            }
             UnreadBannerOverlay(
                 listState, unreadDismissal, newMessagesId, dividerMessage, dividerItem, messages.size,
-                state.channelVisitUnread.takeIf { state.selectedChannel?.direct == false && state.visit == null }, hasMoreMessages, loadingOlder,
+                visitSnapshot, hasMoreMessages, loadingOlder,
                 onLoad = viewModel::loadOlder,
                 onJump = { item ->
                     jumpScope.launch {
@@ -4437,13 +4479,20 @@ internal fun followScroll(follow: TimelineFollow, ready: Boolean, now: FollowFra
             width = currentWidth
             height = visible
             // A shown row measured taller (embeds arriving, a card loading after opening) pushes the end down.
-            val grew = info.visibleItemsInfo.any { item -> sizes[item.key]?.let { item.size > it } == true }
-            sizes = info.visibleItemsInfo.associate { it.key to it.size }
+            val scrolling = list.isScrollInProgress
+            val grew = if (scrolling) {
+                if (sizes.isNotEmpty()) sizes = emptyMap()
+                false
+            } else {
+                val g = info.visibleItemsInfo.any { item -> sizes[item.key]?.let { item.size > it } == true }
+                sizes = info.visibleItemsInfo.associate { it.key to it.size }
+                g
+            }
             val live = follow.settled && follow.last?.historical == false && info.totalItemsCount > 0
-            if (live && near && (shrank || grew && !list.isScrollInProgress && !info.nearBottom(0))) {
+            if (live && near && (shrank || grew && !scrolling && !info.nearBottom(0))) {
                 displacement.clear()
                 list.requestScrollToItem(info.totalItemsCount - 1, PAST_END)
-            } else if (delta != 0 && !(live && near) && follow.settled && info.totalItemsCount > 0 && !list.isScrollInProgress) {
+            } else if (delta != 0 && !(live && near) && follow.settled && info.totalItemsCount > 0 && !scrolling) {
                 displacement.clear()
                 list.dispatchRawDelta(delta.toFloat())
             } else {
@@ -4687,7 +4736,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             } else {
                 // Captures the directory, not the whole row state, so other row-state changes keep the same label lambda.
                 val directory = state.directory
-                MessageRow(message, state, onAttachmentFailed, openMention, { mentionCard(it.id, it.username.orEmpty(), directory).title }, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
+                val mentionLabel = remember(directory) {
+                    { mention: MessageMention -> mentionCard(mention.id, mention.username.orEmpty(), directory).title }
+                }
+                MessageRow(message, state, onAttachmentFailed, openMention, mentionLabel, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
             }
         }
         // A team mention (`@feedback`, `@admin`, …): the server told the Caper team, who can read and reply here.
@@ -5058,7 +5110,13 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
 ) {
     val context = LocalContext.current
     // Picker order, as on web: smileys and people first, flags last (precomputed off Main during catalog load).
-    val catalog = remember { EmojiArtwork.pickerCatalog(context) }
+    val catalog by produceState(initialValue = remember { EmojiArtwork.pickerCatalogIfLoaded() ?: emptyList() }, context) {
+        if (value.isEmpty()) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                EmojiArtwork.pickerCatalog(context)
+            }
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf(emojiPickerCategories.first().first) }
     var adding by remember { mutableStateOf(false) }
@@ -5112,7 +5170,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
             }
         }
         val standard = when {
-            needle.isNotEmpty() -> catalog.filter { it.name.lowercase(Locale.ROOT).contains(needle) || it.keywords.lowercase(Locale.ROOT).contains(needle) || it.category.replace('_', ' ').contains(needle) }
+            needle.isNotEmpty() -> catalog.filter { it.searchName.contains(needle) || it.searchKeywords.contains(needle) || it.searchCategory.contains(needle) }
             current.startsWith("space:") -> emptyList()
             else -> catalog.filter { it.category == current }
         }.map { PickerChoice(it.id, it, null) }
@@ -5226,7 +5284,7 @@ private class PickerChoice(val key: String, val entry: EmojiEntry?, val custom: 
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
-                    gridItems(shown, key = { it.key }) { choice ->
+                    gridItems(shown, key = { it.key }, contentType = { if (it.custom != null) "custom" else "standard" }) { choice ->
                         val custom = choice.custom
                         if (custom != null) IconButton({ select(choice.key) }, Modifier.sizeIn(minWidth = 46.dp, minHeight = 46.dp).semantics { contentDescription = customEmojiLabel(custom) }) {
                             ReactionEmoji(choice.key, custom, 30.dp)
@@ -5980,8 +6038,10 @@ internal fun messageText(
             addLink(LinkAnnotation.Clickable(SpoilerReveal, HiddenSpoiler) { reveal(index) }, start, end)
         }
     }
-    val built = toAnnotatedString().text
-    quotes.forEach { addQuoteBlock(built, renderedOffset(it.first), renderedOffset(it.last + 1)) }
+    if (quotes.isNotEmpty()) {
+        val built = toAnnotatedString().text
+        quotes.forEach { addQuoteBlock(built, renderedOffset(it.first), renderedOffset(it.last + 1)) }
+    }
     openHistory?.let { history ->
         append(" ")
         withLink(LinkAnnotation.Clickable("edited", EditedMarker) { history() }) { append("(edited)") }
@@ -6154,18 +6214,17 @@ internal fun counterTone(count: Int): Color {
     return ramp.last().second
 }
 
-/**
- * Parsed mascot vectors. Compose's own cache holds the vectors it parses only weakly, so after
- * each garbage collection (frequent while a list flings) every avatar it composed parsed its
- * mascot's XML again on the main thread.
- */
-private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
-
-@Composable private fun mascotVector(id: Int): ImageVector {
-    val resources = LocalContext.current.resources
-    return remember(id) {
-        mascotVectors[id] ?: ImageVector.vectorResource(res = resources, resId = id).also { mascotVectors.put(id, it) }
+@Composable private fun mascotVector(index: Int): ImageVector? {
+    val context = LocalContext.current
+    val cached = remember(index) { AvatarArtwork.cachedVector(index) }
+    if (cached != null) return cached
+    val loaded by produceState<ImageVector?>(initialValue = null, index) {
+        value = null
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            AvatarArtwork.vector(context, index)
+        }
     }
+    return loaded
 }
 
 /**
@@ -6210,12 +6269,8 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     ) {
         if (!pictureShown) {
             if (index == null) Text(initialOf(name), fontWeight = FontWeight.Black, fontSize = (size.value * .38f).sp)
-            else {
-                Image(
-                    painter = rememberVectorPainter(mascotVector(caperAvatarResources[index])),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            else mascotVector(index)?.let {
+                Image(painter = rememberVectorPainter(it), contentDescription = null, modifier = Modifier.fillMaxSize())
             }
         }
         if (picture != null) PictureImage(picture, size, Modifier.fillMaxSize()) { pictureShown = it }
@@ -6345,7 +6400,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (email.contains('@') && !busy) submit(email) }),
             // Named by the visible "Email address" above it (web: <label for>), not only by its placeholder.
-            singleLine = true, readOnly = busy, modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).semantics { contentDescription = "Email address" },
+            singleLine = true, readOnly = busy, modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).semantics { contentDescription = "Email address"; contentType = ContentType.EmailAddress },
         )
         if (error != null) SignInError(error, errorStale || busy, PaddingValues(horizontal = 14.dp, vertical = 12.dp))
         PrimaryButton("Email me a code", "Sending…", busy, email.contains('@'), Modifier.align(Alignment.End).padding(top = 12.dp)) { submit(email) }
@@ -6386,7 +6441,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         // Done submits a complete code, like Continue (and the email field's Send).
         OutlinedTextField(code, { code = it.uppercase().filter { character -> character in "ABCDEFGHJKMNPQRSTWXYZ23456789" }.take(6); errorStale = true }, singleLine = true,
             placeholder = { Text("e.g. ABC234") },
-            readOnly = busy, enabled = !exhausted, modifier = Modifier.fillMaxWidth().focusRequester(codeFocus).semantics { contentDescription = "Sign-in code" },
+            readOnly = busy, enabled = !exhausted, modifier = Modifier.fillMaxWidth().focusRequester(codeFocus).semantics { contentDescription = "Sign-in code"; contentType = ContentType.SmsOtpCode },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (code.length == 6 && !busy) submit(screen.challengeId, code) }))
         if (error != null) SignInError(error, errorStale || busy, PaddingValues(14.dp))
@@ -6420,6 +6475,8 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
 @Composable internal fun ProfileScreen(
     account: Account, busy: Boolean, error: String?, close: (() -> Unit)?, picture: (@Composable () -> Unit)? = null,
     pictureChanged: Boolean = false,
+    logout: (() -> Unit)? = null,
+    loggingOut: Boolean = false,
     submit: (String, String) -> Unit,
 ) {
     var username by remember(account.id) { mutableStateOf(account.username.orEmpty()) }
@@ -6454,7 +6511,17 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         }
     }
     // Onboarding spaces the form as the Edit profile dialog does.
-    if (close == null) AuthFrame { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) { form() } }
+    if (close == null) AuthFrame {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            form()
+            if (logout != null) {
+                HorizontalDivider(color = Border)
+                TextButton(logout, Modifier.align(Alignment.End), enabled = !busy && !loggingOut, shape = MaterialTheme.shapes.small) {
+                    Text(if (loggingOut) "Logging out…" else "Log out", color = TextMuted)
+                }
+            }
+        }
+    }
     else CaperDialog("Edit profile", requestClose, busy = busy) { form() }
     if (confirmDiscard) AlertDialog(
         onDismissRequest = { confirmDiscard = false },
@@ -6465,7 +6532,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     )
 }
 
-@Composable private fun FirstSpaceScreen(state: AppUiState, viewModel: CaperViewModel) {
+@Composable private fun FirstSpaceScreen(state: AppUiState, viewModel: CaperViewModel, openJoinInvite: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val limits = state.limits
@@ -6485,7 +6552,26 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         Button({ spaceNameError(name)?.let { error = it } ?: viewModel.createSpace(spaceName(name)) },
             enabled = allowed && !state.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, colors = primaryButtonColors(),
         ) { Text(if (state.busy) "Creating…" else "Create space") }
-        TextButton(viewModel::logout, Modifier.align(Alignment.End), enabled = !state.loggingOut, shape = MaterialTheme.shapes.small) { Text(if (state.loggingOut) "Logging out…" else "Log out", color = TextMuted) }
+        Spacer(Modifier.height(20.dp))
+        HorizontalDivider(color = Border)
+        Spacer(Modifier.height(14.dp))
+        Text("Have an invite link?", color = TextMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(openJoinInvite, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !state.busy,
+            shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(16.dp), tint = TextMuted)
+            Spacer(Modifier.width(8.dp))
+            Text("Join with invite link", color = Text)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(viewModel::openSelfDirect, enabled = !state.busy && !state.loggingOut, shape = MaterialTheme.shapes.small) {
+                Text("Open direct messages", color = TextMuted)
+            }
+            TextButton(viewModel::logout, enabled = !state.loggingOut, shape = MaterialTheme.shapes.small) {
+                Text(if (state.loggingOut) "Logging out…" else "Log out", color = TextMuted)
+            }
+        }
     }
 }
 

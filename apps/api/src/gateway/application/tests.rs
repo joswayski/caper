@@ -83,6 +83,105 @@ fn presence_snapshot_frames_keep_their_bytes() {
 }
 
 #[test]
+fn room_read_presence_snapshot_shares_arc_for_non_participants_and_marks_own_for_participant() {
+    let mut registry = crate::Registry {
+        revision: 7,
+        ..Default::default()
+    };
+    let participant_id = Uuid::new_v4();
+    let now = crate::Timestamp::now();
+    registry.participants.insert(
+        participant_id,
+        crate::Participant {
+            id: participant_id,
+            token: "tok".into(),
+            account_session: None,
+            user_id: Some(42),
+            avatar_id: Some(3),
+            avatar_asset: None,
+            name: "Alice".into(),
+            session: "sess".into(),
+            receive_session: None,
+            turn_usernames: Vec::new(),
+            turn: None,
+            turn_retired: Vec::new(),
+            turn_claim: None,
+            turn_attempts: VecDeque::new(),
+            muted: false,
+            deafened: false,
+            listening: true,
+            state_sequence: 0,
+            lease: now,
+            joined: now,
+            voice_join_pending: false,
+            tracks: HashMap::new(),
+            subscriptions: HashMap::new(),
+            pending_offer: false,
+            operation: false,
+            operation_started: None,
+            restart: None,
+            restart_acknowledged: 0,
+            operations: VecDeque::new(),
+            monitor: None,
+            events: None,
+            share: None,
+        },
+    );
+    let read = RoomRead {
+        registry: Arc::new(registry),
+        access: Arc::new(HashMap::new()),
+        public_snapshot: Arc::new(std::sync::OnceLock::new()),
+        presence_snapshot: Arc::new(std::sync::OnceLock::new()),
+    };
+
+    let viewer_a = read.presence_snapshot_for(Some(99), None);
+    let viewer_b = read.presence_snapshot_for(Some(100), None);
+    let anon = read.presence_snapshot_for(None, None);
+    assert!(
+        Arc::ptr_eq(&viewer_a, &viewer_b),
+        "non-participant watchers must share one serialized Arc<str>"
+    );
+    assert!(Arc::ptr_eq(&viewer_a, &anon));
+    let parsed_other: Value = serde_json::from_str(&viewer_a).unwrap();
+    assert_eq!(parsed_other["type"], "snapshot");
+    assert!(parsed_other["participants"][0].get("own").is_none());
+
+    let self_view = read.presence_snapshot_for(Some(42), None);
+    assert!(!Arc::ptr_eq(&viewer_a, &self_view));
+    let parsed_self: Value = serde_json::from_str(&self_view).unwrap();
+    assert_eq!(parsed_self["type"], "snapshot");
+    assert_eq!(parsed_self["participants"][0]["own"], true);
+
+    assert!(Arc::ptr_eq(
+        &viewer_a,
+        &read.presence_snapshot_for(Some(101), None)
+    ));
+}
+
+#[test]
+fn delta_channel_registration_marks_only_pending_feeds_ready() {
+    let app = Application::default();
+    let a = app.channel("ch_a");
+    let b = app.channel("ch_b");
+    assert!(!*a.registered.borrow());
+    assert!(!*b.registered.borrow());
+
+    let mut pending = app.take_pending_channels();
+    pending.sort();
+    assert_eq!(pending, vec!["ch_a", "ch_b"]);
+    assert!(app.take_pending_channels().is_empty());
+
+    app.mark_registered(&["ch_a".to_owned()]);
+    assert!(*a.registered.borrow());
+    assert!(!*b.registered.borrow());
+
+    let _ = app.channel("ch_a");
+    assert!(app.take_pending_channels().is_empty());
+    let _ = app.channel("ch_b");
+    assert_eq!(app.take_pending_channels(), vec!["ch_b"]);
+}
+
+#[test]
 fn activity_age_accumulates_without_subtracting_from_instant() {
     let now = tokio::time::Instant::now();
     // Large reported ages (e.g. 24h on a freshly booted Linux kernel) never underflow.

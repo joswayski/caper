@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "caper-denoise"
+version = "0.1.0"
+
+[[package]]
 name = "caper-mobile"
 version = "0.1.0"
 dependencies = [
+ "caper-denoise",
  "jni-sys",
  "serde",
  "serde_json",

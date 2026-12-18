@@ -34,6 +34,8 @@ export type Rope = {
   y: Float64Array;
   px: Float64Array;
   py: Float64Array;
+  /** Reusable XPBD Lagrange multipliers per link (avoids per-step allocation). */
+  lambda: Float64Array;
   segment: number;
   feel: RopeFeel;
   /** Seconds not yet simulated; physics runs in fixed substeps. */
@@ -43,6 +45,7 @@ export type Rope = {
 const SEGMENTS = 16;
 const SUBSTEP = 1 / 240;
 const ITERATIONS = 10;
+const ROPE_ENCODER = new TextEncoder();
 
 /**
  * A stable feel for one reply: FNV-1a of its key (UTF-8), then a xorshift
@@ -50,7 +53,7 @@ const ITERATIONS = 10;
  */
 export function ropeFeel(key: string): RopeFeel {
   let seed = 2166136261;
-  for (const byte of new TextEncoder().encode(key)) seed = Math.imul(seed ^ byte, 16777619) >>> 0;
+  for (const byte of ROPE_ENCODER.encode(key)) seed = Math.imul(seed ^ byte, 16777619) >>> 0;
   seed ||= 1;
   const next = () => {
     seed ^= seed << 13;
@@ -80,6 +83,7 @@ export function createRope(start: Point, end: Point, feel: RopeFeel): Rope {
     y: new Float64Array(n),
     px: new Float64Array(n),
     py: new Float64Array(n),
+    lambda: new Float64Array(SEGMENTS),
     segment: length / SEGMENTS,
     feel,
     pending: 0,
@@ -113,7 +117,7 @@ export function stepRope(
   const fy = feel.gravity - Math.max(-limit, Math.min(limit, frame.y));
   // XPBD: compliance scaled by the substep, with one multiplier per link.
   const softness = feel.compliance / (SUBSTEP * SUBSTEP);
-  const lambda = new Float64Array(last);
+  const lambda = rope.lambda;
   let moved = 0;
   rope.pending = Math.min(rope.pending + dt, 0.05);
   while (rope.pending >= SUBSTEP) {
@@ -121,10 +125,12 @@ export function stepRope(
     moved = 0;
     lambda.fill(0);
     for (let i = 1; i < last; i++) {
-      const speed = Math.hypot(x[i] - px[i], y[i] - py[i]) / SUBSTEP;
+      const dx = x[i] - px[i];
+      const dy = y[i] - py[i];
+      const speed = Math.sqrt(dx * dx + dy * dy) / SUBSTEP;
       const slow = keep / (1 + feel.air * speed * SUBSTEP);
-      const vx = (x[i] - px[i]) * slow;
-      const vy = (y[i] - py[i]) * slow;
+      const vx = dx * slow;
+      const vy = dy * slow;
       px[i] = x[i];
       py[i] = y[i];
       x[i] += vx + fx * SUBSTEP * SUBSTEP;
@@ -148,7 +154,7 @@ export function stepRope(
         const i = forward ? k : last - 1 - k;
         const dx = x[i + 1] - x[i];
         const dy = y[i + 1] - y[i];
-        const distance = Math.hypot(dx, dy) || 1e-6;
+        const distance = Math.sqrt(dx * dx + dy * dy) || 1e-6;
         const wa = i === 0 ? 0 : 1;
         const wb = i + 1 === last ? 0 : 1;
         const delta = (-(distance - segment) - softness * lambda[i]) / (wa + wb + softness);
@@ -161,13 +167,15 @@ export function stepRope(
         y[i + 1] += ny * wb;
       }
       for (const { x: cx, y: cy, r } of obstacles) {
+        const r2 = r * r;
         for (let i = 1; i < last; i++) {
           const dx = x[i] - cx;
           const dy = y[i] - cy;
-          const distance = Math.hypot(dx, dy);
-          if (distance < r && distance > 1e-6) {
-            x[i] = cx + (dx / distance) * r;
-            y[i] = cy + (dy / distance) * r;
+          const dist2 = dx * dx + dy * dy;
+          if (dist2 < r2 && dist2 > 1e-12) {
+            const scale = r / Math.sqrt(dist2);
+            x[i] = cx + dx * scale;
+            y[i] = cy + dy * scale;
           }
         }
       }

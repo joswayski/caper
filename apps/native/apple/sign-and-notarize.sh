@@ -25,13 +25,12 @@ ENTITLEMENTS="$ROOT/Configuration/macOS-Release.entitlements"
 }
 test -d "$APP"
 
-# The WebRTC and ONNX Runtime prebuilts are universal, but the app is built for
-# one architecture: drop the other slice (about 50 MB) before signing below.
+# The WebRTC prebuilt is universal, but the app is built for one
+# architecture: drop the other slice before signing below.
 arch="$(lipo -archs "$APP/Contents/MacOS/Caper")"
-for lib in WebRTC.framework/Versions/A/WebRTC libonnxruntime.1.23.2.dylib; do
-  lipo "$APP/Contents/Frameworks/$lib" -thin "$arch" -output "$APP/Contents/Frameworks/$lib"
-  test "$(lipo -archs "$APP/Contents/Frameworks/$lib")" = "$arch"
-done
+lib=WebRTC.framework/Versions/A/WebRTC
+lipo "$APP/Contents/Frameworks/$lib" -thin "$arch" -output "$APP/Contents/Frameworks/$lib"
+test "$(lipo -archs "$APP/Contents/Frameworks/$lib")" = "$arch"
 
 sign() {
   codesign --force --timestamp --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$@"

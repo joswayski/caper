@@ -490,7 +490,7 @@ impl R2 {
 #[derive(Clone)]
 pub(crate) struct CdnSigner {
     origin: String,
-    secret: Vec<u8>,
+    hmac_template: HmacSha256,
 }
 
 impl CdnSigner {
@@ -519,7 +519,12 @@ impl CdnSigner {
     }
 
     pub(crate) fn new(origin: String, secret: Vec<u8>) -> Self {
-        Self { origin, secret }
+        let hmac_template =
+            HmacSha256::new_from_slice(&secret).expect("HMAC accepts any key length");
+        Self {
+            origin,
+            hmac_template,
+        }
     }
 
     /// Profile pictures and space icons: every signature issued the same day
@@ -543,14 +548,40 @@ impl CdnSigner {
     }
 
     fn signed_url(&self, key: &str, expires: i64) -> String {
-        let signature =
-            URL_SAFE_NO_PAD.encode(hmac(&self.secret, format!("{key}\n{expires}").as_bytes()));
+        use std::io::Write as _;
+        let mut exp_buf = [0u8; 24];
+        let exp_len = {
+            let mut cursor = std::io::Cursor::new(&mut exp_buf[..]);
+            let _ = write!(cursor, "{expires}");
+            cursor.position() as usize
+        };
+        let exp_str = std::str::from_utf8(&exp_buf[..exp_len]).expect("decimal ASCII");
+        let mut mac = self.hmac_template.clone();
+        mac.update(key.as_bytes());
+        mac.update(b"\n");
+        mac.update(exp_str.as_bytes());
+        let digest = mac.finalize().into_bytes();
+        let mut sig_buf = [0u8; 44];
+        let sig_len = URL_SAFE_NO_PAD
+            .encode_slice(digest.as_slice(), &mut sig_buf)
+            .expect("32-byte HMAC fits in 44 base64 bytes");
+        let sig_str = std::str::from_utf8(&sig_buf[..sig_len]).expect("base64 ASCII");
         // Public URLs need not expose the R2 prefix; signatures still bind the
         // stored object, so the Worker can also honor already-issued URLs.
-        let path = key
-            .strip_prefix("original/")
-            .map_or_else(|| key.to_owned(), |id| format!("assets/{id}"));
-        format!("{}/{path}?exp={expires}&sig={signature}", self.origin)
+        let mut out = String::with_capacity(self.origin.len() + key.len() + exp_len + sig_len + 16);
+        out.push_str(&self.origin);
+        out.push('/');
+        if let Some(id) = key.strip_prefix("original/") {
+            out.push_str("assets/");
+            out.push_str(id);
+        } else {
+            out.push_str(key);
+        }
+        out.push_str("?exp=");
+        out.push_str(exp_str);
+        out.push_str("&sig=");
+        out.push_str(sig_str);
+        out
     }
 }
 
@@ -2244,8 +2275,14 @@ pub(crate) async fn load_retired<'e>(
 
 /// Applies retired attachment IDs returned by [`load_retired`].
 pub(crate) fn apply_retired(payloads: &mut [Value], retired: &[String]) {
-    if !retired.is_empty() {
+    if retired.is_empty() {
+        return;
+    }
+    if retired.len() <= 4 {
         conceal(payloads, |id| retired.iter().any(|r| r == id));
+    } else {
+        let set: std::collections::HashSet<&str> = retired.iter().map(String::as_str).collect();
+        conceal(payloads, |id| set.contains(id));
     }
 }
 
@@ -2315,13 +2352,12 @@ pub(crate) async fn load_reply_attachments<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     payloads: &[Value],
 ) -> Result<Vec<(String, String, Value, bool)>, sqlx::Error> {
+    let mut seen = std::collections::HashSet::new();
     let ids: Vec<String> = payloads
         .iter()
-        .filter_map(|payload| {
-            payload.get("message").unwrap_or(payload)["replyTo"]["id"]
-                .as_str()
-                .map(str::to_owned)
-        })
+        .filter_map(|payload| payload.get("message").unwrap_or(payload)["replyTo"]["id"].as_str())
+        .filter(|id| seen.insert(*id))
+        .map(str::to_owned)
         .collect();
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -2341,20 +2377,38 @@ pub(crate) fn apply_reply_attachments(
     payloads: &mut [Value],
     sources: &[(String, String, Value, bool)],
 ) {
+    type ReplySourceMap<'a> = std::collections::HashMap<(&'a str, &'a str), (&'a Value, bool)>;
+    let source_map: Option<ReplySourceMap<'_>> = (sources.len() > 4).then(|| {
+        sources
+            .iter()
+            .map(|(id, channel, content, is_forward)| {
+                ((id.as_str(), channel.as_str()), (content, *is_forward))
+            })
+            .collect()
+    });
     for payload in payloads {
         let message = if payload.get("message").is_some() {
             &mut payload["message"]
         } else {
             payload
         };
-        let source = sources
-            .iter()
-            .find(|(id, channel, _, _)| {
-                message["replyTo"]["id"].as_str() == Some(id)
-                    && message["channelId"].as_str() == Some(channel)
-                    && message["replyTo"]["deleted"] != true
-            })
-            .map(|(_, _, content, is_forward)| (content, *is_forward));
+        let source = if message["replyTo"]["deleted"] == true {
+            None
+        } else if let (Some(reply_id), Some(channel_id)) = (
+            message["replyTo"]["id"].as_str(),
+            message["channelId"].as_str(),
+        ) {
+            if let Some(map) = &source_map {
+                map.get(&(reply_id, channel_id)).copied()
+            } else {
+                sources
+                    .iter()
+                    .find(|(id, channel, _, _)| id == reply_id && channel == channel_id)
+                    .map(|(_, _, content, is_forward)| (content, *is_forward))
+            }
+        } else {
+            None
+        };
         if let Some(reference) = message.get_mut("replyTo").and_then(Value::as_object_mut) {
             if let Some((content, is_forward)) = source {
                 let raw = content["text"].as_str().unwrap_or_default();
@@ -2453,6 +2507,8 @@ pub(crate) fn apply_deleted(messages: &mut [Value], gone: &[String]) {
     if gone.is_empty() {
         return;
     }
+    let set: Option<std::collections::HashSet<&str>> =
+        (gone.len() > 4).then(|| gone.iter().map(String::as_str).collect());
     for message in messages.iter_mut() {
         for pointer in DELETED_ATTACHMENT_LISTS {
             let Some(list) = message.pointer_mut(pointer).and_then(Value::as_array_mut) else {
@@ -2462,7 +2518,13 @@ pub(crate) fn apply_deleted(messages: &mut [Value], gone: &[String]) {
                 if attachment
                     .get("id")
                     .and_then(Value::as_str)
-                    .is_some_and(|id| gone.iter().any(|g| g == id))
+                    .is_some_and(|id| {
+                        if let Some(set) = &set {
+                            set.contains(id)
+                        } else {
+                            gone.iter().any(|g| g == id)
+                        }
+                    })
                 {
                     attachment.insert("unavailable".into(), Value::Bool(true));
                 }

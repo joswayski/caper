@@ -207,15 +207,11 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
                 AudioDeviceSelector(input, voice)
                 if (input) {
                     var gain by remember { mutableIntStateOf(preferences.getInt("inputGain", 100)) }
-                    VolumeRow("Input volume", gain)
-                    DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain, persist = false) },
-                        Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f,
+                    VolumeFillBar("Input", gain, { gain = it; VoiceCallService.setInputGain(context, gain, persist = false) },
                         onValueChangeFinished = { VoiceCallService.setInputGain(context, gain, persist = true) })
                 } else {
                     var volume by remember { mutableIntStateOf(preferences.getInt("outputVolume", 100)) }
-                    VolumeRow("Output volume", volume)
-                    DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume, persist = false) },
-                        Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f,
+                    VolumeFillBar("Output", volume, { volume = it; VoiceCallService.setOutputVolume(context, volume, persist = false) },
                         onValueChangeFinished = { VoiceCallService.setOutputVolume(context, volume, persist = true) })
                 }
             }
@@ -237,23 +233,12 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     var seenVolume by remember { mutableIntStateOf(voice.outputVolume) }
     LaunchedEffect(voice.inputGain) { if (voice.inputGain != seenGain) { seenGain = voice.inputGain; gain = voice.inputGain } }
     LaunchedEffect(voice.outputVolume) { if (voice.outputVolume != seenVolume) { seenVolume = voice.outputVolume; volume = voice.outputVolume } }
-    Column {
-        OwnVolumeRow("Input volume", gain)
-        DefaultSlider(gain.toFloat(), { gain = it.toInt(); VoiceCallService.setInputGain(context, gain, persist = false) },
-            Modifier.semantics { contentDescription = "Input volume" }, valueRange = 0f..200f, defaultValue = 100f,
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        VolumeFillBar("Input", gain, { gain = it; VoiceCallService.setInputGain(context, gain, persist = false) },
             onValueChangeFinished = { VoiceCallService.setInputGain(context, gain, persist = true) })
-    }
-    Column {
-        OwnVolumeRow("Output volume", volume)
-        DefaultSlider(volume.toFloat(), { volume = it.toInt(); VoiceCallService.setOutputVolume(context, volume, persist = false) },
-            Modifier.semantics { contentDescription = "Output volume" }, valueRange = 0f..200f, defaultValue = 100f,
+        VolumeFillBar("Output", volume, { volume = it; VoiceCallService.setOutputVolume(context, volume, persist = false) },
             onValueChangeFinished = { VoiceCallService.setOutputVolume(context, volume, persist = true) })
     }
-}
-
-/** Like the people list's User volume: the label stays primary on surfaces that tint content muted. */
-@Composable private fun OwnVolumeRow(label: String, value: Int) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-    Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Text); Text("$value%", fontSize = 11.sp, color = TextMuted, style = TabularNumbers)
 }
 
 /** Android exposes one communication route, not independently selectable microphones. */
@@ -341,10 +326,6 @@ internal fun audioRouteIcon(type: Int, input: Boolean = false): Int = when (type
     OutlinedButton(action, Modifier.fillMaxWidth(), enabled = enabled, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
         Text(label, Modifier.fillMaxWidth(), color = if (enabled) Text else TextMuted)
     }
-
-@Composable private fun VolumeRow(label: String, value: Int) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-    Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp); Text("$value%", color = TextMuted, fontSize = 11.sp, style = TabularNumbers)
-}
 
 private const val MAX_RECORDING_SECONDS = 30
 
@@ -601,24 +582,18 @@ private fun formatAudioClock(seconds: Float): String {
     Surface(color = SurfaceRaised, shape = CardShape, border = BorderStroke(1.dp, Border)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AudioDeviceSelector(true, voice)
-            VolumeRow("Microphone volume", inputGain)
-            DefaultSlider(
-                inputGain.toFloat(),
-                { inputGain = it.toInt(); VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
-                modifier = Modifier.semantics { contentDescription = "Input volume" },
-                valueRange = 0f..200f,
-                defaultValue = 100f,
+            VolumeFillBar(
+                "Input",
+                inputGain,
+                { inputGain = it; VoiceCallService.setInputGain(context, inputGain, persist = false); prejoin?.gain(inputGain) },
                 onValueChangeFinished = { VoiceCallService.setInputGain(context, inputGain, persist = true) },
             )
             HorizontalDivider(color = Border)
             AudioDeviceSelector(false, voice)
-            VolumeRow("Speaker volume", outputVolume)
-            DefaultSlider(
-                outputVolume.toFloat(),
-                { outputVolume = it.toInt(); VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
-                modifier = Modifier.semantics { contentDescription = "Output volume" },
-                valueRange = 0f..200f,
-                defaultValue = 100f,
+            VolumeFillBar(
+                "Output",
+                outputVolume,
+                { outputVolume = it; VoiceCallService.setOutputVolume(context, outputVolume, persist = false) },
                 onValueChangeFinished = { VoiceCallService.setOutputVolume(context, outputVolume, persist = true) },
             )
         }

@@ -51,8 +51,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let composerRow = UIStackView()
     /// Single trailing slot inside `field`: shows `microphone` when empty or `send` when there is content.
     private let trailingSlot = UIView()
-    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 38) { [weak self] in self?.attachTapped?() }
-    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 36) { [weak self] in self?.emojiTapped?() }
+    // As tall as the one-line row and the microphone's slot: the row aligns to
+    // its bottom, so a shorter button would sit lower than the microphone.
+    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 38, height: 42) { [weak self] in self?.attachTapped?() }
+    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 36, height: 42) { [weak self] in self?.emojiTapped?() }
     private lazy var send = IconButton(icon: "send", label: "Send message", size: 15, side: 34) { [weak self] in
         guard let self, !self.sendLongPressed else { return }
         self.submit()
@@ -385,6 +387,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let showSend = hasDraftContent
         let showMic = !showSend && microphone.content != nil && !showingRecording
         let wasHidden = send.isHidden
+        let wasTrailingHidden = trailingSlot.isHidden
         if !showSend {
             send.layer.removeAllAnimations()
             send.transform = .identity
@@ -392,6 +395,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         send.isHidden = !showSend
         microphone.isHidden = !showMic
         trailingSlot.isHidden = !showSend && !showMic
+        if wasHidden != send.isHidden || wasTrailingHidden != trailingSlot.isHidden {
+            heightDirty = true
+        }
         if animateSend && showSend && wasHidden { SendArrival.play(send) }
     }
 
@@ -539,7 +545,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // The system took the keyboard while the scene was away, or just as it
         // came back: focus returns with the scene, or now.
         if away { editingWhenAway = true }
-        else if editingEnded < refocusUntil { DispatchQueue.main.async { [weak self] in self?.refocus() } }
+        else if editingEnded < restoreUntil { DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() } }
         // Swiped away with the timeline. A camera or picker the drawer opened
         // only covers it; the drawer comes back when that closes.
         // Leaving the foreground (a screenshot, too) only takes it away for now.
@@ -754,11 +760,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var away = false
     /// The field had focus when the scene left the foreground.
     private var editingWhenAway = false
-    /// Until when, after the scene returns with the field focused, a resign
-    /// still counts as the system's. The screenshot editor takes keyboard
-    /// focus from another process (`_UIRemoteKeyboards` resigns the field),
-    /// and that resign can land after the scene is active again.
-    private var refocusUntil: CFTimeInterval = -.infinity
+    /// Until when, after the scene returns with the field focused, a lost
+    /// keyboard counts as the system's and comes back. The screenshot editor
+    /// takes keyboard focus from another process (`_UIRemoteKeyboards`), which
+    /// can resign the field after the scene is active again, or leave the
+    /// field focused with no keyboard at all.
+    private var restoreUntil: CFTimeInterval = -.infinity
+    /// When `restoreKeyboard` last focused the field, whose keyboard may not have shown yet.
+    private var asked: CFTimeInterval = -.infinity
     /// When editing last ended, and when a screenshot found the field focused.
     /// The screenshot editor can take the keyboard before the scene reports
     /// leaving, so focus that ended just before still counts as editing.
@@ -780,16 +789,33 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let editing = editingWhenAway; editingWhenAway = false
         if drawer != nil { restoreDrawer() }
         else if editing {
-            refocusUntil = CACurrentMediaTime() + 1.5
-            DispatchQueue.main.async { [weak self] in self?.refocus() }
+            restoreUntil = CACurrentMediaTime() + 2.5
+            DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() }
         }
     }
-    /// Back from the screenshot editor, the window may not be key yet: retry
-    /// briefly until the field takes the keyboard again.
-    private func refocus(left: Int = 5) {
-        guard !away, window != nil, !isHidden, textView.isEditable, presentedByNothing, drawer == nil,
-              !textView.isFirstResponder, !textView.becomeFirstResponder(), left > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.refocus(left: left - 1) }
+    /// Back from the screenshot editor, until `restoreUntil`: focus the field
+    /// again, retrying while the window isn't ready for it. A field that kept
+    /// focus with no keyboard on screen resigns and focuses again, since only
+    /// a new focus asks the system for the keyboard back.
+    private func restoreKeyboard() {
+        let now = CACurrentMediaTime()
+        guard !away, now < restoreUntil, window != nil, !isHidden, textView.isEditable, presentedByNothing, drawer == nil else { return }
+        if textView.isFirstResponder {
+            guard !SoftwareKeyboard.onScreen else { return }
+            // The editor's keyboard may still be leaving, with ours about to come
+            // back by itself: wait until the keyboard has stayed away a moment.
+            let settled = max(SoftwareKeyboard.changed, asked) + 0.4
+            guard now >= settled else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (settled - now)) { [weak self] in self?.restoreKeyboard() }
+                return
+            }
+            textView.resignFirstResponder()
+        }
+        if window?.isKeyWindow == false { window?.makeKey() }
+        asked = now
+        if !textView.becomeFirstResponder() || !SoftwareKeyboard.onScreen {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.restoreKeyboard() }
+        }
     }
 
     /// The field returns while the cover is still closing, so wait for its
@@ -854,6 +880,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     @objc private func keyboardWillChange(_ notification: Notification) {
+        // Just back from the screenshot editor, its keyboard leaving can leave none of ours.
+        if CACurrentMediaTime() < restoreUntil { DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() } }
         // The drawer takes the software keyboard's height; a hardware keyboard's bar is far shorter.
         guard drawer == nil, textView.isFirstResponder,
               let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, frame.height > 200 else { return }
@@ -866,7 +894,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         submitted?()
     }
 
+    private var lastLayoutWidth: CGFloat = 0
+    private var heightDirty = true
+
     private func refresh() {
+        heightDirty = false
         // As SwiftUI's composer: VoiceOver reads the draft as it will be sent.
         textView.accessibilityValue = textView.text
         placeholder.isHidden = !textView.text.isEmpty
@@ -900,11 +932,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             fieldBottomShadeMask.path = nil
         }
         CATransaction.commit()
-        // Measure the draft at the width it has now: Send arriving (as dictated
-        // words land) narrows the box, and a height taken at the old width
-        // clipped the last line.
-        field.layoutIfNeeded()
-        refresh()
+        // Measure the draft only when the composer's width changes or its
+        // trailing slot / height was marked dirty.
+        if bounds.width != lastLayoutWidth || heightDirty {
+            lastLayoutWidth = bounds.width
+            field.layoutIfNeeded()
+            refresh()
+        }
     }
 
     /// The lock hint draws above the microphone, outside this view's bounds.
@@ -1250,6 +1284,8 @@ final class ComposerFormatBar: UIView {
 
     /// The selection's styles while text is selected; nil hides the bar.
     func show(_ styles: MessageStyle?) {
+        let shown = styles != nil
+        if !shown && isHidden { return }
         for (button, item) in buttons {
             let pressed = styles?.contains(item.style) ?? false
             // As web and Android: muted, or pressed in the accent at 28%.
@@ -1257,7 +1293,6 @@ final class ComposerFormatBar: UIView {
             button.backgroundColor = pressed ? UIKitStyle.terracotta.withAlphaComponent(0.28) : .clear
             button.accessibilityTraits = pressed ? [.button, .selected] : .button
         }
-        let shown = styles != nil
         guard shown == isHidden else { return }
         isHidden = !shown
         // A 4-point gap above the composer box.
@@ -1456,6 +1491,10 @@ private final class SuggestionRow: UIControl {
 /// any keyboard shows, it counts as no software keyboard.
 @MainActor enum SoftwareKeyboard {
     private(set) static var lastShownWasFull = false
+    /// Whether any keyboard (another process's too, such as the screenshot
+    /// editor's) last ended on screen, and when that last changed.
+    private(set) static var onScreen = false
+    private(set) static var changed: CFTimeInterval = -.infinity
     static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
     ) { notification in
@@ -1467,6 +1506,7 @@ private final class SuggestionRow: UIControl {
                 .compactMap({ ($0 as? UIWindowScene)?.screen.bounds }).first else { return }
             let shown = end.intersection(screen).height
             if shown > 0 { lastShownWasFull = shown > 100 }
+            if (shown > 0) != onScreen { onScreen = shown > 0; changed = CACurrentMediaTime() }
         }
     }
 }

@@ -132,7 +132,7 @@ pub fn resolve(attachment: &Attachment, fresh: Option<&FreshUrl>) -> Attachment 
 }
 
 /// Still formats the bundled pure-Rust codecs decode. Originals in these
-/// formats use `image`; AVIF uses the bundled FFmpeg instead.
+/// formats use `image`; AVIF uses the bundled media program instead.
 pub fn decodable(content_type: &str) -> bool {
     matches!(
         content_type,

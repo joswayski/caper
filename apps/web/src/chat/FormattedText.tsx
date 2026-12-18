@@ -13,13 +13,19 @@ let highlighterPromise: Promise<CodeHighlighterModule> | undefined;
 
 export function preloadCodeHighlighter(): Promise<CodeHighlighterModule> {
   if (highlighterModule) return Promise.resolve(highlighterModule);
-  highlighterPromise ??= import("./code.ts").then((module) => {
-    highlighterModule = {
-      detectLanguage: module.detectLanguage,
-      highlightCode: module.highlightCode,
-    };
-    return highlighterModule;
-  });
+  highlighterPromise ??= import("./code.ts").then(
+    (module) => {
+      highlighterModule = {
+        detectLanguage: module.detectLanguage,
+        highlightCode: module.highlightCode,
+      };
+      return highlighterModule;
+    },
+    (error) => {
+      highlighterPromise = undefined;
+      throw error;
+    },
+  );
   return highlighterPromise;
 }
 
@@ -81,9 +87,11 @@ export function CodeBlockView({ block }: { block: RawCodeBlock }) {
   useEffect(() => {
     if (highlighter || block.language === "plain") return;
     let active = true;
-    void preloadCodeHighlighter().then((module) => {
-      if (active) setHighlighter(module);
-    });
+    void preloadCodeHighlighter()
+      .then((module) => {
+        if (active) setHighlighter(module);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };

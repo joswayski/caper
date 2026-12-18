@@ -98,17 +98,30 @@ fn trim(candidate: &str) -> &str {
 
 /// At least two non-empty labels (three for `www.`), no `_` in the last two.
 fn valid_host(host: &str, www: bool) -> bool {
-    let labels: Vec<_> = host.split('.').collect();
-    labels.len() >= if www { 3 } else { 2 }
-        && labels.iter().all(|label| !label.is_empty())
-        && !labels[labels.len() - 2..]
-            .iter()
-            .any(|label| label.contains('_'))
+    let mut count = 0usize;
+    let mut prev = "";
+    let mut last = "";
+    for label in host.split('.') {
+        if label.is_empty() {
+            return false;
+        }
+        prev = last;
+        last = label;
+        count += 1;
+    }
+    count >= if www { 3 } else { 2 } && !prev.contains('_') && !last.contains('_')
 }
 
 /// Splits plain text into text runs and `http(s)://` / `www.` links. The runs
 /// concatenate back to `text`; a link's text is never shortened.
 pub fn segments(text: &str) -> Vec<Segment<'_>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // Every valid `http(s)://` or `www.` link requires at least one `.` in its host.
+    if !text.as_bytes().contains(&b'.') {
+        return vec![Segment { text, href: None }];
+    }
     let mut segments = Vec::new();
     let mut plain = 0;
     let mut previous: Option<char> = None;

@@ -332,7 +332,22 @@ function UnifiedStrataCanvas({
     }
 
     let frame = 0;
+    let cachedW = canvas.clientWidth;
+    let cachedH = canvas.clientHeight;
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver((entries) => {
+            const rect = entries[entries.length - 1]?.contentRect;
+            if (rect) {
+              cachedW = rect.width;
+              cachedH = rect.height;
+            }
+          })
+        : undefined;
+    resizeObserver?.observe(canvas);
     const draw = (now: number) => {
+      frame = 0;
+      if (document.hidden) return;
       if (analyser && samples) {
         analyser.getFloatTimeDomainData(samples);
         let sum = 0;
@@ -342,10 +357,14 @@ function UnifiedStrataCanvas({
         const perceptual = Math.max(0, Math.min(1, (db + 50) / 50));
         wave.sample(perceptual);
       }
-      const rect = canvas.getBoundingClientRect();
+      if (cachedW <= 0 || cachedH <= 0) {
+        const rect = canvas.getBoundingClientRect();
+        cachedW = rect.width;
+        cachedH = rect.height;
+      }
       const dpr = window.devicePixelRatio || 1;
-      const w = Math.max(1, Math.round(rect.width));
-      const h = Math.max(1, Math.round(rect.height));
+      const w = Math.max(1, Math.round(cachedW));
+      const h = Math.max(1, Math.round(cachedH));
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
         canvas.width = Math.round(w * dpr);
         canvas.height = Math.round(h * dpr);
@@ -357,9 +376,20 @@ function UnifiedStrataCanvas({
       ctx.restore();
       frame = requestAnimationFrame(draw);
     };
-    frame = requestAnimationFrame(draw);
+    const onVisibility = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      } else if (!frame) {
+        frame = requestAnimationFrame(draw);
+      }
+    };
+    if (!document.hidden) frame = requestAnimationFrame(draw);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelAnimationFrame(frame);
+      resizeObserver?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
       source?.disconnect();
       analyser?.disconnect();
       if (audioContext) void audioContext.close();

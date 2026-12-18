@@ -127,39 +127,50 @@ private final class ScreenViewer: UIView {
     init(voice: VoiceClient, id: String, openFullScreen: @escaping (String) -> Void) {
         self.voice = voice; self.id = id
         super.init(frame: .zero)
-        backgroundColor = .black
-        layer.cornerRadius = CaperTheme.Radius.card; clipsToBounds = true
+        let stage = UIColor(red: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1)
+        let dock = UIColor(red: 18 / 255, green: 19 / 255, blue: 23 / 255, alpha: 0.88)
+        let ink = UIColor(red: 244 / 255, green: 244 / 255, blue: 246 / 255, alpha: 1)
+        backgroundColor = stage
+        layer.cornerRadius = CaperTheme.Radius.card
+        layer.borderWidth = 1; layer.borderColor = UIKitStyle.border.cgColor
+        clipsToBounds = true
         video.translatesAutoresizingMaskIntoConstraints = false
         waiting.textAlignment = .center; waiting.numberOfLines = 2
         let dot = UIView(); dot.backgroundColor = UIColor(CaperTheme.voiceSessionGreen); dot.layer.cornerRadius = 3.5
         dot.translatesAutoresizingMaskIntoConstraints = false
+        name.textColor = ink
         full.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right"), for: .normal)
-        full.tintColor = UIKitStyle.text
+        full.tintColor = ink
         full.addAction(UIAction { [weak self] _ in guard let self else { return }; openFullScreen(self.shownName) }, for: .primaryActionTriggered)
-        let close = IconButton(icon: "x", label: "Stop watching", size: 16, side: 44) { [weak self] in
+        let close = IconButton(icon: "x", label: "Stop watching", size: 16, side: 40) { [weak self] in
             guard let self else { return }
             Task { await self.voice.unwatchScreen(participantID: self.id) }
         }
+        close.tintColor = ink
         close.accessibilityIdentifier = "screen-view-close-\(id)"
         full.accessibilityIdentifier = "screen-view-full-screen-\(id)"
         let caption = UIStackView(arrangedSubviews: [dot, name, full, close])
-        caption.spacing = 8; caption.alignment = .center; caption.backgroundColor = UIKitStyle.raised
+        caption.spacing = 6; caption.alignment = .center; caption.backgroundColor = dock
+        caption.layer.cornerRadius = CaperTheme.Radius.popover
+        caption.layer.borderWidth = 1; caption.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
         caption.isLayoutMarginsRelativeArrangement = true
-        caption.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 0)
+        caption.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 4)
         caption.translatesAutoresizingMaskIntoConstraints = false
         [video, waiting, caption].forEach { addSubview($0) }
         waiting.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             video.topAnchor.constraint(equalTo: topAnchor), video.leadingAnchor.constraint(equalTo: leadingAnchor),
-            video.trailingAnchor.constraint(equalTo: trailingAnchor),
+            video.trailingAnchor.constraint(equalTo: trailingAnchor), video.bottomAnchor.constraint(equalTo: bottomAnchor),
             video.heightAnchor.constraint(equalTo: video.widthAnchor, multiplier: 9.0 / 16.0),
             waiting.centerYAnchor.constraint(equalTo: video.centerYAnchor),
             waiting.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), waiting.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            caption.topAnchor.constraint(equalTo: video.bottomAnchor), caption.leadingAnchor.constraint(equalTo: leadingAnchor),
-            caption.trailingAnchor.constraint(equalTo: trailingAnchor), caption.bottomAnchor.constraint(equalTo: bottomAnchor),
-            caption.heightAnchor.constraint(equalToConstant: 44),
+            caption.centerXAnchor.constraint(equalTo: centerXAnchor),
+            caption.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 10),
+            caption.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            caption.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            caption.heightAnchor.constraint(equalToConstant: 42),
             dot.widthAnchor.constraint(equalToConstant: 7), dot.heightAnchor.constraint(equalToConstant: 7),
-            full.widthAnchor.constraint(equalToConstant: 44), full.heightAnchor.constraint(equalToConstant: 44),
+            full.widthAnchor.constraint(equalToConstant: 40), full.heightAnchor.constraint(equalToConstant: 40),
         ])
         name.setContentHuggingPriority(.defaultLow, for: .horizontal)
         video.receivingChanged = { [weak self] receiving in self?.waiting.isHidden = receiving }

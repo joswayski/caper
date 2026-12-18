@@ -266,7 +266,8 @@ impl Drop for Enrolled<'_> {
 }
 
 struct PersonFeed {
-    value: watch::Sender<Value>,
+    /// Pre-serialized JSON for this person's presence status (`None` until first read).
+    value: watch::Sender<Option<Arc<str>>>,
 }
 
 struct NotificationFeed {
@@ -298,6 +299,43 @@ struct RoomRead {
     /// Lazily serialized & pre-signed `public_snapshot` event JSON shared by
     /// all call participants watching this room revision.
     public_snapshot: Arc<std::sync::OnceLock<Arc<str>>>,
+    /// Lazily serialized & pre-signed `presence_snapshot(registry, None)` event
+    /// JSON shared by all sidebar voice watchers who are not seated in this call.
+    presence_snapshot: Arc<std::sync::OnceLock<Arc<str>>>,
+}
+
+impl RoomRead {
+    /// Returns a pre-signed `snapshot` event JSON for a sidebar voice watcher.
+    /// Viewers who are not seated in the room (the vast majority of sidebar
+    /// watchers) share one lazily serialized & picture-signed `Arc<str>` per
+    /// room revision; a seated participant's other devices still get `own: true`.
+    fn presence_snapshot_for(
+        &self,
+        viewer: Option<i64>,
+        cdn: Option<&crate::assets::CdnSigner>,
+    ) -> Arc<str> {
+        let is_participant = viewer.is_some_and(|user| {
+            self.registry
+                .participants
+                .values()
+                .any(|p| p.monitor.is_none() && p.user_id == Some(user))
+        });
+        if !is_participant {
+            return self
+                .presence_snapshot
+                .get_or_init(|| {
+                    let mut value = crate::presence_snapshot(&self.registry, None);
+                    value["type"] = json!("snapshot");
+                    let signed = crate::pictures::sign_frame(value, cdn);
+                    Arc::from(signed.to_string())
+                })
+                .clone();
+        }
+        let mut value = crate::presence_snapshot(&self.registry, viewer);
+        value["type"] = json!("snapshot");
+        let signed = crate::pictures::sign_frame(value, cdn);
+        Arc::from(signed.to_string())
+    }
 }
 
 /// A media subscription's place among its room's watchers.
@@ -355,6 +393,7 @@ async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed:
                         registry,
                         access: Arc::new(access),
                         public_snapshot: Arc::new(std::sync::OnceLock::new()),
+                        presence_snapshot: Arc::new(std::sync::OnceLock::new()),
                     })));
                 } else {
                     published = None;
@@ -395,7 +434,7 @@ struct PresenceUpdates(broadcast::Sender<Arc<str>>);
 
 impl Default for PresenceUpdates {
     fn default() -> Self {
-        Self(broadcast::channel(256).0)
+        Self(broadcast::channel(2048).0)
     }
 }
 
@@ -416,12 +455,21 @@ struct SpaceRosterBatch {
 
 type SpaceRosterCell = Arc<tokio::sync::OnceCell<Result<Option<SpaceRosterBatch>, ()>>>;
 
+struct CachedRosterSnapshot {
+    roster: Vec<String>,
+    epoch: u64,
+    digest: [u8; 32],
+    frame: Arc<str>,
+}
+
 /// Shared `all_members` space roster check: collapses N viewers watching the
-/// same space on this pod into one Postgres query per `PERIODIC_RECHECK`.
+/// same space on this pod into one Postgres query per `PERIODIC_RECHECK`, and
+/// shares the serialized presence snapshot across all viewers of that space.
 #[derive(Default)]
 struct SpaceRosterFeed {
     viewers: Mutex<HashMap<i64, usize>>,
     batch: Mutex<Option<(tokio::time::Instant, SpaceRosterCell)>>,
+    snapshot: Mutex<Option<CachedRosterSnapshot>>,
 }
 
 impl SpaceRosterFeed {
@@ -493,8 +541,12 @@ pub(super) struct Application {
     broker: Mutex<Option<redis::aio::MultiplexedConnection>>,
     idle_seconds: u64,
     channels: Mutex<HashMap<String, Arc<ChannelFeed>>>,
+    /// Newly created or unregistered channel IDs awaiting pub/sub `SUBSCRIBE`,
+    /// drained on `interests.notified()` to avoid O(C) topic set rebuilds.
+    pending_channels: Mutex<std::collections::HashSet<String>>,
     people: Mutex<HashMap<String, Arc<PersonFeed>>>,
     presence_updates: PresenceUpdates,
+    presence_epoch: std::sync::atomic::AtomicU64,
     space_rosters: Mutex<HashMap<String, Arc<SpaceRosterFeed>>>,
     active_sessions: Mutex<HashMap<Vec<u8>, usize>>,
     session_check: Mutex<Option<(tokio::time::Instant, SessionBatchCell)>>,
@@ -590,9 +642,33 @@ impl Application {
             })
             .clone();
         if inserted || !*feed.registered.borrow() {
+            self.pending_channels.lock().unwrap().insert(id.to_owned());
             self.interests.notify_one();
         }
         feed
+    }
+
+    /// Drains newly interested channel IDs so the pub/sub loop can subscribe
+    /// only the delta instead of rebuilding all `2 * C` topic strings.
+    pub(super) fn take_pending_channels(&self) -> Vec<String> {
+        self.pending_channels.lock().unwrap().drain().collect()
+    }
+
+    /// Marks the given channel IDs as registered once subscribed in Valkey.
+    pub(super) fn mark_registered(&self, channel_ids: &[String]) {
+        let channels = self.channels.lock().unwrap();
+        for id in channel_ids {
+            if let Some(feed) = channels.get(id) {
+                feed.registered.send_if_modified(|old| {
+                    if *old {
+                        false
+                    } else {
+                        *old = true;
+                        true
+                    }
+                });
+            }
+        }
     }
 
     pub(super) fn topics(&self) -> std::collections::HashSet<String> {
@@ -631,7 +707,7 @@ impl Application {
                 .entry(id.into())
                 .or_insert_with(|| {
                     Arc::new(PersonFeed {
-                        value: watch::channel(Value::Null).0,
+                        value: watch::channel(None).0,
                     })
                 })
                 .clone();
@@ -703,12 +779,11 @@ impl Application {
 
     fn profiles(&self, user: i64) -> Arc<ProfileFeed> {
         let mut feeds = self.profiles.lock().unwrap();
-        feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
         feeds
             .entry(user)
             .or_insert_with(|| {
                 Arc::new(ProfileFeed {
-                    events: broadcast::channel(16).0,
+                    events: broadcast::channel(128).0,
                 })
             })
             .clone()
@@ -837,32 +912,135 @@ impl Application {
 
     fn update_people(&self, values: Vec<Value>) {
         let feeds = self.people.lock().unwrap();
+        let mut any_changed = false;
+        let mut changed_ids = Vec::new();
         for value in values {
             if let Some(id) = value["userId"].as_str()
                 && let Some(feed) = feeds.get(id)
             {
+                let encoded: Arc<str> = value.to_string().into();
                 let changed = feed.value.send_if_modified(|old| {
-                    if *old == value {
+                    if old.as_deref() == Some(&*encoded) {
                         false
                     } else {
-                        *old = value.clone();
+                        *old = Some(encoded.clone());
                         true
                     }
                 });
                 if changed {
-                    let _ = self.presence_updates.0.send(Arc::from(id));
+                    any_changed = true;
+                    changed_ids.push(Arc::<str>::from(id));
                 }
+            }
+        }
+        drop(feeds);
+        if any_changed {
+            self.presence_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            for id in changed_ids {
+                let _ = self.presence_updates.0.send(id);
             }
         }
     }
 
-    pub(super) fn dispatch(&self, mut event: Value, signer: Option<&crate::assets::CdnSigner>) {
+    /// Dispatches a raw Valkey pub/sub payload, using the topic channel suffix
+    /// to skip JSON parsing when no local subscriber is listening, and avoiding
+    /// `Value` round-trips for ephemeral frames without picture assets.
+    pub(super) fn dispatch_raw(
+        &self,
+        topic: &str,
+        text: &str,
+        signer: Option<&crate::assets::CdnSigner>,
+    ) {
+        let typing_channel = topic
+            .strip_prefix(chat::TYPING_TOPIC)
+            .and_then(|rest| rest.strip_prefix(':'));
+        let event_channel = if typing_channel.is_none() {
+            topic
+                .strip_prefix(chat::TOPIC)
+                .and_then(|rest| rest.strip_prefix(':'))
+        } else {
+            None
+        };
+        let Some(channel_id) = typing_channel.or(event_channel) else {
+            // Legacy untagged topic fallback (rolling deploys from older API pods).
+            if let Ok(event) = serde_json::from_str::<Value>(text) {
+                self.dispatch(event, signer);
+            }
+            return;
+        };
+        let Some(feed) = self.channels.lock().unwrap().get(channel_id).cloned() else {
+            return;
+        };
+        if typing_channel.is_some() {
+            if feed.ephemeral_events.receiver_count() == 0 {
+                return;
+            }
+            if signer.is_none() || !crate::pictures::mentioned(text.as_bytes()) {
+                let _ = feed.ephemeral_events.send(ChannelEvent {
+                    is_embeds: false,
+                    seq: None,
+                    json: Arc::from(text),
+                    access: Arc::default(),
+                });
+                return;
+            }
+        } else {
+            let durable_subs = feed.events.receiver_count();
+            let ephemeral_subs = feed.ephemeral_events.receiver_count();
+            if durable_subs == 0 && ephemeral_subs == 0 {
+                return;
+            }
+            #[derive(Deserialize)]
+            struct EventHeader<'a> {
+                #[serde(rename = "type")]
+                kind: &'a str,
+            }
+            if let Ok(header) = serde_json::from_str::<EventHeader<'_>>(text) {
+                let is_ephemeral = matches!(
+                    header.kind,
+                    "typing.updated" | "attachment.progress" | "message.embeds"
+                );
+                if is_ephemeral {
+                    if ephemeral_subs == 0 {
+                        return;
+                    }
+                    if signer.is_none() || !crate::pictures::mentioned(text.as_bytes()) {
+                        let _ = feed.ephemeral_events.send(ChannelEvent {
+                            is_embeds: header.kind == "message.embeds",
+                            seq: None,
+                            json: Arc::from(text),
+                            access: Arc::default(),
+                        });
+                        return;
+                    }
+                } else if durable_subs == 0 {
+                    return;
+                }
+            }
+        }
+        if let Ok(event) = serde_json::from_str::<Value>(text) {
+            self.dispatch_to_feed(feed, event, signer);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn dispatch(&self, event: Value, signer: Option<&crate::assets::CdnSigner>) {
         let Some(feed) = event["channelId"]
             .as_str()
             .and_then(|id| self.channels.lock().unwrap().get(id).cloned())
         else {
             return;
         };
+        self.dispatch_to_feed(feed, event, signer);
+    }
+
+    fn dispatch_to_feed(
+        &self,
+        feed: Arc<ChannelFeed>,
+        mut event: Value,
+        signer: Option<&crate::assets::CdnSigner>,
+    ) {
         let ephemeral = chat::ephemeral(&event);
         if (ephemeral && feed.ephemeral_events.receiver_count() == 0)
             || (!ephemeral && feed.events.receiver_count() == 0)
@@ -1091,10 +1269,17 @@ impl Application {
                             continue;
                         }
                         let feeds = self.people.lock().unwrap();
+                        let mut cleared = false;
                         for id in chunk {
                             if let Some(feed) = feeds.get(id) {
-                                feed.value.send_replace(Value::Null);
+                                feed.value.send_replace(None);
+                                cleared = true;
                             }
+                        }
+                        drop(feeds);
+                        if cleared {
+                            self.presence_epoch
+                                .fetch_add(1, std::sync::atomic::Ordering::Release);
                         }
                     }
                 }
@@ -1399,7 +1584,7 @@ enum OutFrame {
     /// Pre-serialized static frame (e.g. heartbeat) avoiding per-tick allocation.
     Static(&'static str),
     PreSignedEvent {
-        id: String,
+        prefix: Arc<str>,
         event_json: Arc<str>,
     },
 }
@@ -1455,8 +1640,8 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     // Custom pictures leave every frame with freshly signed URLs.
     let signer = state.chat.cdn.clone();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = queue.recv().await {
-            let message = match frame {
+        let encode = |frame: OutFrame| -> Message {
+            match frame {
                 OutFrame::Json(event) => Message::Text(
                     crate::pictures::sign_frame(event, signer.as_deref())
                         .to_string()
@@ -1464,21 +1649,41 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 ),
                 OutFrame::RawJson(event) => Message::Text(event.to_string().into()),
                 OutFrame::Static(text) => Message::Text(text.into()),
-                OutFrame::PreSignedEvent { id, event_json } => {
-                    let id_json = serde_json::to_string(&id).expect("string serializes");
-                    let mut text = String::with_capacity(28 + id_json.len() + event_json.len());
-                    text.push_str(r#"{"type":"event","id":"#);
-                    text.push_str(&id_json);
-                    text.push_str(r#","event":"#);
+                OutFrame::PreSignedEvent { prefix, event_json } => {
+                    let mut text = String::with_capacity(prefix.len() + event_json.len() + 1);
+                    text.push_str(&prefix);
                     text.push_str(&event_json);
                     text.push('}');
                     Message::Text(text.into())
                 }
-            };
-            if !matches!(
-                tokio::time::timeout(SEND_TIMEOUT, sink.send(message)).await,
+            }
+        };
+        while let Some(first) = queue.recv().await {
+            let mut batch_ok = matches!(
+                tokio::time::timeout(SEND_TIMEOUT, sink.feed(encode(first))).await,
                 Ok(Ok(()))
-            ) {
+            );
+            if !batch_ok {
+                break;
+            }
+            for _ in 0..31 {
+                let Ok(next) = queue.try_recv() else {
+                    break;
+                };
+                if !matches!(
+                    tokio::time::timeout(SEND_TIMEOUT, sink.feed(encode(next))).await,
+                    Ok(Ok(()))
+                ) {
+                    batch_ok = false;
+                    break;
+                }
+            }
+            if !batch_ok
+                || !matches!(
+                    tokio::time::timeout(SEND_TIMEOUT, sink.flush()).await,
+                    Ok(Ok(()))
+                )
+            {
                 break;
             }
         }
@@ -1740,15 +1945,24 @@ fn presence_snapshot(members: Value) -> Value {
     Value::Object(snapshot)
 }
 
+fn event_prefix(id: &str) -> Arc<str> {
+    let id_json = serde_json::to_string(id).expect("string serializes");
+    let mut prefix = String::with_capacity(27 + id_json.len());
+    prefix.push_str(r#"{"type":"event","id":"#);
+    prefix.push_str(&id_json);
+    prefix.push_str(r#","event":"#);
+    Arc::from(prefix)
+}
+
 async fn pre_signed_event(
     out: &mpsc::Sender<OutFrame>,
-    id: &str,
+    prefix: &Arc<str>,
     event_json: Arc<str>,
 ) -> Result<(), ApiError> {
     send_frame(
         out,
         OutFrame::PreSignedEvent {
-            id: id.to_owned(),
+            prefix: prefix.clone(),
             event_json,
         },
     )
@@ -1782,11 +1996,12 @@ async fn profile_subscription(
     let feed = state.application.profiles(user);
     let mut events = feed.events.subscribe();
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     subscribed(out, &sub.id).await?;
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok(update) => pre_signed_event(out, &sub.id, update).await?,
+                Ok(update) => pre_signed_event(out, &prefix, update).await?,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     raw_event(out, &sub.id, json!({"type":"resync_required"})).await?;
                 }
@@ -1902,7 +2117,9 @@ async fn notification_subscription(
             }
             () = sleep_until_some(inbox_quiet) => {
                 inbox_quiet = None;
-                checked = true;
+                // Only skip `identity.check` if no new notification arrived
+                // concurrently with the quiet timer expiring.
+                checked = (*heads.borrow()).max(initial) <= after;
             }
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }
@@ -2061,8 +2278,15 @@ async fn chat_subscription(
     let enrolled = feed.enroll(identity);
     let mut check = delayed_interval(Duration::from_secs(10));
     let mut after = chat::cursor(sub.after.as_deref().unwrap_or("0"))?;
+    let prefix = event_prefix(&sub.id);
     replay(state, identity, sub, access, out, &mut after).await?;
     subscribed(out, &sub.id).await?;
+    // Short grace timer for 15s `heads.changed()` recovery polls: lets an
+    // in-flight Valkey publish arrive naturally without waking every subscriber
+    // on the channel into a simultaneous Postgres replay.
+    let head_grace = tokio::time::sleep(Duration::from_secs(0));
+    tokio::pin!(head_grace);
+    let mut pending_head: Option<i64> = None;
     loop {
         tokio::select! {
             incoming = events.recv() => match incoming {
@@ -2075,17 +2299,25 @@ async fn chat_subscription(
                     checked = at;
                     if let Some(seq) = payload.seq {
                         if seq == after + 1 {
-                            pre_signed_event(out, &sub.id, payload.json).await?;
+                            pre_signed_event(out, &prefix, payload.json).await?;
                             after = seq;
                         } else if seq > after {
                             replay(state, identity, sub, access, out, &mut after).await?;
                         }
+                        if pending_head.is_some_and(|head| after >= head) {
+                            pending_head = None;
+                        }
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let access = identity.check_channel(state, channel).await?;
-                    checked = tokio::time::Instant::now();
+                    let (access, at) = enrolled
+                        .check_durable(&feed.periodic_check(), EPHEMERAL_RECHECK, state, identity, channel)
+                        .await?;
+                    checked = at;
                     replay(state, identity, sub, access, out, &mut after).await?;
+                    if pending_head.is_some_and(|head| after >= head) {
+                        pending_head = None;
+                    }
                 }
                 Err(_) => return Err(chat::unavailable()),
             },
@@ -2102,7 +2334,7 @@ async fn chat_subscription(
                         checked = at;
                     }
                     if sub.embeds || !payload.is_embeds {
-                        pre_signed_event(out, &sub.id, payload.json).await?;
+                        pre_signed_event(out, &prefix, payload.json).await?;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -2114,8 +2346,21 @@ async fn chat_subscription(
             _ = heads.changed() => {
                 let head = *heads.borrow_and_update();
                 if head > after {
-                    let access = identity.check_channel(state, channel).await?;
-                    checked = tokio::time::Instant::now();
+                    if pending_head.is_none() {
+                        head_grace
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + Duration::from_millis(250));
+                    }
+                    pending_head = Some(pending_head.map_or(head, |prev| prev.max(head)));
+                }
+            }
+            () = &mut head_grace, if pending_head.is_some() => {
+                let target = pending_head.take().unwrap_or(0);
+                if target > after {
+                    let (access, at) = enrolled
+                        .check_durable(&feed.periodic_check(), EPHEMERAL_RECHECK, state, identity, channel)
+                        .await?;
+                    checked = at;
                     replay(state, identity, sub, access, out, &mut after).await?;
                 }
             }
@@ -2165,6 +2410,7 @@ async fn media_subscription(
         .application
         .watch_room(&channel, &room, session.clone());
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     let mut revision = None;
     // A read that failed before this subscription began is waited out.
     let mut started = false;
@@ -2199,11 +2445,10 @@ async fn media_subscription(
                         let signed = crate::pictures::sign_frame(value, state.chat.cdn.as_deref());
                         Arc::from(signed.to_string())
                     });
-                    pre_signed_event(out, &sub.id, json.clone()).await?;
+                    pre_signed_event(out, &prefix, json.clone()).await?;
                 } else {
-                    let mut value = crate::presence_snapshot(registry, identity.user);
-                    value["type"] = json!("snapshot");
-                    event(out, &sub.id, value).await?;
+                    let json = read.presence_snapshot_for(identity.user, state.chat.cdn.as_deref());
+                    pre_signed_event(out, &prefix, json).await?;
                 }
                 if revision.is_none() {
                     subscribed(out, &sub.id).await?;
@@ -2251,6 +2496,7 @@ async fn presence_subscription(
     let mut last: Option<[u8; 32]> = None;
     let mut timer = delayed_interval(Duration::from_secs(10));
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
     // keeping the last snapshot on screen; denials end the subscription now.
     let mut failing: Option<tokio::time::Instant> = None;
@@ -2362,7 +2608,7 @@ async fn presence_subscription(
                     let missing: Vec<String> = ids
                         .iter()
                         .zip(&feeds)
-                        .filter(|(_, feed)| feed.value.borrow().is_null())
+                        .filter(|(_, feed)| feed.value.borrow().is_none())
                         .map(|(id, _)| id.clone())
                         .collect();
                     for chunk in missing.chunks(100) {
@@ -2373,23 +2619,57 @@ async fn presence_subscription(
                 }
             }
             if dirty || last.is_none() {
-                let values: Vec<Value> = feeds
-                    .iter()
-                    .map(|feed| feed.value.borrow().clone())
-                    .collect();
-                if values.iter().any(Value::is_null) {
-                    return Err(chat::unavailable());
-                }
-                // Keys serialize sorted, so equal snapshots serialize equally.
-                // Serialize once for both the digest check and the outbound frame.
-                let members_json = serde_json::to_string(&values).expect("presence values serialize");
-                let digest: [u8; 32] = Sha256::digest(members_json.as_bytes()).into();
+                // Capture presence_epoch before reading feeds so any concurrent
+                // update bumps the epoch and cannot poison the shared cache.
+                let epoch = state
+                    .application
+                    .presence_epoch
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let cached = roster_guard.as_ref().and_then(|guard| {
+                    let snap = guard.feed.snapshot.lock().unwrap();
+                    snap.as_ref()
+                        .filter(|entry| entry.epoch == epoch && entry.roster == ids)
+                        .map(|entry| (entry.digest, entry.frame.clone()))
+                });
+                let (digest, frame) = if let Some(hit) = cached {
+                    hit
+                } else {
+                    let encoded: Vec<Arc<str>> = {
+                        let mut out_items = Vec::with_capacity(feeds.len());
+                        for feed in &feeds {
+                            let Some(item) = feed.value.borrow().clone() else {
+                                return Err(chat::unavailable());
+                            };
+                            out_items.push(item);
+                        }
+                        out_items
+                    };
+                    // Stitch pre-serialized member JSON once for both digest and frame,
+                    // avoiding O(members) `Value` clones and re-serialization per viewer.
+                    let total_len: usize = encoded.iter().map(|s| s.len() + 1).sum();
+                    let mut snapshot = String::with_capacity(total_len + 32);
+                    snapshot.push_str("{\"members\":[");
+                    for (i, item) in encoded.iter().enumerate() {
+                        if i > 0 {
+                            snapshot.push(',');
+                        }
+                        snapshot.push_str(item);
+                    }
+                    snapshot.push_str("],\"type\":\"snapshot\"}");
+                    let digest: [u8; 32] = Sha256::digest(snapshot.as_bytes()).into();
+                    let frame: Arc<str> = Arc::from(snapshot);
+                    if let Some(guard) = &roster_guard {
+                        *guard.feed.snapshot.lock().unwrap() = Some(CachedRosterSnapshot {
+                            roster: ids.clone(),
+                            epoch,
+                            digest,
+                            frame: frame.clone(),
+                        });
+                    }
+                    (digest, frame)
+                };
                 if last != Some(digest) {
-                    let mut snapshot = String::with_capacity(members_json.len() + 30);
-                    snapshot.push_str("{\"members\":");
-                    snapshot.push_str(&members_json);
-                    snapshot.push_str(",\"type\":\"snapshot\"}");
-                    pre_signed_event(out, &sub.id, Arc::from(snapshot)).await?;
+                    pre_signed_event(out, &prefix, frame).await?;
                     if last.is_none() {
                         subscribed(out, &sub.id).await?;
                     }
@@ -2500,8 +2780,45 @@ async fn execute(
             crate::spaces::channel_participation(&state.chat.pool, channel, identity.user).await?;
         }
     }
-    // Typing pulses are disposable: authorize and publish them, but never retain
-    // a receipt for every keystroke burst. Only media commands need replay safety.
+    // Typing pulses are disposable and high-frequency: dispatch directly into
+    // `chat::publish_typing` without cloning headers, serializing/reparsing
+    // JSON, or constructing a synthetic HTTP request through `axum::Router`.
+    if operation.is_none() {
+        let channel = command
+            .channel_id
+            .as_deref()
+            .filter(|id| valid_id(id))
+            .ok_or_else(invalid)?;
+        let token = match &command.chat_token {
+            Some(token) => {
+                let _ = token
+                    .parse::<axum::http::HeaderValue>()
+                    .map_err(|_| invalid())?;
+                if token.len() > 128 {
+                    return Err(ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "guest session required",
+                    ));
+                }
+                token.as_str()
+            }
+            None => chat::sender_token(&identity.headers)?,
+        };
+        let Ok(input) = serde_json::from_value::<chat::TypingInput>(command.body.clone()) else {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
+                json!({"error": "invalid request"}),
+            ));
+        };
+        return match chat::publish_typing(&state.chat, channel, token, input.typing).await {
+            Ok(()) => Ok((StatusCode::NO_CONTENT.as_u16(), Value::Null)),
+            Err(error) => Ok((
+                error.status.as_u16(),
+                json!({"error": error.message, "code": error.code}),
+            )),
+        };
+    }
+    // Only media commands need replay safety via Valkey receipts.
     let receipt = if operation.is_some() {
         // Binding to credentials prevents another account from retrieving cached
         // capability-bearing results, even if it learns a request UUID.

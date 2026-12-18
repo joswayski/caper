@@ -22,7 +22,7 @@ class NativeAudioProcessingTest {
         val buffer = ByteBuffer.allocateDirect(960).order(ByteOrder.LITTLE_ENDIAN)
         val deadline = SystemClock.elapsedRealtime() + 60_000
         try {
-            assertEquals("Pinned ONNX model must initialize before fallback is needed", 1L, capture.report()[0])
+            assertEquals("Bundled DPDFNet model must initialize before fallback is needed", 1L, capture.report()[0])
             capture.gain(150)
             capture.processingStrength(0)
             capture.publication(true)

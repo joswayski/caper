@@ -1,11 +1,11 @@
 import AppKit
 import CaperCore
 
-/// A2 attached voice drawer docked inside the top of the bottom account panel:
-/// pure neutral surface matching the account card, fixed two-line header
-/// (`#channel` over flat status dot, emerald timer or amber status, and
-/// cross-space name), flat Share + soft red-wash Disconnect, and a compact
-/// clickable others-only participant strip (zero duplicate self-profile).
+/// Your call, docked above the account row. When its channel's card is listed
+/// beside it, one slim row: dot, `#channel`, Share and Leave; the card carries
+/// the time and the people. Otherwise (another space, a DM, a visited channel)
+/// the drawer: `#channel` over dot · timer · space, Share and Leave, and the
+/// others, which open everyone's volume beneath it.
 @MainActor final class NativeVoiceDrawer: NativeView {
     var changed: (() -> Void)?
     private let model: AppModel
@@ -45,7 +45,9 @@ import CaperCore
     private lazy var othersButton: NativeButton = {
         let button = NativeButton("") { [weak self] in
             guard let self else { return }
-            self.panels.participants(from: self.othersButton, expanding: nil)
+            self.peopleShown.toggle()
+            // Re-observe, so the opened list follows volume changes made elsewhere.
+            self.observation.start { [weak self] in self?.render() }
         }
         button.layer?.backgroundColor = NSColor.clear.cgColor
         button.showsDefaultHover = true
@@ -56,7 +58,20 @@ import CaperCore
     private var otherFaceOrder: [NativeDrawerAvatar] = []
     private let othersOverflow = NativeStyle.label("", size: 10, bold: true)
     private let othersNames = NativeStyle.label("", size: 11)
-    private let othersCue = NativeStyle.label("Volume ⌄", size: 11)
+    private let othersCue = NSImageView()
+    private lazy var peopleList: NativeCallPeopleList = {
+        let list = NativeCallPeopleList(model: model)
+        list.hide = { [weak self] in
+            self?.peopleShown = false
+            self?.observation.start { [weak self] in self?.render() }
+        }
+        list.changed = { [weak self] in self?.peopleChanged() }
+        return list
+    }()
+    /// The call's card is listed in the space shown: the dock is one slim row.
+    private var slim = false
+    private var showOthers = false
+    private var peopleShown = false
     private var timer: Timer?
     private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.updateClock(); self?.updateTimer() }
     private var startedAt: Double?
@@ -80,7 +95,7 @@ import CaperCore
         layer?.addSublayer(dotLayer)
         layer?.addSublayer(othersDivider)
         [channelButton, titleLabel, clockLabel, statusLabel, timerSepLabel, spaceSepLabel, spaceLabel, share, leave,
-         othersButton, othersOverflow, othersNames, othersCue].forEach { addSubview($0) }
+         othersButton, othersOverflow, othersNames, othersCue, peopleList].forEach { addSubview($0) }
         [titleLabel, clockLabel, timerSepLabel, spaceSepLabel, spaceLabel, othersOverflow, othersNames, othersCue].forEach {
             $0.setAccessibilityElement(false)
         }
@@ -103,9 +118,10 @@ import CaperCore
         othersOverflow.layer?.cornerRadius = 9
         othersNames.usesSingleLineMode = true
         othersNames.textColor = NativeStyle.muted
-        othersCue.usesSingleLineMode = true
-        othersCue.textColor = NativeStyle.muted
-        othersCue.alignment = .right
+        othersCue.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        othersCue.contentTintColor = NativeStyle.muted
+        peopleList.isHidden = true
         share.setAccessibilityIdentifier("voice-call-share")
         share.showsDefaultHover = true
         leave.setAccessibilityIdentifier("voice-call-leave")
@@ -139,6 +155,7 @@ import CaperCore
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         if hit === share || hit === leave || hit === othersButton || hit === channelButton { return hit }
+        if !peopleList.isHidden, hit.isDescendant(of: peopleList) { return hit }
         let local = convert(point, from: superview)
         if !othersButton.isHidden, othersButton.frame.contains(local) { return othersButton }
         if channelButton.frame.contains(local) { return channelButton }
@@ -147,11 +164,19 @@ import CaperCore
 
     func height(width: CGFloat) -> CGFloat {
         guard active else { return 0 }
+        if slim { return 38 }
         // Fixed two-line header (`#channel` over status, timer, and optional space name)
         // keeps one constant height across every call phase and space switch.
         let headerHeight: CGFloat = 50
-        let othersHeight: CGFloat = (!isJoining && !otherPeople.isEmpty) ? 32 : 0
-        return headerHeight + othersHeight
+        let othersHeight: CGFloat = showOthers ? 32 : 0
+        let listHeight: CGFloat = peopleShown ? peopleList.height(width: max(0, width - 16)) + 8 : 0
+        return headerHeight + othersHeight + listHeight
+    }
+
+    /// A person opened or closed: re-observe (their volume now reads the
+    /// model), which re-renders and reports the new height.
+    private func peopleChanged() {
+        observation.start { [weak self] in self?.render() }
     }
 
     private func render() {
@@ -172,10 +197,16 @@ import CaperCore
         let quietStatus = isLeaving || ring == .noAnswer
         let elsewhere = active && context.map { !$0.direct && !$0.spaceID.isEmpty && $0.spaceID != model.detail?.space.id } == true
         showSpace = elsewhere && !(context?.spaceName.isEmpty ?? true)
+        slim = false
+        if active, let context, !context.direct, !context.spaceID.isEmpty, context.spaceID == model.detail?.space.id,
+           model.detail?.channels.contains(where: { $0.id == context.channelID }) == true {
+            slim = true
+        }
 
         isHidden = !active
         guard active, let context else {
             dotLayer.removeAnimation(forKey: "pulse")
+            slim = false; peopleShown = false; peopleList.isHidden = true
             updateTimer()
             if wasActive != active || wasPending != pending || previousHeight != 0 {
                 previousHeight = 0
@@ -193,7 +224,7 @@ import CaperCore
         channelButton.toolTip = channelLabel
 
         let showFallbackLive = !hasStatusLine && (isJoining || isLeaving || startedAt == nil)
-        statusLabel.isHidden = !hasStatusLine && !showFallbackLive
+        statusLabel.isHidden = slim || (!hasStatusLine && !showFallbackLive)
         statusLabel.stringValue = statusText ?? (showFallbackLive ? "In voice" : "")
         statusLabel.textColor = quietStatus ? NativeStyle.muted
             : pending ? NSColor(VoicePresentation.connecting)
@@ -243,7 +274,8 @@ import CaperCore
         leave.layer?.backgroundColor = (isJoining ? NativeStyle.hoverWash : NSColor(VoicePresentation.disconnect).withAlphaComponent(0.15)).cgColor
         leave.layer?.borderWidth = 0
 
-        let showOthers = !isJoining && !otherPeople.isEmpty
+        showOthers = !slim && !isJoining && !otherPeople.isEmpty
+        if !showOthers { peopleShown = false }
         othersButton.isHidden = !showOthers
         othersDivider.isHidden = !showOthers
         othersNames.isHidden = !showOthers
@@ -254,10 +286,13 @@ import CaperCore
             othersNames.stringValue = names
             othersOverflow.stringValue = "+\(max(0, otherPeople.count - 4))"
             othersOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
-            othersButton.setAccessibilityLabel("Others in \(place): \(names). Open volume controls")
-            othersButton.toolTip = "Volume & participants"
+            othersButton.setAccessibilityLabel("Others in \(place): \(names)")
+            othersButton.setAccessibilityValue(peopleShown ? "Expanded" : "Collapsed")
+            othersButton.toolTip = "Everyone's volume"
         }
         updateOtherFaces(visible: showOthers)
+        peopleList.isHidden = !peopleShown
+        if peopleShown { peopleList.update() }
         updateClock()
         updateTimer()
         needsLayout = true
@@ -303,17 +338,18 @@ import CaperCore
     }
 
     private func updateTimer() {
-        guard visibility.visible, active, startedAt != nil, !isJoining, !isLeaving else { timer?.invalidate(); timer = nil; return }
+        guard visibility.visible, active, !slim, startedAt != nil, !isJoining, !isLeaving else { timer?.invalidate(); timer = nil; return }
         guard timer == nil else { return }
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateClock() }
         }
+        timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
     private func updateClock() {
-        let hide = !active || isJoining || isLeaving || startedAt == nil
+        let hide = !active || slim || isJoining || isLeaving || startedAt == nil
         clockLabel.isHidden = hide
         clockLabel.textColor = (active && model.voice.phase == .reconnecting)
             ? NativeStyle.muted
@@ -328,21 +364,30 @@ import CaperCore
     override func layout() {
         super.layout()
         guard active else { return }
-        let headerHeight: CGFloat = 50
+        let headerHeight: CGFloat = slim ? 38 : 50
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let leaveWidth: CGFloat = isJoining ? 56 : 28
-        let shareWidth: CGFloat = share.isHidden ? 0 : 28
+        // Two small 26-point icons: Share, then Leave (or Cancel while joining).
+        let leaveWidth: CGFloat = isJoining ? 56 : 26
+        let shareWidth: CGFloat = share.isHidden ? 0 : 26
         let actionsWidth = leaveWidth + (shareWidth > 0 ? shareWidth + 4 : 0)
-        let buttonY = ((headerHeight - 28) / 2).rounded()
-        leave.frame = NSRect(x: bounds.width - 8 - leaveWidth, y: buttonY, width: leaveWidth, height: 28)
-        share.frame = NSRect(x: leave.frame.minX - 4 - shareWidth, y: buttonY, width: shareWidth, height: 28)
+        let buttonY = ((headerHeight - 26) / 2).rounded()
+        leave.frame = NSRect(x: bounds.width - 8 - leaveWidth, y: buttonY, width: leaveWidth, height: 26)
+        share.frame = NSRect(x: leave.frame.minX - 4 - shareWidth, y: buttonY, width: shareWidth, height: 26)
 
         let targetWidth = max(0, bounds.width - 12 - actionsWidth - 8)
         channelButton.frame = NSRect(x: 4, y: 4, width: max(0, targetWidth), height: headerHeight - 8)
 
         let textLeft: CGFloat = 12
         let textRight = max(textLeft, channelButton.frame.maxX - 4)
+        if slim {
+            // Dot and `#channel` on one line; the card above carries the time and people.
+            dotLayer.frame = NSRect(x: textLeft, y: ((headerHeight - 6) / 2).rounded(), width: 6, height: 6)
+            titleLabel.frame = NSRect(x: textLeft + 12, y: ((headerHeight - 17) / 2).rounded(),
+                                      width: max(0, textRight - textLeft - 12), height: 17)
+            CATransaction.commit()
+            return
+        }
         titleLabel.frame = NSRect(x: textLeft, y: 8, width: max(0, textRight - textLeft), height: 17)
 
         let metaY: CGFloat = 27
@@ -392,9 +437,13 @@ import CaperCore
             } else {
                 x += 2
             }
-            let cueW = ceil(othersCue.cell?.cellSize.width ?? 0) + 4
-            othersCue.frame = NSRect(x: bounds.width - 10 - cueW, y: headerHeight + 8, width: cueW, height: 15)
+            othersCue.frame = NSRect(x: bounds.width - 10 - 14, y: headerHeight + 8, width: 14, height: 15)
             othersNames.frame = NSRect(x: x, y: headerHeight + 8, width: max(0, othersCue.frame.minX - x - 6), height: 15)
+        }
+        if peopleShown {
+            let width = max(0, bounds.width - 16)
+            let top = headerHeight + (othersButton.isHidden ? 0 : 32) + 4
+            peopleList.frame = NSRect(x: 8, y: top, width: width, height: peopleList.height(width: width))
         }
         CATransaction.commit()
     }
@@ -438,9 +487,10 @@ import CaperCore
     }
 }
 
-/// B1 channel wrapper: keeps the channel title row strictly free of avatars and
-/// live-count shift (ZERO hover slide), and renders a compact, 16pt-indented
-/// nested presence sub-row beneath any live channel (both own call and other rooms).
+/// A channel row, and once anyone is in its voice one card in its place: the
+/// channel and the room's shared session time, then faces, names and Join or
+/// Switch. Your own call's card opens into everyone in it, each with their
+/// volume (yours: Input and Output).
 @MainActor final class NativeVoiceCard: NativeView {
     let heading: NSView
     var changed: (() -> Void)?
@@ -450,15 +500,23 @@ import CaperCore
     private let openChat: () -> Void
     private let observation = NativeObservation()
     private let subRow = NativeView()
-    private let accentBar = CALayer()
     private let state = NativeStyle.label("", size: 11)
+    private let clock = NativeStyle.label("", size: 11)
     private let roomOverflow = NativeStyle.label("", size: 10, bold: true)
+    private lazy var peopleList: NativeCallPeopleList = {
+        let list = NativeCallPeopleList(model: model)
+        list.hide = { [weak self] in self?.setExpanded(false, person: nil) }
+        list.changed = { [weak self] in self?.peopleChanged() }
+        return list
+    }()
     private var timer: Timer?
     private var availability: Task<Void, Never>?
-    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.updateSummary(); self?.updateTimer() }
+    private lazy var visibility = AppKitWindowVisibility { [weak self] in self?.updateClock(); self?.updateTimer() }
     private var startedAt: Double?
     private var own = false
     private var live = false
+    /// Your own card lists everyone in the call.
+    private var expanded = false
     private var people: [CallPerson] = []
     private var occupants: [VoiceSpectator] = []
     private var faces: [String: NativeVoiceFace] = [:]
@@ -483,19 +541,27 @@ import CaperCore
         super.init()
         tracksHover = true
         addSubview(heading)
+        addSubview(clock)
         addSubview(subRow)
         addSubview(join)
-        subRow.layer?.cornerRadius = CaperTheme.Radius.item
-        subRow.layer?.addSublayer(accentBar)
-        accentBar.cornerRadius = 1
+        addSubview(peopleList)
+        peopleList.isHidden = true
+        layer?.cornerRadius = CaperTheme.Radius.control
+        layer?.cornerCurve = .continuous
+        // Inside the card's padding: its radius less the 4 points between them.
+        subRow.layer?.cornerRadius = CaperTheme.Radius.control - 4
         [state, roomOverflow].forEach { subRow.addSubview($0) }
         roomOverflow.alignment = .center
         roomOverflow.wantsLayer = true
-        roomOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
-        roomOverflow.layer?.cornerRadius = 9
+        roomOverflow.layer?.backgroundColor = NativeStyle.composer.cgColor
+        roomOverflow.layer?.cornerRadius = CaperTheme.Radius.control - 4
         roomOverflow.setAccessibilityIdentifier("room-faces-more")
         state.usesSingleLineMode = true
         state.lineBreakMode = .byTruncatingTail
+        clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        clock.alignment = .right
+        clock.setAccessibilityLabel("Voice session duration")
+        clock.isHidden = true
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         join.font = NativeStyle.font(11, bold: true)
@@ -519,6 +585,7 @@ import CaperCore
         people = own ? VoicePresentation.people(model) : []
         occupants = own ? [] : VoicePresentation.occupants(model, channelID: channelID)
         live = own || !occupants.isEmpty
+        if !own || isJoining { expanded = false }
         startedAt = own ? VoicePresentation.startedAt(model)
             : model.voicePresence.sessionStartedAt(for: channelID) ?? model.visitVoicePresence.sessionStartedAt(for: channelID)
             ?? model.directCallPresence.sessionStartedAt(for: channelID)
@@ -526,34 +593,45 @@ import CaperCore
         let row = heading as? NavigationRow
         row?.inCallCard = false
 
-        subRow.isHidden = !live
+        subRow.isHidden = !live || expanded
+        peopleList.isHidden = !expanded
+        if expanded { peopleList.update() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if live {
+            layer?.borderWidth = 1
             if own {
-                // The washes carry their own faint alpha; withAlphaComponent would replace it
-                // and paint the row solid green.
-                subRow.layer?.backgroundColor = (pending != nil
-                    ? CaperThemeStore.callAmberWashColor
-                    : CaperThemeStore.callTopWashColor).cgColor
-                accentBar.backgroundColor = (pending != nil
-                    ? NSColor(VoicePresentation.connecting)
-                    : NativeStyle.voiceSessionGreen).cgColor
+                // Voice green, or amber while connecting or reconnecting.
+                layer?.backgroundColor = (pending != nil ? CaperThemeStore.callAmberWashColor
+                    : NativeStyle.voiceSessionGreen.withAlphaComponent(0.06)).cgColor
+                layer?.borderColor = (pending != nil ? CaperThemeStore.callAmberBorderColor
+                    : NativeStyle.voiceSessionGreen.withAlphaComponent(0.34)).cgColor
             } else {
-                subRow.layer?.backgroundColor = (isHovered ? NativeStyle.hoverWash : NSColor.clear).cgColor
-                accentBar.backgroundColor = NativeStyle.border.cgColor
+                layer?.backgroundColor = CaperThemeStore.liveCardWashColor.cgColor
+                layer?.borderColor = CaperThemeStore.borderSubtleColor.cgColor
             }
         } else {
-            subRow.layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderWidth = 0
         }
+        subRow.layer?.backgroundColor = (live && isHovered ? NativeStyle.hoverWash : NSColor.clear).cgColor
+        roomOverflow.layer?.backgroundColor = NativeStyle.composer.cgColor
         CATransaction.commit()
 
         setAccessibilityIdentifier(own ? "own-voice-channel-\(channelID)" : live ? "live-room-\(channelID)" : "")
-        setAccessibilityHelp(own ? "Open volume controls" : nil)
-        setAccessibilityCustomActions(own ? [NSAccessibilityCustomAction(name: "Open volume controls", handler: { [weak self] in
-            guard let self else { return false }
-            self.panels.volume(from: self.subRow); return true
-        })] : [])
+        setAccessibilityHelp(own ? "Shows everyone in the call" : nil)
+        var actions: [NSAccessibilityCustomAction] = []
+        if own && !isJoining {
+            actions.append(NSAccessibilityCustomAction(name: expanded ? "Hide everyone" : "Show everyone", handler: { [weak self] in
+                guard let self else { return false }
+                self.setExpanded(!self.expanded, person: nil); return true
+            }))
+            actions.append(NSAccessibilityCustomAction(name: "Open volume controls", handler: { [weak self] in
+                guard let self else { return false }
+                self.panels.volume(from: self.expanded ? self : self.subRow); return true
+            }))
+        }
+        setAccessibilityCustomActions(actions)
         if let channel {
             let action = ChannelVoiceAction(model: model, channel: channel)
             join.isHidden = own
@@ -566,13 +644,16 @@ import CaperCore
             join.setAccessibilityIdentifier("\(live ? "live-join" : "channel-voice")-\(channelID)")
             join.contentTintColor = live && !action.switches ? NativeStyle.onAction : NativeStyle.text
             join.layer?.backgroundColor = live ? (action.switches ? NativeStyle.composer : NativeStyle.action).cgColor : NSColor.clear.cgColor
-            join.layer?.cornerRadius = live ? 11 : CaperTheme.Radius.control
+            join.layer?.cornerRadius = live ? CaperTheme.Radius.control - 4 : CaperTheme.Radius.control
+            join.layer?.borderWidth = live && action.switches ? 1 : 0
+            join.layer?.borderColor = NativeStyle.border.cgColor
             if action.busy { join.alphaValue = 1 }
         } else {
             join.isHidden = true
         }
         updateJoinVisibility()
         updateSummary()
+        updateClock()
         updateTimer()
         needsLayout = true
 
@@ -589,6 +670,21 @@ import CaperCore
         }
     }
 
+    private func setExpanded(_ next: Bool, person: String?) {
+        expanded = next && own && !isJoining
+        peopleList.open(expanded ? person : nil)
+        // Re-observe, so the opened list follows volume changes made elsewhere.
+        observation.start { [weak self] in self?.render() }
+    }
+
+    /// A person opened or closed: re-observe (their volume now reads the
+    /// model), which re-renders and reports the new height.
+    private func peopleChanged() {
+        observation.start { [weak self] in self?.render() }
+    }
+
+    /// Others' rooms: their names. Your call: "Just you", else everyone with
+    /// You first; Connecting… and Reconnecting… in amber.
     private func updateSummary() {
         guard live else { state.stringValue = ""; return }
         if own {
@@ -601,11 +697,10 @@ import CaperCore
                 state.stringValue = ring.label
                 state.textColor = ring == .calling ? NativeStyle.voiceSessionGreen : NativeStyle.muted
             } else if people.count <= 1 {
-                state.stringValue = "In voice"
+                state.stringValue = "Just you"
                 state.textColor = NativeStyle.voiceSessionGreen
             } else {
-                let names = people.map { $0.isSelf ? "You" : $0.name }
-                state.stringValue = LiveNow.names(names)
+                state.stringValue = LiveNow.names(people.map { $0.isSelf ? "You" : $0.name })
                 state.textColor = NativeStyle.voiceSessionGreen
             }
         } else {
@@ -615,34 +710,57 @@ import CaperCore
         state.toolTip = state.stringValue.isEmpty ? nil : state.stringValue
     }
 
+    /// The room's shared session time, for everyone: voice green on your
+    /// call's card, muted on others'. While your call joins, its summary says
+    /// Connecting… instead.
+    private func updateClock() {
+        let show = live && startedAt != nil && !isJoining
+        let text = show ? startedAt.map { VoicePresentation.duration(startedAt: $0, now: .now) } ?? "" : ""
+        let width = clock.stringValue.count
+        clock.isHidden = !show
+        clock.stringValue = text
+        clock.textColor = own ? NativeStyle.voiceSessionGreen : NativeStyle.muted
+        clock.setAccessibilityValue(text)
+        if text.count != width { needsLayout = true }
+    }
+
     func height(width: CGFloat) -> CGFloat {
-        live ? 64 : 32
+        guard live else { return 32 }
+        if expanded { return 31 + peopleList.height(width: max(0, width - 10)) + 6 }
+        return 61
     }
 
     override func layout() {
         super.layout()
         let row = heading as? NavigationRow
-        row?.trailingReserve = live ? 0 : 28
-        if row == nil {
-            (heading as? NativeButton)?.contentInset(6)
-        }
-        heading.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - (row == nil && !live ? 32 : 0)), height: 32)
-
         if live {
-            subRow.frame = NSRect(x: 16, y: 34, width: max(0, bounds.width - 16), height: 30)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            accentBar.frame = NSRect(x: 0, y: 5, width: 1.5, height: max(0, subRow.bounds.height - 10))
-            CATransaction.commit()
+            // Row 1: the channel, then its session time right-aligned (left of the row's options).
+            let clockWidth: CGFloat = clock.isHidden ? 0 : ceil(clock.cell?.cellSize.width ?? 0) + 2
+            row?.trailingReserve = clockWidth > 0 ? clockWidth + 4 : 0
+            if row == nil { (heading as? NativeButton)?.contentInset(6) }
+            heading.frame = NSRect(x: 1, y: 2, width: max(0, bounds.width - 2 - (row == nil && clockWidth > 0 ? clockWidth + 10 : 0)), height: 28)
+            if clockWidth > 0 {
+                let right = row == nil ? bounds.width - 8 : heading.frame.maxX - 28 - 4
+                clock.frame = NSRect(x: right - clockWidth, y: 8, width: clockWidth, height: 15)
+            }
+            // Row 2: faces, names, and Join or Switch on others' rooms; or everyone in your call.
+            subRow.frame = NSRect(x: 4, y: 31, width: max(0, bounds.width - 8), height: 26)
             updateFaces()
             let joinWidth: CGFloat = (!own && !join.isHidden) ? max(48, min(68, ceil(join.intrinsicContentSize.width) + 16)) : 0
             if joinWidth > 0 {
-                join.frame = NSRect(x: bounds.width - joinWidth - 4, y: subRow.frame.minY + 4, width: joinWidth, height: 22)
+                join.frame = NSRect(x: bounds.width - joinWidth - 6, y: subRow.frame.minY + 2, width: joinWidth, height: 22)
             }
             let facesEnd = layoutFaces()
-            let labelEnd = joinWidth > 0 ? max(facesEnd, subRow.bounds.width - joinWidth - 10) : max(facesEnd, subRow.bounds.width - 8)
-            state.frame = NSRect(x: facesEnd, y: 7, width: max(0, labelEnd - facesEnd), height: 16)
+            let labelEnd = joinWidth > 0 ? max(facesEnd, subRow.bounds.width - joinWidth - 8) : max(facesEnd, subRow.bounds.width - 6)
+            state.frame = NSRect(x: facesEnd, y: 5, width: max(0, labelEnd - facesEnd), height: 16)
+            if expanded {
+                let width = max(0, bounds.width - 10)
+                peopleList.frame = NSRect(x: 5, y: 31, width: width, height: peopleList.height(width: width))
+            }
         } else {
+            row?.trailingReserve = 28
+            if row == nil { (heading as? NativeButton)?.contentInset(6) }
+            heading.frame = NSRect(x: 0, y: 0, width: max(0, bounds.width - (row == nil ? 32 : 0)), height: 32)
             updateFaces()
             join.frame = NSRect(x: bounds.width - (row == nil ? 30 : 56), y: 0, width: 28, height: 32)
         }
@@ -660,7 +778,6 @@ import CaperCore
         roomOverflow.stringValue = "+\(overflowCount)"
         roomOverflow.setAccessibilityIdentifier(own ? "voice-faces-more" : "room-faces-more")
         roomOverflow.setAccessibilityLabel(own ? "\(overflowCount) more in the call" : "\(overflowCount) more in the room")
-        roomOverflow.layer?.backgroundColor = NativeStyle.raised.cgColor
 
         if own && !isJoining {
             for person in people.prefix(3) {
@@ -683,29 +800,29 @@ import CaperCore
     }
 
     private func layoutFaces() -> CGFloat {
-        var x: CGFloat = 8
+        var x: CGFloat = 4
         for (index, face) in faceOrder.enumerated() {
-            face.frame = NSRect(x: x + CGFloat(index) * 15, y: 5, width: 20, height: 20)
+            face.frame = NSRect(x: x + CGFloat(index) * 15, y: 3, width: 20, height: 20)
         }
         if !faceOrder.isEmpty {
             x += CGFloat(faceOrder.count - 1) * 15 + 22
         }
         if !roomOverflow.isHidden {
             let overflowWidth = max(18, ceil(roomOverflow.cell?.cellSize.width ?? 0) + 8)
-            roomOverflow.frame = NSRect(x: x, y: 6, width: overflowWidth, height: 18)
-            x += overflowWidth + 6
+            roomOverflow.frame = NSRect(x: x - 3, y: 4, width: overflowWidth, height: 18)
+            x += overflowWidth + 3
         } else if !faceOrder.isEmpty {
             x += 4
         }
         return x
     }
 
-    /// In your own call a face opens that person's audio controls (your own
-    /// face, your input and output volume); another room's face opens its chat.
+    /// In your own call a face opens everyone, with that person's volume open
+    /// (your own face: your Input and Output); another room's face opens its chat.
     private func makeFace(id: String?) -> NativeVoiceFace {
-        let face = NativeVoiceFace { [weak self] sender in
+        let face = NativeVoiceFace { [weak self] _ in
             guard let self else { return }
-            if self.own { self.panels.volume(from: sender, person: id) } else { self.openChat() }
+            if self.own { self.setExpanded(true, person: id) } else { self.openChat() }
         }
         face.showList = { [weak self, weak face] in
             guard let self, let face, self.own else { return }
@@ -714,24 +831,26 @@ import CaperCore
         return face
     }
 
-    /// Your own call's sub-row opens everyone's volume (your own when you are
-    /// alone); its channel row and other rooms still open the chat.
+    /// Your own call's faces and names open everyone in it; its channel row
+    /// and other rooms open the chat.
     override func mouseDown(with event: NSEvent) {
         guard live else { super.mouseDown(with: event); return }
-        if own && subRow.frame.contains(convert(event.locationInWindow, from: nil)) { panels.volume(from: subRow) }
-        else { openChat() }
+        let point = convert(event.locationInWindow, from: nil)
+        if point.y < 31 || !own { openChat() }
+        else if !expanded && subRow.frame.contains(point) { setExpanded(true, person: nil) }
     }
     override func rightMouseDown(with event: NSEvent) {
-        if own && live { panels.volume(from: subRow) }
+        if own && live { panels.volume(from: expanded ? self : subRow) }
         else { super.rightMouseDown(with: event) }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
+        if !peopleList.isHidden, hit.isDescendant(of: peopleList) { return hit }
         return live && !(hit is NSButton) ? self : hit
     }
     override func hoverChanged() {
         updateJoinVisibility()
-        if live && !own {
+        if live {
             subRow.layer?.backgroundColor = (isHovered ? NativeStyle.hoverWash : NSColor.clear).cgColor
         }
         if isHovered { prepareJoin() }
@@ -751,14 +870,206 @@ import CaperCore
             }
         }
     }
+    /// Every live card ticks, yours and others', while its window shows.
     private func updateTimer() {
-        // The attached bottom dock owns the call timer; the channel sub-row no longer ticks every second.
-        timer?.invalidate()
-        timer = nil
+        guard visibility.visible, live, startedAt != nil, !isJoining else { timer?.invalidate(); timer = nil; return }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateClock() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 }
 
-/// Compact face button inside a live channel's nested presence sub-row.
+/// Everyone in your call, as your card and the dock list them. Pressing a
+/// person opens their volume under them (yours: Input and Output; others':
+/// Volume and Mute for me), one person at a time; Hide closes the list.
+@MainActor final class NativeCallPeopleList: NativeView {
+    var changed: (() -> Void)?
+    var hide: (() -> Void)?
+    private let model: AppModel
+    private var rows: [String: NativeCallPersonRow] = [:]
+    private var order: [NativeCallPersonRow] = []
+    private var openID: String?
+    private lazy var hideButton: NativeButton = {
+        let button = NativeButton("Hide") { [weak self] in self?.hide?() }
+        button.font = NativeStyle.font(11)
+        button.alignment = .left
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        button.mutesAtRest = true
+        button.contentTintColor = NativeStyle.muted
+        button.contentInset(4)
+        button.setAccessibilityLabel("Hide everyone in the call")
+        button.setAccessibilityIdentifier("call-people-hide")
+        return button
+    }()
+
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+        addSubview(hideButton)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Everyone in the call")
+        setAccessibilityIdentifier("call-people")
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The person whose volume shows; applied on the next `update()`.
+    func open(_ id: String?) { openID = id }
+
+    /// Call from the owner's observed render, so the roster and gains stay tracked.
+    func update() {
+        let people = VoicePresentation.people(model)
+        if let openID, !people.contains(where: { $0.id == openID }) { self.openID = nil }
+        var next: [String: NativeCallPersonRow] = [:]
+        order = []
+        for person in people {
+            let id = person.id
+            let row = rows[id] ?? NativeCallPersonRow(voice: model.voice, id: id) { [weak self] in
+                guard let self else { return }
+                self.openID = self.openID == id ? nil : id
+                self.update()
+                self.changed?()
+            }
+            row.update(person, open: openID == id)
+            next[id] = row
+            order.append(row)
+            if row.superview == nil { addSubview(row) }
+        }
+        for row in rows.values where !next.values.contains(where: { $0 === row }) { row.removeFromSuperview() }
+        rows = next
+        setAccessibilityChildren(order.map { $0 as NSView } + [hideButton as NSView])
+        needsLayout = true
+    }
+
+    func height(width: CGFloat) -> CGFloat {
+        order.reduce(CGFloat(0)) { $0 + $1.preferredHeight + 1 } + 22
+    }
+
+    override func layout() {
+        super.layout()
+        var y: CGFloat = 0
+        for row in order {
+            row.frame = NSRect(x: 0, y: y, width: bounds.width, height: row.preferredHeight)
+            y += row.preferredHeight + 1
+        }
+        hideButton.frame = NSRect(x: 0, y: y + 2, width: min(bounds.width, 44), height: 20)
+    }
+}
+
+/// One person in the call: face (speaking ring), name ("You" for yourself), a
+/// screen icon while sharing, a red mic-off while muted; pressing it opens
+/// their Fill bars beneath.
+@MainActor private final class NativeCallPersonRow: NativeView {
+    private let voice: VoiceClient
+    private let id: String
+    private let button: NativeButton
+    private let avatar = NativeDrawerAvatar()
+    private let name = NativeStyle.label("", size: 12)
+    private let shareIcon = NSImageView()
+    private let localIcon = NSImageView()
+    private let micIcon = NSImageView()
+    private var own = false
+    private var open = false
+    /// Your input volume on your own row; their volume on anyone else's.
+    private lazy var volume = AppKitVolumeBar(label: "Volume") { [weak self] value in
+        guard let self else { return }
+        if self.own { self.voice.setInputGain(value) } else { self.voice.setParticipantGain(value, participantID: self.id) }
+    }
+    private lazy var output = AppKitVolumeBar(label: "Output") { [weak self] value in self?.voice.setOutputGain(value) }
+    private let muted = NSButton(checkboxWithTitle: "Mute for me", target: nil, action: nil)
+
+    var preferredHeight: CGFloat { open ? (own ? 89 : 85) : 26 }
+
+    init(voice: VoiceClient, id: String, toggle: @escaping () -> Void) {
+        self.voice = voice
+        self.id = id
+        button = NativeButton("", action: toggle)
+        super.init()
+        layer?.cornerRadius = CaperTheme.Radius.control - 4
+        button.layer?.backgroundColor = NSColor.clear.cgColor
+        button.showsDefaultHover = true
+        button.setAccessibilityIdentifier("call-person-\(id)")
+        for (icon, symbol) in [(shareIcon, "display"), (localIcon, "speaker.slash.fill"), (micIcon, "mic.slash.fill")] {
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+            icon.setAccessibilityElement(false)
+        }
+        name.usesSingleLineMode = true
+        name.setAccessibilityElement(false)
+        muted.target = self
+        muted.action = #selector(muteChanged)
+        muted.font = NativeStyle.font(12)
+        [button, avatar, name, shareIcon, localIcon, micIcon, volume, output, muted].forEach { addSubview($0) }
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func applyTheme() {
+        super.applyTheme()
+        layer?.backgroundColor = (open ? NativeStyle.hoverWash : NSColor.clear).cgColor
+    }
+
+    @objc private func muteChanged() { voice.setParticipantMuted(muted.state == .on, participantID: id) }
+
+    func update(_ person: CallPerson, open: Bool) {
+        own = person.isSelf
+        self.open = open
+        name.stringValue = person.isSelf ? "You" : person.name
+        name.textColor = NativeStyle.text
+        avatar.update(person)
+        shareIcon.isHidden = !person.sharing
+        localIcon.isHidden = !person.locallyMuted
+        micIcon.isHidden = !(person.muted || person.deafened)
+        shareIcon.contentTintColor = NativeStyle.muted
+        localIcon.contentTintColor = NativeStyle.muted
+        micIcon.contentTintColor = NativeStyle.voiceOff
+        let status = [person.locallyMuted ? "You muted \(person.name)" : "", VoicePresentation.state(person)]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+        button.setAccessibilityLabel(status.isEmpty ? name.stringValue : "\(name.stringValue), \(status)")
+        button.setAccessibilityValue(open ? "Expanded" : "Collapsed")
+        button.toolTip = person.isSelf ? "Your input and output volume" : "\(person.name)'s volume"
+        volume.isHidden = !open
+        output.isHidden = !open || !own
+        muted.isHidden = !open || own
+        volume.label = own ? "Input" : "Volume"
+        volume.accessibleName = own ? nil : VolumeBar.accessibilityName(label: person.name)
+        volume.value = own ? voice.inputGain : voice.participantGains[id] ?? VolumeBar.neutral
+        output.value = voice.outputGain
+        muted.state = person.locallyMuted ? .on : .off
+        layer?.backgroundColor = (open ? NativeStyle.hoverWash : NSColor.clear).cgColor
+        needsLayout = true
+    }
+
+    /// The name, face and icons press the row's button; the bars and the
+    /// checkbox keep their own clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if hit === volume || hit === output || hit === muted || hit.isDescendant(of: muted) { return hit }
+        return convert(point, from: superview).y < 26 ? button : hit
+    }
+
+    override func layout() {
+        super.layout()
+        button.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 26)
+        avatar.frame = NSRect(x: 4, y: 4, width: 18, height: 18)
+        var right = bounds.width - 6
+        for icon in [micIcon, localIcon, shareIcon] where !icon.isHidden {
+            icon.frame = NSRect(x: right - 12, y: 7, width: 12, height: 12)
+            right -= 16
+        }
+        name.frame = NSRect(x: 29, y: 5, width: max(0, right - 31), height: 16)
+        let barWidth = max(0, bounds.width - 8)
+        volume.frame = NSRect(x: 4, y: 30, width: barWidth, height: VolumeBar.desktopHeight)
+        output.frame = NSRect(x: 4, y: 59, width: barWidth, height: VolumeBar.desktopHeight)
+        // A checkbox only tracks its box and label.
+        muted.sizeToFit()
+        muted.frame = NSRect(x: 4, y: 59, width: min(barWidth, muted.frame.width), height: 20)
+    }
+}
+
+/// Compact face button on a live channel card's second row.
 @MainActor private final class NativeVoiceFace: NSButton {
     private let avatar = NativeAvatar()
     private let screenBadge = NSImageView()

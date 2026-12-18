@@ -51,6 +51,7 @@ val rustJniLibs = layout.buildDirectory.dir("rust-jniLibs")
 val rustHost = layout.buildDirectory.dir("rust-host")
 val rustInputs = files(
     mobileCrate.resolve("src"), mobileCrate.resolve("Cargo.toml"), mobileCrate.resolve("Cargo.lock"),
+    rootProject.file("../denoise/src"), rootProject.file("../denoise/Cargo.toml"),
     rootProject.file("../../../shared/messages"), rootProject.file("../../../shared/media"), rootProject.file("../client/src/names.rs")
 )
 
@@ -77,7 +78,14 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The Play bundle carries native symbols so Android vitals can show
         // readable stack traces for crashes in WebRTC or the audio pipeline.
-        ndk { debugSymbolLevel = "FULL" }
+        ndk {
+            debugSymbolLevel = "FULL"
+            // -PcaperPhoneApk builds the direct-download APK for phones without
+            // Google Play, which are all ARM. The Play bundle keeps x86 and x86_64
+            // (Chromebooks) and Play delivers each device only its own ABI.
+            // packaging excludes can't do this: pickFirsts below overrides them.
+            if (providers.gradleProperty("caperPhoneApk").isPresent) abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
         buildConfigField("boolean", "ENABLE_NATIVE_VOICE", "true")
         buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
@@ -107,13 +115,6 @@ android {
         }
     }
 
-    // -PcaperPhoneApk builds the direct-download APK for phones without Google
-    // Play, which are all ARM. The Play bundle keeps x86 and x86_64 (Chromebooks)
-    // and Play delivers each device only its own ABI.
-    if (providers.gradleProperty("caperPhoneApk").isPresent) {
-        packaging { jniLibs { excludes += listOf("**/x86/*.so", "**/x86_64/*.so") } }
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -123,19 +124,19 @@ android {
         assets.directories += listOf(
             "../third_party",
             rootProject.file("../../../shared/emoji").path,
+            // The mascots' 100 designs (AvatarArtwork.kt).
+            rootProject.file("../../../shared/avatars").path,
             rootProject.file("../../../shared/sounds").path,
             // Permission labels, descriptions and role templates (model/Permissions.kt).
             rootProject.file("../../../shared/permissions").path,
             layout.buildDirectory.dir("generated/caper-fonts/assets").get().asFile.path,
             layout.buildDirectory.dir("native-inputs/assets").get().asFile.path
         )
-        jniLibs.directories += layout.buildDirectory.dir("native-inputs/ort/jni").get().asFile.path
         jniLibs.directories += rustJniLibs.get().asFile.path
         res.directories += layout.buildDirectory.dir("generated/caper-fonts/res").get().asFile.path
     }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
-    packaging.jniLibs.pickFirsts += "**/libonnxruntime.so"
     packaging.resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -168,9 +169,11 @@ tasks.withType<Test>().configureEach {
 
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildRustAndroid)
+    // libcaper_audio.so links libcaper_mobile.so (DPDFNet).
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(buildRustAndroid)
     if (name.startsWith("configureCMake") || name.startsWith("merge") && name.endsWith("Assets")) {
         doFirst {
-            check(file("build/native-inputs/ort/headers/onnxruntime_cxx_api.h").isFile) { "Run prepare-audio.sh before Gradle." }
+            check(file("build/native-inputs/rnnoise/src/rnnoise_data.c").isFile) { "Run prepare-audio.sh before Gradle." }
             check(file("build/native-inputs/avif/lib/arm64-v8a/libaom.a").isFile) { "Run prepare-audio.sh (which runs prepare-avif.sh) before Gradle." }
         }
     }

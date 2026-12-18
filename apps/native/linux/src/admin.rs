@@ -150,7 +150,7 @@ struct Join {
 pub(super) struct Admin {
     /// Spaces you're invited to, and the account's limits.
     pub(super) invitations: Vec<Space>,
-    limits: Option<SpaceLimits>,
+    pub(super) limits: Option<SpaceLimits>,
     pub(super) dialog: Option<Dialog>,
     pub(super) confirm: Option<Confirm>,
     /// A change is in flight.
@@ -589,6 +589,19 @@ fn separator() -> gtk::Separator {
     line.set_margin_top(10);
     line.set_margin_bottom(6);
     line
+}
+
+/// Shows `shown` on a button that takes each of `labels` in place, such as
+/// Continue and Checking…: it keeps the widest one's width, so the buttons
+/// beside it don't move.
+fn steady_label(button: &gtk::Button, labels: &[&str], shown: &str) {
+    let mut widest = 0;
+    for text in labels.iter().chain([&shown]) {
+        button.set_label(text);
+        widest = widest.max(button.measure(gtk::Orientation::Horizontal, -1).1);
+    }
+    button.set_label(shown);
+    button.set_size_request(widest, -1);
 }
 
 fn set_error(label: &gtk::Label, error: Option<&str>) {
@@ -1438,8 +1451,9 @@ impl App {
         let Some(token) = state.token.clone() else {
             return;
         };
+        // The last error stays until this answer replaces it, so the
+        // buttons under it don't jump.
         state.admin.busy = true;
-        state.admin.error = None;
         state.admin.changes += 1;
         self.worker.send(Command::Admin {
             generation: state.generation,
@@ -1475,6 +1489,7 @@ impl App {
             }
         };
         let admin = &mut state.admin;
+        admin.error = None;
         match result {
             AdminResult::SpaceCreated(space) => {
                 state.spaces.push(space.clone());
@@ -3403,9 +3418,9 @@ impl App {
                             }
                         },
                     };
+                    // The last error stays until the answer replaces it.
                     join.request += 1;
                     join.busy = true;
-                    join.error = None;
                     self.account_op(&state, operation);
                 }
                 Dialog::InvitePeople => {}
@@ -3595,7 +3610,8 @@ impl App {
         match &widgets.dialog {
             Dialog::CreateSpace => {
                 if let Some(submit) = &widgets.submit {
-                    submit.set_label(if busy { "Creating…" } else { "Create space" });
+                    let label = if busy { "Creating…" } else { "Create space" };
+                    steady_label(submit, &["Create space", "Creating…"], label);
                     submit.set_sensitive(!busy && !name.trim().is_empty());
                 }
                 if let Some(cancel) = &widgets.cancel {
@@ -3604,17 +3620,16 @@ impl App {
             }
             Dialog::ManageSpace => {
                 if let Some(submit) = &widgets.submit {
-                    submit.set_label(
-                        if busy
-                            && admin.member_status.is_none()
-                            && admin.dialog == Some(Dialog::ManageSpace)
-                            && name.trim() != state.space_name()
-                        {
-                            "Saving…"
-                        } else {
-                            "Save name"
-                        },
-                    );
+                    let label = if busy
+                        && admin.member_status.is_none()
+                        && admin.dialog == Some(Dialog::ManageSpace)
+                        && name.trim() != state.space_name()
+                    {
+                        "Saving…"
+                    } else {
+                        "Save name"
+                    };
+                    steady_label(submit, &["Save name", "Saving…"], label);
                     submit.set_sensitive(!busy && name.trim() != state.space_name());
                 }
             }
@@ -3630,11 +3645,12 @@ impl App {
                     });
                 }
                 if let Some(submit) = &widgets.submit {
-                    submit.set_label(if busy {
+                    let label = if busy {
                         "Creating…"
                     } else {
                         "Create channel"
-                    });
+                    };
+                    steady_label(submit, &["Create channel", "Creating…"], label);
                     submit.set_sensitive(!busy && !name.trim_end_matches('-').is_empty());
                 }
                 if let Some(cancel) = &widgets.cancel {
@@ -3653,7 +3669,8 @@ impl App {
                         bar.set_visible(dirty);
                     }
                     if let Some(save) = &widgets.save {
-                        save.set_label(if busy { "Saving…" } else { "Save changes" });
+                        let label = if busy { "Saving…" } else { "Save changes" };
+                        steady_label(save, &["Save changes", "Saving…"], label);
                         save.set_sensitive(!busy);
                     }
                     if let Some(grants) = &widgets.grants {
@@ -3664,12 +3681,17 @@ impl App {
             }
             Dialog::Category(category) => {
                 if let Some(submit) = &widgets.submit {
-                    submit.set_label(match (category.is_some(), busy) {
+                    let label = match (category.is_some(), busy) {
                         (true, true) => "Saving…",
                         (true, false) => "Save",
                         (false, true) => "Creating…",
                         (false, false) => "Create category",
-                    });
+                    };
+                    steady_label(
+                        submit,
+                        &["Save", "Saving…", "Create category", "Creating…"],
+                        label,
+                    );
                     submit.set_sensitive(!busy);
                 }
                 if let Some(cancel) = &widgets.cancel {
@@ -3692,14 +3714,23 @@ impl App {
                     .unwrap_or_default();
                 set_error(&widgets.error, join.error.as_deref());
                 if let Some(submit) = &widgets.submit {
-                    submit.set_label(match (&join.preview, join.joining, join.busy) {
+                    let label = match (&join.preview, join.joining, join.busy) {
                         (Some(preview), true, _) if preview.already_member => "Opening…",
                         (Some(preview), false, _) if preview.already_member => "Open space",
                         (Some(_), true, _) => "Joining…",
                         (Some(_), false, _) => "Join space",
                         (None, _, true) => "Checking…",
                         (None, _, false) => "Continue",
-                    });
+                    };
+                    let labels = [
+                        "Continue",
+                        "Checking…",
+                        "Open space",
+                        "Opening…",
+                        "Join space",
+                        "Joining…",
+                    ];
+                    steady_label(submit, &labels, label);
                     // Only a link the shared parser accepts can continue.
                     submit.set_sensitive(
                         !join.busy
@@ -4518,9 +4549,8 @@ impl App {
         widgets.cancel.set_sensitive(!busy);
         let progress = match &widgets.confirm {
             Confirm::Invitation(_) if state.admin.declining => {
-                widgets
-                    .cancel
-                    .set_label(if busy { "Declining…" } else { "Decline" });
+                let label = if busy { "Declining…" } else { "Decline" };
+                steady_label(&widgets.cancel, &["Decline", "Declining…"], label);
                 None
             }
             Confirm::Invitation(_) => Some("Accepting…"),
@@ -4529,9 +4559,10 @@ impl App {
             Confirm::RemoveMember { .. } => Some("Removing…"),
             Confirm::Link { .. } | Confirm::Vanity { .. } => None,
         };
+        let labels = [widgets.action, progress.unwrap_or(widgets.action)];
         match progress {
-            Some(progress) if busy => widgets.button.set_label(progress),
-            _ => widgets.button.set_label(widgets.action),
+            Some(progress) if busy => steady_label(&widgets.button, &labels, progress),
+            _ => steady_label(&widgets.button, &labels, widgets.action),
         }
     }
 

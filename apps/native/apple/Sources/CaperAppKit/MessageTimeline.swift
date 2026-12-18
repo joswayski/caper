@@ -166,15 +166,22 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     @objc private func windowDidBecomeKey() { refreshHover() }
-    @objc private func windowDidResignKey() { rows.values.forEach { $0.clearHover() } }
+    @objc private func windowDidResignKey() {
+        hoveredRow?.clearHover()
+        hoveredRow = nil
+        frontmostAt = nil
+    }
 
     /// Where the pointer was when the window server last said whether this
     /// window is frontmost under it.
     private var frontmostAt: (location: NSPoint, frontmost: Bool)?
+    /// The single row currently hovered, so scroll and pointer updates touch at
+    /// most two rows instead of scanning every realized cell.
+    private weak var hoveredRow: MessageCell?
 
-    /// `reusingFrontmost`, for scrolling: while the pointer has not moved,
-    /// the last answer stands instead of asking the window server again on
-    /// every scrolled frame.
+    /// `reusingFrontmost`, for scrolling and pointer moves: while the pointer
+    /// has not moved, the last answer stands instead of asking the window
+    /// server again on every frame.
     func refreshHover(reusingFrontmost: Bool = false) {
         guard let window, window.isKeyWindow else { return }
         let location = NSEvent.mouseLocation
@@ -185,7 +192,30 @@ enum PendingAction { case retry, edit, dismiss }
             isTopWindow = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0) == window.windowNumber
             frontmostAt = (location, isTopWindow)
         }
-        for row in rows.values { row.refreshHover(windowIsFrontmost: isTopWindow) }
+        let previous = hoveredRow
+        var next: MessageCell?
+        if isTopWindow {
+            let windowPoint = window.mouseLocationOutsideOfEventStream
+            if let hit = window.contentView?.hitTest(windowPoint) {
+                var cursor: NSView? = hit
+                while let view = cursor {
+                    if let cell = view as? MessageCell, cell.superview === document {
+                        if cell.canHover(atWindowPoint: windowPoint) {
+                            next = cell
+                        }
+                        break
+                    }
+                    cursor = view.superview
+                }
+            }
+        }
+        if previous !== next {
+            previous?.setHovered(false)
+            next?.setHovered(true)
+            hoveredRow = next
+        } else {
+            next?.setHovered(true)
+        }
     }
 
     /// Keeps a message row highlighted while an anchored reaction picker is open.
@@ -287,9 +317,10 @@ enum PendingAction { case retry, edit, dismiss }
                     || self.pendingPins.contains($0) != pendingPins.contains($0)
                     || self.unreadThreads.contains($0) != unreadThreads.contains($0)
             } ?? false
-            // Deleting or inserting a predecessor (or pending send) can change
-            // grouping even when this message itself has not changed.
-            if entries[oldIndex] != entry || oldPredecessor != predecessor
+            // Deleting or inserting a predecessor (or changing its grouping/day
+            // fields) can change this row's header/grouping even when this row
+            // itself has not changed; ignore predecessor reactions/pins/edits.
+            if entries[oldIndex] != entry || !samePredecessorGrouping(oldPredecessor, predecessor)
                 || continues(at: oldIndex, in: entries, pending: oldActivePending, author: oldPendingAuthor)
                     != continues(at: index, in: next, pending: nextActivePending, author: pendingAuthor)
                 || errorsChanged || self.canInteract != canInteract
@@ -348,6 +379,7 @@ enum PendingAction { case retry, edit, dismiss }
             pendingFocus = nil
             selection.removeAll()
             dirtyRows.removeAll()
+            hoveredRow = nil
             for row in rows.values { recycle(row) }
             rows.removeAll()
         } else {
@@ -355,7 +387,21 @@ enum PendingAction { case retry, edit, dismiss }
         }
         let ids = rowIDs
         arrivals.observe("timeline", key: conversationID ?? "", ids: ids, live: live && followEnd)
-        geometry.replace(ids: ids, width: contentSize.width, invalidating: invalid)
+        let targetWidth = max(1, contentSize.width)
+        if !changedConversation,
+           geometry.width == targetWidth,
+           ids.count >= geometry.ids.count,
+           ids.prefix(geometry.ids.count).elementsEqual(geometry.ids) {
+            let existingCount = geometry.ids.count
+            for id in invalid {
+                geometry.invalidate(id)
+            }
+            for index in existingCount..<ids.count {
+                geometry.append(id: ids[index])
+            }
+        } else {
+            geometry.replace(ids: ids, width: contentSize.width, invalidating: invalid)
+        }
         realize(anchor: changedConversation ? nil : anchor, anchorTextTop: anchorTextTop)
         if motionEnabled {
             var incoming = Set(rows.keys.filter { arrivals.claim($0) })
@@ -372,8 +418,10 @@ enum PendingAction { case retry, edit, dismiss }
                 }
             }
         }
-        let currentIDs = Set(ids)
-        selection = selection.filter { currentIDs.contains($0.key) }
+        if !selection.isEmpty {
+            let currentIDs = Set(ids)
+            selection = selection.filter { currentIDs.contains($0.key) }
+        }
     }
 
     /// A jump measures only its destination viewport, not the intervening
@@ -476,9 +524,10 @@ enum PendingAction { case retry, edit, dismiss }
         let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self else { timer.invalidate(); return }
+                guard let currentIndex = self.dividerIndex else { self.stopJumpAnimation(); return }
                 let t = min(1, (CACurrentMediaTime() - began) / 0.26)
                 let eased = 1 - pow(1 - t, 3)
-                let end = self.geometry.origin(of: index)
+                let end = self.geometry.origin(of: currentIndex)
                 self.contentView.scroll(to: NSPoint(x: 0, y: start + (end - start) * eased))
                 self.reflectScrolledClipView(self.contentView)
                 if t >= 1 { self.stopJumpAnimation() }
@@ -521,6 +570,19 @@ enum PendingAction { case retry, edit, dismiss }
 
     /// Stable row identity: clientMessageId keeps a pending send and its
     /// confirmed server message on the exact same cell, with zero layout shift.
+    private func samePredecessorGrouping(_ lhs: TimelineEntry?, _ rhs: TimelineEntry?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): return true
+        case let (.message(a), .message(b)):
+            return a.id == b.id && a.author.id == b.author.id && a.createdAt == b.createdAt
+                && a.isJoin == b.isJoin && (a.call == nil) == (b.call == nil)
+                && a.isDeleted == b.isDeleted && (a.forward == nil) == (b.forward == nil)
+        case let (.blocked(a), .blocked(b)):
+            return a.id == b.id && a.messages.last?.createdAt == b.messages.last?.createdAt
+        default: return false
+        }
+    }
+
     private func key(_ entry: TimelineEntry) -> String {
         switch entry {
         case .message(let message): message.clientMessageId.isEmpty ? message.id : message.clientMessageId
@@ -625,7 +687,10 @@ enum PendingAction { case retry, edit, dismiss }
                 let footerWidth = min(180, max(0, width - 40))
                 footer.frame = NSRect(x: (width - footerWidth) / 2, y: lead + geometry.contentHeight + 8, width: footerWidth, height: 28)
             }
-            contentView.scroll(to: NSPoint(x: 0, y: offset()))
+            let nextY = offset()
+            if abs(contentView.bounds.origin.y - nextY) > 0.5 {
+                contentView.scroll(to: NSPoint(x: 0, y: nextY))
+            }
             reflectScrolledClipView(contentView)
             return needed
         }
@@ -649,12 +714,14 @@ enum PendingAction { case retry, edit, dismiss }
             lastAccessibilityChildren = childIDs
             document.setAccessibilityChildren(children)
         }
-        let visible = Set(needed.compactMap { index -> String? in
-            guard index < entries.count, case .message(let message) = entries[index] else { return nil }
-            let bottom = geometry.origin(of: index) + geometry.height(at: index)
-            return bottom > contentView.bounds.minY && bottom <= contentView.bounds.maxY - bottomReserve + 1 ? message.id : nil
-        })
-        visibleMessagesChanged?(visible)
+        if let visibleMessagesChanged {
+            let visible = Set(needed.compactMap { index -> String? in
+                guard index < entries.count, case .message(let message) = entries[index] else { return nil }
+                let bottom = geometry.origin(of: index) + geometry.height(at: index)
+                return bottom > contentView.bounds.minY && bottom <= contentView.bounds.maxY - bottomReserve + 1 ? message.id : nil
+            })
+            visibleMessagesChanged(visible)
+        }
         refreshJump()
         refreshDivider()
         recede()
@@ -677,6 +744,7 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     private func recycle(_ row: MessageCell) {
+        if hoveredRow === row { hoveredRow = nil }
         row.prepareForReuse()
         row.removeFromSuperview()
         if reusePool.count < Self.maxReusePool {
@@ -711,6 +779,7 @@ enum PendingAction { case retry, edit, dismiss }
                 row.prefetchThread = { [weak self] message in self?.prefetchThread?(message) }
                 row.hoverReaction = { [weak self] message, emoji, entered, view in self?.hoverReaction?(message, emoji, entered, view) }
                 row.menuClosed = { [weak self] in self?.refreshHover() }
+                row.hoverChanged = { [weak self] in self?.refreshHover(reusingFrontmost: true) }
             }
             row.heightChanged = { [weak self, weak row] in
                 guard let self, let row, self.rows[id] === row else { return }
@@ -839,6 +908,7 @@ enum PendingAction { case retry, edit, dismiss }
     var pendingAction: ((PendingMessage, PendingAction) -> Void)?
     var hoverReaction: ((ChatMessage, String, Bool, NSView) -> Void)?
     var menuClosed: (() -> Void)?
+    var hoverChanged: (() -> Void)?
     private let controls = MessageActionBar()
     private var tracking: NSTrackingArea?
     private var trackingRect: NSRect?
@@ -1277,39 +1347,18 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
-    /// A newly sent or received row fades in and rises smoothly from below with
-    /// a brief vertical motion blur, easing out quickly without shifting layout.
+    /// A newly sent or received row fades in and rises smoothly from below,
+    /// easing out quickly with GPU-composited opacity and translation only.
     func animateArrival() {
         guard !CaperAccessibility.reduceMotion, let layer else { return }
         arrivalGeneration += 1
-        let gen = arrivalGeneration
         let duration: CFTimeInterval = 0.18
         let timing = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
 
         layer.removeAnimation(forKey: "caperArrivalOpacity")
         layer.removeAnimation(forKey: "caperArrivalRise")
-        layer.removeAnimation(forKey: "caperArrivalBlur")
-
-        let blur = CIFilter(name: "CIMotionBlur")
-        if let blur {
-            blur.name = "caperSendBlur"
-            blur.setValue(0.0, forKey: "inputRadius")
-            blur.setValue(Double.pi / 2, forKey: "inputAngle")
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layerUsesCoreImageFilters = true
-            layer.filters = [blur]
-            CATransaction.commit()
-        }
 
         CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.arrivalGeneration == gen else { return }
-                self.layer?.filters = nil
-                self.layerUsesCoreImageFilters = false
-            }
-        }
 
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0.0
@@ -1324,15 +1373,6 @@ enum PendingAction { case retry, edit, dismiss }
         rise.duration = duration
         rise.timingFunction = timing
         layer.add(rise, forKey: "caperArrivalRise")
-
-        if blur != nil {
-            let blurAnim = CABasicAnimation(keyPath: "filters.caperSendBlur.inputRadius")
-            blurAnim.fromValue = 3.5
-            blurAnim.toValue = 0.0
-            blurAnim.duration = duration
-            blurAnim.timingFunction = timing
-            layer.add(blurAnim, forKey: "caperArrivalBlur")
-        }
 
         CATransaction.commit()
     }
@@ -1653,8 +1693,13 @@ enum PendingAction { case retry, edit, dismiss }
         avatarAction.isHidden = authorAction.isHidden
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
-        timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
-        timestamp.toolTip = NativePresentation.fullTime(message.createdAt)
+        if grouped && callLine == nil {
+            timestamp.stringValue = ""
+            timestamp.toolTip = nil
+        } else {
+            timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
+            timestamp.toolTip = NativePresentation.fullTime(message.createdAt)
+        }
         joinIcon.isHidden = !isJoin
         if isJoin {
             let face = ensureJoinFace()
@@ -1779,9 +1824,18 @@ enum PendingAction { case retry, edit, dismiss }
     /// The message's text: spoilers the reader has not revealed stay hidden.
     private func bodyText(_ message: ChatMessage) -> NSAttributedString {
         if let callLine { return Self.callText(callLine, time: timestamp.stringValue) }
-        let text = NSMutableAttributedString(attributedString: NativePresentation.messageText(
-            message.isDeleted ? MessageDeletion.placeholder : message.content.text,
-            mentions: message.isDeleted ? [] : message.content.mentions))
+        let rawText = message.isDeleted ? MessageDeletion.placeholder : message.content.text
+        let mentions = message.isDeleted ? [] : message.content.mentions
+        let key = MessageBodyTextCache.shared.key(
+            text: rawText,
+            mentions: mentions,
+            isDeleted: message.isDeleted,
+            revealedSpoilers: revealedSpoilers
+        )
+        if let cached = MessageBodyTextCache.shared.object(forKey: key) {
+            return cached
+        }
+        let text = NSMutableAttributedString(attributedString: NativePresentation.messageText(rawText, mentions: mentions))
         if message.isDeleted {
             text.addAttribute(.foregroundColor, value: NativeStyle.muted, range: NSRange(location: 0, length: text.length))
         } else {
@@ -1799,7 +1853,9 @@ enum PendingAction { case retry, edit, dismiss }
             paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
             text.addAttribute(.paragraphStyle, value: paragraph, range: range)
         }
-        return text
+        let immutable = NSAttributedString(attributedString: text)
+        MessageBodyTextCache.shared.setObject(immutable, forKey: key)
+        return immutable
     }
 
     /// A call record's one line: the DM call button's phone, the author's
@@ -2202,11 +2258,15 @@ enum PendingAction { case retry, edit, dismiss }
         let tracking = NSTrackingArea(rect: hasTopInset ? rect : .zero, options: options, owner: self, userInfo: nil)
         self.tracking = tracking; addTrackingArea(tracking)
     }
-    override func mouseEntered(with event: NSEvent) { refreshHover() }
-    override func mouseMoved(with event: NSEvent) { refreshHover() }
+    override func mouseEntered(with event: NSEvent) {
+        if let hoverChanged { hoverChanged() } else { refreshHover() }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if let hoverChanged { hoverChanged() } else { refreshHover() }
+    }
     override func mouseExited(with event: NSEvent) {
         if let window, window.isKeyWindow {
-            refreshHover()
+            if let hoverChanged { hoverChanged() } else { refreshHover() }
         } else {
             clearHover()
         }
@@ -2254,6 +2314,16 @@ enum PendingAction { case retry, edit, dismiss }
     func clearHover() {
         guard hovered else { return }
         hovered = false; updateControlsVisibility()
+    }
+    func setHovered(_ value: Bool) {
+        guard hovered != value else { return }
+        hovered = value; updateControlsVisibility()
+    }
+    func canHover(atWindowPoint windowPoint: NSPoint) -> Bool {
+        guard message != nil, callLine == nil else { return false }
+        let point = convert(windowPoint, from: nil)
+        return messageBounds.intersection(visibleRect).contains(point)
+            || (hovered && !controls.isHidden && controls.frame.contains(point))
     }
     func setActionActive(_ active: Bool) {
         guard actionActive != active else { return }
@@ -2337,6 +2407,7 @@ enum PendingAction { case retry, edit, dismiss }
     static let joinScheme = "caper-join"
     static func joinLink(_ index: Int) -> URL { URL(string: "\(joinScheme):\(index)")! }
     private var people: [String: MessageMention] = [:]
+    private var hasHiddenSpoilers = false
 
     // Read-only message bodies are drag sources, never destinations. Let the
     // conversation receive files even when a drag also offers plain text.
@@ -2360,6 +2431,7 @@ enum PendingAction { case retry, edit, dismiss }
     }
 
     func configureMentions(_ mentions: [MessageMention]) {
+        let hadCustomCursors = !people.isEmpty || hasHiddenSpoilers
         people.removeAll()
         var actions: [NSAccessibilityCustomAction] = []
         let text = attributedString()
@@ -2381,9 +2453,13 @@ enum PendingAction { case retry, edit, dismiss }
                 stop.pointee = true
             }
         }
-        hasHoverableLinks = hasLinks
+        if hasHoverableLinks != hasLinks {
+            hasHoverableLinks = hasLinks
+            syncLinkHoverArea()
+        }
         if !hasLinks { setHoveredLink(nil) }
         let hidden = NativePresentation.hiddenSpoilers(in: text)
+        hasHiddenSpoilers = !hidden.isEmpty
         if !hidden.isEmpty {
             actions.insert(NSAccessibilityCustomAction(name: "Spoiler, reveal") { [weak self] in
                 guard let self, let reveal = self.revealSpoilers else { return false }
@@ -2392,7 +2468,10 @@ enum PendingAction { case retry, edit, dismiss }
             }, at: 0)
         }
         setAccessibilityCustomActions(actions)
-        window?.invalidateCursorRects(for: self)
+        let hasCustomCursors = !people.isEmpty || hasHiddenSpoilers
+        if hadCustomCursors || hasCustomCursors {
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     /// VoiceOver reads "Spoiler" in place of each hidden spoiler.
@@ -2446,9 +2525,18 @@ enum PendingAction { case retry, edit, dismiss }
     private var hasHoverableLinks = false
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let linkHoverArea { removeTrackingArea(linkHoverArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self)
-        addTrackingArea(area); linkHoverArea = area
+        syncLinkHoverArea()
+    }
+    private func syncLinkHoverArea() {
+        if hasHoverableLinks {
+            if linkHoverArea == nil {
+                let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+                addTrackingArea(area); linkHoverArea = area
+            }
+        } else if let linkHoverArea {
+            removeTrackingArea(linkHoverArea)
+            self.linkHoverArea = nil
+        }
     }
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
@@ -2489,7 +2577,7 @@ enum PendingAction { case retry, edit, dismiss }
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard let layoutManager, let textContainer else { return }
+        guard hasHiddenSpoilers || !people.isEmpty, let layoutManager, let textContainer else { return }
         attributedString().enumerateAttribute(NativePresentation.hiddenSpoilerAttribute, in: NSRange(location: 0, length: string.utf16.count)) { value, range, _ in
             guard value != nil else { return }
             let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -2658,4 +2746,89 @@ enum PendingAction { case retry, edit, dismiss }
         }
     }
     override func hitTest(_ point: NSPoint) -> NSView? { alphaValue == 0 ? nil : super.hitTest(point) }
+}
+
+private final class MessageBodyTextCacheKey: NSObject {
+    let text: String
+    let mentions: [MessageMention]
+    let isDeleted: Bool
+    let revealedSpoilers: Set<Int>
+    let themeRevision: Int
+    let isLight: Bool
+    private let cachedHash: Int
+
+    init(text: String, mentions: [MessageMention], isDeleted: Bool, revealedSpoilers: Set<Int>, themeRevision: Int, isLight: Bool) {
+        self.text = text
+        self.mentions = mentions
+        self.isDeleted = isDeleted
+        self.revealedSpoilers = revealedSpoilers
+        self.themeRevision = themeRevision
+        self.isLight = isLight
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(mentions)
+        hasher.combine(isDeleted)
+        hasher.combine(revealedSpoilers)
+        hasher.combine(themeRevision)
+        hasher.combine(isLight)
+        self.cachedHash = hasher.finalize()
+    }
+
+    override var hash: Int { cachedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MessageBodyTextCacheKey else { return false }
+        return cachedHash == other.cachedHash
+            && isDeleted == other.isDeleted
+            && themeRevision == other.themeRevision
+            && isLight == other.isLight
+            && text == other.text
+            && mentions == other.mentions
+            && revealedSpoilers == other.revealedSpoilers
+    }
+}
+
+@MainActor private final class MessageBodyTextCache {
+    static let shared = MessageBodyTextCache()
+    private let cache = NSCache<MessageBodyTextCacheKey, NSAttributedString>()
+    private var themeRevision = 0
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        cache.countLimit = 400
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: CaperThemeStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.themeRevision &+= 1
+                    self.cache.removeAllObjects()
+                }
+            },
+            center.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.cache.removeAllObjects()
+                }
+            },
+        ]
+    }
+
+    func key(text: String, mentions: [MessageMention], isDeleted: Bool, revealedSpoilers: Set<Int>) -> MessageBodyTextCacheKey {
+        MessageBodyTextCacheKey(
+            text: text,
+            mentions: mentions,
+            isDeleted: isDeleted,
+            revealedSpoilers: revealedSpoilers,
+            themeRevision: themeRevision,
+            isLight: CaperThemeStore.isLightTheme
+        )
+    }
+
+    func object(forKey key: MessageBodyTextCacheKey) -> NSAttributedString? {
+        cache.object(forKey: key)
+    }
+
+    func setObject(_ value: NSAttributedString, forKey key: MessageBodyTextCacheKey) {
+        cache.setObject(value, forKey: key)
+    }
 }

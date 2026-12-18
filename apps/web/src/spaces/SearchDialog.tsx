@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -17,6 +17,7 @@ import {
 import { gifOf } from "../chat/klipy";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
+import { detectCaperQLTypos, tokenizeCaperQLForHighlight, type CaperQLDidYouMean } from "./caperql";
 import type { Channel, Member } from "./client";
 import {
   applySearchSuggestion,
@@ -135,26 +136,38 @@ function embedThumbnail(embeds: unknown): { url: string; title: string } | null 
   return null;
 }
 
+const HIT_TIME_SAME_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const HIT_TIME_WITH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
 function formatHitTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return (sameYear ? HIT_TIME_SAME_YEAR : HIT_TIME_WITH_YEAR).format(date);
 }
 
-function renderHighlighted(text: string, query: string) {
+let lastHighlightQuery = "";
+let lastHighlightRegex: RegExp | null = null;
+
+function highlightRegexFor(query: string): RegExp | null {
+  if (query === lastHighlightQuery) return lastHighlightRegex;
+  lastHighlightQuery = query;
   const terms = query
     .split(/\s+/)
     .map((t) => t.replace(/^"|"$/g, "").trim())
     .filter((t) => t.length >= 2 && !t.includes(":"));
-  if (!terms.length) return text;
+  if (!terms.length) {
+    lastHighlightRegex = null;
+    return null;
+  }
   const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+  lastHighlightRegex = new RegExp(`(${escaped.join("|")})`, "gi");
+  return lastHighlightRegex;
+}
+
+function renderHighlighted(text: string, query: string) {
+  const regex = highlightRegexFor(query);
+  if (!regex) return text;
   const parts = text.split(regex);
   return parts.map((part, index) =>
     index % 2 === 1 ? <mark key={index}>{part}</mark> : <Fragment key={index}>{part}</Fragment>,
@@ -570,7 +583,13 @@ export function SearchDialog({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverDidYouMean, setServerDidYouMean] = useState<CaperQLDidYouMean | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const mirrorRef = useRef<HTMLDivElement>(null);
+
+  const localDidYouMean = useMemo(() => detectCaperQLTypos(query), [query]);
+  const didYouMean = localDidYouMean ?? serverDidYouMean;
+  const highlightSpans = useMemo(() => tokenizeCaperQLForHighlight(query), [query]);
 
   const lastSavedKey = useRef("");
 
@@ -701,6 +720,7 @@ export function SearchDialog({
       setHasMore(false);
       setNextOffset(null);
       setError(null);
+      setServerDidYouMean(null);
       setLoading(false);
       return;
     }
@@ -727,6 +747,7 @@ export function SearchDialog({
         setHits(res.results);
         setHasMore(res.hasMore);
         setNextOffset(res.nextOffset);
+        setServerDidYouMean(res.didYouMean ?? null);
         setActiveIndex(0);
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -982,83 +1003,95 @@ export function SearchDialog({
             <label className="sr-only" htmlFor={`${listId}-input`}>
               Search messages, photos, transcripts, and files
             </label>
-            <input
-              id={`${listId}-input`}
-              ref={inputRef}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={
-                scope === "space" && currentSpace
-                  ? `Search ${currentSpace.name} — try from:, in:, has:image, has:emoji`
-                  : scope === "direct"
-                    ? "Search direct messages — words, photos, videos, voice notes, files"
-                    : "Search everywhere — words, photos, videos, voice notes, files, emoji"
-              }
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setCursorPos(event.target.selectionStart ?? event.target.value.length);
-                setTypeaheadDismissed(false);
-                setSuggestionIndex(0);
-              }}
-              onClick={(event) => {
-                const target = event.currentTarget;
-                setCursorPos(target.selectionStart ?? target.value.length);
-              }}
-              onKeyUp={(event) => {
-                if (
-                  event.key === "ArrowLeft" ||
-                  event.key === "ArrowRight" ||
-                  event.key === "Home" ||
-                  event.key === "End"
-                ) {
+            <div className="search-input-stack">
+              <div ref={mirrorRef} className="search-input-mirror" aria-hidden="true">
+                {highlightSpans.map((span, idx) => (
+                  <span key={idx} className={`cql-${span.kind}`}>
+                    {span.text}
+                  </span>
+                ))}
+              </div>
+              <input
+                id={`${listId}-input`}
+                ref={inputRef}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  scope === "space" && currentSpace
+                    ? `Search ${currentSpace.name} — try from:(alice OR bob), -has:emoji`
+                    : scope === "direct"
+                      ? "Search direct messages — words, photos, videos, voice notes, files"
+                      : "Search everywhere — try from:, in:, has:video, OR, -exclude"
+                }
+                value={query}
+                onScroll={(event) => {
+                  if (mirrorRef.current) mirrorRef.current.scrollLeft = event.currentTarget.scrollLeft;
+                }}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setCursorPos(event.target.selectionStart ?? event.target.value.length);
+                  setTypeaheadDismissed(false);
+                  setSuggestionIndex(0);
+                }}
+                onClick={(event) => {
                   const target = event.currentTarget;
                   setCursorPos(target.selectionStart ?? target.value.length);
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
-                if (suggestionGroup && suggestionGroup.items.length > 0) {
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setSuggestionIndex((i) => (i + 1) % suggestionGroup.items.length);
-                    return;
+                }}
+                onKeyUp={(event) => {
+                  if (
+                    event.key === "ArrowLeft" ||
+                    event.key === "ArrowRight" ||
+                    event.key === "Home" ||
+                    event.key === "End"
+                  ) {
+                    const target = event.currentTarget;
+                    setCursorPos(target.selectionStart ?? target.value.length);
                   }
-                  if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setSuggestionIndex((i) => (i - 1 + suggestionGroup.items.length) % suggestionGroup.items.length);
-                    return;
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (suggestionGroup && suggestionGroup.items.length > 0) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setSuggestionIndex((i) => (i + 1) % suggestionGroup.items.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setSuggestionIndex((i) => (i - 1 + suggestionGroup.items.length) % suggestionGroup.items.length);
+                      return;
+                    }
+                    if (event.key === "Tab" || event.key === "Enter") {
+                      event.preventDefault();
+                      const picked = suggestionGroup.items[activeSuggestionIdx];
+                      if (picked) acceptSuggestion(picked);
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setTypeaheadDismissed(true);
+                      return;
+                    }
                   }
-                  if (event.key === "Tab" || event.key === "Enter") {
+                  if (event.key === "ArrowDown" && hits.length > 0) {
                     event.preventDefault();
-                    const picked = suggestionGroup.items[activeSuggestionIdx];
-                    if (picked) acceptSuggestion(picked);
-                    return;
-                  }
-                  if (event.key === "Escape") {
+                    setActiveIndex((i) => (i + 1) % hits.length);
+                  } else if (event.key === "ArrowUp" && hits.length > 0) {
                     event.preventDefault();
-                    event.stopPropagation();
-                    setTypeaheadDismissed(true);
-                    return;
+                    setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
+                  } else if (event.key === "Enter" && !filtersOpen) {
+                    if (hits.length > 0) {
+                      event.preventDefault();
+                      chooseHit(hits[currentIndex]);
+                    } else if (hasSearchCriteria) {
+                      persistCurrentSearch();
+                    }
                   }
-                }
-                if (event.key === "ArrowDown" && hits.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex((i) => (i + 1) % hits.length);
-                } else if (event.key === "ArrowUp" && hits.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
-                } else if (event.key === "Enter" && !filtersOpen) {
-                  if (hits.length > 0) {
-                    event.preventDefault();
-                    chooseHit(hits[currentIndex]);
-                  } else if (hasSearchCriteria) {
-                    persistCurrentSearch();
-                  }
-                }
-              }}
-            />
+                }}
+              />
+            </div>
             {query && (
               <button
                 type="button"
@@ -1115,6 +1148,25 @@ export function SearchDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
+
+      {didYouMean && (
+        <div className="search-did-you-mean" role="status">
+          <span>Did you mean</span>
+          <button
+            type="button"
+            className="search-did-you-mean-btn"
+            onClick={() => {
+              setQuery(didYouMean.query);
+              setCursorPos(didYouMean.query.length);
+              setServerDidYouMean(null);
+              inputRef.current?.focus();
+            }}
+          >
+            {didYouMean.corrections.length === 1 ? didYouMean.corrections[0].to : didYouMean.query}
+          </button>
+          <span>?</span>
+        </div>
+      )}
 
       <div className="search-controls">
         <div className="search-controls-left">
@@ -1635,111 +1687,18 @@ export function SearchDialog({
         ) : (
           <>
             <ul id={listId} role="listbox" aria-label="Search results" className="search-results">
-              {hits.map((hit, index) => {
-                const msg = hit.message;
-                const attachments = msg.content.attachments ?? [];
-                const visualAttachments = attachments.filter((a) => a.kind === "image" || a.kind === "video");
-                const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
-                const gif = gifThumbnail(msg.content);
-                const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
-                const emojiThumb =
-                  hit.matchKind === "emoji" && hit.matchedAssetUrl
-                    ? { url: hit.matchedAssetUrl, title: hit.snippet || "Custom emoji" }
-                    : null;
-                const matchLabel = formatMatchBadge(hit);
-                const rawSnippet = (hit.snippet || msg.content.text || "").trim();
-                const isAttachmentFilenameOnly =
-                  !msg.content.text.trim() &&
-                  visualAttachments.some((a) => a.name.trim().toLowerCase() === rawSnippet.toLowerCase());
-                const textToShow = isAttachmentFilenameOnly ? "" : rawSnippet;
-                const subtleFilename = isAttachmentFilenameOnly ? rawSnippet : null;
-
-                const showSpaceName = !!hit.spaceName && (!currentSpace || hit.spaceId !== currentSpace.id);
-                const whereLabel = hit.spaceName
-                  ? showSpaceName
-                    ? `${hit.spaceName} / #${hit.channelName}`
-                    : `#${hit.channelName}`
-                  : `DM · ${hit.channelName}`;
-
-                return (
-                  <li
-                    key={`${hit.channelId}-${msg.id}`}
-                    role="option"
-                    aria-selected={index === currentIndex}
-                    className="search-hit"
-                    onMouseMove={() => index !== currentIndex && setActiveIndex(index)}
-                    onClick={() => chooseHit(hit)}
-                  >
-                    <div className="search-hit-meta">
-                      <span className="search-hit-where">
-                        <span className="search-hit-author">{msg.author.name}</span>
-                        <span>in</span>
-                        <span className="search-hit-channel">{whereLabel}</span>
-                        {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
-                      </span>
-                      <span className="search-hit-meta-right">
-                        <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
-                        <ArrowRight className="search-hit-open" size={14} aria-hidden="true" />
-                      </span>
-                    </div>
-
-                    {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
-
-                    {(visualAttachments.length > 0 ||
-                      fileAttachments.length > 0 ||
-                      gif ||
-                      embedThumb ||
-                      emojiThumb) && (
-                      <div className="search-hit-media">
-                        {emojiThumb && (
-                          <div className="search-hit-thumb search-hit-thumb--emoji" data-matched="true">
-                            <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {visualAttachments.slice(0, 4).map((att) => {
-                          const src = att.previewUrl ?? att.url;
-                          if (!src) return null;
-                          return (
-                            <div
-                              key={att.id}
-                              className="search-hit-thumb"
-                              data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
-                            >
-                              <img src={src} alt={att.name} loading="lazy" decoding="async" />
-                            </div>
-                          );
-                        })}
-                        {gif && (
-                          <div className="search-hit-thumb">
-                            <img src={gif.url} alt={gif.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {embedThumb && (
-                          <div className="search-hit-thumb">
-                            <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" decoding="async" />
-                          </div>
-                        )}
-                        {fileAttachments.slice(0, 3).map((att) => (
-                          <span
-                            key={att.id}
-                            className="search-hit-file"
-                            data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
-                          >
-                            {att.voice ? (
-                              <Mic size={13} aria-hidden="true" />
-                            ) : (
-                              <FileText size={13} aria-hidden="true" />
-                            )}
-                            {att.voice ? "Voice message" : att.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {subtleFilename && <span className="search-hit-filename">{subtleFilename}</span>}
-                  </li>
-                );
-              })}
+              {hits.map((hit, index) => (
+                <SearchHitRow
+                  key={`${hit.channelId}-${hit.message.id}`}
+                  hit={hit}
+                  index={index}
+                  selected={index === currentIndex}
+                  query={query}
+                  currentSpaceId={currentSpace?.id}
+                  onHover={setActiveIndex}
+                  onChoose={chooseHit}
+                />
+              ))}
             </ul>
             {hasMore && (
               <div className="search-load-more">
@@ -1757,12 +1716,126 @@ export function SearchDialog({
         )}
       </div>
 
-      <div className="search-footer" aria-hidden="true">
-        <span>
+      <div className="search-footer">
+        <span aria-hidden="true">
           <kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>{keyLabel(["enter"])[0]}</kbd> select · <kbd>Esc</kbd> close
         </span>
-        <span>Type from:, in:, mentions:, has: for suggestions</span>
+        <a className="search-footer-docs" href="/docs/search" target="_blank" rel="noreferrer">
+          CaperQL guide
+        </a>
       </div>
     </dialog>
   );
 }
+
+const SearchHitRow = memo(function SearchHitRow({
+  hit,
+  index,
+  selected,
+  query,
+  currentSpaceId,
+  onHover,
+  onChoose,
+}: {
+  hit: SearchHit;
+  index: number;
+  selected: boolean;
+  query: string;
+  currentSpaceId?: string;
+  onHover: (index: number) => void;
+  onChoose: (hit: SearchHit) => void;
+}) {
+  const msg = hit.message;
+  const attachments = msg.content.attachments ?? [];
+  const visualAttachments = attachments.filter((a) => a.kind === "image" || a.kind === "video");
+  const fileAttachments = attachments.filter((a) => a.kind === "file" || a.kind === "audio");
+  const gif = gifThumbnail(msg.content);
+  const embedThumb = visualAttachments.length === 0 && !gif ? embedThumbnail(msg.content.embeds) : null;
+  const emojiThumb =
+    hit.matchKind === "emoji" && hit.matchedAssetUrl
+      ? { url: hit.matchedAssetUrl, title: hit.snippet || "Custom emoji" }
+      : null;
+  const matchLabel = formatMatchBadge(hit);
+  const rawSnippet = (hit.snippet || msg.content.text || "").trim();
+  const isAttachmentFilenameOnly =
+    !msg.content.text.trim() && visualAttachments.some((a) => a.name.trim().toLowerCase() === rawSnippet.toLowerCase());
+  const textToShow = isAttachmentFilenameOnly ? "" : rawSnippet;
+  const subtleFilename = isAttachmentFilenameOnly ? rawSnippet : null;
+
+  const showSpaceName = !!hit.spaceName && (!currentSpaceId || hit.spaceId !== currentSpaceId);
+  const whereLabel = hit.spaceName
+    ? showSpaceName
+      ? `${hit.spaceName} / #${hit.channelName}`
+      : `#${hit.channelName}`
+    : `DM · ${hit.channelName}`;
+
+  return (
+    <li
+      role="option"
+      aria-selected={selected}
+      className="search-hit"
+      onMouseMove={() => !selected && onHover(index)}
+      onClick={() => onChoose(hit)}
+    >
+      <div className="search-hit-meta">
+        <span className="search-hit-where">
+          <span className="search-hit-author">{msg.author.name}</span>
+          <span>in</span>
+          <span className="search-hit-channel">{whereLabel}</span>
+          {matchLabel && <span className="search-hit-badge">{matchLabel}</span>}
+        </span>
+        <span className="search-hit-meta-right">
+          <time dateTime={msg.createdAt}>{formatHitTime(msg.createdAt)}</time>
+          <ArrowRight className="search-hit-open" size={14} aria-hidden="true" />
+        </span>
+      </div>
+
+      {textToShow && <p className="search-hit-snippet">{renderHighlighted(textToShow, query)}</p>}
+
+      {(visualAttachments.length > 0 || fileAttachments.length > 0 || gif || embedThumb || emojiThumb) && (
+        <div className="search-hit-media">
+          {emojiThumb && (
+            <div className="search-hit-thumb search-hit-thumb--emoji" data-matched="true">
+              <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {visualAttachments.slice(0, 4).map((att) => {
+            const src = att.previewUrl ?? att.url;
+            if (!src) return null;
+            return (
+              <div
+                key={att.id}
+                className="search-hit-thumb"
+                data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
+              >
+                <img src={src} alt={att.name} loading="lazy" decoding="async" />
+              </div>
+            );
+          })}
+          {gif && (
+            <div className="search-hit-thumb">
+              <img src={gif.url} alt={gif.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {embedThumb && (
+            <div className="search-hit-thumb">
+              <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" decoding="async" />
+            </div>
+          )}
+          {fileAttachments.slice(0, 3).map((att) => (
+            <span
+              key={att.id}
+              className="search-hit-file"
+              data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
+            >
+              {att.voice ? <Mic size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
+              {att.voice ? "Voice message" : att.name}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {subtleFilename && <span className="search-hit-filename">{subtleFilename}</span>}
+    </li>
+  );
+});

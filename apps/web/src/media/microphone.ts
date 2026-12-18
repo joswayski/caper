@@ -275,7 +275,7 @@ export async function captureMicrophone(
     if (context!.sampleRate !== 48_000) await loadAudioWorkletModule(context!, "/audio/resampler-v1/resampler.js");
     await loadAudioWorkletModule(
       context!,
-      engine === "dpdfnet8" ? "/audio/dpdfnet8-v2/worklet-v4.js" : "/audio/noise-v1/worklet-v2.js",
+      engine === "dpdfnet8" ? "/audio/dpdfnet8-v2/worklet-v5.js" : "/audio/noise-v1/worklet-v2.js",
     );
   };
 
@@ -288,7 +288,11 @@ export async function captureMicrophone(
   const bridgeWorker = (target: AudioWorkletNode, worker: Worker) => {
     worker.onmessage = ({ data }) => {
       if (stopped || node !== target) return;
-      if (data?.type === "output") {
+      if (data?.type === "stats") {
+        processedHops += data.hops;
+        totalProcessingMs += data.totalMs;
+        maxProcessingMs = Math.max(maxProcessingMs, data.maxMs);
+      } else if (data?.type === "output") {
         processedHops++;
         totalProcessingMs += data.duration;
         maxProcessingMs = Math.max(maxProcessingMs, data.duration);
@@ -298,9 +302,17 @@ export async function captureMicrophone(
     worker.onerror = () => {
       if (!stopped && node === target) bypass(true);
     };
-    target.port.addEventListener("message", ({ data }) => {
-      if (!stopped && node === target && data?.type === "process") worker.postMessage(data, [data.samples]);
-    });
+    if (typeof MessageChannel !== "undefined" && typeof worker.postMessage === "function") {
+      // Connect the AudioWorklet directly to the DPDFNet worker so 100 Hz audio
+      // hops never bounce through the UI main thread.
+      const channel = new MessageChannel();
+      target.port.postMessage({ type: "port", port: channel.port1 }, [channel.port1]);
+      worker.postMessage({ type: "port", port: channel.port2 }, [channel.port2]);
+    } else {
+      target.port.addEventListener("message", ({ data }) => {
+        if (!stopped && node === target && data?.type === "process") worker.postMessage(data, [data.samples]);
+      });
+    }
     target.port.start();
   };
   const nextProfile = (profile: Profile, retry: boolean): Profile | undefined => {

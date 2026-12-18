@@ -229,20 +229,11 @@ impl MediaProxy {
         let port = listener.local_addr()?.port();
         let routes: Arc<Mutex<HashMap<String, String>>> = Arc::default();
         let cache = Arc::new(MediaCache::new(max_entry_bytes, max_total_bytes));
-        // No overall deadline (a long video streams for as long as it plays),
-        // but an upstream that stops sending frees this thread: the blocking
-        // `timeout` bounds the response head and then each body read, which
-        // a paused player (not reading) never starts.
-        crate::init_tls();
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(crate::api::MEDIA_STALL)
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .no_gzip()
-            .no_brotli()
-            .build()
-            .map_err(std::io::Error::other)?;
+        // Reuse the shared CDN media client so the proxy does not spawn its own
+        // permanent reqwest runtime thread and TLS root store.
+        let client = crate::api::shared_media_client()
+            .cloned()
+            .ok_or_else(|| std::io::Error::other("media HTTP client unavailable"))?;
         let shared = routes.clone();
         let shared_cache = cache.clone();
         let active = Arc::new(AtomicUsize::new(0));

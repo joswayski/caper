@@ -70,14 +70,37 @@ const UNREAD_MESSAGES: &str = "CROSS JOIN LATERAL (
         LEFT JOIN public.thread_reads tr ON tr.thread_root_id=mt.root_id AND tr.user_id=$1
         WHERE v.joined AND mt.channel_id=v.id AND m.channel_seq>COALESCE(tr.seq, 0)) m";
 
-const UNREAD_REACTIONS: &str = "CROSS JOIN LATERAL (
-        SELECT r.id, r.created_at, r.user_id, r.emoji, r.seq
-        FROM public.message_reactions r
-        WHERE r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1 AND r.seq IS NULL
-        UNION ALL
-        SELECT r.id, r.created_at, r.user_id, r.emoji, r.seq
-        FROM public.message_reactions r
-        WHERE v.last_seq>v.read_seq AND r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1 AND r.seq>v.read_seq) r";
+const THREAD_PARTICIPATION_UNREAD: &str =
+    "EXISTS(SELECT 1 FROM my_threads mt WHERE mt.root_id=m.thread_root_id)";
+
+const THREAD_PARTICIPATION_FULL: &str = "ts.state = 'following'
+    OR EXISTS(SELECT 1 FROM public.messages p
+              WHERE p.id=m.thread_root_id AND p.user_id=$1)
+    OR EXISTS(SELECT 1 FROM public.messages p
+              WHERE p.thread_root_id=m.thread_root_id AND p.thread_root_id IS NOT NULL AND p.user_id=$1)";
+
+/// Unread reactions driven from unread channels (branch A) and the tiny partial
+/// index on legacy `seq IS NULL` reactions (branch B), so 0 unread channels
+/// performs 0 probes against the account's lifetime authored messages.
+const UNREAD_REACTION_ACTIVITY: &str = "SELECT 'r:' || r.id AS id, 'reaction'::text AS kind, r.created_at, r.user_id AS actor_id,
+    r.message_id, r.channel_id, r.space_id, r.emoji,
+    true AS unread
+FROM (
+    SELECT r.id, r.created_at, r.user_id, r.emoji, m.id AS message_id, v.id AS channel_id, v.space_id
+    FROM visible v
+    JOIN public.messages m ON m.user_id=$1 AND m.channel_id=v.id AND m.deleted_at IS NULL
+    JOIN public.message_reactions r ON r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1 AND r.seq>v.read_seq
+    WHERE NOT v.muted AND v.last_seq>v.read_seq
+    UNION ALL
+    SELECT r.id, r.created_at, r.user_id, r.emoji, m.id AS message_id, v.id AS channel_id, v.space_id
+    FROM public.message_reactions r
+    JOIN public.messages m ON m.id=r.message_id AND m.user_id=$1 AND m.deleted_at IS NULL
+    JOIN visible v ON v.id=m.channel_id
+    WHERE r.seq IS NULL AND r.deleted_at IS NULL AND r.user_id<>$1 AND NOT v.muted
+) r
+JOIN public.users actor ON actor.id=r.user_id AND actor.deleted_at IS NULL
+WHERE NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.blocker_id=$1 AND b.blocked_id=r.user_id AND b.deleted_at IS NULL)
+    {reaction_tail}";
 
 /// Activity sources. `Unread` reads only messages that can be unread:
 /// those after the conversation's read position (skipped when `last_seq <= read_seq`),
@@ -86,11 +109,11 @@ const UNREAD_REACTIONS: &str = "CROSS JOIN LATERAL (
 /// via primary-key lookups so marking items read never scans full history.
 fn sources(scope: Scope) -> String {
     let s = sections();
-    let (messages, reaction_join) = match scope {
-        Scope::Unread => (UNREAD_MESSAGES, UNREAD_REACTIONS),
+    let (messages, thread_participation) = match scope {
+        Scope::Unread => (UNREAD_MESSAGES, THREAD_PARTICIPATION_UNREAD),
         Scope::ByIds => (
             "JOIN public.messages m ON m.id=ANY($3::bigint[]) AND m.channel_id=v.id AND m.deleted_at IS NULL",
-            "JOIN public.message_reactions r ON r.id=ANY($4::bigint[]) AND r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1",
+            THREAD_PARTICIPATION_FULL,
         ),
     };
     let mut ctes = vec![format!("visible AS (\n{}\n)", s.visible)];
@@ -103,15 +126,26 @@ fn sources(scope: Scope) -> String {
         "message_activity AS (\n{}\n)",
         s.message_activity
             .replace("{messages}", messages)
+            .replace("{thread_participation}", thread_participation)
             .replace("{message_tail}", "")
     ));
-    ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
-    ctes.push(format!(
-        "reaction_activity AS (\n{}\n)",
-        s.reaction_activity
-            .replace("{reaction_join}", reaction_join)
-            .replace("{reaction_tail}", "")
-    ));
+    if scope == Scope::Unread {
+        ctes.push(format!(
+            "reaction_activity AS (\n{}\n)",
+            UNREAD_REACTION_ACTIVITY.replace("{reaction_tail}", "")
+        ));
+    } else {
+        ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
+        ctes.push(format!(
+            "reaction_activity AS (\n{}\n)",
+            s.reaction_activity
+                .replace(
+                    "{reaction_join}",
+                    "JOIN public.message_reactions r ON r.id=ANY($4::bigint[]) AND r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1"
+                )
+                .replace("{reaction_tail}", "")
+        ));
+    }
     ctes.push(format!(
         "pending AS (\n{}\nUNION ALL\n{}\n)",
         s.pending_direct, s.pending_invitations
@@ -186,26 +220,25 @@ fn list_sql(unread: bool, filter: Filter) -> String {
             "\n    AND ($2::timestamptz IS NULL OR (m.created_at<=$2 AND (m.created_at,'m:' || m.id)<($2,$3::text))) \
              ORDER BY m.created_at DESC,('m:' || m.id) DESC LIMIT 41",
         );
+        let thread_participation = if unread {
+            THREAD_PARTICIPATION_UNREAD
+        } else {
+            THREAD_PARTICIPATION_FULL
+        };
         ctes.push(format!(
             "message_activity AS (\n{}\n)",
             s.message_activity
                 .replace("{messages}", messages)
+                .replace("{thread_participation}", thread_participation)
                 .replace("{message_tail}", &tail)
         ));
         branches.push("SELECT * FROM message_activity");
     }
     if needs_reactions {
-        ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
-        let reaction_join = if unread {
-            UNREAD_REACTIONS
-        } else {
-            "JOIN public.message_reactions r ON r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1"
-        };
         let mut tail = String::new();
         if unread {
             tail.push_str(
-                "\n    AND (r.seq IS NULL OR r.seq>v.read_seq) \
-                 AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads reads \
+                "\n    AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads reads \
                      WHERE reads.user_id=$1 AND reads.item_id='r:' || r.id AND reads.revoked_at IS NULL)",
             );
         }
@@ -213,12 +246,23 @@ fn list_sql(unread: bool, filter: Filter) -> String {
             "\n    AND ($2::timestamptz IS NULL OR (r.created_at<=$2 AND (r.created_at,'r:' || r.id)<($2,$3::text))) \
              ORDER BY r.created_at DESC,('r:' || r.id) DESC LIMIT 41",
         );
-        ctes.push(format!(
-            "reaction_activity AS (\n{}\n)",
-            s.reaction_activity
-                .replace("{reaction_join}", reaction_join)
-                .replace("{reaction_tail}", &tail)
-        ));
+        if unread {
+            ctes.push(format!(
+                "reaction_activity AS (\n{}\n)",
+                UNREAD_REACTION_ACTIVITY.replace("{reaction_tail}", &tail)
+            ));
+        } else {
+            ctes.push(format!("mine AS MATERIALIZED (\n{}\n)", s.mine));
+            ctes.push(format!(
+                "reaction_activity AS (\n{}\n)",
+                s.reaction_activity
+                    .replace(
+                        "{reaction_join}",
+                        "JOIN public.message_reactions r ON r.message_id=m.id AND r.deleted_at IS NULL AND r.user_id<>$1"
+                    )
+                    .replace("{reaction_tail}", &tail)
+            ));
+        }
         branches.push("SELECT * FROM reaction_activity");
     }
     if needs_pending_direct || needs_pending_invitations {
@@ -470,9 +514,12 @@ async fn read(
         .execute(pool)
         .await
         .map_err(database_error)?;
-    super::badge::request(pool, state.chat.as_ref(), principal.user.id).await;
+    let (_, unread_count) = tokio::join!(
+        super::badge::request(pool, state.chat.as_ref(), principal.user.id),
+        count(pool, principal.user.id),
+    );
     Ok(Json(
-        json!({"unreadCount":count(pool,principal.user.id).await.map_err(database_error)?}),
+        json!({"unreadCount":unread_count.map_err(database_error)?}),
     ))
 }
 
@@ -544,8 +591,9 @@ mod tests {
         assert_eq!(extract_read_ids(&ids), (vec![42, 100], vec![99]));
         assert!(COUNT_SQL.contains("v.last_seq>v.read_seq"));
         assert!(COUNT_SQL.contains("r.seq IS NULL"));
-        assert!(COUNT_SQL.contains("mine AS MATERIALIZED"));
+        assert!(!COUNT_SQL.contains("mine AS MATERIALIZED"));
         assert!(COUNT_SQL.contains("m.thread_root_id IS NOT NULL AND v.joined"));
+        assert!(READ_SQL.contains("mine AS MATERIALIZED"));
         assert!(READ_SQL.contains("m.id=ANY($3::bigint[])"));
         assert!(READ_SQL.contains("r.id=ANY($4::bigint[])"));
         assert_eq!(LIST_SQL[0].len(), 6);
@@ -557,10 +605,11 @@ mod tests {
             assert!(!inv.contains("reaction_activity"));
             assert!(!inv.contains("mine AS MATERIALIZED"));
             assert!(!inv.contains("visible AS"));
-            // Reactions skips messages and pending invitations.
+            // Reactions skips messages and pending invitations; unread scope
+            // avoids materializing all lifetime authored messages.
             let react = &LIST_SQL[scope][Filter::Reactions.index()];
             assert!(!react.contains("message_activity"));
-            assert!(react.contains("mine AS MATERIALIZED"));
+            assert_eq!(react.contains("mine AS MATERIALIZED"), scope == 0);
             assert!(!react.contains("pending AS"));
             // Mentions and Threads skip reactions and pending invitations.
             for filter in [Filter::Mentions, Filter::Threads] {

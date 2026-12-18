@@ -408,10 +408,11 @@ private fun Modifier.waveform(
     seed: VoiceStrataSeed? = null,
 ): Modifier = drawWithCache {
     val activeSeed = seed ?: VoiceStrataSeed.fromWaveform(levels)
+    val cached = buildCachedPreviewStrata(size.width, size.height, density, activeSeed, levels)
     @Suppress("UNUSED_VARIABLE")
     val ignored = unplayed
     onDrawBehind {
-        drawPreviewStrataWave(activeSeed, levels, progress())
+        if (cached != null) drawCachedPreviewStrata(cached, progress())
     }
 }
 

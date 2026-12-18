@@ -24,46 +24,55 @@ struct ThemeSpans {
     is_light: bool,
 }
 
+/// The spoiler wash colour cached for one theme ID.
+type SpoilerWash = (String, (u16, u16, u16));
+
 thread_local! {
     static CACHED_THEME_SPANS: RefCell<Option<(String, ThemeSpans)>> = const { RefCell::new(None) };
-    static CACHED_SPOILER_WASH: RefCell<Option<(String, (u16, u16, u16))>> = const { RefCell::new(None) };
+    static CACHED_SPOILER_WASH: RefCell<Option<SpoilerWash>> = const { RefCell::new(None) };
 }
 
-fn theme_spans() -> ThemeSpans {
+fn with_theme_spans<R>(f: impl FnOnce(&ThemeSpans) -> R) -> R {
     crate::settings::with_active_theme(|theme| {
         CACHED_THEME_SPANS.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if let Some((id, spans)) = slot.as_ref()
-                && *id == theme.id
-            {
-                return spans.clone();
+            let needs_refresh = slot.borrow().as_ref().is_none_or(|(id, _)| *id != theme.id);
+            if needs_refresh {
+                let is_light = theme.is_light();
+                let accent = &theme.accent.primary;
+                let primary = &theme.text.primary;
+                let border = &theme.borders.default;
+                let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
+                let code_bg = if is_light {
+                    theme.surfaces.composer.as_str()
+                } else {
+                    "#232329"
+                };
+                let spans = ThemeSpans {
+                    mention: format!(
+                        "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
+                    ),
+                    quiet_mention: format!(
+                        "background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""
+                    ),
+                    hidden: format!(
+                        "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
+                    ),
+                    revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
+                    inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
+                    is_light,
+                };
+                *slot.borrow_mut() = Some((theme.id.clone(), spans));
             }
-            let is_light = theme.is_light();
-            let accent = &theme.accent.primary;
-            let primary = &theme.text.primary;
-            let border = &theme.borders.default;
-            let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
-            let code_bg = if is_light {
-                theme.surfaces.composer.as_str()
-            } else {
-                "#232329"
-            };
-            let spans = ThemeSpans {
-                mention: format!(
-                    "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
-                ),
-                quiet_mention: format!("background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""),
-                hidden: format!(
-                    "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
-                ),
-                revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
-                inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
-                is_light,
-            };
-            *slot = Some((theme.id.clone(), spans.clone()));
-            spans
+            let borrowed = slot.borrow();
+            let (_, spans) = borrowed.as_ref().expect("theme spans populated");
+            f(spans)
         })
     })
+}
+
+#[cfg(test)]
+fn theme_spans() -> ThemeSpans {
+    with_theme_spans(Clone::clone)
 }
 
 /// Clean understated link underline, matching web's `.chat-link`.
@@ -395,31 +404,57 @@ impl Body {
     }
 }
 
-/// Syntax-highlighted Pango markup for a fenced code block.
+/// Syntax-highlighted Pango markup for a fenced code block, cached by
+/// `(is_light, language, code)` so scrolling through code-heavy channels
+/// avoids re-running `code::highlight` and per-token allocations on every bind.
 fn code_markup(code: &str, language: Language) -> String {
+    thread_local! {
+        static CACHE: RefCell<std::collections::HashMap<(bool, Language, String), String>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
     let is_light = crate::settings::active_theme().is_light();
-    let mut out = String::new();
+    let key = (is_light, language, code.to_owned());
+    if let Some(hit) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let mut out = String::with_capacity(code.len() + code.len() / 2);
     for span in code::highlight(code, language) {
         let escaped = glib::markup_escape_text(&code[span.start..span.end]);
         if let Some(hex) = caper_client::themes::syntax_color(span.kind, is_light) {
             if span.kind == TokenKind::Comment {
-                out.push_str(&format!(
-                    "<span foreground=\"{hex}\" style=\"italic\">{escaped}</span>"
-                ));
+                out.push_str("<span foreground=\"");
+                out.push_str(hex);
+                out.push_str("\" style=\"italic\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
             } else {
-                out.push_str(&format!("<span foreground=\"{hex}\">{escaped}</span>"));
+                out.push_str("<span foreground=\"");
+                out.push_str(hex);
+                out.push_str("\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
             }
         } else {
             out.push_str(&escaped);
         }
     }
+    CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(key, out.clone());
+    });
     out
 }
 
 /// `pieces` as GtkLabel markup. A hidden spoiler is one link over its
 /// text, without the links and pills inside it.
 fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
-    let spans = theme_spans();
+    with_theme_spans(|spans| markup_with_spans(pieces, revealed, spans))
+}
+
+fn markup_with_spans(pieces: &[Piece], revealed: &BTreeSet<usize>, spans: &ThemeSpans) -> String {
     let _ = spans.is_light;
     let mut out = String::new();
     // The hidden spoiler whose link is open.
@@ -517,23 +552,28 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
 /// (those wholly before `end`) drawn quietly: a reply quote and the
 /// "Replying to" excerpt.
 pub fn quiet_mentions(text: &str, end: usize, mentions: &[Mention]) -> String {
-    let quiet_mention = theme_spans().quiet_mention;
     let end = end.min(text.len());
-    let mut out = String::new();
-    let mut at = 0;
-    for (range, _) in caper_client::mentions::highlights(text, mentions) {
-        if range.end > end {
-            break;
-        }
-        out.push_str(&glib::markup_escape_text(&text[at..range.start]));
-        out.push_str(&format!(
-            "<span {quiet_mention}>{}</span>",
-            glib::markup_escape_text(&text[range.clone()])
-        ));
-        at = range.end;
+    if mentions.is_empty() || !text[..end].contains('@') {
+        return glib::markup_escape_text(&text[..end]).to_string();
     }
-    out.push_str(&glib::markup_escape_text(&text[at..end]));
-    out
+    with_theme_spans(|spans| {
+        let quiet_mention = spans.quiet_mention.as_str();
+        let mut out = String::new();
+        let mut at = 0;
+        for (range, _) in caper_client::mentions::highlights(text, mentions) {
+            if range.end > end {
+                break;
+            }
+            out.push_str(&glib::markup_escape_text(&text[at..range.start]));
+            out.push_str(&format!(
+                "<span {quiet_mention}>{}</span>",
+                glib::markup_escape_text(&text[range.clone()])
+            ));
+            at = range.end;
+        }
+        out.push_str(&glib::markup_escape_text(&text[at..end]));
+        out
+    })
 }
 
 type LinkHandler = Rc<dyn Fn(&gtk::Label, &str) -> glib::Propagation>;
@@ -549,11 +589,26 @@ struct Shown {
     hovered: Cell<Option<usize>>,
     /// Whether any label currently carries hover Pango attributes.
     hover_painted: Cell<bool>,
+    /// Whether the current body has any unrevealed spoiler (skips Pango hit-testing on motion).
+    has_hidden_spoilers: Cell<bool>,
 }
 
 impl Shown {
     fn render(&self) {
-        let blocks = self.body.borrow().blocks(&self.revealed.borrow());
+        let body = self.body.borrow();
+        let revealed = self.revealed.borrow();
+        let has_hidden = body.0.iter().any(|block| match block {
+            Block::Text { pieces, .. } => pieces.iter().any(|piece| {
+                piece
+                    .spoiler
+                    .is_some_and(|index| !revealed.contains(&index))
+            }),
+            Block::Notice(_) | Block::Code { .. } => false,
+        });
+        self.has_hidden_spoilers.set(has_hidden);
+        let blocks = body.blocks(&revealed);
+        drop(revealed);
+        drop(body);
         for (label, (_, markup)) in self.labels.borrow().iter().zip(blocks) {
             label.set_markup(&markup);
         }
@@ -789,10 +844,13 @@ impl View {
                     let block = labels.len();
                     let shown = Rc::downgrade(&self.shown);
                     motion.connect_motion(move |motion, x, y| {
-                        let (Some(shown), Some(label)) = (
-                            shown.upgrade(),
-                            motion.widget().and_downcast::<gtk::Label>(),
-                        ) else {
+                        let Some(shown) = shown.upgrade() else {
+                            return;
+                        };
+                        if !shown.has_hidden_spoilers.get() && !shown.hover_painted.get() {
+                            return;
+                        }
+                        let Some(label) = motion.widget().and_downcast::<gtk::Label>() else {
                             return;
                         };
                         let (left, top) = label.layout_offsets();
@@ -804,7 +862,9 @@ impl View {
                     });
                     let shown = Rc::downgrade(&self.shown);
                     motion.connect_leave(move |_| {
-                        if let Some(shown) = shown.upgrade() {
+                        if let Some(shown) = shown.upgrade()
+                            && (shown.has_hidden_spoilers.get() || shown.hover_painted.get())
+                        {
                             shown.hover(block, None);
                         }
                     });

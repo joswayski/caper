@@ -191,6 +191,9 @@ impl Embeds {
 /// detects them, in order, without repeats, skipping any written `<like this>`
 /// and links to Caper messages.
 pub(crate) fn links(text: &str) -> Vec<String> {
+    if !text.contains('.') || (!text.contains(':') && !text.contains('w') && !text.contains('W')) {
+        return Vec::new();
+    }
     // Keep URLs inside inline code and fenced code blocks inert, matching mentions.
     let plain: String = crate::formatting::runs(text)
         .into_iter()
@@ -375,15 +378,17 @@ pub(crate) fn spawn(chat: &Chat, jobs: Vec<Job>) {
 /// Returns whether anything was stored.
 pub(crate) async fn apply(chat: &Chat, job: &Job, cards: Vec<Value>) -> Result<bool, sqlx::Error> {
     let mut tx = chat.pool.begin().await?;
-    let row: Option<(i64, i64, Value)> = sqlx::query_as(
-        "SELECT m.id,m.channel_id,m.payload FROM public.messages m JOIN public.channels c ON c.id=m.channel_id
+    let row: Option<(i64, i64, Value, bool)> = sqlx::query_as(
+        "SELECT m.id,m.channel_id,m.payload,
+                EXISTS(SELECT 1 FROM public.messages f WHERE f.forward_source_id=m.id AND f.deleted_at IS NULL)
+         FROM public.messages m JOIN public.channels c ON c.id=m.channel_id
          WHERE c.external_id=$1 AND m.external_id=$2 AND m.deleted_at IS NULL FOR UPDATE OF m",
     )
     .bind(&job.channel)
     .bind(&job.message)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((message_id, channel_id, mut payload)) = row else {
+    let Some((message_id, channel_id, mut payload, has_forwards)) = row else {
         return Ok(false);
     };
     // A newer edit unfurls its own links.
@@ -418,16 +423,18 @@ pub(crate) async fn apply(chat: &Chat, job: &Job, cards: Vec<Value>) -> Result<b
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        let mut forward_tx = chat.pool.begin().await?;
-        if crate::chat::forwarding::project_sources(
-            &mut forward_tx,
-            std::slice::from_ref(&job.message),
-        )
-        .await
-        .is_ok_and(|projected| projected)
-            && forward_tx.commit().await.is_ok()
-        {
-            chat.wake.notify_one();
+        if has_forwards {
+            let mut forward_tx = chat.pool.begin().await?;
+            if crate::chat::forwarding::project_sources(
+                &mut forward_tx,
+                std::slice::from_ref(&job.message),
+            )
+            .await
+            .is_ok_and(|projected| projected)
+                && forward_tx.commit().await.is_ok()
+            {
+                chat.wake.notify_one();
+            }
         }
     } else {
         drop(tx);

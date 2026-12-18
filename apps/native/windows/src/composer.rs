@@ -68,6 +68,10 @@ pub struct Composer {
     /// The `(caret, anchor)` selection Escape dismissed the floating toolbar
     /// for; any selection change clears it automatically.
     pub(crate) format_dismissed: Option<(usize, usize)>,
+    /// Cached formatted projection of `self.text` so repeated calls during
+    /// layout, mention tinting, caret blinks, scrolling, and hit-testing do not
+    /// re-parse Markdown or round-trip UTF-16 <-> UTF-8.
+    pub(crate) shown_cache: std::cell::RefCell<Option<(Vec<u16>, Shown)>>,
 }
 
 pub(crate) struct Snapshot {
@@ -157,38 +161,33 @@ pub fn format_button(
     hovered: bool,
     enabled: bool,
 ) -> Result<()> {
-    unsafe {
-        let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
-        if enabled && pressed {
-            let wash = dc.CreateSolidColorBrush(
-                &gfx::color(
-                    crate::theme::terracotta(),
-                    if hovered { 0.38 } else { 0.28 },
-                ),
-                None,
-            )?;
-            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
-        } else if enabled && hovered {
-            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
-        }
-        let inset = (w - 17.0) / 2.0;
-        icons::draw(
-            dc,
-            style.icon(),
-            rect(
-                x + inset,
-                y + (h - 17.0) / 2.0,
-                x + w - inset,
-                y + (h + 17.0) / 2.0,
-            ),
-            if enabled && (pressed || hovered) {
-                crate::theme::text()
-            } else {
-                crate::theme::text_muted()
-            },
-            if enabled { 1.0 } else { 0.35 },
-        );
+    let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
+    if enabled && pressed {
+        let wash = g.solid_alpha(
+            crate::theme::terracotta(),
+            if hovered { 0.38 } else { 0.28 },
+        )?;
+        fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
+    } else if enabled && hovered {
+        fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
     }
+    let inset = (w - 17.0) / 2.0;
+    icons::draw(
+        dc,
+        style.icon(),
+        rect(
+            x + inset,
+            y + (h - 17.0) / 2.0,
+            x + w - inset,
+            y + (h + 17.0) / 2.0,
+        ),
+        if enabled && (pressed || hovered) {
+            crate::theme::text()
+        } else {
+            crate::theme::text_muted()
+        },
+        if enabled { 1.0 } else { 0.35 },
+    );
     Ok(())
 }
 
@@ -263,11 +262,12 @@ impl Typing {
 /// visible offset, each visible offset's source caret (just before the next
 /// visible character, or the source's end), and the styled runs with their
 /// style bits. Offsets are UTF-16.
-struct Shown {
+pub(crate) struct Shown {
     visible: Vec<u16>,
     to_visible: Vec<usize>,
     to_source: Vec<usize>,
     styles: Vec<(usize, usize, i32)>,
+    scalar_count: usize,
 }
 
 fn shown(text: &[u16]) -> Shown {
@@ -277,11 +277,13 @@ fn shown(text: &[u16]) -> Shown {
         to_visible: Vec::with_capacity(text.len() + 1),
         to_source: Vec::with_capacity(text.len() + 1),
         styles: Vec::new(),
+        scalar_count: 0,
     };
     let mut at = 0;
     for run in source_runs(&source) {
         let start = s.visible.len();
         for c in source[run.range].chars() {
+            s.scalar_count += 1;
             let mut units = [0u16; 2];
             let units = c.encode_utf16(&mut units);
             for (k, unit) in units.iter().enumerate() {
@@ -421,15 +423,28 @@ impl Composer {
         fences % 2 == 1
     }
 
+    /// Returns the cached `Shown` projection for `self.text`, recomputing only
+    /// when `self.text` changed since the last access.
+    fn with_shown<R>(&self, f: impl FnOnce(&Shown) -> R) -> R {
+        let mut cache = self.shown_cache.borrow_mut();
+        let valid = cache
+            .as_ref()
+            .is_some_and(|(cached, _)| cached.as_slice() == self.text.as_slice());
+        if !valid {
+            let computed = shown(&self.text);
+            *cache = Some((self.text.clone(), computed));
+        }
+        f(&cache.as_ref().unwrap().1)
+    }
+
     /// The text as laid out: a formatted composer's visible text, and the
     /// IME's composition at the caret.
     pub fn display(&self) -> Vec<u16> {
         let (mut d, caret) = match self.rich {
-            Some(_) => {
-                let s = shown(&self.text);
+            Some(_) => self.with_shown(|s| {
                 let caret = s.to_visible[self.caret.min(self.text.len())];
-                (s.visible, caret)
-            }
+                (s.visible.clone(), caret)
+            }),
             None => (self.text.clone(), self.caret),
         };
         if !self.comp.is_empty() {
@@ -442,7 +457,7 @@ impl Composer {
     /// composer's visible text.
     pub fn shown_text(&self) -> Vec<u16> {
         match self.rich {
-            Some(_) => shown(&self.text).visible,
+            Some(_) => self.with_shown(|s| s.visible.clone()),
             None => self.text.clone(),
         }
     }
@@ -450,14 +465,13 @@ impl Composer {
     /// `shown_text`'s offsets of the caret and the anchor.
     pub fn shown_ends(&self) -> (usize, usize) {
         match self.rich {
-            Some(_) => {
-                let s = shown(&self.text);
+            Some(_) => self.with_shown(|s| {
                 let n = self.text.len();
                 (
                     s.to_visible[self.caret.min(n)],
                     s.to_visible[self.anchor.min(n)],
                 )
-            }
+            }),
             None => (self.caret, self.anchor),
         }
     }
@@ -465,10 +479,12 @@ impl Composer {
     /// Selects `anchor..caret`, `shown_text` offsets (UIA's Select).
     pub fn select_shown(&mut self, anchor: usize, caret: usize) {
         if self.rich.is_some() {
-            let s = shown(&self.text);
-            let n = s.visible.len();
-            self.anchor = s.to_source[anchor.min(n)];
-            self.caret = s.to_source[caret.min(n)];
+            let (next_anchor, next_caret) = self.with_shown(|s| {
+                let n = s.visible.len();
+                (s.to_source[anchor.min(n)], s.to_source[caret.min(n)])
+            });
+            self.anchor = next_anchor;
+            self.caret = next_caret;
             self.placed();
         } else {
             self.anchor = anchor.min(self.text.len());
@@ -481,10 +497,7 @@ impl Composer {
     pub fn copied(&self) -> Vec<u16> {
         let (a, b) = self.selection();
         match self.rich {
-            Some(_) => {
-                let s = shown(&self.text);
-                s.visible[s.to_visible[a]..s.to_visible[b]].to_vec()
-            }
+            Some(_) => self.with_shown(|s| s.visible[s.to_visible[a]..s.to_visible[b]].to_vec()),
             None => self.text[a..b].to_vec(),
         }
     }
@@ -938,18 +951,19 @@ impl Composer {
     ) -> Result<f32> {
         self.width = width;
         let (mut d, caret, styles) = match self.rich {
-            Some(_) => {
-                let s = shown(&self.text);
+            Some(_) => self.with_shown(|s| {
                 let caret = s.to_visible[self.caret.min(self.text.len())];
-                (s.visible, caret, s.styles)
-            }
+                (s.visible.clone(), caret, s.styles.clone())
+            }),
             None => (self.text.clone(), self.caret, Vec::new()),
         };
         if !self.comp.is_empty() {
             d.splice(caret..caret, self.comp.iter().copied());
         }
         let layout = g.layout(&d, format, width)?;
-        crate::emoji::apply(&layout, &String::from_utf16_lossy(&d), size, 1.2)?;
+        if d.iter().any(|&u| u >= 128) {
+            crate::emoji::apply(&layout, &String::from_utf16_lossy(&d), size, 1.2)?;
+        }
         let (mut spoilers, mut quotes, mut codes) = (Vec::new(), Vec::new(), Vec::new());
         unsafe {
             if self.rich.is_some() {
@@ -1316,10 +1330,7 @@ impl Composer {
     pub fn hit(&self, x: f32, y: f32) -> usize {
         let p = self.shown_hit(x, y);
         match self.rich {
-            Some(_) => {
-                let s = shown(&self.text);
-                s.to_source[p.min(s.visible.len())]
-            }
+            Some(_) => self.with_shown(|s| s.to_source[p.min(s.visible.len())]),
             None => p.min(self.text.len()),
         }
     }
@@ -1361,8 +1372,8 @@ impl Composer {
             };
             self.draw_text(g, dc, ox, oy, hint.as_ref().map(|l| (l, &g.brushes.muted)));
             dc.PopAxisAlignedClip();
-            if self.rich.is_some() {
-                let count = String::from_utf16_lossy(&self.text).chars().count();
+            if self.rich.is_some() && self.text.len() >= 3000 {
+                let count = self.with_shown(|s| s.scalar_count);
                 if count >= 3000 {
                     let s = count.to_string();
                     let formatted = if s.len() > 3 {

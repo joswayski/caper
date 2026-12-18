@@ -28,7 +28,11 @@ import kotlinx.serialization.json.Json
 @Serializable data class EmojiEntry(
     val id: String, val emoji: String, val name: String, val keywords: String, val category: String,
     val selectable: Boolean, val sheet: Int, val x: Int, val y: Int,
-)
+) {
+    @kotlinx.serialization.Transient val searchName: String = name.lowercase(java.util.Locale.ROOT)
+    @kotlinx.serialization.Transient val searchKeywords: String = keywords.lowercase(java.util.Locale.ROOT)
+    @kotlinx.serialization.Transient val searchCategory: String = category.replace('_', ' ').lowercase(java.util.Locale.ROOT)
+}
 
 private val PICKER_CATEGORY_RANK = mapOf(
     "smileys_people" to 0, "animals_nature" to 1, "food_drink" to 2, "travel_places" to 3,
@@ -109,6 +113,9 @@ internal object EmojiArtwork {
     /** Non-blocking catalog lookup for UI composition; returns null until background preload finishes. */
     fun catalogIfLoaded(): List<EmojiEntry>? = catalog
 
+    /** Non-blocking picker catalog lookup for UI composition; returns null until background preload finishes. */
+    fun pickerCatalogIfLoaded(): List<EmojiEntry>? = pickerEntries
+
     /** Non-blocking name lookup for UI composition; returns null until the background catalog finishes loading. */
     fun nameIfLoaded(emoji: String): String? = names?.let { emojiName(emoji, it) }
 
@@ -121,7 +128,7 @@ internal object EmojiArtwork {
     /** Fast non-blocking lookup of an already-cropped emoji bitmap in memory. */
     fun cached(emoji: String): Bitmap? = crops.get(id(emoji))
 
-    /** Releases full decoded 2048² PNG sheets under memory pressure while keeping a small crop cache. */
+    /** Releases full decoded 2048² sheets under memory pressure while keeping a small crop cache. */
     fun trimMemory() {
         pages.evictAll()
         crops.trimToSize(64)
@@ -134,7 +141,7 @@ internal object EmojiArtwork {
         val entry = index[id] ?: return null
         val sheetLock = sheetLocks.computeIfAbsent(entry.sheet) { Any() }
         val sheet = pages.get(entry.sheet) ?: synchronized(sheetLock) {
-            pages.get(entry.sheet) ?: context.applicationContext.assets.open("sheet-${entry.sheet}.png").use {
+            pages.get(entry.sheet) ?: context.applicationContext.assets.open("sheet-${entry.sheet}.webp").use {
                 BitmapFactory.decodeStream(it)
             }?.also { pages.put(entry.sheet, it) }
         } ?: return null

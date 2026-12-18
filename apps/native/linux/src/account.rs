@@ -83,10 +83,15 @@ impl App {
         };
         self.close_profile();
         let setup = account.username.is_none() || account.display_name.is_none();
+        let heading = if setup {
+            "Set up your profile"
+        } else {
+            "Edit profile"
+        };
         let window = gtk::Window::builder()
             .transient_for(&self.dialog_parent())
             .modal(true)
-            .title("Edit profile")
+            .title(heading)
             .default_width(420)
             .resizable(false)
             .deletable(!setup)
@@ -96,7 +101,7 @@ impl App {
         window.add_css_class("dialog");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.add_css_class("dialog-body");
-        root.append(&label("Edit profile", &["dialog-title"]));
+        root.append(&label(heading, &["dialog-title"]));
 
         // The picture: a frame with its menu, and Regenerate for a mascot.
         // The frame opens the picture menu; its pencil badge sits on the
@@ -208,7 +213,11 @@ impl App {
         let log_out = gtk::Button::with_label("Log out");
         log_out.set_hexpand(true);
         log_out.set_halign(gtk::Align::Start);
-        let save = gtk::Button::with_label("Save profile");
+        let save = gtk::Button::with_label(if setup {
+            "Finish setup"
+        } else {
+            "Save profile"
+        });
         save.add_css_class("primary");
         save.set_size_request(112, -1);
         buttons.append(&log_out);
@@ -737,6 +746,9 @@ impl App {
             state.account = Some(account);
             state.spaces = spaces.spaces;
             state.layout += 1;
+            if setup {
+                self.check_official_space(state);
+            }
             if setup
                 && state.space.is_none()
                 && let Some(space) = state.spaces.first().map(|space| space.id.clone())
@@ -781,12 +793,11 @@ impl App {
         let preparing = dialog.draft.preparing.is_some();
         let saving = dialog.saving.is_some();
         let idle = !preparing && !saving;
-        // Setup asks for a name first, as on the desktop.
-        let named = preview.username.is_some() && preview.display_name.is_some();
-        dialog.picture_menu.set_visible(named);
-        dialog.regenerate.set_visible(named && !custom);
+        // Allow customizing or rolling the mascot avatar during initial setup too.
+        dialog.picture_menu.set_visible(true);
+        dialog.regenerate.set_visible(!custom);
         dialog.regenerate.set_sensitive(idle);
-        dialog.mascot_nav.set_visible(named && !custom);
+        dialog.mascot_nav.set_visible(!custom);
         dialog
             .previous_mascot
             .set_sensitive(idle && dialog.draft.can_go_back());

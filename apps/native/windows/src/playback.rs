@@ -2,7 +2,7 @@
 //! Play or Pause, the message's waveform (click or drag to seek) and its
 //! time (the length, or what remains once started), then its transcript
 //! ("Transcribing…" until it lands; three lines until "View transcript").
-//! One voice message plays at a time, app-wide, through the bundled FFmpeg
+//! One voice message plays at a time, app-wide, through the bundled media helper
 //! (`caper_client::player`) and a loopback route to its media
 //! (`caper_client::media_proxy`); reaching the end, or its message leaving
 //! the conversation, returns it to idle.
@@ -471,7 +471,7 @@ impl Playback {
         self.stop();
         let started = (|| {
             let binary = caper_client::ffmpeg::binary()
-                .ok_or("Voice playback needs the FFmpeg that ships with Caper.")?;
+                .ok_or("Voice playback needs the media support that ships with Caper.")?;
             let unplayable = "This voice message can\u{2019}t be played here.";
             let url = a
                 .url
@@ -523,7 +523,7 @@ impl Playback {
         }
         self.stop();
         let source = caper_client::ffmpeg::binary()
-            .ok_or("Voice playback needs the FFmpeg that ships with Caper.")
+            .ok_or("Voice playback needs the media support that ships with Caper.")
             .and_then(|binary| {
                 prepared
                     .on_disk()

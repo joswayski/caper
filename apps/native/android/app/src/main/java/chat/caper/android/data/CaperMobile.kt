@@ -47,6 +47,12 @@ internal object CaperMobile {
     /** The [FormatStyle] bits any visible character of the selection [start]..[end] of [text] has. */
     @JvmStatic external fun selectionStyles(text: String, start: Int, end: Int): Int
 
+    /**
+     * Packed formatting toolbar masks for the selection [start]..[end] of [text]: active
+     * [FormatStyle] bits in bits 0..7 and allowed toggle [FormatStyle] bits in bits 8..15.
+     */
+    @JvmStatic external fun selectionToolbarMasks(text: String, start: Int, end: Int): Int
+
     /** Loads the catalog.json asset's bytes for [emojiSuggestions]; false when they are not a catalog. */
     @JvmStatic external fun emojiCatalog(json: ByteArray): Boolean
 

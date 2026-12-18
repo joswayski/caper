@@ -189,7 +189,7 @@ enum EmojiArtwork {
             if let existing = sheetCache.object(forKey: key) {
                 sheet = existing
             } else {
-                guard let url = EmojiArtwork.resourceURL(name: "sheet-\(entry.sheet)", extension: "png"),
+                guard let url = EmojiArtwork.resourceURL(name: "sheet-\(entry.sheet)", extension: "webp"),
                       let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       let loaded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
                       let decoded = SheetBox(image: loaded) else { return nil }

@@ -18,11 +18,11 @@ import MessageReactions, { type ReactionSave } from "./MessageReactions.tsx";
 import { preloadReactionPicker, useQuickReactions } from "./MessageActions.tsx";
 import { emojiAsset, emojiCode } from "./emoji.ts";
 import { ForwardCard } from "./Forwarding.tsx";
-import { fullTimestamp, messageFullTime, messageTime, type Formatter } from "./dates.ts";
+import { fullTimestamp, messageFullTime, messageTime, parseTimestamp, type Formatter } from "./dates.ts";
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
-import { formattedRuns } from "./formatting.ts";
+import { formattedRuns, hasFormatTrigger } from "./formatting.ts";
 import { parseMessageFences } from "./code-blocks.ts";
 import {
   attachmentsOf,
@@ -157,6 +157,18 @@ export const MessageText = memo(function MessageText({
   mentionNames?: ReadonlyMap<string, string>;
   actions?: Pick<RowActions, "openMention">;
 }) {
+  // Fast path: plain text with no Markdown delimiters, mentions, or autolinks
+  // needs no fence/run/quote/link parsing or nested wrapper components.
+  if (
+    (!mentions || mentions.length === 0) &&
+    !text.includes("@") &&
+    !text.includes("```") &&
+    !hasFormatTrigger(text) &&
+    !text.includes("://") &&
+    !/www\./i.test(text)
+  ) {
+    return <>{text}</>;
+  }
   return parseMessageFences(text).map((messageBlock) => {
     if (messageBlock.kind === "code") return <CodeBlockView key={messageBlock.start} block={messageBlock} />;
     const runs = formattedRuns(messageBlock.text);
@@ -322,18 +334,34 @@ export function AuthorName({
 }
 
 export function timeLabel(value: string, formatter: Formatter) {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "" : formatter.format(date);
+  const parsed = parseTimestamp(value);
+  return Number.isNaN(parsed.midnight) ? "" : formatter.format(parsed.date);
 }
 
+const COMPACT_TIME_CACHE = new WeakMap<Intl.DateTimeFormat, Map<string, string>>();
+
 /** "8:28" for the narrow gutter beside compact rows (no AM/PM). */
-const compactTime = (value: string, formatter: Intl.DateTimeFormat) =>
-  formatter
-    .formatToParts(new Date(value))
-    .filter((part) => part.type !== "dayPeriod")
-    .map((part) => part.value)
-    .join("")
-    .trim();
+const compactTime = (value: string, formatter: Intl.DateTimeFormat) => {
+  let cache = COMPACT_TIME_CACHE.get(formatter);
+  if (!cache) {
+    cache = new Map();
+    COMPACT_TIME_CACHE.set(formatter, cache);
+  }
+  const hit = cache.get(value);
+  if (hit !== undefined) return hit;
+  const parsed = parseTimestamp(value);
+  const label = Number.isNaN(parsed.midnight)
+    ? ""
+    : formatter
+        .formatToParts(parsed.date)
+        .filter((part) => part.type !== "dayPeriod")
+        .map((part) => part.value)
+        .join("")
+        .trim();
+  if (cache.size >= 1024) cache.clear();
+  cache.set(value, label);
+  return label;
+};
 
 /**
  * Everything a row shows arrives as its own props: the conversation derives
@@ -575,7 +603,11 @@ function MessageRowView({
     const line = callLine(message, call, viewerId);
     const when = hydrated ? timeLabel(message.createdAt, timeFormatter) : "";
     return (
-      <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
+      <div
+        data-motion-key={message.clientMessageId}
+        data-motion-arrive={arriving ? "" : undefined}
+        className={groupStart ? "chat-message-group-start" : undefined}
+      >
         {divider && (
           <div className="chat-date-divider">
             <time dateTime={message.createdAt}>{divider}</time>
@@ -605,7 +637,12 @@ function MessageRowView({
     );
   }
   return (
-    <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
+    <div
+      data-motion-key={message.clientMessageId}
+      data-motion-arrive={arriving ? "" : undefined}
+      data-motion-pending={pending ? "" : undefined}
+      className={groupStart ? "chat-message-group-start" : undefined}
+    >
       {divider && (!run || run.first === message.clientMessageId) && (
         <div className="chat-date-divider">
           <time dateTime={message.createdAt}>{divider}</time>
@@ -642,6 +679,8 @@ function MessageRowView({
           className={`chat-message${join ? " chat-message-join" : ""}${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}${editing ? " chat-message-editing" : ""}`}
           data-message-key={message.clientMessageId}
           data-message-id={"id" in message ? message.id : undefined}
+          data-has-reply={message.replyTo && !deleted ? "" : undefined}
+          data-menu-open={actionMode ? "" : undefined}
           data-reply-to-me={
             !pending && !deleted && !!viewerId && message.replyTo?.author.id === viewerId && author?.id !== viewerId
           }
@@ -707,7 +746,7 @@ function MessageRowView({
               motionKey={message.clientMessageId}
               reference={message.replyTo}
               hidden={replyHidden}
-              onOpen={() => actions.openReply(message.replyTo!)}
+              onOpen={actions.openReply}
             />
           )}
           {join ? (
@@ -800,15 +839,19 @@ function MessageRowView({
                   grouped && edited && <div className="chat-message-text">{edited}</div>
                 )}
                 {!deleted && <MessageGif content={"content" in message ? message.content : message} />}
-                <MessageAttachments
-                  attachments={attachments}
-                  progress={attachmentProgress}
-                  localPreviews={localPreviews}
-                  onExpired={pending ? undefined : actions.refreshUrls}
-                  onView={messageId ? onViewAttachment : undefined}
-                />
-                <MessageEmbeds embeds={embeds} />
-                {"content" in message && !deleted && !pending && <MessageLinkCards text={message.content.text} />}
+                {attachments.length > 0 && (
+                  <MessageAttachments
+                    attachments={attachments}
+                    progress={attachmentProgress}
+                    localPreviews={localPreviews}
+                    onExpired={pending ? undefined : actions.refreshUrls}
+                    onView={messageId ? onViewAttachment : undefined}
+                  />
+                )}
+                {embeds.length > 0 && <MessageEmbeds embeds={embeds} />}
+                {"content" in message && !deleted && !pending && message.content.text.includes("/m/") && (
+                  <MessageLinkCards text={message.content.text} />
+                )}
                 {"content" in message && reportsFeedback(message) && (
                   <p className="chat-feedback-note">Caper team has been notified 🫡</p>
                 )}
@@ -958,7 +1001,18 @@ const MessageTools = memo(function MessageTools({
   // hidden until the pointer or focus is in it. Their icons were a third of each
   // row's elements, so only a row that shows its buttons draws them.
   const [engaged, setEngaged] = useState(false);
-  useImperativeHandle(ref, () => ({ setEngaged }), []);
+  const engagedRef = useRef(false);
+  useImperativeHandle(
+    ref,
+    () => ({
+      setEngaged(next: boolean) {
+        if (engagedRef.current === next) return;
+        engagedRef.current = next;
+        setEngaged(next);
+      },
+    }),
+    [],
+  );
   const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;
   const latestQuick = useQuickReactions();
   // A new quick-reaction list waits until the pointer and focus leave, so a

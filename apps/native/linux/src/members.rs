@@ -12,7 +12,7 @@ use super::{App, State};
 use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
 use caper_client::member_pages::{self, MemberPages};
-use caper_client::model::{Member, MemberPage, SpaceDetail};
+use caper_client::model::{Member, MemberPage};
 use caper_client::notifications::Status;
 use caper_client::worker::AccountOperation;
 use gtk::prelude::*;

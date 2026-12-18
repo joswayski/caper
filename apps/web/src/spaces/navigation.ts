@@ -346,7 +346,12 @@ export function createSpaceNavigation() {
             }
           : undefined;
       void early?.history.catch(() => undefined);
-      const detail = await (head?.detail ?? getSpace(spaceId, controller.signal));
+      const detailPromise = head?.detail ?? getSpace(spaceId, controller.signal);
+      // Start the channel's unread snapshot in parallel with `getSpace` + history
+      // (after initiating `getSpace` so request ordering stays deterministic).
+      const prefetchedUnread = visit && guess ? guess : undefined;
+      if (prefetchedUnread) prefetchChannelUnread(prefetchedUnread);
+      const detail = await detailPromise;
       const previous = peek(spaceId, channelId);
       const requestedChannel =
         channelId ?? previous?.channelId ?? (channelId === undefined ? lastChannel.get(spaceId) : undefined);
@@ -366,7 +371,7 @@ export function createSpaceNavigation() {
         detail.channels.find((item) => item.joined !== false);
       let history: GeneralChatHistory | undefined;
       let historyError: string | undefined;
-      if (visit && channel) prefetchChannelUnread(channel.id);
+      if (visit && channel && channel.id !== prefetchedUnread) prefetchChannelUnread(channel.id);
       try {
         // Visited channels resume live replay from their saved cursor. Keep
         // their messages on screen instead of fetching the first page again.

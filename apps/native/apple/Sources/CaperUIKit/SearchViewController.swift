@@ -26,6 +26,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     private var nextOffset: Int?
     private var loading = false
     private var errorText: String?
+    private var didYouMean: SearchDidYouMean?
     private var searchTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
 
@@ -37,6 +38,9 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     private let cancelButton = UIButton(type: .system)
     private let scopeButton = UIButton(type: .system)
     private let sortControl = UISegmentedControl(items: ["Relevant", "Newest", "Oldest"])
+
+    private let didYouMeanBar = UIView()
+    private let didYouMeanButton = UIButton(type: .system)
 
     private let activeChipsScroll = UIScrollView()
     private let activeChipsStack = UIStackView()
@@ -303,7 +307,33 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             statusLabel.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -24),
         ])
 
-        [headerBar, makeHairline(), typeaheadBox, controlsBar, makeHairline(), activeChipsScroll, filtersScroll, bodyContainer].forEach(mainStack.addArrangedSubview)
+        didYouMeanBar.isHidden = true
+        didYouMeanBar.backgroundColor = UIKitStyle.sidebar
+        didYouMeanBar.translatesAutoresizingMaskIntoConstraints = false
+        let dymLabel = UILabel()
+        dymLabel.text = "Did you mean"
+        dymLabel.font = .systemFont(ofSize: 12)
+        dymLabel.textColor = UIKitStyle.muted
+        dymLabel.translatesAutoresizingMaskIntoConstraints = false
+        didYouMeanButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        didYouMeanButton.setTitleColor(UIKitStyle.terracottaBright, for: .normal)
+        didYouMeanButton.backgroundColor = UIKitStyle.terracotta.withAlphaComponent(0.18)
+        didYouMeanButton.layer.cornerRadius = 6
+        didYouMeanButton.layer.borderWidth = 1
+        didYouMeanButton.layer.borderColor = UIKitStyle.terracotta.withAlphaComponent(0.55).cgColor
+        didYouMeanButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        didYouMeanButton.addTarget(self, action: #selector(applyDidYouMean), for: .touchUpInside)
+        didYouMeanButton.translatesAutoresizingMaskIntoConstraints = false
+        [dymLabel, didYouMeanButton].forEach(didYouMeanBar.addSubview)
+        NSLayoutConstraint.activate([
+            didYouMeanBar.heightAnchor.constraint(equalToConstant: 36),
+            dymLabel.leadingAnchor.constraint(equalTo: didYouMeanBar.leadingAnchor, constant: 14),
+            dymLabel.centerYAnchor.constraint(equalTo: didYouMeanBar.centerYAnchor),
+            didYouMeanButton.leadingAnchor.constraint(equalTo: dymLabel.trailingAnchor, constant: 6),
+            didYouMeanButton.centerYAnchor.constraint(equalTo: didYouMeanBar.centerYAnchor),
+        ])
+
+        [headerBar, makeHairline(), didYouMeanBar, typeaheadBox, controlsBar, makeHairline(), activeChipsScroll, filtersScroll, bodyContainer].forEach(mainStack.addArrangedSubview)
 
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -1105,6 +1135,13 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
                 if append { self.hits.append(contentsOf: page.results) } else { self.hits = page.results }
                 self.hasMore = page.hasMore
                 self.nextOffset = page.nextOffset
+                self.didYouMean = page.didYouMean
+                if let suggestion = page.didYouMean {
+                    self.didYouMeanButton.setTitle(suggestion.displayLabel, for: .normal)
+                    self.didYouMeanBar.isHidden = false
+                } else {
+                    self.didYouMeanBar.isHidden = true
+                }
                 self.loading = false
                 self.errorText = nil
                 self.tableView.reloadData()
@@ -1116,6 +1153,14 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
                 self.refreshEmptyAndStatus()
             }
         }
+    }
+
+    @objc private func applyDidYouMean() {
+        guard let suggestion = didYouMean else { return }
+        searchField.text = suggestion.query
+        didYouMean = nil
+        didYouMeanBar.isHidden = true
+        scheduleSearch(append: false, immediate: true)
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {

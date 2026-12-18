@@ -20,83 +20,23 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
-  # Builds and tests the image on GitHub's arm64 runners, which start in
-  # seconds (the deploy path never queues behind a self-hosted machine), and
-  # hands the tested image to the publish job.
+  # Builds, tests, and publishes the linux/arm64 image in one job so we avoid
+  # exporting, uploading, downloading, and reloading a tarball across runners.
   api:
     name: linux/arm64 API image
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      # GitHub-hosted runners start empty, so they build in a BuildKit container
-      # backed by GitHub's layer cache. Self-hosted runners use their own Docker
-      # daemon, whose layer cache stays on the machine. Images come from
-      # Google's Docker Hub mirror: Docker Hub refuses GitHub-hosted runners'
-      # built-in login at times, which fails the build before it starts.
-      - if: runner.environment == 'github-hosted'
-        uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: apps/api/Dockerfile
-          target: api
-          platforms: linux/arm64
-          load: true
-          tags: caper-api:test
-          cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha,scope=api' || '' }}
-          cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,scope=api,mode=max' || '' }}
-      - name: Verify public health, protected accounts, and retired demo routes
-        run: |
-          set -euo pipefail
-          container="$(docker run -d -p 3001:3001 caper-api:test)"
-          trap 'docker rm -f "$container" >/dev/null' EXIT
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:3001/health; then break; fi
-            sleep 1
-          done
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health)" = 204
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/account/me)" = 401
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/media/status)" = 404
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"name":"test"}' http://127.0.0.1:3001/api/media/join)" = 404
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/chat/general)" = 404
-      - name: Verify independent gateway entrypoint without secrets
-        run: |
-          set -euo pipefail
-          container="$(docker run -d -p 3002:3002 caper-api:test --gateway)"
-          trap 'docker rm -f "$container" >/dev/null' EXIT
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:3002/health; then break; fi
-            sleep 1
-          done
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/health)" = 204
-          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/readyz)" = 503
-      - name: Export the tested image
-        run: |
-          set -euo pipefail
-          docker save caper-api:test | gzip -1 > "$RUNNER_TEMP/caper-api.tar.gz"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: caper-api-image
-          path: ${{ runner.temp }}/caper-api.tar.gz
-          retention-days: 1
-          compression-level: 0
-
-  publish:
-    name: Publish immutable API image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: api
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
+    outputs:
+      digest: ${{ steps.record.outputs.digest }}
     env:
       ECR: 395451633568.dkr.ecr.us-east-1.amazonaws.com/production/caper
     steps:
+      - uses: actions/checkout@v4
       - name: Configure AWS credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@v6.2.3
         with:
           role-to-assume: arn:aws:iam::395451633568:role/production-caper-ecr-publisher
@@ -104,36 +44,108 @@ jobs:
           allowed-account-ids: "395451633568"
       - name: Check immutable tag
         id: existing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           digest="$(aws ecr describe-images --repository-name production/caper --image-ids "imageTag=api-$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null || true)"
-          if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then echo 'exists=true' >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/download-artifact@v4
-        if: steps.existing.outputs.exists != 'true'
+          if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'exists=true\ndigest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          else
+            printf 'exists=false\n' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Resolve remote BuildKit cache (R2 or S3)
+        id: buildcache
+        if: steps.existing.outputs.exists != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          if r2_json="$(aws ssm get-parameter --name /production/ci/r2-cache --with-decryption --query Parameter.Value --output text 2>/dev/null)" && [[ -n "$r2_json" ]]; then
+            bucket="$(jq -r '.bucket // empty' <<<"$r2_json")"
+            endpoint="$(jq -r '.endpoint // empty' <<<"$r2_json")"
+            akid="$(jq -r '.access_key_id // empty' <<<"$r2_json")"
+            secret="$(jq -r '.secret_access_key // empty' <<<"$r2_json")"
+            if [[ -n "$bucket" && -n "$endpoint" && -n "$akid" && -n "$secret" ]]; then
+              echo "::add-mask::$akid"
+              echo "::add-mask::$secret"
+              spec="type=s3,region=auto,bucket=${bucket},endpoint_url=${endpoint},use_path_style=true,prefix=caper/buildkit,name=api,access_key_id=${akid},secret_access_key=${secret}"
+              echo "from=${spec}" >> "$GITHUB_OUTPUT"
+              echo "to=${spec},mode=max" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if aws s3api list-objects-v2 --bucket production-valerio-ci-build-cache --prefix "caper/" --max-keys 1 >/dev/null 2>&1; then
+            spec="type=s3,region=us-east-1,bucket=production-valerio-ci-build-cache,prefix=caper/buildkit,name=api"
+            echo "from=${spec}" >> "$GITHUB_OUTPUT"
+            echo "to=${spec},mode=max" >> "$GITHUB_OUTPUT"
+          elif [[ "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]; then
+            echo "from=type=gha,scope=api" >> "$GITHUB_OUTPUT"
+            echo "to=type=gha,scope=api,mode=max" >> "$GITHUB_OUTPUT"
+          fi
+      # GitHub-hosted runners start empty, so they build in a BuildKit container
+      # backed by R2 (when configured), S3, or GitHub's layer cache.
+      - if: steps.existing.outputs.exists != 'true' && runner.environment == 'github-hosted'
+        uses: docker/setup-buildx-action@v3
         with:
-          name: caper-api-image
-          path: ${{ runner.temp }}
-      - name: Load the tested image
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+      - if: steps.existing.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          target: api
+          platforms: linux/arm64
+          load: true
+          tags: caper-api:test
+          cache-from: ${{ steps.buildcache.outputs.from }}
+          cache-to: ${{ steps.buildcache.outputs.to }}
+      - name: Verify public health, protected accounts, and retired demo routes
         if: steps.existing.outputs.exists != 'true'
-        run: docker load --input "$RUNNER_TEMP/caper-api.tar.gz"
+        run: |
+          set -euo pipefail
+          container="$(docker run -d -p 3001:3001 caper-api:test)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3001/health; then break; fi
+            sleep 0.25
+          done
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/health)" = 204
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/account/me)" = 401
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/media/status)" = 404
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"name":"test"}' http://127.0.0.1:3001/api/media/join)" = 404
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/chat/general)" = 404
+      - name: Verify independent gateway entrypoint without secrets
+        if: steps.existing.outputs.exists != 'true'
+        run: |
+          set -euo pipefail
+          container="$(docker run -d -p 3002:3002 caper-api:test --gateway)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3002/health; then break; fi
+            sleep 0.25
+          done
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/health)" = 204
+          test "$(curl --silent --show-error -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/readyz)" = 503
       - uses: aws-actions/amazon-ecr-login@v2.1.6
-        if: steps.existing.outputs.exists != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists != 'true'
       - name: Publish separately from the website
-        if: steps.existing.outputs.exists != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists != 'true'
         run: |
           docker tag caper-api:test "$ECR:api-$GITHUB_SHA"
           docker push "$ECR:api-$GITHUB_SHA"
       - name: Record immutable image
         id: record
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
         run: |
           set -euo pipefail
-          digest="$(aws ecr describe-images --repository-name production/caper --image-ids "imageTag=api-$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+          digest="${EXISTING_DIGEST:-}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            digest="$(aws ecr describe-images --repository-name production/caper --image-ids "imageTag=api-$GITHUB_SHA" --query 'imageDetails[0].imageDigest' --output text)"
+          fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf '### Published API image\n\n`%s:api-%s@%s`\n' "$ECR" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/actions/ship
       - name: Ship to production
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/ship
         with:
           repository: caper

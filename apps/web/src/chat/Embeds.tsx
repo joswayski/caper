@@ -332,14 +332,13 @@ export function DraftEmbed({ embed, onRemove }: { embed: ChatEmbed; onRemove: ()
   );
 }
 
-/** A message's link preview cards, drawn from blocks; unknown blocks are skipped.
- * Cards the row had when it was first drawn (history, a row scrolled back into
- * view, a send that carried its composer card) appear in place; cards that load
- * while it is on screen fade in. */
-export const MessageEmbeds = memo(function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
-  const [initial] = useState(() => new Set(embeds.map((embed) => embed.url)));
+const EMPTY_URLS: ReadonlySet<string> = new Set();
+
+function MessageEmbedsBody({ embeds, initiallyEmpty }: { embeds: ChatEmbed[]; initiallyEmpty: boolean }) {
+  const [initial] = useState<ReadonlySet<string>>(() =>
+    initiallyEmpty ? EMPTY_URLS : new Set(embeds.map((embed) => embed.url)),
+  );
   const mediaMenu = useMediaContextMenu();
-  if (!embeds.length) return null;
   return (
     // The row opens message actions on click; playing or following a card only does that.
     <div className="chat-embeds" onClick={(event) => event.stopPropagation()}>
@@ -349,4 +348,14 @@ export const MessageEmbeds = memo(function MessageEmbeds({ embeds }: { embeds: C
       {mediaMenu.node}
     </div>
   );
+}
+
+/** A message's link preview cards, drawn from blocks; unknown blocks are skipped.
+ * Cards the row had when it was first drawn (history, a row scrolled back into
+ * view, a send that carried its composer card) appear in place; cards that load
+ * while it is on screen fade in. */
+export const MessageEmbeds = memo(function MessageEmbeds({ embeds }: { embeds: ChatEmbed[] }) {
+  const hadEmbedsOnMount = useRef(embeds.length > 0);
+  if (!embeds.length) return null;
+  return <MessageEmbedsBody embeds={embeds} initiallyEmpty={!hadEmbedsOnMount.current} />;
 });

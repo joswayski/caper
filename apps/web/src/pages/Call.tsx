@@ -27,6 +27,7 @@ import {
   Mic,
   MicOff,
   Maximize,
+  Minimize,
   Phone,
   PhoneOff,
   ScreenShare,
@@ -65,7 +66,7 @@ import type { ChatAuthor, GeneralChatHistory } from "../chat/types";
 import { getVoiceSendOnStop, setVoiceSendOnStop, subscribeVoiceSendOnStop } from "../chat/voice.ts";
 import type { MentionCandidate } from "../chat/mentions";
 import type { Space } from "../spaces/client";
-import Slider from "../components/Slider";
+import VolumeBar from "../components/VolumeBar";
 import PresenceDot from "../components/PresenceDot";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import Tooltip from "../components/Tooltip";
@@ -75,6 +76,7 @@ import { dialogKeyDown } from "../components/dialogKeyboard";
 import { watchPresence as watchAccountPresence, type PresenceStatus } from "../gateway/client";
 import { acquireAudioContext, releaseAudioContext, setPlaybackBlocked } from "../media/audio-context";
 import { PublicCallClient, prepareVoiceJoin } from "../media/client";
+import { appleMobileWebKit } from "../media/microphone";
 import { hasWarmVoice, keepVoiceWarm, stopVoiceWarm } from "../media/warm";
 import { watchPresence } from "../media/presence";
 import { sessionDuration } from "../media/session-duration";
@@ -201,11 +203,12 @@ function getSessionClockSnapshot() {
   return sessionClockNow;
 }
 
-function VoiceSessionTimer({ startedAt }: { startedAt: number }) {
+function VoiceSessionTimer({ startedAt, muted }: { startedAt: number; muted?: boolean }) {
   const now = useSyncExternalStore(subscribeSessionClock, getSessionClockSnapshot, getSessionClockSnapshot);
   return (
     <span
       className="voice-session-timer"
+      data-muted={muted ? "" : undefined}
       role="timer"
       aria-live="off"
       aria-label="Voice session duration"
@@ -305,27 +308,84 @@ function ScreenView({
 }>) {
   const video = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [nativeZoom, setNativeZoom] = useState(false);
+  const [resolution, setResolution] = useState<string>("");
+
   useEffect(() => {
-    if (video.current) video.current.srcObject = stream ?? null;
+    const el = video.current;
+    if (!el) return;
+    el.srcObject = stream ?? null;
+    if (!stream) setResolution("");
+    return () => {
+      el.srcObject = null;
+    };
   }, [stream]);
+
+  useEffect(() => {
+    const onFsChange = () => setFullscreen(document.fullscreenElement === frame.current);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const updateResolution = () => {
+    const el = video.current;
+    if (el && el.videoWidth > 0 && el.videoHeight > 0) {
+      setResolution(`${el.videoWidth}×${el.videoHeight}`);
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement === frame.current) {
+      void document.exitFullscreen();
+    } else {
+      void frame.current?.requestFullscreen();
+    }
+  };
+
   return (
-    <figure ref={frame} className="screen-view" aria-label={self ? "Your shared screen preview" : `${name}’s screen`}>
-      <video ref={video} autoPlay playsInline muted onDoubleClick={() => void frame.current?.requestFullscreen()} />
+    <figure
+      ref={frame}
+      className={`screen-view${nativeZoom ? " native-zoom" : ""}${!stream ? " waiting" : ""}`}
+      aria-label={self ? "Your shared screen preview" : `${name}’s screen`}
+    >
+      <div className="screen-view-stage" onDoubleClick={toggleFullscreen}>
+        <video ref={video} autoPlay playsInline muted onLoadedMetadata={updateResolution} onResize={updateResolution} />
+      </div>
       {!stream && (
-        <p className="screen-view-waiting">
-          {self ? "Starting your screen preview…" : `Connecting to ${name}’s screen…`}
-        </p>
+        <div className="screen-view-waiting">
+          <span className="screen-view-waiting-icon" aria-hidden="true">
+            <ScreenShare />
+          </span>
+          <p>{self ? "Starting your screen preview…" : `Connecting to ${name}’s screen…`}</p>
+        </div>
       )}
-      <figcaption>
+      <figcaption className="screen-view-dock">
         <span className="live-dot" aria-hidden="true" />
         <strong>{self ? "Your screen" : name}</strong>
+        {resolution && <span className="screen-dock-res">{resolution}</span>}
+        <span className="screen-dock-divider" aria-hidden="true" />
         {self && (
           <Tooltip content={audio ? "Sharing audio" : "Audio off"}>
-            <span className="voice-icon-button" aria-label={audio ? "Sharing audio" : "Audio off"}>
+            <span
+              className={`screen-dock-status${audio ? " active" : ""}`}
+              aria-label={audio ? "Sharing audio" : "Audio off"}
+            >
               {audio ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
             </span>
           </Tooltip>
         )}
+        <Tooltip content={nativeZoom ? "Fit to frame" : "Actual size (1:1)"}>
+          <button
+            type="button"
+            className={`screen-dock-pill${nativeZoom ? " active" : ""}`}
+            aria-pressed={nativeZoom}
+            aria-label={nativeZoom ? "Fit shared screen to frame" : "Show shared screen at actual size"}
+            onClick={() => setNativeZoom((value) => !value)}
+          >
+            {nativeZoom ? "1:1" : "Fit"}
+          </button>
+        </Tooltip>
         {self && onHidePreview && (
           <Tooltip content="Hide preview">
             <button
@@ -338,25 +398,32 @@ function ScreenView({
             </button>
           </Tooltip>
         )}
-        <Tooltip content="Full screen">
+        <Tooltip content={fullscreen ? "Exit full screen" : "Full screen"}>
           <button
             type="button"
             className="voice-icon-button"
-            aria-label={self ? "Show your screen preview full screen" : `Show ${name}’s screen full screen`}
-            onClick={() => void frame.current?.requestFullscreen()}
+            aria-label={
+              fullscreen
+                ? "Exit full screen"
+                : self
+                  ? "Show your screen preview full screen"
+                  : `Show ${name}’s screen full screen`
+            }
+            onClick={toggleFullscreen}
           >
-            <Maximize aria-hidden="true" />
+            {fullscreen ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
           </button>
         </Tooltip>
         {self ? (
-          <button type="button" className="secondary" onClick={onClose}>
-            Stop sharing
+          <button type="button" className="screen-dock-stop" onClick={onClose}>
+            <ScreenShareOff aria-hidden="true" />
+            <span>Stop sharing</span>
           </button>
         ) : (
           <Tooltip content="Stop watching">
             <button
               type="button"
-              className="voice-icon-button"
+              className="voice-icon-button screen-dock-close"
               aria-label={`Stop watching ${name}’s screen`}
               onClick={onClose}
             >
@@ -377,14 +444,26 @@ function ShareCheck({
 }: Readonly<{ deadline: number; onKeep: () => void; onStop: () => void }>) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    let timer: number | undefined;
     const tick = () => {
       if (!document.hidden) setNow(Date.now());
     };
-    const timer = window.setInterval(tick, 1_000);
-    document.addEventListener("visibilitychange", tick);
+    const sync = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+      } else {
+        tick();
+        timer ??= window.setInterval(tick, 1_000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
     };
   }, []);
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
@@ -563,6 +642,13 @@ function AudioOutput({
   const ref = useRef<HTMLAudioElement>(null);
   const gainRef = useRef<GainNode | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  // Direct <audio srcObject> playback avoids an extra 48 kHz Web Audio graph and
+  // dummy sink element for every remote speaker at <= 100% volume on desktop.
+  // Only engage GainNode when boosting above 100% or adjusting volume on iOS
+  // WebKit where HTMLAudioElement.volume is read-only.
+  const needsWebAudio = volume > 100 || (appleMobileWebKit() && volume !== 100);
   const [blocked, setBlocked] = useState(false);
   const [deviceError, setDeviceError] = useState(false);
   useEffect(() => {
@@ -574,6 +660,24 @@ function AudioOutput({
     const element = ref.current;
     if (!element) return;
     let cancelled = false;
+    const currentVolume = volumeRef.current;
+    if (!needsWebAudio) {
+      element.srcObject = stream;
+      element.volume = Math.min(currentVolume / 100, 1);
+      void element
+        .play()
+        .then(() => {
+          if (!cancelled) setBlocked(false);
+        })
+        .catch((error: unknown) => {
+          if (cancelled || (error instanceof DOMException && error.name === "AbortError")) return;
+          setBlocked(true);
+        });
+      return () => {
+        cancelled = true;
+        element.srcObject = null;
+      };
+    }
     // Chromium delivers silence from a remote WebRTC stream into Web Audio unless
     // that stream is also attached to a media element. This muted sink never plays.
     const sink = new Audio();
@@ -590,7 +694,7 @@ function AudioOutput({
       gain = context.createGain();
       destination = context.createMediaStreamDestination();
       source.connect(gain).connect(destination);
-      gain.gain.value = volume / 100;
+      gain.gain.value = currentVolume / 100;
       gainRef.current = gain;
       contextRef.current = context;
       element.srcObject = destination.stream;
@@ -609,7 +713,7 @@ function AudioOutput({
       if (context) releaseAudioContext(context);
       context = undefined;
       element.srcObject = stream;
-      element.volume = Math.min(volume / 100, 1);
+      element.volume = Math.min(currentVolume / 100, 1);
       void element
         .play()
         .then(() => {
@@ -632,7 +736,7 @@ function AudioOutput({
       contextRef.current = null;
       if (context) releaseAudioContext(context);
     };
-  }, [stream]);
+  }, [stream, needsWebAudio]);
   useEffect(() => {
     const gain = gainRef.current;
     if (gain) gain.gain.setValueAtTime(volume / 100, gain.context.currentTime);
@@ -804,6 +908,8 @@ interface CallProps {
   answerCall?: { id: string; at: number };
   /** The conversation your call is in, as it changes, and its space; undefined when not in one. */
   onCallChange?: (channelId: string | undefined, spaceId: string | undefined) => void;
+  /** Shown in a solo space's empty channel so creators can invite friends in one click. */
+  onInvitePeople?: () => void;
 }
 
 export default function Call({
@@ -848,6 +954,7 @@ export default function Call({
   onBlockAuthor,
   answerCall,
   onCallChange,
+  onInvitePeople,
 }: CallProps = {}) {
   const voiceSendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
   const [state, setState] = useState(initialState);
@@ -1055,6 +1162,8 @@ export default function Call({
   // Your call card's full list of people (with per-person audio), opened by a
   // right-click or long press on its faces; a plain press opens the call's chat.
   const [everyoneOpen, setEveryoneOpen] = useState(false);
+  // Your call's card lists everyone inline, each with their volume under their name.
+  const [cardExpanded, setCardExpanded] = useState(false);
   const everyoneRef = useRef<HTMLDivElement>(null);
   const [publicParticipants, setPublicParticipants] = useState<Record<string, PublicPresence>>({});
   const [channelRosters, setChannelRosters] = useState<Record<string, PublicPresence>>({});
@@ -1247,7 +1356,10 @@ export default function Call({
     };
   }, [everyoneOpen, volumeParticipant]);
   useEffect(() => {
-    if (idle) setEveryoneOpen(false);
+    if (idle) {
+      setEveryoneOpen(false);
+      setCardExpanded(false);
+    }
   }, [idle]);
 
   useEffect(() => {
@@ -1771,9 +1883,11 @@ export default function Call({
     setVoiceError(undefined);
     if (clientRoot.current !== root || !idle) {
       const previous = clientRef.current!;
+      const preparedNoise = previous.detachPreparedNoise();
       previous.destroy();
       const client = createClient(root);
       client.copyAudioPreferencesFrom(previous);
+      client.adoptPreparedNoise(preparedNoise);
     }
     setVoiceChannel(target);
     // Without Speak, join muted rather than opening and then muting the microphone.
@@ -1804,7 +1918,7 @@ export default function Call({
   }, [keepWarm, mediaRoot]);
   useEffect(() => () => stopVoiceWarm(), []);
   /** The pointer or focus is on Join itself: also initialize the noise model.
-   * It holds about 110 MB, so it is not kept while nobody is joining. */
+   * It holds about 60 MB, so it is not kept while nobody is joining. */
   const prepareJoin = (channelId?: string) => {
     if (available === true && engaged) clientRef.current?.prepareMicrophone();
     prepareChannel(channelId);
@@ -1932,9 +2046,12 @@ export default function Call({
     person.id === state.selfId
       ? !!state.screenShare?.published
       : !!person.sharing || !!person.tracks?.some((track) => track.kind === "screen");
-  const renderRoster = (people: typeof roster, own: boolean, label: string) => (
+  const renderRoster = (people: typeof roster, own: boolean, label: string, inline = false) => (
     <ul
-      className={own && volumeParticipant ? "volume-menu-open" : undefined}
+      className={
+        [inline && "channel-people", own && volumeParticipant && "volume-menu-open"].filter(Boolean).join(" ") ||
+        undefined
+      }
       aria-label={`People in voice in ${label}`}
     >
       {people.map((participant) => {
@@ -1984,7 +2101,12 @@ export default function Call({
                     {participantName}
                     {self ? " (you)" : ""}
                   </strong>
-                  {isSharing(participant) && <span className="participant-live">Live</span>}
+                  {isSharing(participant) && (
+                    <span className="participant-status participant-sharing" title="Sharing their screen">
+                      <ScreenShare aria-hidden="true" />
+                      <span className="sr-only">Sharing their screen</span>
+                    </span>
+                  )}
                   {participantStatus && (
                     <span className="participant-status" title={participantStatus}>
                       {participantListening ? (
@@ -2021,53 +2143,33 @@ export default function Call({
             )}
             {own && self && volumeParticipant === participant.id && (
               <div
-                ref={placeVolumeMenu}
-                className="participant-volume"
-                popover="manual"
+                ref={inline ? undefined : placeVolumeMenu}
+                className={`participant-volume${inline ? " participant-volume-inline" : ""}`}
+                popover={inline ? undefined : "manual"}
                 role="group"
                 aria-label="Your audio settings"
               >
-                <div>
-                  <strong>Input volume</strong>
-                  <output>{state.inputVolume}%</output>
-                </div>
-                <Slider
-                  label="Input volume"
+                <VolumeBar
+                  label="Input"
+                  name="Input volume"
                   value={state.inputVolume}
-                  max={200}
-                  defaultValue={100}
                   onChange={(value) => clientRef.current?.setInputVolume(value)}
                 />
-                <div>
-                  <strong>Output volume</strong>
-                  <output>{outputVolume}%</output>
-                </div>
-                <Slider
-                  label="Output volume"
-                  value={outputVolume}
-                  max={200}
-                  defaultValue={100}
-                  onChange={setOutputVolume}
-                />
+                <VolumeBar label="Output" name="Output volume" value={outputVolume} onChange={setOutputVolume} />
               </div>
             )}
             {own && !self && volumeParticipant === participant.id && (
               <div
-                ref={placeVolumeMenu}
-                className="participant-volume"
-                popover="manual"
+                ref={inline ? undefined : placeVolumeMenu}
+                className={`participant-volume${inline ? " participant-volume-inline" : ""}`}
+                popover={inline ? undefined : "manual"}
                 role="group"
                 aria-label={`${participant.name} local audio settings`}
               >
-                <div>
-                  <strong>User volume</strong>
-                  <output>{participantVolumes[participant.id] ?? 100}%</output>
-                </div>
-                <Slider
-                  label={`${participant.name} volume`}
+                <VolumeBar
+                  label="Volume"
+                  name={`${participant.name} volume`}
                   value={participantVolumes[participant.id] ?? 100}
-                  max={200}
-                  defaultValue={100}
                   onChange={(value) => setParticipantVolumes((current) => ({ ...current, [participant.id]: value }))}
                 />
                 <label className="participant-mute">
@@ -2138,9 +2240,13 @@ export default function Call({
       id: channelId,
       name: channelLabel(channelId),
     };
+    const joiningHere = isOwnCall && state.phase === "joining";
+    const timer = joiningHere
+      ? connectingSignal
+      : startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted={!isOwnCall} />;
     if (isOwnCall) {
       return {
-        live: null,
+        live: timer,
         join: null,
         card: "call",
         frame: (line: ReactNode) => channelSubRow(item, people, startedAt, true, line),
@@ -2148,7 +2254,7 @@ export default function Call({
     }
     if (people.length > 0) {
       return {
-        live: null,
+        live: timer,
         join: null,
         card: "room",
         frame: (line: ReactNode) => channelSubRow(item, people, startedAt, false, line),
@@ -2433,7 +2539,17 @@ export default function Call({
   const openEveryone = (personId?: string) => {
     const { own } = callPeople();
     if (!own) return;
+    setCardExpanded(false);
     setEveryoneOpen(true);
+    setVolumeParticipant(personId);
+  };
+  // Wide sidebars expand your call's card in place; phones keep the sheet.
+  const expandCard = (personId?: string) => {
+    if (narrow) return openEveryone(personId);
+    const { own } = callPeople();
+    if (!own) return;
+    setEveryoneOpen(false);
+    setCardExpanded(true);
     setVolumeParticipant(personId);
   };
   /**
@@ -2457,11 +2573,11 @@ export default function Call({
       isOwn && people.length <= 1
         ? state.phase === "joining"
           ? "Connecting…"
-          : "In voice"
+          : "Just you"
         : !isOwn && onAnotherDevice(people)
           ? ANOTHER_DEVICE
           : liveNames(names);
-    const others = isOwn ? people.filter((person) => person.id !== state.selfId) : [];
+    const expanded = isOwn && cardExpanded && !narrow && !ownPending;
     return (
       <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
         {line ?? (
@@ -2475,43 +2591,57 @@ export default function Call({
             >
               <span>{item.name}</span>
             </button>
+            {startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted={!isOwn} />}
           </div>
         )}
-        <div
-          role="group"
-          className="channel-voice-sub"
-          data-own={isOwn ? "" : undefined}
-          data-pending={ownPending ? "" : undefined}
-          aria-label={`Voice in #${item.name}, ${people.length} in voice${isOwn ? ". Open volume controls" : ""}`}
-          onClick={(event) => {
-            if (cardControl(event.target)) return;
-            // In your call, a face opens that person's volume (yours: your input and output);
-            // the rest of the row lists everyone, or opens the only other person's, or yours alone.
-            if (isOwn) {
-              const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
-              openEveryone(
-                face ?? (others.length === 0 ? state.selfId : others.length === 1 ? others[0].id : undefined),
-              );
-            } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
-          }}
-          onContextMenu={(event) => {
-            if (!isOwn) return;
-            event.preventDefault();
-            openEveryone();
-          }}
-        >
-          <span className="live-stack" aria-hidden="true">
-            {people.slice(0, 3).map(liveFace)}
-            {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
-          </span>
-          <span className="channel-voice-sub-label">
-            <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
-              {summary}
+        {expanded ? (
+          <div className="channel-people-wrap">
+            {renderRoster(people, true, `#${item.name}`, true)}
+            <button
+              type="button"
+              className="channel-people-hide"
+              onClick={() => {
+                setCardExpanded(false);
+                setVolumeParticipant(undefined);
+              }}
+            >
+              Hide
+            </button>
+          </div>
+        ) : (
+          <div
+            role="group"
+            className="channel-voice-sub"
+            data-own={isOwn ? "" : undefined}
+            data-pending={ownPending ? "" : undefined}
+            aria-label={`Voice in #${item.name}, ${people.length} in voice${isOwn ? ". Open volume controls" : ""}`}
+            onClick={(event) => {
+              if (cardControl(event.target)) return;
+              // In your call, a face opens that person's volume (yours: your input and output);
+              // the rest of the row lists everyone, or opens the only other person's, or yours alone.
+              if (isOwn) {
+                const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
+                expandCard(face);
+              } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
+            }}
+            onContextMenu={(event) => {
+              if (!isOwn) return;
+              event.preventDefault();
+              openEveryone();
+            }}
+          >
+            <span className="live-stack" aria-hidden="true">
+              {people.slice(0, 3).map(liveFace)}
+              {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
             </span>
-            {!isOwn && startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-          </span>
-          {!isOwn && voiceAction(item.id, "card")}
-        </div>
+            <span className="channel-voice-sub-label">
+              <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
+                {summary}
+              </span>
+            </span>
+            {!isOwn && voiceAction(item.id, "card")}
+          </div>
+        )}
       </div>
     );
   };
@@ -2531,7 +2661,11 @@ export default function Call({
     const joining = state.phase === "joining";
     const leaving = state.phase === "leaving";
     const statusText = callStatusText();
-    const showTimer = !joining && !leaving && startedAt != null;
+    // While your call's card is listed above, it carries the timer and the people;
+    // the dock keeps only the channel, Share and Leave.
+    const cardShown =
+      voiceHere && !voiceChannel?.direct && !narrow && !!voiceChannels?.some((item) => item.id === voiceChannel?.id);
+    const showTimer = !cardShown && !joining && !leaving && startedAt != null;
     const quietStatus = leaving || statusText === "No answer";
     const liveStatus = statusText === "Calling…" || statusText === "Listening only";
     return (
@@ -2539,6 +2673,7 @@ export default function Call({
         role="group"
         className="voice-drawer"
         data-phase={state.phase}
+        data-compact={cardShown ? "" : undefined}
         data-quiet={quietStatus ? "" : undefined}
         aria-label={`Your call in ${place}`}
         onContextMenu={(event) => {
@@ -2555,44 +2690,47 @@ export default function Call({
             onClick={openCallChat}
           >
             <span className="voice-drawer-title">
+              {cardShown && <span className="voice-drawer-dot" aria-hidden="true" />}
               <strong>{place}</strong>
             </span>
-            <span className="voice-drawer-meta">
-              <span className="voice-drawer-dot" aria-hidden="true" />
-              {statusText ? (
-                <span
-                  className="live-status"
-                  data-quiet={quietStatus ? "" : undefined}
-                  data-live={liveStatus ? "" : undefined}
-                >
-                  {statusText}
-                </span>
-              ) : (
-                !showTimer && (
-                  <span className="live-status" data-live="">
-                    In voice
+            {!cardShown && (
+              <span className="voice-drawer-meta">
+                <span className="voice-drawer-dot" aria-hidden="true" />
+                {statusText ? (
+                  <span
+                    className="live-status"
+                    data-quiet={quietStatus ? "" : undefined}
+                    data-live={liveStatus ? "" : undefined}
+                  >
+                    {statusText}
                   </span>
-                )
-              )}
-              {showTimer && (
-                <>
-                  {statusText && (
+                ) : (
+                  !showTimer && (
+                    <span className="live-status" data-live="">
+                      In voice
+                    </span>
+                  )
+                )}
+                {showTimer && (
+                  <>
+                    {statusText && (
+                      <span className="voice-drawer-sep" aria-hidden="true">
+                        ·
+                      </span>
+                    )}
+                    <VoiceSessionTimer startedAt={startedAt} />
+                  </>
+                )}
+                {elsewhere && voiceSpaceName && (
+                  <>
                     <span className="voice-drawer-sep" aria-hidden="true">
                       ·
                     </span>
-                  )}
-                  <VoiceSessionTimer startedAt={startedAt} />
-                </>
-              )}
-              {elsewhere && voiceSpaceName && (
-                <>
-                  <span className="voice-drawer-sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <small className="voice-drawer-space">{voiceSpaceName}</small>
-                </>
-              )}
-            </span>
+                    <small className="voice-drawer-space">{voiceSpaceName}</small>
+                  </>
+                )}
+              </span>
+            )}
           </button>
           <div className="voice-drawer-actions">
             {narrow && muteToggle}
@@ -2601,7 +2739,7 @@ export default function Call({
             {cardLeaveControl}
           </div>
         </div>
-        {!joining && otherPeople.length > 0 && (
+        {!cardShown && !joining && otherPeople.length > 0 && (
           <button
             type="button"
             className="voice-drawer-others"
@@ -2725,7 +2863,7 @@ export default function Call({
           <button
             type="button"
             className="voice-strip-open"
-            aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open Browse.`}
+            aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open channels.`}
             onClick={onNavigationToggle}
           >
             <span className="voice-strip-title">
@@ -2750,7 +2888,7 @@ export default function Call({
       );
     }
     if (voiceless || !channelJoined) return null;
-    const { people } = helpers.rosterFor(channel?.id);
+    const { people, startedAt } = helpers.rosterFor(channel?.id);
     if (!people.length) return null;
     const elsewhere = helpers.onAnotherDevice(people);
     return (
@@ -2759,6 +2897,7 @@ export default function Call({
           <AudioLines className="live-wave" aria-hidden="true" />
           {/* Your other device's call: the message replaces the count and names. */}
           {!elsewhere && <strong>{people.length} talking</strong>}
+          {startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted />}
           <span className="live-stack" aria-hidden="true">
             {people.slice(0, 3).map(helpers.liveFace)}
           </span>
@@ -2803,6 +2942,14 @@ export default function Call({
     available,
     voiceChannels,
     account,
+    deviceId,
+    identityName,
+    mediaRoot,
+    space?.id,
+    space?.name,
+    engaged,
+    signedIn,
+    demo,
   ]);
   const { participantById, remoteMicStreamByParticipant, remoteScreenStreamByParticipant } = useMemo(() => {
     const byId = new Map<string, (typeof state.participants)[number]>();
@@ -2853,42 +3000,84 @@ export default function Call({
   callActionsRef.current = { prepareJoin, leave, joinChannel, changeMembers: members.change };
   const channelIdForCall = channel?.id;
   const isDirectChannel = !!channel?.direct;
+  const headerChannelCanConnect = isDirectChannel || canConnect(channelIdForCall);
+  const showHeaderVoiceButton = !voiceless && !!channelIdForCall && (isDirectChannel || (channelJoined && !demo));
   const callButton = useMemo(
     () =>
-      isDirectChannel && !voiceless && channelIdForCall ? (
+      showHeaderVoiceButton && channelIdForCall ? (
         <Tooltip
           content={
             inThisCall
-              ? "Leave call"
-              : joinUnavailable
-                ? available === false
-                  ? "Calls aren’t available right now."
-                  : "Checking call availability…"
-                : inVoiceHere > 0
-                  ? "Join the call"
-                  : "Start a call"
+              ? isDirectChannel
+                ? "Leave call"
+                : "Leave voice"
+              : !headerChannelCanConnect
+                ? `You don’t have permission to join voice in #${channel?.name ?? "channel"}`
+                : joinUnavailable
+                  ? available === false
+                    ? isDirectChannel
+                      ? "Calls aren’t available right now."
+                      : "Voice isn’t available right now."
+                    : isDirectChannel
+                      ? "Checking call availability…"
+                      : "Checking voice availability…"
+                  : isDirectChannel
+                    ? inVoiceHere > 0
+                      ? "Join the call"
+                      : "Start a call"
+                    : inVoiceHere > 0
+                      ? `Join voice (${inVoiceHere} in voice)`
+                      : "Join voice"
           }
         >
           <button
             type="button"
             className="member-list-toggle call-toggle"
             data-active={inThisCall ? "" : undefined}
-            aria-label={inThisCall ? "Leave call" : inVoiceHere > 0 ? "Join the call" : "Start a call"}
-            aria-disabled={!inThisCall && joinBlocked}
-            onPointerEnter={() => {
-              if (!inThisCall) callActionsRef.current.prepareJoin(channelIdForCall);
-            }}
-            onClick={() =>
-              inThisCall ? callActionsRef.current.leave() : callActionsRef.current.joinChannel(channelIdForCall)
+            aria-label={
+              inThisCall
+                ? isDirectChannel
+                  ? "Leave call"
+                  : "Leave voice"
+                : isDirectChannel
+                  ? inVoiceHere > 0
+                    ? "Join the call"
+                    : "Start a call"
+                  : `Join voice in #${channel?.name ?? "channel"}`
             }
+            aria-disabled={!inThisCall && (joinBlocked || !headerChannelCanConnect)}
+            onPointerEnter={() => {
+              if (!inThisCall && headerChannelCanConnect) callActionsRef.current.prepareJoin(channelIdForCall);
+            }}
+            onClick={() => {
+              if (inThisCall) callActionsRef.current.leave();
+              else if (headerChannelCanConnect) callActionsRef.current.joinChannel(channelIdForCall);
+            }}
           >
-            {inThisCall ? <PhoneOff aria-hidden="true" /> : <Phone aria-hidden="true" />}
+            {inThisCall ? (
+              <PhoneOff aria-hidden="true" />
+            ) : isDirectChannel ? (
+              <Phone aria-hidden="true" />
+            ) : (
+              <Headphones aria-hidden="true" />
+            )}
           </button>
         </Tooltip>
       ) : (
         false
       ),
-    [isDirectChannel, voiceless, channelIdForCall, inThisCall, joinUnavailable, available, inVoiceHere, joinBlocked],
+    [
+      showHeaderVoiceButton,
+      isDirectChannel,
+      channelIdForCall,
+      channel?.name,
+      headerChannelCanConnect,
+      inThisCall,
+      joinUnavailable,
+      available,
+      inVoiceHere,
+      joinBlocked,
+    ],
   );
   const chatComposerBanner = useMemo(
     () =>
@@ -2916,7 +3105,7 @@ export default function Call({
   const chatHeaderLeading = useMemo(
     () =>
       onNavigationToggle && (
-        <button className="navigation-toggle" type="button" aria-label="Back to Browse" onClick={onNavigationToggle}>
+        <button className="navigation-toggle" type="button" aria-label="Back to channels" onClick={onNavigationToggle}>
           <ArrowLeft aria-hidden="true" />
         </button>
       ),
@@ -3209,7 +3398,7 @@ export default function Call({
                       menuRef={audioMenu === "input" ? audioMenuRef : undefined}
                     >
                       <AudioDevicePicker
-                        title="Input device"
+                        title="Microphone"
                         input
                         devices={devices}
                         value={deviceId}
@@ -3224,14 +3413,10 @@ export default function Call({
                         }}
                       />
                       <div className="volume-control output-volume">
-                        <span>
-                          Input volume <output>{state.inputVolume}%</output>
-                        </span>
-                        <Slider
-                          label="Input volume"
+                        <VolumeBar
+                          label="Input"
+                          name="Input volume"
                           value={state.inputVolume}
-                          max={200}
-                          defaultValue={100}
                           onChange={(value) => clientRef.current?.setInputVolume(value)}
                         />
                       </div>
@@ -3261,24 +3446,15 @@ export default function Call({
                       menuRef={audioMenu === "output" ? audioMenuRef : undefined}
                     >
                       {outputSelectable ? (
-                        <AudioDevicePicker
-                          title="Output device"
-                          devices={devices}
-                          value={output}
-                          onChange={setOutput}
-                        />
+                        <AudioDevicePicker title="Speaker" devices={devices} value={output} onChange={setOutput} />
                       ) : (
-                        <p className="noise-status">Choose audio output in system settings.</p>
+                        <p className="noise-status">Switch speakers in your system audio settings.</p>
                       )}
                       <div className="volume-control output-volume">
-                        <span>
-                          Output volume <output>{outputVolume}%</output>
-                        </span>
-                        <Slider
-                          label="Output volume"
+                        <VolumeBar
+                          label="Output"
+                          name="Output volume"
                           value={outputVolume}
-                          max={200}
-                          defaultValue={100}
                           onChange={setOutputVolume}
                         />
                       </div>
@@ -3418,6 +3594,7 @@ export default function Call({
               focusMessage={focusMessage}
               focusThread={focusThread}
               onSent={onSent}
+              onInvitePeople={onInvitePeople}
               visitor={!!channel?.visitor}
               channelId={channel?.id}
               spaceId={channel?.direct ? undefined : spaceId}
@@ -3571,14 +3748,10 @@ export default function Call({
                           }}
                         />
                         <div className="volume-control">
-                          <span>
-                            Input volume <output>{state.inputVolume}%</output>
-                          </span>
-                          <Slider
-                            label="Input volume"
+                          <VolumeBar
+                            label="Input"
+                            name="Input volume"
                             value={state.inputVolume}
-                            max={200}
-                            defaultValue={100}
                             onChange={(value) => clientRef.current?.setInputVolume(value)}
                           />
                         </div>
@@ -3595,14 +3768,10 @@ export default function Call({
                           <p className="noise-status">Switch speakers in your system audio settings.</p>
                         )}
                         <div className="volume-control">
-                          <span>
-                            Output volume <output>{outputVolume}%</output>
-                          </span>
-                          <Slider
-                            label="Output volume"
+                          <VolumeBar
+                            label="Output"
+                            name="Output volume"
                             value={outputVolume}
-                            max={200}
-                            defaultValue={100}
                             onChange={setOutputVolume}
                           />
                         </div>

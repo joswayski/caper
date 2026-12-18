@@ -36,6 +36,8 @@ pub struct Reply {
     pub error: Option<String>,
     /// An uncertain failed send retries with the same message id.
     pub retry_id: Option<String>,
+    /// The client message id of the currently in-flight send, if any.
+    pub active_client_id: Option<String>,
     /// Files staged on the reply, each uploading at once.
     pub files: Vec<caper_client::profile_dm::File>,
     /// A GIF on its way, and what to tell KLIPY once it is sent.
@@ -51,6 +53,7 @@ impl Reply {
             status: None,
             error: None,
             retry_id: None,
+            active_client_id: None,
             files: Vec::new(),
             share: None,
         }
@@ -135,7 +138,7 @@ impl Dialog {
                             .is_some_and(|v| v.uncertain || !v.files.is_empty()))
             }
             Part::Emoji => !self.inbox.as_ref().is_some_and(|v| v.reacting),
-            Part::Field => !self.busy,
+            Part::Field => self.inbox.as_ref().is_some_and(|v| v.editable),
             Part::LinkAction(ATTACH) => self.inbox.as_ref().is_some_and(|v| {
                 v.editable
                     && v.picking.is_none()
@@ -297,6 +300,7 @@ impl Dialog {
                 unsafe { l.SetMaxHeight(18.0)? };
                 crate::text::draw(dc, &l, x, y, &g.brushes.text);
                 let l = layout(g, status, &g.formats.direct_note, w.max(1.0))?;
+                unsafe { l.SetMaxHeight(15.0)? };
                 let brush = if *failed {
                     &g.brushes.error
                 } else {
@@ -346,11 +350,7 @@ impl App {
         if self.inbox_gifs_open() {
             self.close_gifs(false);
         }
-        let kept = self
-            .live
-            .as_mut()
-            .and_then(|l| l.activity_reply.take())
-            .is_some();
+        let kept = self.live.as_mut().is_some_and(|l| l.drop_activity_reply());
         self.close_dialog();
         if kept {
             self.open_inbox();
@@ -462,7 +462,8 @@ impl App {
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => Some(Vec::new()),
             _ => None,
         };
-        if paths.is_some() {
+        let picked_answered = paths.is_some();
+        if picked_answered {
             v.picking = None;
         }
         let shown = v.files.clone();
@@ -480,7 +481,7 @@ impl App {
             .and_then(|l| l.activity_reply.as_ref())
             .map(inbox_files)
             .unwrap_or_default();
-        if now != shown {
+        if picked_answered || now != shown {
             self.inbox_reply_changed(false);
         }
     }
@@ -498,6 +499,9 @@ impl App {
         if self.inbox_react_open() {
             self.close_picker();
             return self.focus_inbox_field();
+        }
+        if self.inbox_gifs_open() {
+            self.close_gifs(false);
         }
         let Some((x, y, _, h)) = self.dialog.as_ref().and_then(|d| d.part_rect(Part::Emoji)) else {
             return;

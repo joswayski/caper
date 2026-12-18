@@ -305,12 +305,55 @@ async fn mac_share_sound_publishes_from_its_own_session() {
     );
 
     // Fresh TURN credentials restart ICE on the sound's own session, and only
-    // with the call's current TURN generation.
-    let restart = |generation: &Value| json!({"generation":generation,"sessionDescription":{"type":"offer","sdp":"v=0"}});
+    // with the call's current TURN generation and a single sendonly audio MID.
+    let restart_sdp = |generation: &Value, sdp: &str| json!({"generation":generation,"sessionDescription":{"type":"offer","sdp":sdp}});
+    let valid_sound_sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendonly\r\n";
+    let restart = |generation: &Value| restart_sdp(generation, valid_sound_sdp);
     let stale = json!(Uuid::new_v4());
     assert_eq!(
         post(&s, "share-audio-restart", ta, restart(&stale)).await.0,
         StatusCode::CONFLICT
+    );
+    // Reject unvalidated/malformed/extra-track SDPs before contacting provider.
+    for bad_sdp in [
+        "v=0",
+        "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:9\r\na=sendonly\r\n",
+        "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendrecv\r\n",
+        "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=sendonly\r\n",
+        "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendonly\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=sendonly\r\n",
+    ] {
+        assert_eq!(
+            post(
+                &s,
+                "share-audio-restart",
+                ta,
+                restart_sdp(&a["turn"]["generation"], bad_sdp),
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST,
+            "should reject bad share-audio-restart SDP: {bad_sdp:?}"
+        );
+    }
+    // Main-session restart_ice must not treat the separate-session `sound:0`
+    // entry as a valid main-session sendonly MID.
+    assert_eq!(
+        post(
+            &s,
+            "restart-ice",
+            ta,
+            json!({
+                "generation": a["turn"]["generation"],
+                "sequence": 1,
+                "sessionDescription": {
+                    "type": "offer",
+                    "sdp": "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:sound:0\r\na=sendonly\r\n"
+                }
+            }),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
     );
     let (status, restarted) = post(
         &s,

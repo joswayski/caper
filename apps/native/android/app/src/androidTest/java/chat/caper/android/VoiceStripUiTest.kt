@@ -165,12 +165,15 @@ class VoiceStripUiTest {
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(390.dp)) {
-                    VoiceJoinStrip("design", people, action.value, join = { joined++ }, prepare = { prepared++ })
+                    VoiceJoinStrip("design", people, action.value, join = { joined++ }, prepare = { prepared++ },
+                        sessionStartedAt = System.currentTimeMillis() - 90_000)
                 }
             }
         }
 
         compose.onNodeWithText("4 talking").assertExists()
+        // The room's timer, as on its channel card.
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Join").assertExists()
         compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled().assertHeightIsAtLeast(40.dp).performClick()
         compose.runOnIdle { assertEquals(1, joined); assertEquals(1, prepared) }

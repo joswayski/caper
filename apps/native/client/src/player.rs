@@ -1,4 +1,5 @@
-//! In-app video and voice playback. The bundled FFmpeg decodes in two processes: video
+//! In-app video and voice playback. The bundled FFmpeg (Windows: caper-media)
+//! decodes in two processes: video
 //! as raw BGRA frames at a constant rate, audio as 48 kHz stereo float PCM.
 //! Audio plays through rodio and is the clock; frames show when the clock
 //! reaches them. Without audio, a wall clock stands in. Seeking restarts both
@@ -460,22 +461,35 @@ impl Session {
             });
         }
         let mut command = crate::ffmpeg::command(&player.binary);
-        command.args(["-loglevel", "error"]);
-        if player.looping {
-            command.args(["-stream_loop", "-1"]);
-        }
-        if start_ms > 0 {
-            command.args(["-ss", &seek]);
+        if crate::ffmpeg::is_helper(&player.binary) {
+            command.args([
+                "video",
+                &player.input,
+                &start_ms.to_string(),
+                &width.to_string(),
+                &height.to_string(),
+                &player.fps.to_string(),
+                if player.looping { "1" } else { "0" },
+            ]);
+        } else {
+            command.args(["-loglevel", "error"]);
+            if player.looping {
+                command.args(["-stream_loop", "-1"]);
+            }
+            if start_ms > 0 {
+                command.args(["-ss", &seek]);
+            }
+            command
+                .args(["-i", &player.input])
+                .args(["-map", "0:v:0", "-an", "-sn"])
+                .args([
+                    "-vf",
+                    &format!("scale={width}:{height}:flags=bilinear,format=bgra"),
+                ])
+                .args(["-r", &format!("{}", player.fps), "-fps_mode", "cfr"])
+                .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]);
         }
         let mut video = command
-            .args(["-i", &player.input])
-            .args(["-map", "0:v:0", "-an", "-sn"])
-            .args([
-                "-vf",
-                &format!("scale={width}:{height}:flags=bilinear,format=bgra"),
-            ])
-            .args(["-r", &format!("{}", player.fps), "-fps_mode", "cfr"])
-            .args(["-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -593,10 +607,17 @@ impl Audio {
     /// `None` when the decoder cannot start; a video without sound starts
     /// fine and finishes at once.
     fn start(player: &Player, seek: &str, play: bool) -> Option<Self> {
-        let mut child = crate::ffmpeg::command(&player.binary)
-            .args(["-loglevel", "error", "-ss", seek, "-i", &player.input])
-            .args(["-map", "0:a:0?", "-vn", "-sn", "-ac", "2", "-ar", "48000"])
-            .args(["-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"])
+        let mut command = crate::ffmpeg::command(&player.binary);
+        if crate::ffmpeg::is_helper(&player.binary) {
+            let start = seek.trim_end_matches("ms");
+            command.args(["audio", &player.input, start]);
+        } else {
+            command
+                .args(["-loglevel", "error", "-ss", seek, "-i", &player.input])
+                .args(["-map", "0:a:0?", "-vn", "-sn", "-ac", "2", "-ar", "48000"])
+                .args(["-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]);
+        }
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()

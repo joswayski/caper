@@ -437,8 +437,9 @@ import AppKit
         open.frame = bounds; text.preferredMaxLayoutWidth = max(1, bounds.width - 20)
         text.frame = NSRect(x: 10, y: (bounds.height - text.fittingSize.height) / 2, width: max(1, bounds.width - 20), height: text.fittingSize.height)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        // The label's own width: a wrapping field's fitting width can be its whole line.
-        let label = NSSize(width: ceil(text.attributedStringValue.size().width), height: text.fittingSize.height)
+        // The label's own width: a wrapping field's fitting width can be its whole line,
+        // while still staying clamped inside the tile when wrapped onto multiple lines.
+        let label = NSSize(width: min(max(1, bounds.width - 20), ceil(text.attributedStringValue.size().width)), height: text.fittingSize.height)
         spoilerPlate.frame = NSRect(x: bounds.midX - label.width / 2 - 10, y: bounds.midY - label.height / 2 - 7, width: label.width + 20, height: label.height + 14)
         CATransaction.commit()
         badge.frame = NSRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
@@ -458,11 +459,17 @@ import UIKit
     private var files: [ChatAttachment] = []
     private var tiles: [String: UIKitSentFile] = [:]
     private var revealed: Set<String> = []
+    private var displayed = true
     private var lastHeight: CGFloat = 0
     init(chat: ChatModel?, available: (() -> Bool)? = nil, show: @escaping (MediaViewerRequest) -> Void) {
         self.chat = chat; self.available = available; self.show = show; super.init(frame: .zero)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    func setDisplayed(_ displayed: Bool) {
+        guard self.displayed != displayed else { return }
+        self.displayed = displayed
+        for tile in tiles.values { tile.setDisplayed(displayed) }
+    }
     func update(_ files: [ChatAttachment]) {
         self.files = files; let ids = Set(files.map(\.id)); revealed.formIntersection(ids)
         for id in tiles.keys.filter({ !ids.contains($0) }) { tiles.removeValue(forKey: id)?.removeFromSuperview() }
@@ -471,6 +478,7 @@ import UIKit
             if tiles[file.id] == nil {
                 tiles[file.id] = tile; addSubview(tile)
                 tile.available = available
+                tile.setDisplayed(displayed)
                 tile.heightChanged = { [weak self] in self?.setNeedsLayout(); self?.invalidateIntrinsicContentSize(); self?.heightChanged?() }
             }
             tile.update(file, revealed: revealed.contains(file.id))
@@ -514,6 +522,7 @@ import UIKit
     private let open = UIButton(type: .custom), hide: UIButton
     private var file: ChatAttachment?
     private var revealed = false
+    private var displayed = true
     private var generation = 0
     private var lifecycleObservers: [NSObjectProtocol] = []
     init(chat: ChatModel?, activate: @escaping () -> Void, hide: @escaping () -> Void) {
@@ -535,7 +544,10 @@ import UIKit
                 MainActor.assumeIsolated { self?.media.setHidden(true) }
             },
             center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.media.setHidden(false) }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.media.setHidden(!self.displayed)
+                }
             },
         ]
     }
@@ -558,12 +570,16 @@ import UIKit
         if file?.spoiler == true && !revealed { return 80 }
         return max(64, text.sizeThatFits(CGSize(width: max(1, width - 20), height: .greatestFiniteMagnitude)).height + 24)
     }
+    func setDisplayed(_ displayed: Bool) {
+        self.displayed = displayed
+        media.setHidden(!displayed || UIApplication.shared.applicationState == .background)
+    }
     func toggleAudio() { media.toggleAudio() }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         generation += 1
         if window != nil {
-            media.setHidden(UIApplication.shared.applicationState == .background)
+            media.setHidden(!displayed || UIApplication.shared.applicationState == .background)
             if voice == nil { media.start() }
             observe(generation)
         } else {

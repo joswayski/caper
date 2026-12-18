@@ -74,13 +74,18 @@ export function VoicePlayer({
   const progress = duration ? Math.min(1, currentPosition / duration) : 0;
   const started = playing || currentPosition > 0;
   positionRef.current = currentPosition;
+  const canvasSizeRef = useRef({ w: 0, h: 0 });
 
   const paintWave = useCallback(
     (nextProgress: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      let { w, h } = canvasSizeRef.current;
+      if (!w || !h) {
+        w = canvas.clientWidth;
+        h = canvas.clientHeight;
+        canvasSizeRef.current = { w, h };
+      }
       if (!w || !h) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const cw = Math.round(w * dpr);
@@ -99,10 +104,15 @@ export function VoicePlayer({
   );
 
   useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas) canvasSizeRef.current = { w: canvas.clientWidth, h: canvas.clientHeight };
     paintWave(progress);
     const element = wave.current;
     if (!element) return;
     const observer = new ResizeObserver(() => {
+      if (canvasRef.current) {
+        canvasSizeRef.current = { w: canvasRef.current.clientWidth, h: canvasRef.current.clientHeight };
+      }
       const current = duration ? Math.min(1, positionRef.current / duration) : 0;
       paintWave(current);
     });
@@ -118,8 +128,19 @@ export function VoicePlayer({
     let lastSecond = -1;
     // About 30 draws a second, each on a frame: waking for every frame of a 120 Hz
     // display only to skip three of four would cost more than the drawing.
+    const stopLoop = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      clearTimeout(timer);
+      timer = undefined;
+    };
     const tick = () => {
-      timer = setTimeout(() => (frame = requestAnimationFrame(tick)), 32);
+      frame = 0;
+      if (document.hidden) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!document.hidden) frame = requestAnimationFrame(tick);
+      }, 32);
       const element = audio.current;
       if (!element) return;
       const ms = element.currentTime * 1_000;
@@ -143,10 +164,15 @@ export function VoicePlayer({
         }
       }
     };
-    frame = requestAnimationFrame(tick);
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else if (!frame && !timer) frame = requestAnimationFrame(tick);
+    };
+    if (!document.hidden) frame = requestAnimationFrame(tick);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
+      stopLoop();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [playing, duration, paintWave]);
   useEffect(() => {

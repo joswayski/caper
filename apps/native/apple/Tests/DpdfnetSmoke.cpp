@@ -24,6 +24,6 @@ int main(int argc, char **argv) {
     }
     std::fclose(fixture);
     CaperDpdfnetDestroy(engine);
-    std::printf("native ONNX 48 kHz PCM: %d nonzero samples after warmup\n", nonzero);
+    std::printf("native DPDFNet 48 kHz PCM: %d nonzero samples after warmup\n", nonzero);
     return nonzero > 100 ? 0 : 4;
 }

@@ -680,6 +680,7 @@ impl App {
         match result {
             Ok(Some(preview)) => {
                 d.invite = Some(Box::new(preview));
+                d.error = None;
                 d.field.focused = false;
             }
             Ok(None) => return self.close_dialog(),

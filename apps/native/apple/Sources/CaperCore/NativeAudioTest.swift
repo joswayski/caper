@@ -278,11 +278,9 @@ import AppKit
         guard let self else { return }
         Task { [state = self.state] in await state.voice.refreshAudioDevices() }
     }
-    private let inputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100)
-    private let outputGain = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100)
+    private let inputGain = AppKitVolumeBar(label: "Input")
+    private let outputGain = AppKitVolumeBar(label: "Output")
     private let strength = AppKitCaperSlider(value: 25, minValue: 0, maxValue: 100, defaultValue: 25)
-    private let inputLabel = AppKitKit.label("", size: 12)
-    private let outputLabel = AppKitKit.label("", size: 12)
     private let strengthLabel = AppKitKit.label("", size: 12)
     private let status = AppKitKit.label("", size: 12, color: AppKitKit.error)
     private let elapsed = AppKitKit.label("", size: 12, color: AppKitKit.muted)
@@ -308,16 +306,10 @@ import AppKit
 
         input.setAccessibilityIdentifier("audio-input-device")
         output.setAccessibilityIdentifier("audio-output-device")
-        inputGain.setAccessibilityLabel("Input volume")
         inputGain.setAccessibilityIdentifier("settings-input-volume")
-        inputGain.onChange = { [weak self] next in
-            self?.state.voice.setInputGain(Int(next.rounded()))
-        }
-        outputGain.setAccessibilityLabel("Output volume")
+        inputGain.onChange = { [weak self] next in self?.state.voice.setInputGain(next) }
         outputGain.setAccessibilityIdentifier("settings-output-volume")
-        outputGain.onChange = { [weak self] next in
-            self?.state.voice.setOutputGain(Int(next.rounded()))
-        }
+        outputGain.onChange = { [weak self] next in self?.state.voice.setOutputGain(next) }
         strength.setAccessibilityLabel("Voice processing")
         strength.onChange = { [weak self] next in
             self?.state.voice.setVoiceProcessingStrength(Int(next.rounded()))
@@ -358,8 +350,8 @@ import AppKit
             self?.tick()
         }
 
-        let mic = AppKitSettingsDialog.group([input, inputLabel, inputGain], label: "Microphone", spacing: 10)
-        let out = AppKitSettingsDialog.group([output, outputLabel, outputGain], label: "Speaker", spacing: 10)
+        let mic = AppKitSettingsDialog.group([input, inputGain], label: "Microphone", spacing: 10)
+        let out = AppKitSettingsDialog.group([output, outputGain], label: "Speaker", spacing: 10)
         let columns = NSStackView(views: [mic, out])
         columns.orientation = .horizontal
         columns.alignment = .top
@@ -478,11 +470,9 @@ import AppKit
         input.isEnabled = !mic.recording && !state.preparing
         output.isEnabled = !mic.recording && !state.preparing
         refreshBtn.isEnabled = !mic.recording && !state.preparing
-        inputGain.value = Double(voice.inputGain)
-        outputGain.value = Double(voice.outputGain)
+        inputGain.value = voice.inputGain
+        outputGain.value = voice.outputGain
         strength.value = Double(voice.voiceProcessingStrength)
-        inputLabel.stringValue = "Microphone volume · \(voice.inputGain)%"
-        outputLabel.stringValue = "Speaker volume · \(voice.outputGain)%"
         strengthLabel.stringValue = "Voice enhancement · \(voice.voiceProcessingStrength)%"
         strength.isEnabled = !mic.recording
         speaker.title = state.speaker.playing ? "Stop test" : "Test speakers"
@@ -707,8 +697,8 @@ import MediaPlayer
 @MainActor final class UIKitAudioTest: UIKitMessageDialog {
     private let state: NativeAudioTest
     private let debugEnabled: Bool
-    private let inputGain = UISlider(), outputGain = UISlider(), strength = UISlider()
-    private let inputLabel = UIKitMessageDialog.label(""), outputLabel = UIKitMessageDialog.label(""), strengthLabel = UIKitMessageDialog.label("")
+    private let inputGain = UIKitVolumeBar(label: "Input"), outputGain = UIKitVolumeBar(label: "Output"), strength = UISlider()
+    private let strengthLabel = UIKitMessageDialog.label("")
     private let inputRoute = UIKitMessageDialog.label(""), outputRoute = UIKitMessageDialog.label("")
     private let status = UIKitMessageDialog.label("", error: true), elapsed = UIKitMessageDialog.label(""), diagnostics = UIKitMessageDialog.label("")
     private let waveView = UIKitAudioStudioWave()
@@ -731,15 +721,15 @@ import MediaPlayer
         super.viewDidLoad()
         view.accessibilityIdentifier = "audio-preferences-sheet"
         body.superview?.accessibilityIdentifier = "audio-preferences-controls"
-        for (slider, label, tag) in [(inputGain, "Input volume", 0), (outputGain, "Output volume", 1), (strength, "Voice processing", 2)] {
-            slider.minimumValue = 0
-            slider.maximumValue = tag == 2 ? 100 : 200
-            slider.tag = tag
-            slider.tintColor = UIColor(CaperTheme.terracottaBright)
-            slider.accessibilityLabel = label
-            slider.addTarget(self, action: #selector(gainChanged(_:)), for: .valueChanged)
-            slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        }
+        inputGain.onChange = { [weak self] next in self?.state.voice.setInputGain(next) }
+        outputGain.onChange = { [weak self] next in self?.state.voice.setOutputGain(next) }
+        for gain in [inputGain, outputGain] { gain.heightAnchor.constraint(equalToConstant: VolumeBar.touchHeight).isActive = true }
+        strength.minimumValue = 0
+        strength.maximumValue = 100
+        strength.tintColor = UIColor(CaperTheme.terracottaBright)
+        strength.accessibilityLabel = "Voice processing"
+        strength.addTarget(self, action: #selector(strengthChanged(_:)), for: .valueChanged)
+        strength.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         let route = MPVolumeView()
         route.showsVolumeSlider = false
         route.tintColor = UIColor(CaperTheme.text)
@@ -796,8 +786,8 @@ import MediaPlayer
             Self.label("Only you can hear audio tests."),
             inputRoute,
             Self.label("Microphone follows the system audio route."),
-            inputLabel, inputGain,
-            output, outputLabel, outputGain,
+            inputGain,
+            output, outputGain,
             soundCheckHeader,
             Self.label("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio."),
             micHeader,
@@ -864,12 +854,10 @@ import MediaPlayer
         let mic = state.microphone
         inputRoute.text = voice.availableInputs.first { $0.id == voice.selectedInputID }?.name ?? "System default"
         outputRoute.text = voice.availableOutputs.first { $0.id == voice.selectedOutputID }?.name ?? "System default"
-        inputGain.value = Float(voice.inputGain)
-        outputGain.value = Float(voice.outputGain)
+        inputGain.value = voice.inputGain
+        outputGain.value = voice.outputGain
         strength.value = Float(voice.voiceProcessingStrength)
-        for slider in [inputGain, outputGain, strength] { slider.accessibilityValue = "\(Int(slider.value))%" }
-        inputLabel.text = "Microphone volume · \(voice.inputGain)%"
-        outputLabel.text = "Speaker volume · \(voice.outputGain)%"
+        strength.accessibilityValue = "\(Int(strength.value))%"
         strengthLabel.text = "Voice enhancement · \(voice.voiceProcessingStrength)%"
         strength.isEnabled = !mic.recording
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
@@ -934,11 +922,8 @@ import MediaPlayer
         }
     }
 
-    @objc private func gainChanged(_ slider: UISlider) {
-        let value = Int(slider.value.rounded())
-        if slider.tag == 0 { state.voice.setInputGain(value) }
-        else if slider.tag == 1 { state.voice.setOutputGain(value) }
-        else { state.voice.setVoiceProcessingStrength(value) }
+    @objc private func strengthChanged(_ slider: UISlider) {
+        state.voice.setVoiceProcessingStrength(Int(slider.value.rounded()))
     }
 
     @objc private func modeChanged(_ control: UISegmentedControl) {

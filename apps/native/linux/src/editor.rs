@@ -39,8 +39,7 @@ const OPEN_SENT: &str = "Open in default app";
 const EDIT_PENDING: &str = "Available when your edit is ready";
 const VIDEO_HINT: &str = "Drawings and text stay on screen for the whole video.";
 const VIDEO_CROP_HINT: &str = "Crop and rotation apply to the whole video.";
-const VIDEO_MARKS_UNAVAILABLE: &str =
-    "Drawing on videos needs a newer FFmpeg than this build includes.";
+const VIDEO_MARKS_UNAVAILABLE: &str = "Drawing on videos isn\u{2019}t available in this build yet.";
 
 /// What is being edited.
 #[derive(Clone)]

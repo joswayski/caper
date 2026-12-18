@@ -48,10 +48,18 @@ const MAX_HEIGHT = 300;
 const COMPACT_MAX_WIDTH = 280;
 const COMPACT_MAX_HEIGHT = 220;
 const compactQuery = typeof matchMedia === "function" ? matchMedia("(max-width: 760px)") : undefined;
+const compactListeners = new Set<() => void>();
+const notifyCompact = () => {
+  for (const listener of compactListeners) listener();
+};
 const subscribeCompact = (listener: () => void) => {
   if (!compactQuery) return () => {};
-  compactQuery.addEventListener("change", listener);
-  return () => compactQuery.removeEventListener("change", listener);
+  if (compactListeners.size === 0) compactQuery.addEventListener("change", notifyCompact);
+  compactListeners.add(listener);
+  return () => {
+    compactListeners.delete(listener);
+    if (compactListeners.size === 0) compactQuery.removeEventListener("change", notifyCompact);
+  };
 };
 const isCompactViewport = () => compactQuery?.matches ?? false;
 function useCompactViewport() {
@@ -360,22 +368,29 @@ function AnimatedVideo({
 const EMPTY_PROGRESS: Record<string, number> = {};
 const EMPTY_LOCAL_PREVIEWS: Record<string, LocalPreview> = {};
 
-export const MessageAttachments = memo(function MessageAttachments({
-  attachments,
-  progress = EMPTY_PROGRESS,
-  localPreviews = EMPTY_LOCAL_PREVIEWS,
-  onExpired,
-  onView,
-}: {
+type MessageAttachmentsProps = {
   attachments: ChatAttachment[];
   progress?: Record<string, number>;
   localPreviews?: Record<string, LocalPreview>;
   onExpired?: (ids: string[]) => void;
   /** Opens a sent image or video in the viewer; pending rows leave it unset. */
   onView?: ViewAttachment;
-}) {
+};
+
+export const MessageAttachments = memo(function MessageAttachments(props: MessageAttachmentsProps) {
+  if (!props.attachments.length) return null;
+  return <MessageAttachmentsBody {...props} />;
+});
+
+function MessageAttachmentsBody({
+  attachments,
+  progress = EMPTY_PROGRESS,
+  localPreviews = EMPTY_LOCAL_PREVIEWS,
+  onExpired,
+  onView,
+}: MessageAttachmentsProps) {
   // Ask for fresh URLs once per attachment if a long-open tab outlives them.
-  const reported = useRef(new Set<string>());
+  const reported = useRef<Set<string> | null>(null);
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
   const root = useRef<HTMLDivElement>(null);
   const focusSpoiler = useRef<string>(undefined);
@@ -400,10 +415,10 @@ export const MessageAttachments = memo(function MessageAttachments({
   const compact = useCompactViewport();
   const [failedLocalPreviews, setFailedLocalPreviews] = useState(() => new Set<string>());
   const mediaMenu = useMediaContextMenu();
-  if (!attachments.length) return null;
   const expired = (attachment: ChatAttachment) => {
-    if (reported.current.has(attachment.id)) return;
-    reported.current.add(attachment.id);
+    const seen = (reported.current ??= new Set());
+    if (seen.has(attachment.id)) return;
+    seen.add(attachment.id);
     onExpired?.([attachment.id]);
   };
   const renderVisibleAttachment = (attachment: ChatAttachment) => {
@@ -621,7 +636,7 @@ export const MessageAttachments = memo(function MessageAttachments({
       {mediaMenu.node}
     </div>
   );
-});
+}
 
 export interface DraftAttachment extends UploadState {
   key: string;

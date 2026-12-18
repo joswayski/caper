@@ -10,8 +10,6 @@ use std::ops::Range;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::*;
 use windows::core::*;
 
 pub use caper_client::custom_emoji::CustomEmoji;
@@ -41,7 +39,6 @@ pub fn inline(text: &str) -> Vec<(Range<usize>, &'static Entry)> {
 /// atlas pages on the GPU: a whole sheet (16 MiB decoded) is never kept, only
 /// the 128 px cells that were drawn.
 struct Atlas {
-    wic: IWICImagingFactory,
     pages: Vec<ID2D1Bitmap1>,
     cells: HashMap<(usize, u32, u32), Option<(usize, u32, u32)>>,
     next: u32,
@@ -127,34 +124,35 @@ pub fn release() {
     ATLAS.with_borrow_mut(|a| *a = None);
 }
 
-/// The converter for a whole sheet in premultiplied BGRA.
-fn sheet_source(wic: &IWICImagingFactory, sheet: usize) -> Option<IWICFormatConverter> {
-    unsafe {
-        let stream = wic.CreateStream().ok()?;
-        stream
-            .InitializeFromMemory(caper_client::emoji::sheet(sheet))
-            .ok()?;
-        let decoder = wic
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let converter = wic.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &decoder.GetFrame(0).ok()?,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        Some(converter)
+/// Converts straight RGBA bytes into premultiplied BGRA in place (the format
+/// Direct2D expects) without routing the full 16 MiB sheet through WIC.
+fn rgba_to_pbgra(px: &mut [u8]) {
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+        let a = u16::from(p[3]);
+        if a < 255 {
+            p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
+            p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
+            p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        }
     }
+}
+
+/// Extracts `entry`'s 128×128 cell from a straight-RGBA sheet and premultiplies
+/// only those 16,384 pixels into BGRA.
+fn extract_cell(sheet: &[u8], stride: usize, entry: &Entry) -> Option<Vec<u8>> {
+    let mut px = Vec::with_capacity((CELL * CELL * 4) as usize);
+    for row in 0..CELL as usize {
+        let start = (entry.y as usize + row) * stride + entry.x as usize * 4;
+        px.extend_from_slice(sheet.get(start..start + CELL as usize * 4)?);
+    }
+    rgba_to_pbgra(&mut px);
+    Some(px)
 }
 
 /// `entry`'s cell out of its whole decoded sheet: decoding it inside a
 /// [`batch`], else only from a sheet a batch kept.
-fn batched_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
+fn batched_cell(entry: &Entry) -> Option<Vec<u8>> {
     SHEETS_OPEN.with_borrow_mut(|sheets| {
         let sheet = match sheets.entry(entry.sheet) {
             Slot::Occupied(open) => open.into_mut(),
@@ -162,26 +160,17 @@ fn batched_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
                 if !IN_BATCH.get() {
                     return None;
                 }
-                let source = sheet_source(wic, entry.sheet)?;
-                let (mut w, mut h) = (0, 0);
-                unsafe { source.GetSize(&mut w, &mut h).ok()? };
-                let mut px = vec![0u8; (w * h * 4) as usize];
-                unsafe { source.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()? };
+                let px = caper_client::emoji::sheet_rgba(entry.sheet)?;
+                let stride = caper_client::emoji::SHEET_EDGE as usize * 4;
                 slot.insert(Sheet {
-                    stride: w as usize * 4,
+                    stride,
                     px,
                     used: false,
                 })
             }
         };
         sheet.used |= IN_BATCH.get();
-        let stride = sheet.stride;
-        let mut px = Vec::with_capacity((CELL * CELL * 4) as usize);
-        for row in 0..CELL as usize {
-            let start = (entry.y as usize + row) * stride + entry.x as usize * 4;
-            px.extend_from_slice(sheet.px.get(start..start + CELL as usize * 4)?);
-        }
-        Some(px)
+        extract_cell(&sheet.px, sheet.stride, entry)
     })
 }
 
@@ -202,34 +191,31 @@ pub fn warm(emoji: Vec<String>) {
         return;
     }
     std::thread::spawn(move || {
-        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-            return;
-        }
-        let cells = unsafe {
-            CoCreateInstance::<_, IWICImagingFactory>(
-                &CLSID_WICImagingFactory,
-                None,
-                CLSCTX_INPROC_SERVER,
-            )
-        }
-        .map(|wic| {
-            emoji
-                .iter()
-                .filter_map(|text| find(text))
-                .filter_map(|entry| {
-                    Some(((entry.sheet, entry.x, entry.y), sheet_cell(&wic, entry)?))
-                })
-                .collect()
-        });
-        if let Ok(cells) = cells {
-            *lock() = (emoji, cells);
-        }
-        unsafe { CoUninitialize() };
+        // Reuse each decoded sheet across multiple quick-reaction emoji on it.
+        let mut sheets: HashMap<usize, Vec<u8>> = HashMap::new();
+        let stride = caper_client::emoji::SHEET_EDGE as usize * 4;
+        let cells = emoji
+            .iter()
+            .filter_map(|text| find(text))
+            .filter_map(|entry| {
+                let sheet = match sheets.entry(entry.sheet) {
+                    Slot::Occupied(open) => open.into_mut(),
+                    Slot::Vacant(slot) => {
+                        slot.insert(caper_client::emoji::sheet_rgba(entry.sheet)?)
+                    }
+                };
+                Some((
+                    (entry.sheet, entry.x, entry.y),
+                    extract_cell(sheet, stride, entry)?,
+                ))
+            })
+            .collect();
+        *lock() = (emoji, cells);
     });
 }
 
 /// Decodes only `entry`'s cell of its sheet (premultiplied BGRA).
-fn decode_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
+fn decode_cell(entry: &Entry) -> Option<Vec<u8>> {
     let key = (entry.sheet, entry.x, entry.y);
     let warm = WARM
         .lock()
@@ -238,26 +224,17 @@ fn decode_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
         return Some(px.clone());
     }
     drop(warm);
-    if let Some(px) = batched_cell(wic, entry) {
+    if let Some(px) = batched_cell(entry) {
         return Some(px);
     }
-    sheet_cell(wic, entry)
+    sheet_cell(entry)
 }
 
-/// `entry`'s cell, decoded from its sheet's rows down to it.
-fn sheet_cell(wic: &IWICImagingFactory, entry: &Entry) -> Option<Vec<u8>> {
-    unsafe {
-        let converter = sheet_source(wic, entry.sheet)?;
-        let mut px = vec![0u8; (CELL * CELL * 4) as usize];
-        let r = WICRect {
-            X: entry.x as i32,
-            Y: entry.y as i32,
-            Width: CELL as i32,
-            Height: CELL as i32,
-        };
-        converter.CopyPixels(&r, CELL * 4, &mut px).ok()?;
-        Some(px)
-    }
+/// `entry`'s cell, decoded from its sheet.
+fn sheet_cell(entry: &Entry) -> Option<Vec<u8>> {
+    let sheet = caper_client::emoji::sheet_rgba(entry.sheet)?;
+    let stride = caper_client::emoji::SHEET_EDGE as usize * 4;
+    extract_cell(&sheet, stride, entry)
 }
 
 impl Atlas {
@@ -273,7 +250,7 @@ impl Atlas {
     }
 
     fn decode_into(&mut self, dc: &ID2D1DeviceContext, entry: &Entry) -> Option<(usize, u32, u32)> {
-        let px = decode_cell(&self.wic, entry)?;
+        let px = decode_cell(entry)?;
         // Browsing the whole picker would otherwise keep every emoji (about
         // 230 MiB): past the cap, start over with the ones drawn from now on.
         // Draws already issued hold their own reference to a dropped page.
@@ -348,11 +325,7 @@ pub fn draw_with(dc: &ID2D1DeviceContext, entry: &Entry, dest: D2D_RECT_F, opaci
     let found = ATLAS.with(|a| {
         let mut a = a.borrow_mut();
         if a.is_none() {
-            let wic = unsafe {
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?
-            };
             *a = Some(Atlas {
-                wic,
                 pages: Vec::new(),
                 cells: HashMap::new(),
                 next: 0,

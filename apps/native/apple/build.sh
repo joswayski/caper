@@ -52,7 +52,7 @@ case "$MODE" in
     [[ "${CAPER_MAC_SHARE_EXTENSION:-true}" != true ]] || test -x "$ROOT/dist/Caper.app/Contents/PlugIns/CaperShare.appex/Contents/MacOS/CaperShare"
     test -f "$ROOT/dist/Caper.app/Contents/Frameworks/WebRTC.framework/WebRTC"
     test -f "$ROOT/dist/Caper.app/Contents/Frameworks/CaperRTCBridge.framework/CaperRTCBridge"
-    test -f "$ROOT/dist/Caper.app/Contents/Frameworks/libonnxruntime.1.23.2.dylib"
+    test ! -e "$ROOT/dist/Caper.app/Contents/Frameworks/libonnxruntime.1.23.2.dylib"
     test -f "$ROOT/dist/Caper.app/Contents/Frameworks/CaperRTCBridge.framework/Resources/dpdfnet8_48khz_hr.onnx"
     test -f "$ROOT/dist/Caper.app/Contents/Resources/WebRTC-LICENSE.txt"
     test -f "$ROOT/dist/Caper.app/Contents/Resources/WebRTC-PATENTS.txt"
@@ -63,7 +63,6 @@ case "$MODE" in
     lipo -archs "$ROOT/dist/Caper.app/Contents/MacOS/Caper" | tr ' ' '\n' | grep -qx "$mac_arch"
     lipo -archs "$ROOT/dist/Caper.app/Contents/Frameworks/WebRTC.framework/WebRTC" | tr ' ' '\n' | grep -qx "$mac_arch"
     lipo -archs "$ROOT/dist/Caper.app/Contents/Frameworks/CaperRTCBridge.framework/CaperRTCBridge" | tr ' ' '\n' | grep -qx "$mac_arch"
-    lipo -archs "$ROOT/dist/Caper.app/Contents/Frameworks/libonnxruntime.1.23.2.dylib" | tr ' ' '\n' | grep -qx "$mac_arch"
     otool -l "$ROOT/dist/Caper.app/Contents/MacOS/Caper" | grep -q '@executable_path/../Frameworks'
     codesign --verify --deep --strict "$ROOT/dist/Caper.app"
     rm -f "$ROOT/dist/Caper-macos-$artifact_arch.zip"

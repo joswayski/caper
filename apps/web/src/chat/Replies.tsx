@@ -1,6 +1,6 @@
 import { ExternalLink, EyeOff, FileText, FileWarning, Mic, Paperclip, Play, X } from "lucide-react";
 import { Reply } from "../../../../shared/message-icons.ts";
-import { lazy, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import socketArtwork from "../../../../shared/reply-socket.svg";
 import Avatar from "../components/Avatar";
 import { LazyBoundary } from "../components/LazyBoundary.tsx";
@@ -491,7 +491,28 @@ function registerRope(scroller: HTMLElement, entry: RopeEntry) {
   return coordinator.add(entry);
 }
 
-export function ReplyContext({
+type RopeRestPose = {
+  x: Float64Array;
+  y: Float64Array;
+  restTarget: number;
+  restSource: number;
+  path: string;
+};
+
+/** Bounded cache of settled reply-rope rest poses so Virtuoso remounts and scroll-off resets skip simulation. */
+const SETTLED_ROPES = new Map<string, RopeRestPose>();
+const SETTLED_ROPES_MAX = 256;
+
+const DEFAULT_CONNECTION = {
+  sourceX: 57,
+  sourceY: 21,
+  sourceR: 0,
+  targetX: 0,
+  height: 117,
+  targetR: 0,
+};
+
+export const ReplyContext = memo(function ReplyContext({
   motionKey,
   reference,
   hidden,
@@ -500,7 +521,7 @@ export function ReplyContext({
   motionKey: string;
   reference: ChatReplyReference;
   hidden: boolean;
-  onOpen: () => void;
+  onOpen: (reference: ChatReplyReference) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const excerpt = useRef<HTMLSpanElement>(null);
@@ -510,14 +531,7 @@ export function ReplyContext({
   const excerptId = useId();
   const [expanded, setExpanded] = useState(false);
   const [clipped, setClipped] = useState(false);
-  const [connection, setConnection] = useState({
-    sourceX: 57,
-    sourceY: 21,
-    sourceR: 0,
-    targetX: 0,
-    height: 117,
-    targetR: 0,
-  });
+  const [connection, setConnection] = useState<typeof DEFAULT_CONNECTION | undefined>(undefined);
   const text =
     (reference.fullText ?? reference.text) ||
     (reference.hasAttachments ? attachmentsExcerpt(reference.attachments) : "Message");
@@ -553,6 +567,7 @@ export function ReplyContext({
         parent.style.setProperty("--reply-actions-top", nextActionsTop);
       }
       setConnection((previous) =>
+        previous &&
         previous.sourceX === next.sourceX &&
         previous.sourceY === next.sourceY &&
         previous.sourceR === next.sourceR &&
@@ -573,9 +588,9 @@ export function ReplyContext({
       element.parentElement?.style.removeProperty("--reply-actions-top");
     };
   }, [hidden, text]);
-  const { sourceX, sourceY, sourceR, targetX, height, targetR } = connection;
+  const { sourceX, sourceY, sourceR, targetX, height, targetR } = connection ?? DEFAULT_CONNECTION;
   useLayoutEffect(() => {
-    if (hidden) return;
+    if (hidden || !connection) return;
     const element = root.current!;
     const scroller = element.closest<HTMLElement>(".chat-scroller, .chat-thread-messages, .chat-pins");
     // Seeded by the replying message, not its quoted source: even replies to the
@@ -595,9 +610,31 @@ export function ReplyContext({
     let sourceTurn = 0;
     let targetTurn = 0;
     const rope = createRope(back(targetMouth, 0), back(sourceMouth, 0), feel);
-    settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
-    const restTarget = ropeAngle(rope, false);
-    const restSource = ropeAngle(rope, true);
+    const poseKey = `${motionKey}:${Math.round(sourceX * 2)}:${Math.round(sourceY * 2)}:${Math.round(sourceR * 2)}:${Math.round(targetX * 2)}:${Math.round(height * 2)}:${Math.round(targetR * 2)}`;
+    let pose = SETTLED_ROPES.get(poseKey);
+    if (pose) {
+      // Refresh LRU recency and restore settled coordinates directly.
+      SETTLED_ROPES.delete(poseKey);
+      SETTLED_ROPES.set(poseKey, pose);
+      rope.x.set(pose.x);
+      rope.px.set(pose.x);
+      rope.y.set(pose.y);
+      rope.py.set(pose.y);
+    } else {
+      settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
+      pose = {
+        x: rope.x.slice(),
+        y: rope.y.slice(),
+        restTarget: ropeAngle(rope, false),
+        restSource: ropeAngle(rope, true),
+        path: ropePath(rope),
+      };
+      if (SETTLED_ROPES.size >= SETTLED_ROPES_MAX) {
+        SETTLED_ROPES.delete(SETTLED_ROPES.keys().next().value!);
+      }
+      SETTLED_ROPES.set(poseKey, pose);
+    }
+    const { restTarget, restSource } = pose;
     // A cup pivots on its mouth toward the rope's pull, a little and with lag.
     const pivot = (current: number, angle: number, rest: number) => {
       const away = Math.atan2(Math.sin(angle - rest), Math.cos(angle - rest));
@@ -605,8 +642,8 @@ export function ReplyContext({
     };
     let velocity = 0;
     let quiet = 0;
-    const draw = () => {
-      wire.current?.setAttribute("d", ropePath(rope));
+    const draw = (path = ropePath(rope)) => {
+      wire.current?.setAttribute("d", path);
       sourceCup.current?.setAttribute(
         "transform",
         `translate(${sourceX} ${sourceY}) rotate(${(sourceTurn * 180) / Math.PI})`,
@@ -620,8 +657,12 @@ export function ReplyContext({
       velocity = 0;
       quiet = 0;
       sourceTurn = targetTurn = 0;
-      settleRope(rope, back(targetMouth, 0), back(sourceMouth, 0), avatars);
-      draw();
+      rope.pending = 0;
+      rope.x.set(pose.x);
+      rope.px.set(pose.x);
+      rope.y.set(pose.y);
+      rope.py.set(pose.y);
+      draw(pose.path);
     };
     const entry: RopeEntry = {
       element,
@@ -658,7 +699,7 @@ export function ReplyContext({
         return entry.active;
       },
     };
-    draw();
+    draw(pose.path);
     if (!scroller) return;
     return registerRope(scroller, entry);
   }, [connection, hidden, motionKey]);
@@ -689,7 +730,7 @@ export function ReplyContext({
         <Source
           type={reference.deleted ? undefined : "button"}
           className="chat-reply-source"
-          onClick={reference.deleted ? undefined : onOpen}
+          onClick={reference.deleted ? undefined : () => onOpen(reference)}
           aria-label={
             reference.deleted
               ? undefined
@@ -742,7 +783,7 @@ export function ReplyContext({
       </div>
     </div>
   );
-}
+});
 
 export function ReplyDraft({
   reference,

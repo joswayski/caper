@@ -18,6 +18,11 @@ const PRESENCE_DEADLINE: Duration = Duration::from_secs(10);
 /// Most frames a catching-up replacement reads in a row before the old
 /// connection is read again.
 const CATCHUP_BURST: usize = 32;
+/// Short read slice while the user is actively interacting so multiplexed
+/// `switch_channel` requests wake in ~25 ms instead of waiting for `IDLE_POLL`.
+const ACTIVE_POLL: Duration = Duration::from_millis(50);
+/// Window after recent user input before returning to `IDLE_POLL` (1 s).
+const ACTIVE_WINDOW: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaChannel {
@@ -197,15 +202,17 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
     let event = &frame["event"];
     match event["type"].as_str()? {
         "profile.updated" => {
-            serde_json::from_value::<crate::model::Person>(event["person"].clone())
+            <crate::model::Person as serde::Deserialize>::deserialize(&event["person"])
                 .ok()
                 .filter(|person| !person.id.is_empty())
                 .map(ProfileEvent::Person)
         }
-        "space.updated" => serde_json::from_value::<crate::model::Space>(event["space"].clone())
-            .ok()
-            .filter(|space| !space.id.is_empty())
-            .map(ProfileEvent::Space),
+        "space.updated" => {
+            <crate::model::Space as serde::Deserialize>::deserialize(&event["space"])
+                .ok()
+                .filter(|space| !space.id.is_empty())
+                .map(ProfileEvent::Space)
+        }
         "space.permissions" => event["spaceId"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -235,21 +242,25 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
             .filter(|id| !id.is_empty())
             .map(|id| ProfileEvent::NotificationRetracted(id.to_owned())),
         "notifications.updated" => {
-            serde_json::from_value::<crate::model::NotificationSettings>(event["settings"].clone())
-                .ok()
-                .map(ProfileEvent::NotificationSettings)
+            <crate::model::NotificationSettings as serde::Deserialize>::deserialize(
+                &event["settings"],
+            )
+            .ok()
+            .map(ProfileEvent::NotificationSettings)
         }
         "draft.updated" => {
-            serde_json::from_value::<crate::saved_drafts::ServerDraft>(event["draft"].clone())
+            <crate::saved_drafts::ServerDraft as serde::Deserialize>::deserialize(&event["draft"])
                 .ok()
                 .filter(|draft| !draft.channel_id.is_empty() && !draft.updated_at.is_empty())
                 .map(ProfileEvent::Draft)
         }
         "scheduled.updated" => {
-            serde_json::from_value::<crate::scheduled::ScheduledMessage>(event["scheduled"].clone())
-                .ok()
-                .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
-                .map(ProfileEvent::Scheduled)
+            <crate::scheduled::ScheduledMessage as serde::Deserialize>::deserialize(
+                &event["scheduled"],
+            )
+            .ok()
+            .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
+            .map(ProfileEvent::Scheduled)
         }
         "resync_required" => Some(ProfileEvent::Ready),
         _ => None,
@@ -292,6 +303,7 @@ impl GatewayControl {
     /// Switches the active chat subscription to another channel on the same
     /// multiplexed WebSocket without tearing down TLS, presence, or voice.
     pub fn switch_channel(&self, generation: u64, channel: String, cursor: String) {
+        self.activity();
         if let Ok(mut pending) = self.switch.lock() {
             *pending = Some(ChannelSwitch {
                 generation,
@@ -704,9 +716,20 @@ fn connect_once(
                 Err(_) => retry_at = Instant::now() + Duration::from_millis(250),
             }
         }
-        active
-            .connection
-            .poll(!migrating && candidate.is_none() && opening.is_none())?;
+        if switch.lock().ok().is_some_and(|s| s.is_some()) {
+            continue;
+        }
+        if activity
+            .lock()
+            .ok()
+            .is_some_and(|at| at.elapsed() < ACTIVE_WINDOW)
+        {
+            active.connection.poll_for(ACTIVE_POLL)?;
+        } else {
+            active
+                .connection
+                .poll(!migrating && candidate.is_none() && opening.is_none())?;
+        }
         for replacement in [false, true] {
             let stream = if replacement {
                 let Some(stream) = &mut candidate else {

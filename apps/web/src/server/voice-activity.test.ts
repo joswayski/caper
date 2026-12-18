@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext, vi } from "vitest";
-import { hasVoiceActivity, watchVoiceActivity } from "../media/voice-activity.ts";
+import { VOICE_ACTIVITY_INTERVAL_MS, hasVoiceActivity, watchVoiceActivity } from "../media/voice-activity.ts";
 import { playbackDiagnostics } from "../media/audio-context.ts";
 
 function signal(rms: number) {
@@ -23,6 +23,8 @@ function audioEnvironment(t: TestContext) {
   let rms = 0;
   let reads = 0;
   let closed = 0;
+  let suspended = 0;
+  let resumed = 0;
   let disconnected = 0;
   let failSetup = false;
   const changes: boolean[] = [];
@@ -49,7 +51,12 @@ function audioEnvironment(t: TestContext) {
         },
       };
     }
-    async resume() {}
+    async resume() {
+      resumed++;
+    }
+    async suspend() {
+      suspended++;
+    }
     async close() {
       closed++;
     }
@@ -59,7 +66,7 @@ function audioEnvironment(t: TestContext) {
     AudioContext: Context,
     window: {
       setInterval(callback: () => void, delay: number) {
-        assert.equal(delay, 32);
+        assert.equal(delay, VOICE_ACTIVITY_INTERVAL_MS);
         const id = nextTimer++;
         timers.set(id, callback);
         return id;
@@ -86,6 +93,12 @@ function audioEnvironment(t: TestContext) {
     },
     get closed() {
       return closed;
+    },
+    get suspended() {
+      return suspended;
+    },
+    get resumed() {
+      return resumed;
     },
     get disconnected() {
       return disconnected;
@@ -153,9 +166,12 @@ test("hidden tabs stop UI sampling without closing audio, then resume with one l
   env.sample(1_000, 0.006);
   assert.equal(env.reads, reads);
   assert.deepEqual(env.changes, [true, false]);
-  assert.equal(env.closed, 0, "hiding UI must not close a context also used by playback");
+  assert.equal(env.closed, 0, "hiding UI must not close the activity context");
+  assert.ok(env.suspended >= 2, "hiding UI suspends the dedicated activity AudioContext");
   env.sample(1_100, 0.002);
+  const resumedBefore = env.resumed;
   env.visibility("visible");
+  assert.equal(env.resumed, resumedBefore + 1);
   assert.equal(env.timers.size, 1);
   assert.deepEqual(env.changes, [true, false], "do not restore a stale speaking ring");
   stop();

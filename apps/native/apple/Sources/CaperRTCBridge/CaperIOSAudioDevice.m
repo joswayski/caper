@@ -196,8 +196,17 @@ static OSStatus CaperIOSDeliver(CaperIOSAudioDevice *device, AudioUnitRenderActi
     BOOL comparing = entered && (atomic_load(&device->_comparisonState) & kCaperIOSComparisonActive);
     uint32_t epoch = entryEpoch == CaperIOSEpoch(device) ? entryEpoch : 0;
     int gain = atomic_load(&device->_gain);
+    BOOL publishable = atomic_load(&device->_publicationEnabled);
+    BOOL needProcessing = comparing || (publishable && gain != 0);
     BOOL processed = YES;
-    if (!device->_synthetic) {
+    if (!needProcessing) {
+        // Skip 100 Hz neural denoising and contour DSP while muted, deafened,
+        // joining, or at 0% gain so idle capture costs ~0% CPU.
+        memset(device->_capture, 0, frames * sizeof(int16_t));
+        memset(device->_captureEpochs, 0, frames * sizeof(uint32_t));
+        device->_contour = (CaperVoiceDSP){0}; device->_contourEpoch = 0;
+        processed = NO;
+    } else if (!device->_synthetic) {
         processed = CaperDenoisePipelineProcess(device->_denoiser, device->_capture,
             device->_capture, device->_captureEpochs, frames, gain, epoch);
     } else {

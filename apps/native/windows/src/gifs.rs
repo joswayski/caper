@@ -1251,7 +1251,9 @@ impl App {
         })?;
         let busy = media.is_some_and(|m| m.busy());
         unsafe {
-            if let Some(next) = next {
+            if let Some(next) = next
+                && self.gifs_watched()
+            {
                 crate::files::arm_frame_timer(self.hwnd, crate::TIMER_GIF_FRAMES, next);
             }
             if busy {

@@ -543,6 +543,18 @@ async fn block_state(
     Ok((you_blocked, they_blocked || limited, pending_for_you))
 }
 
+pub(crate) fn check_interaction(
+    you_blocked: bool,
+    they_blocked: bool,
+    limited: bool,
+    reviewer: bool,
+) -> Result<(), ApiError> {
+    if limited && reviewer {
+        return Err(review_account_limited());
+    }
+    refuse_blocked(you_blocked, they_blocked || limited)
+}
+
 fn refuse_blocked(you_blocked: bool, they_blocked: bool) -> Result<(), ApiError> {
     if you_blocked {
         return Err(blocked_by_you());
@@ -832,11 +844,62 @@ async fn read(
     Path(conversation): Path<String>,
     Json(input): Json<ReadInput>,
 ) -> Result<StatusCode, ApiError> {
+    let seq = chat::cursor(&input.seq)?;
+    if !input.mark_unread {
+        let updated: Option<Option<i64>> = sqlx::query_scalar(
+            "WITH target AS (
+               SELECT c.id, LEAST($3, c.last_seq) AS seq,
+                      (SELECT r.seq FROM public.direct_reads r WHERE r.channel_id=c.id AND r.user_id=$2) AS previous
+               FROM public.channels c
+               WHERE c.external_id=$1 AND c.space_id IS NULL
+                 AND (EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id))
+                      OR public.direct_group_member(c.id,$2))
+             ), updated AS (
+               INSERT INTO public.direct_reads (channel_id,user_id,seq)
+               SELECT t.id, $2, t.seq FROM target t
+               WHERE t.previous IS NULL OR t.previous < t.seq
+               ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)
+               WHERE direct_reads.seq < EXCLUDED.seq
+               RETURNING seq
+             ), badge AS (
+               INSERT INTO public.notification_badge_syncs(device_id,pending,requested_at,available_at,attempts)
+               SELECT d.id,true,now(),now()+interval '2 seconds',0
+               FROM public.notification_devices d
+               JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
+               WHERE EXISTS(SELECT 1 FROM updated)
+                 AND d.user_id=$2 AND d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now()
+                 AND d.transport<>'webPush'
+               ON CONFLICT (device_id) DO UPDATE SET requested_at=now(),
+                 available_at=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.available_at
+                                   ELSE EXCLUDED.available_at END,
+                 attempts=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.attempts ELSE 0 END,
+                 pending=true
+             )
+             SELECT (SELECT seq FROM updated) FROM target",
+        )
+        .bind(&conversation)
+        .bind(principal.user.id)
+        .bind(seq)
+        .fetch_optional(pool(&state)?)
+        .await
+        .map_err(|_| chat::unavailable())?;
+        let Some(updated_seq) = updated else {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "conversation not found",
+            ));
+        };
+        if let Some(seq) = updated_seq {
+            crate::push::inbox_changed(state.chat.as_ref(), vec![principal.user.id]);
+            crate::profiles::read_changed(&state, principal.user.id, None, conversation, seq, None);
+        }
+        return Ok(StatusCode::NO_CONTENT);
+    }
     if let Some(seq) = mark_read(
         pool(&state)?,
         principal.user.id,
         &conversation,
-        chat::cursor(&input.seq)?,
+        seq,
         input.mark_unread,
     )
     .await?

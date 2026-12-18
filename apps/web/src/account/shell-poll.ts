@@ -41,60 +41,95 @@ export function wakeGapMs() {
   return live ? 30_000 : 1_500;
 }
 
-export function shellPoll(run: () => void, options?: { background?: boolean }): () => void {
-  const background = options?.background ?? false;
-  let last = Date.now();
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+interface PollEntry {
+  run: () => void;
+  last: number;
+  stopped: boolean;
+}
 
-  const schedule = () => {
-    if (stopped) return;
+function createPool(background: boolean) {
+  const entries = new Set<PollEntry>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let listeningVisibility = false;
+
+  const clear = () => {
     if (timer !== undefined) {
       clearTimeout(timer);
       timer = undefined;
     }
+  };
+
+  const reschedule = () => {
+    clear();
+    if (entries.size === 0) return;
     if (!background && typeof document !== "undefined" && document.hidden) return;
     const interval = live ? LIVE_POLL_MS : POLL_MS;
-    const elapsed = Date.now() - last;
-    const wait = Math.max(0, interval - elapsed);
+    const now = Date.now();
+    let minWait = Infinity;
+    for (const entry of entries) {
+      const wait = Math.max(0, interval - (now - entry.last));
+      if (wait < minWait) minWait = wait;
+    }
     timer = setTimeout(() => {
       timer = undefined;
-      if (stopped) return;
+      if (entries.size === 0) return;
       if (!background && typeof document !== "undefined" && document.hidden) return;
-      // Timers drift: a tick slightly short of the minute still counts as due.
-      if (live && Date.now() - last < LIVE_POLL_MS - POLL_MS / 2) {
-        schedule();
-        return;
+      const tickNow = Date.now();
+      const currentInterval = live ? LIVE_POLL_MS : POLL_MS;
+      // Coalesce entries due within 500 ms so multiple shell polls wake up together.
+      const slack = live ? POLL_MS / 2 : 500;
+      const due: PollEntry[] = [];
+      for (const entry of entries) {
+        if (tickNow - entry.last >= currentInterval - slack) due.push(entry);
       }
-      last = Date.now();
-      run();
-      schedule();
-    }, wait);
+      for (const entry of due) {
+        if (entry.stopped) continue;
+        entry.last = tickNow;
+        entry.run();
+      }
+      reschedule();
+    }, minWait);
   };
 
   const onVisibility = () => {
-    if (stopped) return;
-    if (document.hidden) {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    } else {
-      schedule();
-    }
+    if (document.hidden) clear();
+    else reschedule();
   };
 
-  listeners.add(schedule);
-  if (!background && typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", onVisibility);
-  }
-  schedule();
-  return () => {
-    stopped = true;
-    listeners.delete(schedule);
-    if (!background && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", onVisibility);
-    }
-    if (timer !== undefined) clearTimeout(timer);
+  return {
+    add(run: () => void) {
+      const entry: PollEntry = { run, last: Date.now(), stopped: false };
+      if (entries.size === 0) {
+        listeners.add(reschedule);
+        if (!background && typeof document !== "undefined" && !listeningVisibility) {
+          document.addEventListener("visibilitychange", onVisibility);
+          listeningVisibility = true;
+        }
+      }
+      entries.add(entry);
+      reschedule();
+      return () => {
+        if (entry.stopped) return;
+        entry.stopped = true;
+        entries.delete(entry);
+        if (entries.size === 0) {
+          clear();
+          listeners.delete(reschedule);
+          if (listeningVisibility && typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", onVisibility);
+            listeningVisibility = false;
+          }
+        } else {
+          reschedule();
+        }
+      };
+    },
   };
+}
+
+const foregroundPool = createPool(false);
+const backgroundPool = createPool(true);
+
+export function shellPoll(run: () => void, options?: { background?: boolean }): () => void {
+  return (options?.background ? backgroundPool : foregroundPool).add(run);
 }

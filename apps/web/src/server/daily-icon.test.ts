@@ -30,32 +30,22 @@ test("daily branding removes only the background from all 800 avatars without ch
   }
 });
 
-test("native branding exports preserve the web character geometry, palette and translations", () => {
+test("native avatar designs preserve the web character geometry, palette and translations", () => {
+  // shared/avatars: one design per line, layer 0 the tile that branding omits.
+  const designs: { d: string; x: number; y: number; fills: string[] }[][] = JSON.parse(
+    readFileSync(new URL("../../../../shared/avatars/characters.json", import.meta.url), "utf8"),
+  );
+  assert.equal(designs.length, 100);
+  const painted = (svg: string) =>
+    [...svg.matchAll(/<path d="([^"]+)" fill="([^"]+)" transform="translate\(([^,]+),([^)]+)\)"\/>/g)].map(
+      ([, d, fill, x, y]) => [d, fill, Number(x), Number(y)],
+    );
   for (let id = 0; id < 800; id++) {
+    const layers = designs[id % 100].map(({ d, x, y, fills }) => [d, fills[Math.floor(id / 100)], x, y]);
+    const avatar = readFileSync(new URL(`../../public/images/avatars/v3/${id}.svg`, import.meta.url), "utf8");
     const branding = readFileSync(new URL(`../../public/images/branding/v1/${id}.svg`, import.meta.url), "utf8");
-    const apple = readFileSync(
-      new URL(
-        `../../../native/apple/Sources/CaperCore/CaperAvatars.xcassets/caper-branding-${id}.imageset/avatar.svg`,
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    assert.equal(apple, branding, `Apple branding drift for ${id}`);
-    const android = readFileSync(
-      new URL(`../../../native/android/app/src/main/res/drawable/caper_branding_${id}.xml`, import.meta.url),
-      "utf8",
-    );
-    const paths = [
-      ...branding.matchAll(/<path d="([^"]+)" fill="([^"]+)" transform="translate\(([^,]+),([^)]+)\)"\/>/g),
-    ].map(([, d, fill, x, y]) => [x, y, d, fill]);
-    const vectors = [
-      ...android.matchAll(
-        /<group android:translateX="([^"]+)" android:translateY="([^"]+)"><path android:pathData="([^"]+)" android:fillColor="([^"]+)"\/><\/group>/g,
-      ),
-    ].map(([, x, y, d, fill]) => [x, y, d, fill]);
-    assert.ok(paths.length > 0);
-    assert.deepEqual(vectors, paths, `Android branding drift for ${id}`);
-    assert.doesNotMatch(android, /<clip-path/);
+    assert.deepEqual(layers, painted(avatar), `Native avatar drift for ${id}`);
+    assert.deepEqual(layers.slice(1), painted(branding), `Native branding drift for ${id}`);
   }
 });
 

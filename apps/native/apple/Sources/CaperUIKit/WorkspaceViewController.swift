@@ -217,12 +217,24 @@ final class WorkspaceViewController: UIViewController {
             if grab == nil { peek.isHidden = !browsing }
             // Coming from the wide layout; otherwise autoresizing keeps it full size.
             if changed { conversation.view.transform = .identity; conversation.view.frame = view.bounds }
+            if !conversation.view.bounds.isEmpty {
+                conversation.view.layer.shadowPath = UIBezierPath(rect: conversation.view.bounds).cgPath
+            }
             conversation.setLayout(narrow: true, membersTiled: false, membersMaximum: 0)
             // A layout pass must not take the drawer from under a finger.
-            if grab == nil { update(progress: browsing ? 1 : 0) }
+            if grab == nil {
+                update(progress: browsing ? 1 : 0)
+                if slideAnimator == nil {
+                    if browse.isViewLoaded { browse.view.isHidden = !browsing }
+                    conversation.view.layer.shadowOpacity = browsing ? 0.45 : 0
+                }
+            }
         } else {
+            conversation.view.layer.shadowPath = nil
+            conversation.view.layer.shadowOpacity = 0
             let split = insets.left + next.navigationWidth
             conversation.view.transform = .identity
+            browse.view.isHidden = false
             browse.view.autoresizingMask = []
             browse.view.frame = CGRect(x: 0, y: 0, width: split, height: view.bounds.height)
             conversation.view.frame = CGRect(x: split, y: 0, width: view.bounds.width - split, height: view.bounds.height)
@@ -332,16 +344,32 @@ final class WorkspaceViewController: UIViewController {
         loadBrowse()
         self.browsing = browsing
         if record && model.navigationOpen != browsing { model.navigationOpen = browsing }
-        if browsing { conversation.view.endEditing(true) }
+        if browsing {
+            browse.view.isHidden = false
+            conversation.view.layer.shadowOpacity = 0.45
+            conversation.view.endEditing(true)
+        }
         _ = catchSlide()
         let apply = { self.update(progress: browsing ? 1 : 0) }
         // Arrivals ease out; the system's reduce-motion setting makes it instant.
         if animated && !UIKitStyle.reduceMotion {
             let animator = release.map(UIViewPropertyAnimator.drawer) ?? UIViewPropertyAnimator(duration: 0.28, timingParameters: UIKitStyle.easeOut)
             animator.addAnimations(apply)
+            animator.addCompletion { [weak self] _ in
+                guard let self else { return }
+                if self.slideAnimator === animator { self.slideAnimator = nil }
+                if self.narrow && !self.browsing && self.grab == nil {
+                    if self.browse.isViewLoaded { self.browse.view.isHidden = true }
+                    self.conversation.view.layer.shadowOpacity = 0
+                }
+            }
             animator.startAnimation()
             slideAnimator = animator
-        } else { apply() }
+        } else {
+            apply()
+            if browse.isViewLoaded { browse.view.isHidden = !browsing }
+            conversation.view.layer.shadowOpacity = browsing ? 0.45 : 0
+        }
         browse.view.accessibilityElementsHidden = !browsing
         conversation.view.accessibilityElementsHidden = browsing
         peek.isHidden = !browsing
@@ -384,6 +412,8 @@ final class WorkspaceViewController: UIViewController {
     private func grabSlide() -> CGFloat {
         if let grab { return grab }
         loadBrowse()
+        browse.view.isHidden = false
+        conversation.view.layer.shadowOpacity = 0.45
         let position = catchSlide()
         grab = position
         return position

@@ -183,6 +183,7 @@ pub struct Gfx {
     pub wic: IWICImagingFactory,
     pub brushes: Brushes,
     pub formats: Formats,
+    pub copy_label: (IDWriteTextLayout, f32, f32),
     solids: std::cell::RefCell<std::collections::HashMap<u32, ID2D1SolidColorBrush>>,
     solids_alpha: std::cell::RefCell<std::collections::HashMap<(u32, u8), ID2D1SolidColorBrush>>,
 }
@@ -431,7 +432,12 @@ impl Gfx {
                 },
                 &sign,
             )?;
-            for f in [&f.file_name, &f.file_detail] {
+            for f in [
+                &f.file_name,
+                &f.file_detail,
+                &f.direct_name,
+                &f.direct_unread,
+            ] {
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 let sign = dwrite.CreateEllipsisTrimmingSign(f)?;
                 f.SetTrimming(
@@ -454,6 +460,9 @@ impl Gfx {
             for f in [&f.message, &f.composer] {
                 f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 15.0 * 1.35, 15.0 * 1.05)?;
             }
+            let copy_layout =
+                dwrite.CreateTextLayout(&wide("Copy"), &formats.file_detail, 44.0, 100_000.0)?;
+            let copy_metrics = metrics(&copy_layout);
             Ok(Self {
                 d2d,
                 dxgi,
@@ -464,6 +473,11 @@ impl Gfx {
                 wic,
                 brushes,
                 formats,
+                copy_label: (
+                    copy_layout,
+                    copy_metrics.widthIncludingTrailingWhitespace,
+                    copy_metrics.height,
+                ),
                 solids: Default::default(),
                 solids_alpha: Default::default(),
             })
@@ -966,4 +980,16 @@ pub fn hit_point(layout: &IDWriteTextLayout, x: f32, y: f32) -> u32 {
         let _ = layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m);
     }
     m.textPosition + if trailing.as_bool() { m.length } else { 0 }
+}
+
+/// Combines `on_text` and `hit_point` into a single DirectWrite `HitTestPoint` call.
+pub fn hit_text_point(layout: &IDWriteTextLayout, x: f32, y: f32) -> Option<u32> {
+    let (mut trailing, mut inside) = (BOOL(0), BOOL(0));
+    let mut m = DWRITE_HIT_TEST_METRICS::default();
+    unsafe {
+        let _ = layout.HitTestPoint(x, y, &mut trailing, &mut inside, &mut m);
+    }
+    inside
+        .as_bool()
+        .then_some(m.textPosition + if trailing.as_bool() { m.length } else { 0 })
 }

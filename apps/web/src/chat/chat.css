@@ -333,9 +333,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   color: var(--text);
-  background: var(--surface-glass-bg);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: var(--surface-raised);
   box-shadow: var(--popover-shadow);
   font-size: 0.78rem;
   font-weight: 600;
@@ -357,8 +355,7 @@
   padding: 6px 8px 6px 14px;
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-control);
-  background: var(--surface-glass-bg);
-  backdrop-filter: blur(14px);
+  background: var(--surface-raised);
   color: var(--text);
   box-shadow: var(--popover-shadow);
   font-size: 0.82rem;
@@ -415,9 +412,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   color: var(--text);
-  background: var(--surface-glass-bg);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: var(--surface-raised);
   box-shadow: var(--popover-shadow);
   font-size: 0.8rem;
   font-weight: 600;
@@ -492,9 +487,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     color: var(--text);
-    background: var(--surface-glass-bg);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+    background: var(--surface-raised);
     box-shadow: var(--popover-shadow);
   }
   .chat-jump-latest[data-new] button {
@@ -781,6 +774,40 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.chat-empty-invite {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--btn-primary-border);
+  border-radius: var(--radius-pill);
+  background: var(--btn-primary-bg);
+  color: var(--on-action);
+  box-shadow: var(--btn-primary-shadow);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    transform var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .chat-empty-invite:hover {
+    border-color: var(--action-hover);
+    background: var(--action-hover);
+  }
+}
+.chat-empty-invite:active {
+  transform: translateY(1px) scale(0.985);
+}
+.chat-empty-invite svg {
+  width: 15px;
+  height: 15px;
+}
 .chat-state button,
 .chat-inline-error button {
   margin-top: 10px;
@@ -812,6 +839,7 @@
   grid-template-columns: 34px minmax(0, 1fr);
   gap: 10px;
   padding: 4px 18px;
+  contain: layout style;
 }
 .chat-reply-context {
   display: flex;
@@ -829,7 +857,7 @@
   padding-left: 44px;
 }
 /* Matches the space under the reply's text, so the tinted row reads evenly. */
-.chat-message:has(> .chat-reply-context) {
+.chat-message[data-has-reply] {
   padding-top: 9px;
 }
 .chat-reply-body {
@@ -1089,7 +1117,7 @@ button.chat-reply-source {
   stroke-width: 1.1px;
   opacity: 0.85;
 }
-.chat-message:has(> .chat-reply-context) > div > .chat-message-tools {
+.chat-message[data-has-reply] > div > .chat-message-tools {
   top: calc(var(--reply-actions-top) - 3px);
 }
 .chat-pinned-message:has(> .chat-reply-context) > .chat-message-actions-trigger {
@@ -1411,14 +1439,14 @@ button.chat-edit-reply-row:focus-visible {
 /* Keep the row marked while its menu or picker is open and the pointer has
    moved into it. Layered as background-image so mention, pin, thread and jump
    tints stay visible underneath. */
-.chat-message:where(:has(> div > .chat-message-tools > [aria-expanded="true"])),
+.chat-message:where([data-menu-open]),
 .chat-pinned-message:where(:has(> .chat-message-actions-trigger[aria-expanded="true"])) {
   background-image: linear-gradient(var(--surface-hover), var(--surface-hover));
 }
 /* Replies stay quietly marked; mention, thread and source-jump tints still win. */
-.chat-message:where(:has(> .chat-reply-context)),
-.chat-message:where(:has(> .chat-reply-context)):hover,
-.chat-message:where(:has(> .chat-reply-context)):focus-within {
+.chat-message:where([data-has-reply]),
+.chat-message:where([data-has-reply]):hover,
+.chat-message:where([data-has-reply]):focus-within {
   background-color: rgb(243 244 245 / 3%);
   box-shadow: inset 2px 0 var(--border);
 }
@@ -1640,12 +1668,12 @@ button.chat-edit-reply-row:focus-visible {
   .chat-message-tools {
     top: -6px;
     border-color: var(--border);
-    background: var(--surface-glass-bg);
+    background: var(--surface-raised);
   }
   .chat-message-grouped > div > .chat-message-tools {
     top: -4px;
   }
-  .chat-message:has(> .chat-reply-context) > div > .chat-message-tools {
+  .chat-message[data-has-reply] > div > .chat-message-tools {
     top: calc(var(--reply-actions-top) - 6px);
   }
   .chat-message-tools,
@@ -1654,14 +1682,12 @@ button.chat-edit-reply-row:focus-visible {
   }
   .chat-message:hover,
   .chat-message:has(:focus-visible),
-  .chat-message:has(> div > .chat-message-tools > [aria-expanded="true"]) {
+  .chat-message[data-menu-open] {
     z-index: 2;
   }
   .chat-message:hover .chat-message-tools,
   .chat-message:has(:focus-visible) .chat-message-tools,
-  .chat-message-tools:has(> [aria-expanded="true"]) {
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
+  .chat-message[data-menu-open] .chat-message-tools {
     box-shadow: var(--popover-shadow);
     opacity: 1;
   }
@@ -1737,7 +1763,7 @@ button.chat-edit-reply-row:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 /* A custom emoji draws larger (MessageReactions.tsx) in a chip of the same height. */
-.chat-reaction:has(> .chat-custom-emoji) {
+.chat-reaction[data-custom] {
   padding-block: 1px;
 }
 .chat-reaction {
@@ -8617,6 +8643,8 @@ a.chat-draft-preview {
   border-radius: var(--radius-item);
   background: var(--surface-raised);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: 104px;
   transition:
     outline-color var(--motion-hover) var(--ease-hover),
     background-color var(--motion-hover) var(--ease-hover),
@@ -8647,6 +8675,9 @@ a.chat-draft-preview {
   display: none;
   position: absolute;
   inset: 0;
+}
+.chat-gif-tile-media[data-paused] .chat-gif-tile-still {
+  display: block;
 }
 @media (hover: hover) {
   .chat-gif-tile:hover:not(:disabled) {

@@ -47,7 +47,7 @@ import MessageGif from "./MessageGif.tsx";
 import { MessageEmbeds } from "./Embeds.tsx";
 import { embedsOf } from "./embeds.ts";
 import { gifOf } from "./klipy.ts";
-import { ForwardCard, ForwardConversation, ForwardPicker, type ForwardTarget } from "./Forwarding.tsx";
+import { ForwardCard, type ForwardTarget } from "./Forwarding.tsx";
 import { Arrivals, useArrivalTap } from "./arrivals.ts";
 import { haptics } from "../haptics.ts";
 import { useTimelineMotion } from "./useTimelineMotion.ts";
@@ -127,15 +127,25 @@ type ThreadPanelComponent = typeof import("./ThreadPanel.tsx").default;
 let loadedThreadPanel: ThreadPanelComponent | undefined;
 let threadPanelPromise: Promise<{ default: ThreadPanelComponent }> | undefined;
 const loadThreadPanel = () =>
-  (threadPanelPromise ??= import("./ThreadPanel.tsx").then((module) => {
-    loadedThreadPanel = module.default;
-    return module;
-  }));
+  (threadPanelPromise ??= import("./ThreadPanel.tsx").then(
+    (module) => {
+      loadedThreadPanel = module.default;
+      return module;
+    },
+    (error) => {
+      threadPanelPromise = undefined;
+      throw error;
+    },
+  ));
 const LazyThreadPanel = lazy(loadThreadPanel);
 const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 const ReactorsPanel = lazy(() => import("./ReactorsPanel.tsx"));
 const DeleteMessage = lazy(() => import("./DeleteMessage.tsx"));
 const MessageHistory = lazy(() => import("./MessageHistory.tsx"));
+const ForwardPicker = lazy(() => import("./ForwardModals.tsx").then((module) => ({ default: module.ForwardPicker })));
+const ForwardConversation = lazy(() =>
+  import("./ForwardModals.tsx").then((module) => ({ default: module.ForwardConversation })),
+);
 const LazyScheduledBar = lazy(() =>
   import("./ScheduleMessage.tsx").then((module) => ({ default: module.ScheduledBar })),
 );
@@ -278,9 +288,16 @@ const EMPTY_BLOCKED_RUNS = new Map<string, BlockedRun>();
 const computeMessageItemKey = (_index: number, message: ChatMessage | PendingChatMessage) =>
   `${message.author?.id ?? "pending"}:${message.clientMessageId}`;
 // Computed border-box sizes retain subpixels without the homepage window's
-// transform scale. Rounded offsets accumulate error between the preview and list.
-const measureItem = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") =>
-  parseFloat(getComputedStyle(element)[field === "offsetHeight" ? "height" : "width"]);
+// transform scale. In the unscaled app, getBoundingClientRect() matches
+// offsetHeight/offsetWidth within 1px (subpixel-accurate) without forcing
+// getComputedStyle() style resolution; fall back only when CSS-scaled.
+const measureItem = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") => {
+  const rect = element.getBoundingClientRect();
+  const size = field === "offsetHeight" ? rect.height : rect.width;
+  const offset = element[field];
+  if (offset > 0 && Math.abs(size - offset) <= 1) return size;
+  return parseFloat(getComputedStyle(element)[field === "offsetHeight" ? "height" : "width"]);
+};
 
 /** Returns a stable per-row slice of `source` containing only entries for `attachments`, or undefined if none match. */
 function pickForAttachments<V>(
@@ -448,6 +465,7 @@ function Chat({
   focusThread = false,
   visitor = false,
   onSent,
+  onInvitePeople,
 }: {
   name: string;
   signedIn: boolean;
@@ -513,6 +531,8 @@ function Chat({
   visitor?: boolean;
   /** After one of the viewer's messages (or thread replies) is accepted. */
   onSent?: () => void;
+  /** Shown in a solo space's empty channel so creators can invite friends in one click. */
+  onInvitePeople?: () => void;
 }) {
   const [state, setState] = useState(() =>
     initialChatView(
@@ -526,7 +546,10 @@ function Chat({
     // sending session or a pointer hover (which touch clients never provide).
     // Idle time, so ~130 image decodes don't compete with the first chat paint.
     if (!signedIn || readOnly) return;
-    if (typeof requestIdleCallback !== "function") return preloadReactionPicker();
+    if (typeof requestIdleCallback !== "function") {
+      const timer = setTimeout(preloadReactionPicker, 2_000);
+      return () => clearTimeout(timer);
+    }
     const idle = requestIdleCallback(preloadReactionPicker, { timeout: 2_000 });
     return () => cancelIdleCallback(idle);
   }, [signedIn, readOnly]);
@@ -540,6 +563,8 @@ function Chat({
   const keyboardDismiss = useTimelineKeyboardDismiss("chat-message");
   const [hasDraft, setHasDraft] = useState(false);
   const [replyTargets, setReplyTargets] = useState<Record<string, ChatReplyReference | undefined>>({});
+  const replyTargetsRef = useRef(replyTargets);
+  replyTargetsRef.current = replyTargets;
   const setReplyTarget = (root: string, reference?: ChatReplyReference) =>
     setReplyTargets((current) => ({ ...current, [root]: reference }));
   useLayoutEffect(() => {
@@ -547,10 +572,12 @@ function Chat({
   }, [state.pendingSend?.clientMessageId]);
   // Clear a reply target automatically if the referenced message is deleted while drafting.
   useEffect(() => {
-    setReplyTargets((current) => {
+    const current = replyTargetsRef.current;
+    if (!Object.values(current).some(Boolean)) return;
+    setReplyTargets((prev) => {
       let changed = false;
-      const next = { ...current };
-      for (const [key, reference] of Object.entries(current)) {
+      const next = { ...prev };
+      for (const [key, reference] of Object.entries(prev)) {
         if (!reference) continue;
         const message = state.messages.find((item) => item.id === reference.id);
         if (message?.deletedAt) {
@@ -558,7 +585,7 @@ function Chat({
           changed = true;
         }
       }
-      return changed ? next : current;
+      return changed ? next : prev;
     });
   }, [state.messages]);
   const clientRef = useRef<ChatClient | undefined>(undefined);
@@ -703,7 +730,7 @@ function Chat({
     document.addEventListener("keydown", resetClick, true);
     document.addEventListener("click", suppressReleaseClick, true);
     window.addEventListener("blur", cancelPress);
-    window.addEventListener("scroll", cancelPress, true);
+    window.addEventListener("scroll", cancelPress, { capture: true, passive: true });
     return () => {
       cancelPress();
       document.removeEventListener("pointerdown", resetClick, true);
@@ -789,7 +816,7 @@ function Chat({
     } else open();
   };
   const prefetchThread = (rootId: string) => {
-    void loadThreadPanel();
+    void loadThreadPanel().catch(() => undefined);
     void clientRef.current?.prefetchThread(rootId);
     if (accountId && state.channelId) void prefetchThreadSubscription(state.channelId, rootId);
   };
@@ -797,9 +824,17 @@ function Chat({
   // tapping "Reply in thread" on touch devices can mount and focus synchronously
   // inside the tap gesture (required for iOS keyboard activation).
   useEffect(() => {
-    if (state.phase === "ready") void loadThreadPanel();
+    if (state.phase === "ready") void loadThreadPanel().catch(() => undefined);
   }, [state.phase]);
   const closeThread = useCallback(() => clientRef.current?.closeThread(), []);
+  // Keep the chosen ThreadPanel component type stable for the lifetime of an
+  // open thread so a cold LazyThreadPanel never unmounts/remounts once its
+  // chunk finishes loading, while a pre-warmed panel still mounts synchronously.
+  const openThreadRootId = state.thread?.rootId;
+  const ThreadPanelView = useMemo(
+    () => (openThreadRootId ? (loadedThreadPanel ?? LazyThreadPanel) : LazyThreadPanel),
+    [openThreadRootId],
+  );
   const showReactors = (messageId: string, emoji: string, anchor: HTMLElement) => {
     const drawer = isTouchLayout();
     // Like the actions drawer, the sheet can open under a held finger.
@@ -812,7 +847,9 @@ function Chat({
     const client = clientRef.current;
     if (!canReact || !state.author || !client) return;
     haptics.tap();
-    setReactionSaves((current) => ({ ...current, [messageId]: undefined }));
+    setReactionSaves((current) =>
+      current[messageId] === undefined ? current : { ...current, [messageId]: undefined },
+    );
     try {
       await client.setReaction(messageId, emoji, active);
       if (active) refreshQuickReactions();
@@ -1168,6 +1205,8 @@ function Chat({
     };
   }, [accountId, channelId, trackChannelVisit]);
   const atBottomRef = useRef(true);
+  const readCursorRef = useRef(readCursor);
+  readCursorRef.current = readCursor;
   const readNowRef = useRef<() => void>(() => {});
   useEffect(() => {
     const read = () => {
@@ -1187,7 +1226,7 @@ function Chat({
         document.visibilityState === "visible" &&
         document.hasFocus()
       )
-        readCallback.current?.(readCursor);
+        readCallback.current?.(readCursorRef.current);
     };
     readNowRef.current = read;
     // Retry a failed acknowledgement while visible and focused, without ticking in background tabs.
@@ -1235,7 +1274,10 @@ function Chat({
       window.removeEventListener("blur", syncTimer);
       window.removeEventListener("keydown", onEscape);
     };
-  }, [state.phase, state.hasNewer, readCursor, channelId, readActive, visitReady, markedUnread]);
+  }, [state.phase, state.hasNewer, channelId, readActive, visitReady, markedUnread]);
+  useEffect(() => {
+    readNowRef.current();
+  }, [readCursor]);
 
   useEffect(() => {
     let lastAt = 0;
@@ -1707,9 +1749,11 @@ function Chat({
         },
       ]);
       void upload.ensure().catch(() => {});
-      void loadEditableKind(file).then((editable) => {
-        if (editable) stagedFileChanged(key, { editable });
-      });
+      void loadEditableKind(file)
+        .then((editable) => {
+          if (editable) stagedFileChanged(key, { editable });
+        })
+        .catch(() => undefined);
     }
   };
 
@@ -1803,7 +1847,14 @@ function Chat({
         return false;
       }
       if (uploads.current.get(key) !== upload) return false;
-      const editable = await loadEditableKind(file);
+      let editable: Awaited<ReturnType<typeof loadEditableKind>>;
+      try {
+        editable = await loadEditableKind(file);
+      } catch {
+        if (uploads.current.get(key) === upload)
+          updateDraft(key, { error: "The editor couldn’t load. Try reloading Caper." });
+        return false;
+      }
       if (uploads.current.get(key) !== upload) return false;
       if (!editable) {
         updateDraft(key, { editable: undefined });
@@ -2161,9 +2212,16 @@ function Chat({
     const sentinel = document.createElement("div");
     sentinel.setAttribute("aria-hidden", "true");
     sentinel.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none";
+    const anchorSelector = `.chat-message[data-message-key="${CSS.escape(anchor.key)}"]`;
     const anchorOffset = () => {
       const bounds = scroller.getBoundingClientRect();
       const scale = bounds.height / scroller.offsetHeight || 1;
+      // Fast path after seeding `around`: query only the single anchor element
+      // instead of calling getBoundingClientRect() on every mounted row per rAF.
+      if (around.size > 0) {
+        const direct = scroller.querySelector<HTMLElement>(anchorSelector);
+        if (direct) return (direct.getBoundingClientRect().top - bounds.top) / scale;
+      }
       const rows = new Map<string, number>();
       for (const row of scroller.querySelectorAll<HTMLElement>(".chat-message[data-message-key]")) {
         const key = row.dataset.messageKey;
@@ -2544,30 +2602,6 @@ function Chat({
     [channelId],
   );
   const sendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
-  const voiceFor = (threadRootId?: string): VoiceComposer | undefined => {
-    if (!signedIn || readOnly) return;
-    const key = threadRootId ?? "channel";
-    const status = voiceSends[key];
-    const staged = drafts.filter((draft) => draft.threadRootId === threadRootId);
-    return {
-      // Read at the moment recording stops, so a changed preference applies at once.
-      onRecorded: (recording, options) =>
-        getVoiceSendOnStop()
-          ? recordVoice(recording, threadRootId, options?.broadcast)
-          : stageVoice(recording, threadRootId),
-      onSendVoice: (recording, options) => recordVoice(recording, threadRootId, options?.broadcast),
-      sendOnStop,
-      blockedReason: staged.some((draft) => draft.voice)
-        ? "Remove the voice message to record another"
-        : staged.length >= MAX_ATTACHMENTS
-          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-          : undefined,
-      sending: !!status && !status.error,
-      error: status?.error,
-      onRetry: () => void sendVoice(key),
-      onDiscard: () => discardVoice(key),
-    };
-  };
 
   /** A KLIPY GIF goes on its own, replying where the composer would; drafts stay. */
   const sendGif = async (gif: ChatGif, query: string, threadRootId?: string, broadcast = false) => {
@@ -3096,7 +3130,10 @@ function Chat({
   const channelAttachmentsError = channelEditing ? channelEditing.attachError : attachErrors.channel;
   const channelSendWaiting = channelEditing ? !!channelEditing.waiting : !!uploadWaiting.channel;
   const channelHasPendingSend = !!state.pendingSend;
-  const channelEditVoice = editVoiceFor(channelEditing);
+  const channelEditVoice = useMemo(
+    () => editVoiceFor(channelEditing),
+    [channelEditing, signedIn, readOnly, addEditVoice],
+  );
   const channelAttachments = useMemo(
     () =>
       channelAttachmentsActive
@@ -3144,6 +3181,108 @@ function Chat({
       channelEditVoice,
     ],
   );
+  const threadLoading = !!state.thread?.loading;
+  const threadCallbacks = useLatestActions({
+    onEditLast: () => (threadRootId ? editLast(threadRootId) : false),
+    onSend: (text: string, broadcast?: boolean, preview?: { suppressEmbeds?: boolean; embeds?: ChatEmbed[] }) =>
+      sendDraft(text, threadRootId, broadcast, preview),
+    onSendGif: (gif: Parameters<typeof sendGif>[0], query: string, broadcast?: boolean) =>
+      sendGif(gif, query, threadRootId, broadcast),
+    onAdd: (files: File[]) => addFiles(files, threadRootId),
+    onReplyChange: (reference?: ChatReplyReference) => {
+      if (threadRootId) setReplyTarget(threadRootId, reference);
+    },
+    onVoiceRecorded: (recording: Parameters<typeof recordVoice>[0], options?: { broadcast?: boolean }) =>
+      getVoiceSendOnStop()
+        ? recordVoice(recording, threadRootId, options?.broadcast)
+        : stageVoice(recording, threadRootId),
+    onSendVoice: (recording: Parameters<typeof recordVoice>[0], options?: { broadcast?: boolean }) =>
+      recordVoice(recording, threadRootId, options?.broadcast),
+    onVoiceRetry: () => {
+      if (threadRootId) void sendVoice(threadRootId);
+    },
+    onVoiceDiscard: () => {
+      if (threadRootId) discardVoice(threadRootId);
+    },
+  });
+  const threadVoiceStatus = threadRootId ? voiceSends[threadRootId] : undefined;
+  const threadVoiceBlockedReason = useMemo(
+    () =>
+      threadDrafts.some((draft) => draft.voice)
+        ? "Remove the voice message to record another"
+        : threadDrafts.length >= MAX_ATTACHMENTS
+          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+          : undefined,
+    [threadDrafts],
+  );
+  const threadVoice = useMemo<VoiceComposer | undefined>(() => {
+    if (!threadRootId || !signedIn || readOnly) return undefined;
+    return {
+      onRecorded: threadCallbacks.onVoiceRecorded,
+      onSendVoice: threadCallbacks.onSendVoice,
+      sendOnStop,
+      blockedReason: threadVoiceBlockedReason,
+      sending: !!threadVoiceStatus && !threadVoiceStatus.error,
+      error: threadVoiceStatus?.error,
+      onRetry: threadCallbacks.onVoiceRetry,
+      onDiscard: threadCallbacks.onVoiceDiscard,
+    };
+  }, [threadRootId, signedIn, readOnly, threadCallbacks, sendOnStop, threadVoiceBlockedReason, threadVoiceStatus]);
+  const threadEditVoice = useMemo(() => editVoiceFor(threadEditing), [threadEditing, signedIn, readOnly, addEditVoice]);
+  const threadAttachmentsActive =
+    (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length > 0 : threadDrafts.length > 0);
+  const threadAttachmentsError = threadEditing
+    ? threadEditing.attachError
+    : threadRootId
+      ? attachErrors[threadRootId]
+      : undefined;
+  const threadSendWaiting = threadEditing ? !!threadEditing.waiting : !!(threadRootId && uploadWaiting[threadRootId]);
+  const threadAttachments = useMemo(
+    () =>
+      threadAttachmentsActive
+        ? threadEditing
+          ? {
+              enabled: canAttach && !threadLoading,
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: threadEditing.attachments,
+              error: threadAttachmentsError,
+              sendWaiting: threadSendWaiting,
+              onAdd: addEditFiles,
+              onRemove: removeEditAttachment,
+              onRetry: retryEditAttachment,
+              onToggleSpoiler: toggleEditSpoiler,
+              voice: threadEditVoice,
+            }
+          : {
+              enabled: canAttach && !threadLoading,
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: threadDrafts,
+              error: threadAttachmentsError,
+              sendWaiting: threadSendWaiting,
+              onAdd: threadCallbacks.onAdd,
+              onRemove: removeDraft,
+              onRetry: retryUpload,
+              onToggleSpoiler: toggleSpoiler,
+              editing: channelHasPendingSend ? undefined : draftEditing,
+              voice: threadVoice,
+            }
+        : undefined,
+    [
+      threadAttachmentsActive,
+      threadEditing,
+      canAttach,
+      threadLoading,
+      channelAttachmentsDisabledReason,
+      threadDrafts,
+      threadAttachmentsError,
+      threadSendWaiting,
+      threadCallbacks,
+      channelHasPendingSend,
+      draftEditing,
+      threadVoice,
+      threadEditVoice,
+    ],
+  );
   const markListReady = useCallback(() => setListReady(true), []);
   const virtuosoContext = useMemo<HistoryContext>(
     () => ({
@@ -3188,10 +3327,12 @@ function Chat({
   const virtuosoStartReached = useCallback(() => {
     if (!state.olderError) loadOlder();
   }, [state.olderError, loadOlder]);
+  const lastVisibleRowRef = useRef(-1);
   const virtuosoRangeChanged = useCallback(
-    ({ startIndex }: { startIndex: number }) => {
+    ({ startIndex, endIndex }: { startIndex: number; endIndex: number }) => {
       const localStart = Math.max(0, startIndex - firstItemIndex);
       firstVisibleRowRef.current = localStart;
+      lastVisibleRowRef.current = Math.max(0, endIndex - firstItemIndex);
       const idx = unreadIndexRef.current;
       const above = idx >= 0 && localStart > idx;
       setUnreadAboveViewport((prev) => (prev === above ? prev : above));
@@ -3742,6 +3883,12 @@ function Chat({
                               ? `Only you and ${channelName} can read this conversation.`
                               : `Start the conversation in #${channelName}.`}
                       </small>
+                      {!direct && !team && onInvitePeople && (
+                        <button type="button" className="chat-empty-invite" onClick={onInvitePeople}>
+                          <UserPlus aria-hidden="true" />
+                          Invite people
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -3827,6 +3974,7 @@ function Chat({
                   viewerId={viewerId}
                   blockedIds={blockedIds}
                   detached={state.hasNewer}
+                  lastVisibleIndexRef={lastVisibleRowRef}
                   onJump={jumpToLatest}
                 />
               )}
@@ -3948,51 +4096,55 @@ function Chat({
             </LazyBoundary>
           )}
           {forwardTarget && forwardMessage && !forwardMessage.deletedAt && (
-            <ForwardPicker
-              key={forwardMessage.id}
-              message={forwardMessage}
-              target={forwardTarget}
-              onClose={closeForward}
-              onForward={(destination, messageId, key, text) => {
-                if (!clientRef.current) return Promise.reject(new Error("Not connected to chat."));
-                return clientRef.current.forward(destination, messageId, key, text);
-              }}
-              onSent={(count) => {
-                setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
-                setForwardTarget(undefined);
-              }}
-              onSchedule={
-                signedIn
-                  ? async (destination, messageId, key, text, at, timeZone) => {
-                      if (!clientRef.current) throw new Error("Not connected to chat.");
-                      receiveScheduled(
-                        await clientRef.current.schedule({
-                          clientMessageId: key,
-                          channelId: destination,
-                          text,
-                          attachments: [],
-                          forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
-                          sendAt: at,
-                          timeZone,
-                        }),
-                      );
-                    }
-                  : undefined
-              }
-              onScheduled={(at, timeZone) => {
-                setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
-                haptics.tap();
-                setForwardTarget(undefined);
-              }}
-            />
+            <LazyBoundary resetKey={forwardMessage.id}>
+              <ForwardPicker
+                key={forwardMessage.id}
+                message={forwardMessage}
+                target={forwardTarget}
+                onClose={closeForward}
+                onForward={(destination, messageId, key, text) => {
+                  if (!clientRef.current) return Promise.reject(new Error("Not connected to chat."));
+                  return clientRef.current.forward(destination, messageId, key, text);
+                }}
+                onSent={(count) => {
+                  setActionStatus(`Forwarded to ${count} ${count === 1 ? "destination" : "destinations"}.`);
+                  setForwardTarget(undefined);
+                }}
+                onSchedule={
+                  signedIn
+                    ? async (destination, messageId, key, text, at, timeZone) => {
+                        if (!clientRef.current) throw new Error("Not connected to chat.");
+                        receiveScheduled(
+                          await clientRef.current.schedule({
+                            clientMessageId: key,
+                            channelId: destination,
+                            text,
+                            attachments: [],
+                            forward: { sourceChannelId: forwardMessage.channelId, sourceMessageId: messageId },
+                            sendAt: at,
+                            timeZone,
+                          }),
+                        );
+                      }
+                    : undefined
+                }
+                onScheduled={(at, timeZone) => {
+                  setActionStatus(`Scheduled for ${scheduleWhenInSentence(at, deviceTimeZone() ?? timeZone)}.`);
+                  haptics.tap();
+                  setForwardTarget(undefined);
+                }}
+              />
+            </LazyBoundary>
           )}
           {conversationTarget && conversationMessage && (
-            <ForwardConversation
-              key={conversationMessage.id}
-              message={conversationMessage}
-              target={conversationTarget}
-              onClose={closeConversation}
-            />
+            <LazyBoundary resetKey={conversationMessage.id}>
+              <ForwardConversation
+                key={conversationMessage.id}
+                message={conversationMessage}
+                target={conversationTarget}
+                onClose={closeConversation}
+              />
+            </LazyBoundary>
           )}
           <p className="chat-typing" role="status" aria-atomic="true" data-visible={!!typingLabel}>
             {typingLabel && (
@@ -4075,81 +4227,34 @@ function Chat({
             </div>
           )}
         </section>
-        {state.thread &&
-          (() => {
-            const ThreadPanelView = loadedThreadPanel ?? LazyThreadPanel;
-            const panel = (
-              <ThreadPanelView
-                accountId={accountId}
-                state={state}
-                onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
-                edit={threadEdit}
-                client={clientRef.current}
-                channelName={channelName}
-                direct={direct}
-                readOnly={!canSend}
-                readOnlyNotice={readOnly ? undefined : SEND_DENIED}
-                readActive={readActive}
-                mentionPeople={mentionPeople}
-                specialMentions={!direct}
-                replyTo={replyTargets[state.thread.rootId]}
-                onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
-                linkPreviews={signedIn}
-                onSendGif={
-                  signedIn && canSend && access.attach
-                    ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-                    : undefined
-                }
-                attachments={
-                  (signedIn && access.attach) ||
-                  (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
-                    ? threadEditing
-                      ? {
-                          enabled: canAttach && !state.thread.loading,
-                          disabledReason: !access.attach
-                            ? "You can’t attach files in this channel."
-                            : compression === null || state.phase === "error" || readOnly || !signedIn
-                              ? "File uploads are unavailable"
-                              : "Checking file uploads…",
-                          drafts: threadEditing.attachments,
-                          error: threadEditing.attachError,
-                          sendWaiting: !!threadEditing.waiting,
-                          onAdd: addEditFiles,
-                          onRemove: removeEditAttachment,
-                          onRetry: retryEditAttachment,
-                          onToggleSpoiler: toggleEditSpoiler,
-                          voice: editVoiceFor(threadEditing),
-                        }
-                      : {
-                          enabled: canAttach && !state.thread.loading,
-                          disabledReason: !access.attach
-                            ? "You can’t attach files in this channel."
-                            : compression === null || state.phase === "error" || readOnly || !signedIn
-                              ? "File uploads are unavailable"
-                              : "Checking file uploads…",
-                          drafts: threadDrafts,
-                          error: attachErrors[state.thread.rootId],
-                          sendWaiting: !!uploadWaiting[state.thread.rootId],
-                          onAdd: (files) => addFiles(files, state.thread?.rootId),
-                          onRemove: removeDraft,
-                          onRetry: retryUpload,
-                          onToggleSpoiler: toggleSpoiler,
-                          editing: state.pendingSend ? undefined : draftEditing,
-                          voice: voiceFor(state.thread.rootId),
-                        }
-                    : undefined
-                }
-                onReplyChange={(reference) => {
-                  if (state.thread) setReplyTarget(state.thread.rootId, reference);
-                }}
-                blockedIds={blockedIds}
-                renderMessage={renderMessage}
-                arrivals={arrivals.current}
-                onClose={closeThread}
-              />
-            );
-            return loadedThreadPanel ? panel : <LazyBoundary resetKey={state.thread.rootId}>{panel}</LazyBoundary>;
-          })()}
+        {state.thread && (
+          <LazyBoundary resetKey={state.thread.rootId}>
+            <ThreadPanelView
+              accountId={accountId}
+              state={state}
+              onEditLast={threadCallbacks.onEditLast}
+              edit={threadEdit}
+              client={clientRef.current}
+              channelName={channelName}
+              direct={direct}
+              readOnly={!canSend}
+              readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+              readActive={readActive}
+              mentionPeople={mentionPeople}
+              specialMentions={!direct}
+              replyTo={replyTargets[state.thread.rootId]}
+              onSend={threadCallbacks.onSend}
+              linkPreviews={signedIn}
+              onSendGif={signedIn && canSend && access.attach ? threadCallbacks.onSendGif : undefined}
+              attachments={threadAttachments}
+              onReplyChange={threadCallbacks.onReplyChange}
+              blockedIds={blockedIds}
+              renderMessage={renderMessage}
+              arrivals={arrivals.current}
+              onClose={closeThread}
+            />
+          </LazyBoundary>
+        )}
         {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
           <LazyBoundary resetKey={deleteMessage.id}>
             <DeleteMessage

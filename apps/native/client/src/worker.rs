@@ -3558,16 +3558,40 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             name,
             general,
         } => {
-            let result = (if general {
-                api.general_history(token.as_deref())
+            let token_ref = token.as_deref();
+            let channel_ref = channel.as_str();
+            let name_ref = name.as_str();
+            let result = if !api.has_cached_chat_session(token_ref) {
+                let (history, session) = thread::scope(|scope| {
+                    let session = scope.spawn(move || api.chat_session(token_ref, name_ref));
+                    let history = if general {
+                        api.general_history(token_ref)
+                    } else {
+                        api.history(token_ref, channel_ref, None)
+                    };
+                    (history, session.join().ok())
+                });
+                history
+                    .and_then(|history| {
+                        let session = match session {
+                            Some(res) => res,
+                            None => api.chat_session(token_ref, name_ref),
+                        };
+                        session_result(session).map(|session| (history, session))
+                    })
+                    .map_err(LoadError::from)
             } else {
-                api.history(token.as_deref(), &channel, None)
-            })
-            .and_then(|history| {
-                session_result(api.chat_session(token.as_deref(), &name))
-                    .map(|session| (history, session))
-            })
-            .map_err(LoadError::from);
+                (if general {
+                    api.general_history(token_ref)
+                } else {
+                    api.history(token_ref, channel_ref, None)
+                })
+                .and_then(|history| {
+                    session_result(api.chat_session(token_ref, name_ref))
+                        .map(|session| (history, session))
+                })
+                .map_err(LoadError::from)
+            };
             Event::ChannelLoaded {
                 generation,
                 channel,

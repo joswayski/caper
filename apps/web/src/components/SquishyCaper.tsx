@@ -9,15 +9,13 @@ import {
   type Ref,
 } from "react";
 import {
-  buildCaperBodyPath,
-  buildCaperShinePath,
-  buildCaperTopShinePath,
   CAPER_FACE_ANCHORS,
   createSquishyState,
   crouchSquishy,
   deformCaperPoint,
   leaveSquishy,
   moveSquishy,
+  nudgeSquishy,
   pokeSquishy,
   pressSquishy,
   releaseSquishy,
@@ -29,15 +27,26 @@ import {
   squishySubCaption,
   stepSquishy,
   type SquishyCaperState,
+  type SquishyIdleStyle,
   type SquishyMood,
 } from "./squishy-caper";
 import { playSquishySound, type SquishySoundKind } from "./squishy-sounds";
+import {
+  buildVariantBackLayers,
+  buildVariantBodyPath,
+  buildVariantFrontLayers,
+  buildVariantShine,
+  buildVariantTopShine,
+  variantFaceLayout,
+  type SquishyVariant,
+} from "./squishy-variants";
 import "./squishy-caper.css";
 
 export interface SquishyCaperHandle {
   poke: () => void;
   fling: () => void;
   crouch: () => void;
+  nudge: (dirX?: number, dirY?: number, strength?: number) => void;
   reset: () => void;
 }
 
@@ -86,6 +95,12 @@ export interface SquishyCaperProps {
   onInteraction?: (event: SquishyInteractionEvent) => void;
   /** Shown between the mascot and its caption, so the caption fades in below it without moving it. */
   status?: ReactNode;
+  /** Platform silhouette morph (uses full SquishyCaper physics + custom per-OS animations). */
+  variant?: SquishyVariant;
+  /** Custom accessible label for the interactive mascot stage. */
+  ariaLabel?: string;
+  /** Initial animation phase offset in seconds so sibling mascots don't bounce in lockstep. */
+  phaseOffset?: number;
   className?: string;
 }
 
@@ -509,6 +524,29 @@ function buildMouthNode(x: number, y: number, mood: SquishyMood, tiltDeg: number
   }
 }
 
+function idleStyleForVariant(variant: SquishyVariant): SquishyIdleStyle {
+  switch (variant) {
+    case "mac":
+      return "sway";
+    case "windows":
+      return "breathe";
+    case "linux":
+      return "waddle";
+    case "iphone":
+      return "buzz";
+    case "android":
+      return "tilt";
+    case "server":
+      return "breathe";
+    case "sweeper":
+      return "sway";
+    case "opensource":
+      return "tilt";
+    default:
+      return "bounce";
+  }
+}
+
 export default function SquishyCaper({
   size = 148,
   reducedMotion,
@@ -521,6 +559,9 @@ export default function SquishyCaper({
   onTelemetry,
   onInteraction,
   status,
+  variant = "caper",
+  ariaLabel,
+  phaseOffset = 0,
   className,
 }: SquishyCaperProps) {
   const systemReducedMotion = usePrefersReducedMotion();
@@ -531,19 +572,30 @@ export default function SquishyCaper({
     stateRef.current = createSquishyState({
       reducedMotion: effectiveReducedMotion,
       error,
-      restsWhenIdle: !showCaption,
+      restsWhenIdle: !showCaption && variant === "caper",
+      idleStyle: idleStyleForVariant(variant),
     });
+    if (phaseOffset > 0) {
+      stateRef.current.elapsed = phaseOffset;
+      stepSquishy(stateRef.current, 0.016);
+    }
   }
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const shadowRef = useRef<SVGEllipseElement | null>(null);
+  const backLayerRef = useRef<SVGGElement | null>(null);
   const bodyRef = useRef<SVGPathElement | null>(null);
   const topShineRef = useRef<SVGPathElement | null>(null);
   const shineRef = useRef<SVGPathElement | null>(null);
+  const frontLayerRef = useRef<SVGGElement | null>(null);
   const dynamicRef = useRef<SVGGElement | null>(null);
   const captionRef = useRef<HTMLSpanElement | null>(null);
   const showCaptionRef = useRef(showCaption);
   showCaptionRef.current = showCaption;
+  const variantRef = useRef<SquishyVariant>(variant);
+  variantRef.current = variant;
+  const trackWindowPointerRef = useRef(trackWindowPointer);
+  trackWindowPointerRef.current = trackWindowPointer;
 
   const onTelemetryRef = useRef(onTelemetry);
   onTelemetryRef.current = onTelemetry;
@@ -596,31 +648,12 @@ export default function SquishyCaper({
 
   useEffect(() => () => flushPendingSquishes(), []);
 
-  const svgRectRef = useRef<DOMRect | null>(null);
   const getSvgRect = () => {
     const el = svgRef.current;
     if (!el) return null;
-    if (!svgRectRef.current) svgRectRef.current = el.getBoundingClientRect();
-    return svgRectRef.current;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
   };
-
-  useEffect(() => {
-    svgRectRef.current = null;
-    const el = svgRef.current;
-    if (!el || typeof window === "undefined") return;
-    const invalidate = () => {
-      svgRectRef.current = null;
-    };
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : undefined;
-    observer?.observe(el);
-    window.addEventListener("resize", invalidate, { passive: true });
-    window.addEventListener("scroll", invalidate, { passive: true, capture: true });
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", invalidate);
-      window.removeEventListener("scroll", invalidate, true);
-    };
-  }, [size]);
 
   const domCacheRef = useRef<{
     initialized: boolean;
@@ -702,27 +735,51 @@ export default function SquishyCaper({
         cache.shadowOpacity = shadowOpacity;
       }
     }
+    const activeVariant = variantRef.current;
+    const syncLayer = (group: SVGGElement | null, paths: ReturnType<typeof buildVariantBackLayers>) => {
+      if (!group) return;
+      if (paths.length === 0) {
+        if (group.childNodes.length > 0) group.replaceChildren();
+        return;
+      }
+      while (group.childNodes.length > paths.length) group.lastChild?.remove();
+      for (let i = 0; i < paths.length; i++) {
+        const spec = paths[i]!;
+        let el = group.childNodes[i] as SVGPathElement | undefined;
+        if (!el) {
+          el = svgEl("path", {}) as SVGPathElement;
+          group.append(el);
+        }
+        el.setAttribute("d", spec.d);
+        el.setAttribute("class", spec.className);
+        if (spec.opacity !== undefined) el.style.opacity = String(spec.opacity);
+        else el.style.opacity = "";
+      }
+    };
+    syncLayer(backLayerRef.current, buildVariantBackLayers(activeVariant, state, CX, CY, RADIUS));
+
     if (bodyRef.current) {
-      const d = buildCaperBodyPath(state, CX, CY, RADIUS);
+      const d = buildVariantBodyPath(activeVariant, state, CX, CY, RADIUS);
       if (cache.bodyD !== d) {
         bodyRef.current.setAttribute("d", d);
         cache.bodyD = d;
       }
     }
     if (topShineRef.current) {
-      const d = buildCaperTopShinePath(state, CX, CY, RADIUS);
+      const d = buildVariantTopShine(activeVariant, state, CX, CY, RADIUS);
       if (cache.topShineD !== d) {
         topShineRef.current.setAttribute("d", d);
         cache.topShineD = d;
       }
     }
     if (shineRef.current) {
-      const d = buildCaperShinePath(state, CX, CY, RADIUS);
+      const d = buildVariantShine(activeVariant, state, CX, CY, RADIUS);
       if (cache.shineD !== d) {
         shineRef.current.setAttribute("d", d);
         cache.shineD = d;
       }
     }
+    syncLayer(frontLayerRef.current, buildVariantFrontLayers(activeVariant, state, CX, CY, RADIUS));
 
     const dynamic = dynamicRef.current;
     if (dynamic) {
@@ -766,8 +823,14 @@ export default function SquishyCaper({
         cache.calloutText = "";
       }
 
+      const layout = variantFaceLayout(activeVariant);
       const facePt = (anchor: { x: number; y: number }, extraX = 0, extraY = 0) => {
-        const d = deformCaperPoint(state, anchor.x + extraX, anchor.y + extraY, 0.09);
+        const d = deformCaperPoint(
+          state,
+          anchor.x * layout.scale + layout.offsetX + extraX,
+          anchor.y * layout.scale + layout.offsetY + extraY,
+          0.09,
+        );
         return { x: CX + d.x * RADIUS, y: CY + d.y * RADIUS };
       };
       const gazeX = state.lookX * 0.165;
@@ -995,6 +1058,11 @@ export default function SquishyCaper({
         syncDomRef.current();
         wakeLoopRef.current();
       },
+      nudge: (dirX = 0, dirY = 0, strength = 1) => {
+        nudgeSquishy(stateRef.current!, dirX, dirY, strength);
+        syncDomRef.current();
+        wakeLoopRef.current();
+      },
       reset: () => {
         stateRef.current = createSquishyState({
           reducedMotion: effectiveReducedMotion,
@@ -1045,7 +1113,10 @@ export default function SquishyCaper({
           Math.abs(state.spinV) > 0.002
         );
       }
-      if (!state.reducedMotion) return !squishyAtRest(state);
+      if (!state.reducedMotion) {
+        if (variantRef.current !== "caper") return true;
+        return !squishyAtRest(state);
+      }
       return (
         state.pressed ||
         state.mood !== "idle" ||
@@ -1067,6 +1138,13 @@ export default function SquishyCaper({
       }
     };
 
+    const canRun = () => {
+      if (document.hidden || !visible) return false;
+      if (focused || variantRef.current !== "caper" || trackWindowPointerRef.current) return true;
+      const state = stateRef.current;
+      return state ? isActiveMotion(state) : false;
+    };
+
     const scheduleNext = (state: SquishyCaperState) => {
       if (!needsFrames()) return;
       if (isActiveMotion(state)) {
@@ -1075,7 +1153,7 @@ export default function SquishyCaper({
         // Gentle idle bounce/peek runs at ~30 fps instead of spinning 60–120 fps rAF.
         idleTimerId = setTimeout(() => {
           idleTimerId = undefined;
-          if (!document.hidden && visible && focused && needsFrames()) {
+          if (canRun() && needsFrames()) {
             rafId = requestAnimationFrame(frame);
           }
         }, 33);
@@ -1084,7 +1162,7 @@ export default function SquishyCaper({
 
     const frame = (now: number) => {
       rafId = 0;
-      if (document.hidden || !visible || !focused) return;
+      if (!canRun()) return;
       const dt = (now - lastTime) / 1000;
       lastTime = now;
       const state = stateRef.current!;
@@ -1108,7 +1186,7 @@ export default function SquishyCaper({
     };
 
     const start = () => {
-      if (document.hidden || !visible || !focused || !needsFrames()) return;
+      if (!canRun() || !needsFrames()) return;
       if (idleTimerId !== undefined) {
         clearTimeout(idleTimerId);
         idleTimerId = undefined;
@@ -1129,7 +1207,7 @@ export default function SquishyCaper({
     };
     const onBlur = () => {
       focused = false;
-      stop();
+      if (!canRun()) stop();
     };
 
     const stage = stageRef.current;
@@ -1368,11 +1446,19 @@ export default function SquishyCaper({
 
   // Initial/SSR frame geometry (live animation frames update the SVG DOM directly via refs).
   const state = stateRef.current;
-  const bodyPath = buildCaperBodyPath(state, CX, CY, RADIUS);
-  const shinePath = buildCaperShinePath(state, CX, CY, RADIUS);
-  const topShinePath = buildCaperTopShinePath(state, CX, CY, RADIUS);
+  const backLayers = buildVariantBackLayers(variant, state, CX, CY, RADIUS);
+  const bodyPath = buildVariantBodyPath(variant, state, CX, CY, RADIUS);
+  const shinePath = buildVariantShine(variant, state, CX, CY, RADIUS);
+  const topShinePath = buildVariantTopShine(variant, state, CX, CY, RADIUS);
+  const frontLayers = buildVariantFrontLayers(variant, state, CX, CY, RADIUS);
+  const initialLayout = variantFaceLayout(variant);
   const facePt = (anchor: { x: number; y: number }) => {
-    const d = deformCaperPoint(state, anchor.x, anchor.y, 0.09);
+    const d = deformCaperPoint(
+      state,
+      anchor.x * initialLayout.scale + initialLayout.offsetX,
+      anchor.y * initialLayout.scale + initialLayout.offsetY,
+      0.09,
+    );
     return { x: CX + d.x * RADIUS, y: CY + d.y * RADIUS };
   };
   const leftEye = facePt(CAPER_FACE_ANCHORS.leftEye);
@@ -1387,7 +1473,7 @@ export default function SquishyCaper({
         role="img"
         tabIndex={0}
         draggable={false}
-        aria-label="Squishy Caper mascot — drag, press, or press Space to squish"
+        aria-label={ariaLabel ?? "Squishy Caper mascot — drag, press, or press Space to squish"}
         className="squishy-caper-stage"
         style={{ width: size, height: size }}
         onDragStart={(event) => event.preventDefault()}
@@ -1419,12 +1505,36 @@ export default function SquishyCaper({
             style={{ opacity: 0.28 }}
           />
 
+          {/* Per-platform back accessories (leaf, flippers, antennae, buttons) */}
+          <g ref={backLayerRef}>
+            {backLayers.map((spec, index) => (
+              <path
+                key={index}
+                d={spec.d}
+                className={spec.className}
+                style={spec.opacity !== undefined ? { opacity: spec.opacity } : undefined}
+              />
+            ))}
+          </g>
+
           {/* Main malleable Caper body */}
           <path ref={bodyRef} d={bodyPath} className="squishy-caper-body" />
 
           {/* Soft upper highlight & iconic lower-right cheek shine */}
           <path ref={topShineRef} d={topShinePath} className="squishy-caper-top-shine" />
           <path ref={shineRef} d={shinePath} className="squishy-caper-shine" />
+
+          {/* Per-platform front accessories (belly, Dynamic Island) */}
+          <g ref={frontLayerRef}>
+            {frontLayers.map((spec, index) => (
+              <path
+                key={index}
+                d={spec.d}
+                className={spec.className}
+                style={spec.opacity !== undefined ? { opacity: spec.opacity } : undefined}
+              />
+            ))}
+          </g>
 
           {/* Dynamic face, blush, sweatdrop, particles, and callouts */}
           <g ref={dynamicRef}>

@@ -1,19 +1,15 @@
+# syntax=mirror.gcr.io/docker/dockerfile:1
+
 FROM mirror.gcr.io/library/rust:1.99-bookworm AS builder
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends lld \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
-# Compile the dependencies first, against stub sources, so they get a layer of
-# their own: it only changes with Cargo.toml or Cargo.lock, and an API code change
-# reuses it from the layer cache and recompiles just caper-api.
 COPY Cargo.toml Cargo.lock ./
 COPY apps/api/Cargo.toml apps/api/Cargo.toml
-RUN mkdir apps/api/src \
-    && echo 'fn main() {}' > apps/api/src/main.rs \
-    && touch apps/api/src/lib.rs \
-    && cargo build --locked --release --package caper-api \
-    && rm -rf apps/api/src target/release/.fingerprint/caper-api-* target/release/deps/caper_api-* \
-        target/release/deps/libcaper_api-* target/release/caper-api target/release/caper-api.d
-
 COPY apps/api/src apps/api/src
 COPY apps/api/build.rs apps/api/build.rs
 COPY apps/api/migrations apps/api/migrations
@@ -21,7 +17,14 @@ COPY shared/api shared/api
 COPY shared/messages shared/messages
 COPY shared/permissions shared/permissions
 
-RUN cargo build --locked --release --package caper-api
+RUN --mount=type=cache,id=caper-api-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=caper-api-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=caper-api-target,target=/build/target \
+    CARGO_INCREMENTAL=0 \
+    RUSTFLAGS="-C link-arg=-fuse-ld=lld" \
+    cargo build --locked --release --package caper-api \
+    && mkdir -p /out \
+    && cp /build/target/release/caper-api /out/caper-api
 
 FROM mirror.gcr.io/library/debian:bookworm-slim AS api
 
@@ -31,7 +34,7 @@ RUN apt-get update \
     && groupadd --gid 10001 caper \
     && useradd --uid 10001 --gid caper --no-create-home --shell /usr/sbin/nologin caper
 
-COPY --from=builder /build/target/release/caper-api /usr/local/bin/caper-api
+COPY --from=builder /out/caper-api /usr/local/bin/caper-api
 
 USER 10001:10001
 EXPOSE 3001

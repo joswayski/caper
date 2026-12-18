@@ -376,8 +376,7 @@ class MacDiskImageTests(unittest.TestCase):
         # Fixture binaries hold the architectures the fake lipo reports.
         (self.app / "Contents/MacOS/Caper").write_bytes(b"x86_64")
         (self.app / "Contents/Frameworks/WebRTC.framework/Versions/A").mkdir(parents=True)
-        for library in ("WebRTC.framework/Versions/A/WebRTC", "libonnxruntime.1.23.2.dylib"):
-            (self.app / "Contents/Frameworks" / library).write_bytes(b"x86_64 arm64")
+        (self.app / "Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC").write_bytes(b"x86_64 arm64")
         self.updater = self.root / "fixture-updater"
         self.updater.write_bytes(b"updater")
         binary = self.root / "bin"
@@ -483,15 +482,14 @@ elif tool == "spctl":
         )
         self.assertIn(str(dmg), result.stdout)
 
-    def test_universal_libraries_ship_only_the_app_architecture_before_signing(self):
+    def test_universal_webrtc_ships_only_the_app_architecture_before_signing(self):
         result, commands = self.sign()
         self.assertEqual(result.returncode, 0, result.stderr)
         first_signature = next(i for i, c in enumerate(commands) if c[0] == "codesign")
-        for library in ("WebRTC.framework/Versions/A/WebRTC", "libonnxruntime.1.23.2.dylib"):
-            path = self.app / "Contents/Frameworks" / library
-            self.assertEqual(path.read_text(), "x86_64")
-            thin = ["lipo", str(path), "-thin", "x86_64", "-output", str(path)]
-            self.assertLess(commands.index(thin), first_signature)
+        path = self.app / "Contents/Frameworks/WebRTC.framework/Versions/A/WebRTC"
+        self.assertEqual(path.read_text(), "x86_64")
+        thin = ["lipo", str(path), "-thin", "x86_64", "-output", str(path)]
+        self.assertLess(commands.index(thin), first_signature)
 
     def test_share_extension_and_app_share_the_team_prefixed_app_group(self):
         result, commands = self.sign()

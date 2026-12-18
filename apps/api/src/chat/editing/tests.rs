@@ -1728,6 +1728,7 @@ async fn gifs_send_retry_by_content_quote_as_gif_and_support_editing() {
         async move {
             crate::chat::send_message_with_gif(
                 &pool,
+                None,
                 "gif-channel",
                 token,
                 client,

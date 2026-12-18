@@ -36,7 +36,18 @@ FunctionEnd
 
 Section "Caper"
   SetOutPath "$INSTDIR\app"
-  ; Recursive: FFmpeg's licences sit in ffmpeg-licenses\.
+  ; Earlier versions shipped ONNX Runtime and the VC++ runtime it needed.
+  Delete "$INSTDIR\app\onnxruntime.dll"
+  Delete "$INSTDIR\app\ONNX-RUNTIME-LICENSE"
+  Delete "$INSTDIR\app\ONNX-RUNTIME-THIRD-PARTY-NOTICES.txt"
+  Delete "$INSTDIR\app\MSVCP140.dll"
+  Delete "$INSTDIR\app\MSVCP140_1.dll"
+  Delete "$INSTDIR\app\VCRUNTIME140.dll"
+  Delete "$INSTDIR\app\VCRUNTIME140_1.dll"
+  ; Earlier versions shipped FFmpeg; caper-media.exe replaces it.
+  Delete "$INSTDIR\app\ffmpeg.exe"
+  RMDir /r "$INSTDIR\app\ffmpeg-licenses"
+  ; Recursive, so any licence folder in the stage is installed.
   File /r "${STAGE}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Caper.lnk" "$INSTDIR\app\Caper.exe"

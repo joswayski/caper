@@ -105,7 +105,7 @@ impl App {
                 Icon::ScreenShare
             },
             if sharing { "#4cc970" } else { "#f3f4f5" },
-            15,
+            14,
         );
         image.set_halign(gtk::Align::Center);
         image.set_valign(gtk::Align::Center);
@@ -810,7 +810,11 @@ impl App {
         view.add_overlay(&waiting);
         let caption = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         caption.add_css_class("screen-view-caption");
+        caption.set_halign(gtk::Align::Center);
         caption.set_valign(gtk::Align::End);
+        caption.set_margin_bottom(12);
+        caption.set_margin_start(12);
+        caption.set_margin_end(12);
         let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         dot.add_css_class("live-dot");
         dot.set_valign(gtk::Align::Center);
@@ -822,18 +826,18 @@ impl App {
         };
         let who = label(&heading, &["small", "strong"]);
         who.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        who.set_hexpand(true);
+        who.set_max_width_chars(28);
         who.set_xalign(0.0);
         caption.append(&who);
         let sound_icon = self.images.icon_image(
             if audio { Icon::Volume } else { Icon::VolumeOff },
-            if audio { "#4cc970" } else { "#8f919c" },
+            if audio { "#4cc970" } else { "#9c9ea8" },
             14,
         );
         sound_icon.set_tooltip_text(Some(if audio { "Sharing audio" } else { "Audio off" }));
         caption.append(&sound_icon);
         let hide: gtk::Button = crate::app::named("GtkButton", "Hide screen share preview");
-        hide.set_child(Some(&self.images.icon_image(Icon::EyeOff, "#ffffff", 16)));
+        hide.set_child(Some(&self.images.icon_image(Icon::EyeOff, "#f4f4f6", 15)));
         hide.set_tooltip_text(Some("Hide preview"));
         hide.add_css_class("flat");
         let weak = Rc::downgrade(self);
@@ -846,7 +850,7 @@ impl App {
         caption.append(&hide);
         let full: gtk::Button =
             crate::app::named("GtkButton", "Show your screen preview full screen");
-        full.set_child(Some(&self.images.icon_image(Icon::Maximize, "#ffffff", 16)));
+        full.set_child(Some(&self.images.icon_image(Icon::Maximize, "#f4f4f6", 15)));
         full.set_tooltip_text(Some("Full screen"));
         full.add_css_class("flat");
         let (weak, title_owned) = (Rc::downgrade(self), title.to_owned());
@@ -858,7 +862,7 @@ impl App {
         caption.append(&full);
         let stop: gtk::Button = crate::app::named("GtkButton", "Stop sharing");
         crate::app::show_text(&stop, "Stop sharing");
-        stop.add_css_class("secondary");
+        stop.add_css_class("screen-dock-stop");
         let weak = Rc::downgrade(self);
         stop.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -894,7 +898,46 @@ impl App {
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
-        window.set_child(Some(&picture));
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&picture));
+        let dock = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        dock.add_css_class("screen-view-caption");
+        dock.set_halign(gtk::Align::Center);
+        dock.set_valign(gtk::Align::End);
+        dock.set_margin_bottom(16);
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("live-dot");
+        dot.set_valign(gtk::Align::Center);
+        dock.append(&dot);
+        let heading = if title.is_empty() {
+            "Your screen".to_owned()
+        } else {
+            format!("Your screen \u{b7} {title}")
+        };
+        let who = label(&heading, &["small", "strong"]);
+        who.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        who.set_max_width_chars(32);
+        dock.append(&who);
+        let stop = gtk::Button::with_label("Stop sharing");
+        stop.add_css_class("screen-dock-stop");
+        let (weak, closing_stop) = (Rc::downgrade(self), window.clone());
+        stop.connect_clicked(move |_| {
+            closing_stop.close();
+            if let Some(app) = weak.upgrade() {
+                app.voice.borrow_mut().stop_sharing();
+                app.render_voice();
+            }
+        });
+        dock.append(&stop);
+        let exit = gtk::Button::new();
+        exit.set_child(Some(&self.images.icon_image(Icon::Close, "#f4f4f6", 15)));
+        exit.set_tooltip_text(Some("Exit full screen"));
+        exit.add_css_class("flat");
+        let closing_btn = window.clone();
+        exit.connect_clicked(move |_| closing_btn.close());
+        dock.append(&exit);
+        overlay.add_overlay(&dock);
+        window.set_child(Some(&overlay));
         let keys = gtk::EventControllerKey::new();
         let closing = window.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -951,21 +994,25 @@ impl App {
         view.add_overlay(&waiting);
         let caption = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         caption.add_css_class("screen-view-caption");
+        caption.set_halign(gtk::Align::Center);
         caption.set_valign(gtk::Align::End);
+        caption.set_margin_bottom(12);
+        caption.set_margin_start(12);
+        caption.set_margin_end(12);
         let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         dot.add_css_class("live-dot");
         dot.set_valign(gtk::Align::Center);
         caption.append(&dot);
         let who = label(name, &["small", "strong"]);
         who.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        who.set_hexpand(true);
+        who.set_max_width_chars(28);
         who.set_xalign(0.0);
         caption.append(&who);
         let full: gtk::Button = crate::app::named(
             "GtkButton",
             &format!("Show {name}\u{2019}s screen full screen"),
         );
-        full.set_child(Some(&self.images.icon_image(Icon::Maximize, "#ffffff", 16)));
+        full.set_child(Some(&self.images.icon_image(Icon::Maximize, "#f4f4f6", 15)));
         full.set_tooltip_text(Some("Full screen"));
         full.add_css_class("flat");
         let (weak, person, title) = (Rc::downgrade(self), id.to_owned(), name.to_owned());
@@ -979,9 +1026,10 @@ impl App {
             "GtkButton",
             &format!("Stop watching {name}\u{2019}s screen"),
         );
-        close.set_child(Some(&self.images.icon_image(Icon::Close, "#ffffff", 16)));
+        close.set_child(Some(&self.images.icon_image(Icon::Close, "#f4f4f6", 15)));
         close.set_tooltip_text(Some("Stop watching"));
         close.add_css_class("flat");
+        close.add_css_class("screen-dock-close");
         let (weak, person) = (Rc::downgrade(self), id.to_owned());
         close.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
@@ -1015,7 +1063,41 @@ impl App {
         let picture = gtk::Picture::new();
         picture.set_content_fit(gtk::ContentFit::Contain);
         picture.set_can_shrink(true);
-        window.set_child(Some(&picture));
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&picture));
+        let dock = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        dock.add_css_class("screen-view-caption");
+        dock.set_halign(gtk::Align::Center);
+        dock.set_valign(gtk::Align::End);
+        dock.set_margin_bottom(16);
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("live-dot");
+        dot.set_valign(gtk::Align::Center);
+        dock.append(&dot);
+        let who = label(name, &["small", "strong"]);
+        who.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        who.set_max_width_chars(32);
+        dock.append(&who);
+        let stop = gtk::Button::with_label("Stop watching");
+        stop.add_css_class("screen-dock-stop");
+        let (weak, person, closing_stop) = (Rc::downgrade(self), id.to_owned(), window.clone());
+        stop.connect_clicked(move |_| {
+            closing_stop.close();
+            if let Some(app) = weak.upgrade() {
+                app.voice.borrow_mut().unwatch(&person);
+                app.render_voice();
+            }
+        });
+        dock.append(&stop);
+        let exit = gtk::Button::new();
+        exit.set_child(Some(&self.images.icon_image(Icon::Close, "#f4f4f6", 15)));
+        exit.set_tooltip_text(Some("Exit full screen"));
+        exit.add_css_class("flat");
+        let closing_btn = window.clone();
+        exit.connect_clicked(move |_| closing_btn.close());
+        dock.append(&exit);
+        overlay.add_overlay(&dock);
+        window.set_child(Some(&overlay));
         let keys = gtk::EventControllerKey::new();
         let closing = window.clone();
         keys.connect_key_pressed(move |_, key, _, _| {

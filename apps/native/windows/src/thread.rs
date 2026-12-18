@@ -289,9 +289,10 @@ impl Pane {
             watching && self.at_end && !self.loading && !state.0,
             std::time::Instant::now(),
         );
-        self.rows = Rows::new(c.messages.len());
+        let old_rows = std::mem::replace(&mut self.rows, Rows::new(c.messages.len()));
         self.rows.arrivals = arrivals;
         self.rows.set_width(Rows::body_width(self.width));
+        self.rows.reuse_from(old_rows, &self.c, &self.ids.rows, &c);
         self.c = c;
         self.ids = ids;
         self.count = count;
@@ -622,18 +623,8 @@ impl Pane {
             } else {
                 0.09
             };
-            let (fill, ring) = unsafe {
-                (
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(crate::theme::text(), wash * shown),
-                        None,
-                    )?,
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(crate::theme::text(), 0.24 * shown),
-                        None,
-                    )?,
-                )
-            };
+            let fill = g.solid_alpha(crate::theme::text(), wash * shown)?;
+            let ring = g.solid_alpha(crate::theme::text(), 0.24 * shown)?;
             fill_round(dc, r, RADIUS_PILL, &fill);
             stroke_round(dc, r, RADIUS_PILL, &ring);
         }
@@ -674,13 +665,13 @@ impl Pane {
         let s = self.sections();
         let off = HEADER_H - self.scroll;
         let mut rows: Vec<(usize, f32)> = s.root.into_iter().collect();
-        if let Some((first, _)) = s.replies {
+        if let Some((first, base_y)) = s.replies {
+            let first_top = self.rows.top[first];
             for i in first..self.c.messages.len() {
-                if let Some(y) = self.row_y(i) {
-                    rows.push((i, y));
-                }
+                rows.push((i, base_y + (self.rows.top[i] - first_top) as f32));
             }
         }
+        let selection = self.selection();
         let active_row = self.bar.as_ref().map(|(row, _)| *row).or(self.hover_row);
         self.rows.control_hover = match self.hover {
             Some(Part::Add(i)) => Some((i, list::Action::Add)),
@@ -698,7 +689,7 @@ impl Pane {
                     let sel = self
                         .rows
                         .row(i)
-                        .and_then(|r| App::sel_for(self.selection(), i, r.plain16.len() as u32));
+                        .and_then(|r| App::sel_for(selection, i, r.plain16.len() as u32));
                     let t = crate::motion::recede_t(line, (y + off) as f64);
                     let bounds = rect(0.0, y + off, w, y + off + h);
                     crate::motion::recede(dc, bounds, t, || {
@@ -1155,6 +1146,11 @@ impl App {
         self.dirty.thread = true;
         self.events |= EV_SCREEN;
         self.need = true;
+        let pointer = self.pointer;
+        let hit = pointer.and_then(|(x, y)| self.thread_hit(x, y));
+        self.set_thread_hover(hit);
+        self.set_thread_name_hover(pointer);
+        self.set_thread_part_hover(pointer);
     }
 
     pub fn thread_box_rect(&self) -> Option<Rect> {
@@ -1802,7 +1798,7 @@ impl App {
         }
         let vh = self.thread_vh();
         let watching = self.watching_arrivals() && self.thread_shown();
-        let known: Option<Vec<String>> = self
+        let known: Option<std::collections::HashSet<String>> = self
             .thread
             .as_ref()
             .filter(|p| !opened && !p.loading)
@@ -2462,7 +2458,9 @@ impl App {
             if !self.in_thread(x, y) {
                 return None;
             }
-            let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            let Some(Part::Row(i) | Part::Spoiler(i, _) | Part::Forward(i, _)) =
+                self.thread_hit(x, y)
+            else {
                 return None;
             };
             let t = self.thread.as_ref()?;
@@ -2488,7 +2486,9 @@ impl App {
             if !self.in_thread(x, y) {
                 return None;
             }
-            let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            let Some(Part::Row(i) | Part::Spoiler(i, _) | Part::Forward(i, _)) =
+                self.thread_hit(x, y)
+            else {
                 return None;
             };
             let t = self.thread.as_ref()?;
@@ -2514,6 +2514,7 @@ impl App {
             self.need = true;
         }
         self.set_thread_hover(None);
+        self.set_thread_name_hover(None);
         self.set_thread_part_hover(None);
     }
 
@@ -2931,6 +2932,7 @@ impl App {
         let video_copied = self.playback.video_copied.clone();
         let width = self.thread_w();
         let narrow = self.is_narrow();
+        let gifs_watched = self.gifs_watched();
         let g = &self.g;
         let fresh = self.thread_p.ensure(g, px(width), px(h))?;
         self.thread_p.offset((x * s).round(), 0.0)?;
@@ -2952,7 +2954,9 @@ impl App {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
                 if let Some(ctx) = media {
-                    if let Some(next) = ctx.next {
+                    if let Some(next) = ctx.next
+                        && gifs_watched
+                    {
                         crate::files::arm_frame_timer(self.hwnd, TIMER_MEDIA, next);
                     }
                     if ctx.media.busy() {

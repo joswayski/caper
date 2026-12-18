@@ -4,6 +4,7 @@
  * Native clients implement the same rule; see docs/media.md "Message text".
  */
 import { blockedAuthor } from "./blocked.ts";
+import { parseTimestamp } from "./dates.ts";
 import { isChannelMessage, type ChatMessage } from "./types.ts";
 
 export const GROUP_WINDOW_MS = 5 * 60_000;
@@ -27,11 +28,11 @@ export function groupsWithPrevious(
   if (message.replyTo || isJoin(previous) || isJoin(message) || previous.call || message.call) return false;
   // A "Replied to a thread" broadcast keeps its own header above its context line.
   if (!inThread && message.threadRootId) return false;
-  const before = new Date(previous.createdAt);
-  const after = new Date(message.createdAt);
-  const gap = after.valueOf() - before.valueOf();
+  const before = parseTimestamp(previous.createdAt);
+  const after = parseTimestamp(message.createdAt);
+  const gap = after.date.valueOf() - before.date.valueOf();
   if (!Number.isFinite(gap) || Math.abs(gap) > GROUP_WINDOW_MS) return false;
-  return before.toDateString() === after.toDateString();
+  return before.dayKey !== "" && before.dayKey === after.dayKey;
 }
 
 /** A "joined the space" message, which the server posts for a newcomer. */

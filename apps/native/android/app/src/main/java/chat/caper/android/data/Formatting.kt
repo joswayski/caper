@@ -115,23 +115,36 @@ private fun parseFencedBlocks(text: String): List<ParsedMessageBlock> {
     }
 }
 
-internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
+private val recentHighlights = RecentParses<List<CodeToken>>(64) { key ->
+    val split = key.indexOf(':')
+    val languageId = key.substring(0, split).toInt()
+    val code = key.substring(split + 1)
     val raw = CaperMobile.highlightCode(code, languageId)
-    if (raw.isEmpty()) return emptyList()
-    return buildList(raw.size / 3) {
+    if (raw.isEmpty()) emptyList()
+    else buildList(raw.size / 3) {
         for (i in raw.indices step 3) {
             add(CodeToken(raw[i], raw[i + 1], raw[i + 2]))
         }
     }
 }
 
+internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
+    if (code.isEmpty()) return emptyList()
+    return recentHighlights("$languageId:$code")
+}
+
 /**
- * Recent parse results keyed on exact text (LRU up to 64 entries) so visible
- * chat timeline rows and composer keystrokes do not re-cross JNI on recomposition.
+ * Recent parse results keyed on exact text (LRU) so visible
+ * chat timeline rows do not re-cross JNI on recomposition or scroll-back.
  */
-internal class RecentParses<T : Any>(private val parse: (String) -> T) {
-    private val entries = object : LinkedHashMap<String, T>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 64
+internal class RecentParses<T : Any>(
+    private val maxEntries: Int,
+    private val parse: (String) -> T,
+) {
+    constructor(parse: (String) -> T) : this(256, parse)
+
+    private val entries = object : LinkedHashMap<String, T>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > maxEntries
     }
     operator fun invoke(text: String): T = synchronized(this) {
         entries[text] ?: parse(text).also { entries[text] = it }
@@ -143,7 +156,7 @@ private val recentFormats = RecentParses(::parseFormattedMessage)
 /** Deliberately small Markdown subset, aligned with web and the shared fixtures (shared/messages/formatting.rs, through Rust). */
 internal fun formattedMessage(text: String): FormattedMessage = recentFormats(text)
 
-private fun hasMarkdownTrigger(text: String): Boolean {
+internal fun hasMarkdownTrigger(text: String): Boolean {
     for (i in text.indices) {
         when (text[i]) {
             '*', '_', '~', '|', '`', '>', '\\' -> return true
@@ -258,6 +271,9 @@ internal data class FormatEdit(val selection: FormatSelection, val pending: Int)
  * previous edit's [FormatEdit.pending] when this one types at the caret it left, otherwise -1.
  */
 internal fun composerEdit(previous: String, next: FormatSelection, continuing: Int): FormatEdit {
+    if (continuing <= 0 && !hasMarkdownTrigger(previous) && !hasMarkdownTrigger(next.text)) {
+        return FormatEdit(next, -1)
+    }
     val result = CaperMobile.composerEdit(previous, next.text, next.start, next.end, continuing)
     val text = String(CharArray(result.size - 3) { result[it + 3].toChar() })
     return FormatEdit(FormatSelection(text, result[0], result[1]), result[2])
@@ -280,3 +296,6 @@ internal fun toggleFormat(text: String, start: Int, end: Int, style: Int): Forma
 
 /** The [FormatStyle] bits any visible character of the source selection has: the toolbar's pressed buttons (web). */
 internal fun selectionStyles(text: String, start: Int, end: Int): Int = CaperMobile.selectionStyles(text, start, end)
+
+/** Packed toolbar masks for the source selection: active style bits in bits 0..7, allowed toggle bits in bits 8..15. */
+internal fun selectionToolbarMasks(text: String, start: Int, end: Int): Int = CaperMobile.selectionToolbarMasks(text, start, end)

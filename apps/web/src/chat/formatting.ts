@@ -99,6 +99,9 @@ const PLAIN_RUN_FLAGS = {
 
 let lastFormattedText: string | undefined;
 let lastFormattedResult: { runs: FormattedRun[]; styles: number[]; sourceIndices: number[] } | undefined;
+const FORMATTED_RUNS_CACHE_MAX = 256;
+const FORMATTED_RUNS_CACHE_MAX_LEN = 8_192;
+const formattedRunsCache = new Map<string, FormattedRun[]>();
 
 function makeRun(text: string, style: number): FormattedRun {
   return {
@@ -125,7 +128,21 @@ export function formattedRuns(text: string): FormattedRun[] {
   if (!text) return [];
   if (!FORMAT_TRIGGER_RE.test(text)) return [{ text, ...PLAIN_RUN_FLAGS }];
   if (text === lastFormattedText && lastFormattedResult) return lastFormattedResult.runs;
-  return parseFormatted(text, false).runs;
+  const cached = formattedRunsCache.get(text);
+  if (cached) {
+    formattedRunsCache.delete(text);
+    formattedRunsCache.set(text, cached);
+    return cached;
+  }
+  const { runs } = parseFormatted(text, false);
+  if (text.length <= FORMATTED_RUNS_CACHE_MAX_LEN) {
+    if (formattedRunsCache.size >= FORMATTED_RUNS_CACHE_MAX) {
+      const oldest = formattedRunsCache.keys().next().value;
+      if (oldest !== undefined) formattedRunsCache.delete(oldest);
+    }
+    formattedRunsCache.set(text, runs);
+  }
+  return runs;
 }
 
 /** Visible UTF-16 characters mapped back to the stored message, for composer selections. */

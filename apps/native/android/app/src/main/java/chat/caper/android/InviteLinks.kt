@@ -398,8 +398,9 @@ internal class JoinInviteState(opened: InviteLinkRequest?) {
     fun submit(viewModel: CaperViewModel) {
         val parsed = inviteCode(input)
         if (parsed == null) { error = INVALID_INVITE_LINK; return }
-        error = null; checking = true
-        viewModel.previewInvite(parsed, { code = parsed; preview = it; checking = false }) { error = it; checking = false }
+        // The last error stays until this answer replaces it, so the buttons don't jump.
+        checking = true
+        viewModel.previewInvite(parsed, { code = parsed; preview = it; error = null; checking = false }) { error = it; checking = false }
     }
 }
 
@@ -466,7 +467,7 @@ internal class JoinInviteState(opened: InviteLinkRequest?) {
         join.error?.let { SelectionContainer { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) } }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }; Spacer(Modifier.width(8.dp))
-            Button({ join.error = null; viewModel.joinInvite(shownCode, close) { join.error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+            Button({ viewModel.joinInvite(shownCode, close) { join.error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
                 PendingLabel(if (shown.alreadyMember) "Open space" else "Join space", if (shown.alreadyMember) "Opening…" else "Joining…", busy)
             }
         }

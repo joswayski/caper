@@ -28,6 +28,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     private var nextOffset: Int?
     private var loading = false
     private var errorText: String?
+    private var didYouMean: SearchDidYouMean?
     private var searchTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
 
@@ -39,6 +40,9 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
 
     private let scopeButton = NSButton()
     private let sortControl = NSSegmentedControl()
+
+    private let didYouMeanBar = NSView()
+    private let didYouMeanButton = NSButton()
 
     private let activeChipsStack = NSStackView()
     private let activeChipsScroll = NSScrollView()
@@ -232,6 +236,40 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             headerHairline.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
         ])
 
+        // 1b. "Did you mean?" typo suggestion bar
+        didYouMeanBar.isHidden = true
+        didYouMeanBar.wantsLayer = true
+        didYouMeanBar.layer?.backgroundColor = NativeStyle.sidebar.cgColor
+        didYouMeanBar.translatesAutoresizingMaskIntoConstraints = false
+        let dymPrefix = NSTextField(labelWithString: "Did you mean")
+        dymPrefix.font = NativeStyle.font(12, bold: false)
+        dymPrefix.textColor = NativeStyle.muted
+        dymPrefix.translatesAutoresizingMaskIntoConstraints = false
+        didYouMeanButton.isBordered = false
+        didYouMeanButton.wantsLayer = true
+        didYouMeanButton.layer?.cornerRadius = 6
+        didYouMeanButton.layer?.borderWidth = 1
+        didYouMeanButton.layer?.borderColor = NativeStyle.accent.cgColor
+        didYouMeanButton.layer?.backgroundColor = CaperThemeStore.accentSurfaceColor.cgColor
+        didYouMeanButton.font = NativeStyle.font(12, bold: true)
+        didYouMeanButton.contentTintColor = NativeStyle.accentBright
+        didYouMeanButton.target = self
+        didYouMeanButton.action = #selector(applyDidYouMean(_:))
+        didYouMeanButton.translatesAutoresizingMaskIntoConstraints = false
+        let dymHairline = makeHairline()
+        [dymPrefix, didYouMeanButton, dymHairline].forEach(didYouMeanBar.addSubview)
+        NSLayoutConstraint.activate([
+            didYouMeanBar.heightAnchor.constraint(equalToConstant: 34),
+            dymPrefix.leadingAnchor.constraint(equalTo: didYouMeanBar.leadingAnchor, constant: 14),
+            dymPrefix.centerYAnchor.constraint(equalTo: didYouMeanBar.centerYAnchor),
+            didYouMeanButton.leadingAnchor.constraint(equalTo: dymPrefix.trailingAnchor, constant: 6),
+            didYouMeanButton.centerYAnchor.constraint(equalTo: didYouMeanBar.centerYAnchor),
+            didYouMeanButton.heightAnchor.constraint(equalToConstant: 22),
+            dymHairline.leadingAnchor.constraint(equalTo: didYouMeanBar.leadingAnchor),
+            dymHairline.trailingAnchor.constraint(equalTo: didYouMeanBar.trailingAnchor),
+            dymHairline.bottomAnchor.constraint(equalTo: didYouMeanBar.bottomAnchor),
+        ])
+
         // 2. Controls row: Scope dropdown button + segmented Sort
         let controlsBar = NSView()
         controlsBar.translatesAutoresizingMaskIntoConstraints = false
@@ -379,7 +417,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             rightHint.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
         ])
 
-        [headerBar, controlsBar, activeChipsContainer, filtersPanel, emptyScroll, resultsContainer, footerBar].forEach {
+        [headerBar, didYouMeanBar, controlsBar, activeChipsContainer, filtersPanel, emptyScroll, resultsContainer, footerBar].forEach {
             mainStack.addArrangedSubview($0)
             $0.widthAnchor.constraint(equalTo: mainStack.widthAnchor).isActive = true
         }
@@ -1270,6 +1308,13 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
                 if append { self.hits.append(contentsOf: page.results) } else { self.hits = page.results }
                 self.hasMore = page.hasMore
                 self.nextOffset = page.nextOffset
+                self.didYouMean = page.didYouMean
+                if let suggestion = page.didYouMean {
+                    self.didYouMeanButton.title = "  \(suggestion.displayLabel)  "
+                    self.didYouMeanBar.isHidden = false
+                } else {
+                    self.didYouMeanBar.isHidden = true
+                }
                 self.loading = false
                 self.loadMoreButton.isHidden = !page.hasMore
                 if self.hits.isEmpty {
@@ -1291,6 +1336,14 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
                 self.statusLabel.isHidden = false
             }
         }
+    }
+
+    @objc private func applyDidYouMean(_ sender: Any?) {
+        guard let suggestion = didYouMean else { return }
+        searchField.stringValue = suggestion.query
+        didYouMean = nil
+        didYouMeanBar.isHidden = true
+        scheduleSearch(append: false)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { hits.count }

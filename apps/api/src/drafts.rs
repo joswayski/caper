@@ -200,11 +200,30 @@ async fn save(
     let clearing = input.text.is_empty() && input.attachment_ids.as_ref().is_none_or(Vec::is_empty);
     let target: Option<(i64, Option<i64>, bool)> = sqlx::query_as(&format!(
         "SELECT c.id, root.id,
-                (c.space_id IS NULL OR (public.channel_permissions(c.id, $1) & {}) <> 0) AS can_send
+                (c.space_id IS NULL OR (p.bits & {}) <> 0) AS can_send
          FROM public.channels c
+         LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (
+           SELECT CASE WHEN c.space_id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo
+                       THEN public.channel_permissions(c.id, $1)
+                       ELSE 0 END AS bits OFFSET 0
+         ) p
          LEFT JOIN public.messages root ON root.channel_id=c.id AND root.external_id=$3
            AND root.thread_root_id IS NULL AND root.deleted_at IS NULL
-         WHERE c.external_id=$2 AND {READABLE} AND ($3::text IS NULL OR root.id IS NOT NULL)",
+         WHERE c.external_id=$2 AND c.deleted_at IS NULL AND (
+             (c.space_id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo
+                 AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL)
+                 AND (p.bits & 1) <> 0)
+             OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
+                 JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
+                 WHERE d.channel_id=c.id AND $1 IN (d.low_user_id,d.high_user_id)
+                   AND (d.accepted_at IS NOT NULL OR d.requested_by=$1 OR d.declined_at IS NULL)
+                   AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
+                       AND ((b.blocker_id=d.low_user_id AND b.blocked_id=d.high_user_id)
+                         OR (b.blocker_id=d.high_user_id AND b.blocked_id=d.low_user_id)))))
+             OR (c.space_id IS NULL AND public.direct_group_member(c.id,$1))
+         ) AND ($3::text IS NULL OR root.id IS NOT NULL)",
         crate::spaces::permissions::SEND_MESSAGES
     ))
     .bind(user)
@@ -283,12 +302,12 @@ async fn save(
         at,
     );
     // Best effort: devices also reload every draft when they reconnect.
-    if let Some(chat) = &state.chat {
-        chat.publish(
-            PROFILE_TOPIC,
-            &json!({"audience":[user],"event":{"type":"draft.updated","draft":draft}}),
-        )
-        .await;
+    // Publish asynchronously so Valkey latency stays off the typing autosave path.
+    if let Some(chat) = state.chat.clone() {
+        let payload = json!({"audience":[user],"event":{"type":"draft.updated","draft":draft}});
+        tokio::spawn(async move {
+            chat.publish(PROFILE_TOPIC, &payload).await;
+        });
     }
     Ok(Json(draft))
 }

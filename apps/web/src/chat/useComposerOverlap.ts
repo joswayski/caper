@@ -50,11 +50,16 @@ export function useTimelineViewportResize(scroller: HTMLElement | null, allowFol
     let scrollTop = scroller.scrollTop;
     let atBottom = gap() <= 80;
     let frame = 0;
+    let scrollFrame = 0;
     const scrolled = () => {
-      if (scroller.clientWidth === width && scroller.clientHeight === height) {
-        scrollTop = scroller.scrollTop;
-        atBottom = gap() <= 80;
-      }
+      if (scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        if (scroller.clientWidth === width && scroller.clientHeight === height) {
+          scrollTop = scroller.scrollTop;
+          atBottom = gap() <= 80;
+        }
+      });
     };
     const observer = new ResizeObserver(() => {
       const nextWidth = scroller.clientWidth;
@@ -88,6 +93,7 @@ export function useTimelineViewportResize(scroller: HTMLElement | null, allowFol
     observer.observe(scroller);
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(scrollFrame);
       observer.disconnect();
       scroller.removeEventListener("scroll", scrolled);
     };

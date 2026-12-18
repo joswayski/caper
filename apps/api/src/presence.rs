@@ -238,7 +238,7 @@ pub(crate) struct Presence {
 
 struct Shared {
     client: redis::Client,
-    connection: Mutex<MultiplexedConnection>,
+    connection: std::sync::RwLock<MultiplexedConnection>,
     repairing: Mutex<()>,
 }
 
@@ -251,7 +251,7 @@ impl Presence {
         Ok(Self {
             shared: Arc::new(Shared {
                 client: broker.clone(),
-                connection: Mutex::new(connection),
+                connection: std::sync::RwLock::new(connection),
                 repairing: Mutex::new(()),
             }),
             idle_timeout_ms: milliseconds(idle_timeout),
@@ -274,7 +274,7 @@ impl Presence {
     }
 
     async fn connection(&self) -> MultiplexedConnection {
-        self.shared.connection.lock().await.clone()
+        self.shared.connection.read().unwrap().clone()
     }
 
     async fn repair(&self) {
@@ -296,7 +296,7 @@ impl Presence {
             return;
         }
         if let Ok(connection) = Self::connect(&self.shared.client).await {
-            *self.shared.connection.lock().await = connection;
+            *self.shared.connection.write().unwrap() = connection;
         }
     }
 

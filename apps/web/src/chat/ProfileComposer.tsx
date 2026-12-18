@@ -342,9 +342,11 @@ export default function ProfileComposer({
   // Grow with the draft, like the channel composer, up to the CSS max-height.
   const baseHeightRef = useRef(0);
   const resizeInputRef = useRef<() => void>(undefined);
+  const hasVoicePill = !!recorder.voicePill;
   useLayoutEffect(() => {
     const element = input.current;
     if (!element) return;
+    baseHeightRef.current = 0;
     const resize = () => {
       const height = element.offsetHeight;
       const clientHeight = element.clientHeight;
@@ -372,7 +374,7 @@ export default function ProfileComposer({
       observer.disconnect();
       resizeInputRef.current = undefined;
     };
-  }, []);
+  }, [hasVoicePill]);
   useLayoutEffect(() => {
     resizeInputRef.current?.();
   }, [draft.text]);
@@ -442,11 +444,16 @@ export default function ProfileComposer({
     save({ ...draft, files: [...draft.files, ...added] });
     for (const item of added) {
       void ensureFile(item.key).catch(() => {});
-      void loadEditableKind(item.file).then((editable) => {
-        const latest = drafts.get(draftKey);
-        if (!editable || !latest?.files.some((file) => file.key === item.key)) return;
-        save({ ...latest, files: latest.files.map((file) => (file.key === item.key ? { ...file, editable } : file)) });
-      });
+      void loadEditableKind(item.file)
+        .then((editable) => {
+          const latest = drafts.get(draftKey);
+          if (!editable || !latest?.files.some((file) => file.key === item.key)) return;
+          save({
+            ...latest,
+            files: latest.files.map((file) => (file.key === item.key ? { ...file, editable } : file)),
+          });
+        })
+        .catch(() => undefined);
     }
     restoreFocus();
   };

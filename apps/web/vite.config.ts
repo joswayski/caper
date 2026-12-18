@@ -159,6 +159,9 @@ export default defineConfig(async () => {
           "/audio/dpdfnet8-v2/**": {
             headers: { "cache-control": "public, max-age=31536000, immutable" },
           },
+          "/audio/dpdfnet-engine-v1/**": {
+            headers: { "cache-control": "public, max-age=31536000, immutable" },
+          },
           // Unversioned names: a week, so a replaced file still reaches people.
           "/audio/speaker-test.wav": {
             headers: { "cache-control": "public, max-age=604800" },

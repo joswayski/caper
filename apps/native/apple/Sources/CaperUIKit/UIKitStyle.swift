@@ -62,19 +62,11 @@ enum UIKitStyle {
     static let voiceOff = CaperTheme.UI.voiceOff
     static let green = CaperTheme.UI.green
 
-    enum Weight { case regular, medium, bold, black }
+    enum Weight: UInt8, Hashable { case regular, medium, bold, black }
 
     /// Inrond at a fixed size, scaled with the reader's text size.
     static func font(_ size: CGFloat, _ weight: Weight = .regular, scaled: Bool = true) -> UIFont {
-        let name: String
-        switch weight {
-        case .regular: name = "Figtree-Regular"
-        case .medium: name = "Figtree-Medium"
-        case .bold: name = "Figtree-Bold"
-        case .black: name = "Figtree-Black"
-        }
-        let font = UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
-        return scaled ? UIFontMetrics.default.scaledFont(for: font) : font
+        UIKitFontCache.shared.font(size, weight, scaled: scaled)
     }
 
     static func label(_ text: String = "", size: CGFloat = 14, weight: Weight = .regular, color: UIColor = text) -> UILabel {
@@ -87,9 +79,21 @@ enum UIKitStyle {
         return label
     }
 
+    @MainActor private static let resizedIcons = NSCache<NSString, UIImage>()
+
     /// A Lucide icon from the app's asset catalog, tinted like text.
     static func icon(_ name: String) -> UIImage? {
         UIImage(named: "caper-\(name)")?.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Cached resized Lucide icon so 10 Hz speaking renders never re-rasterize
+    /// icons via UIGraphicsImageRenderer on the main thread.
+    @MainActor static func icon(_ name: String, size: CGFloat) -> UIImage? {
+        let key = "\(name)@\(size)" as NSString
+        if let cached = resizedIcons.object(forKey: key) { return cached }
+        guard let rendered = icon(name)?.resized(to: size) else { return nil }
+        resizedIcons.setObject(rendered, forKey: key)
+        return rendered
     }
 
     /// A hovered or pressed row (macOS's hoverWash).
@@ -198,7 +202,8 @@ final class IconButton: UIButton {
     private var motion: IconMotionPlayer?
     /// Shows on pointer hover (iPad trackpad) as Caper's tooltip; phones never show it.
     var tip: String?
-    init(icon: String, label: String, size: CGFloat = 20, side: CGFloat = 44, handler: @escaping () -> Void) {
+    /// `height` defaults to `side`: a square button.
+    init(icon: String, label: String, size: CGFloat = 20, side: CGFloat = 44, height: CGFloat? = nil, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(frame: .zero)
         setImage(UIKitStyle.icon(icon)?.resized(to: size), for: .normal)
@@ -206,7 +211,7 @@ final class IconButton: UIButton {
         accessibilityLabel = label
         tip = label
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: height ?? side)])
         addAction(UIAction { [weak self] _ in self?.handler(); self?.motion?.flourish() }, for: .primaryActionTriggered)
         if let kind = IconMotion(icon: icon), let glyph = imageView?.layer { motion = IconMotionPlayer(kind, layer: glyph, flipped: true) }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
@@ -247,12 +252,8 @@ extension UIImage {
 
 /// The saved mascot for an account, or its initial (SwiftUI's Avatar).
 enum AvatarImages {
-    private static let bundle = Bundle(for: AppModel.self)
-
-    static func image(avatarID: Int?) -> UIImage? {
-        guard let index = CaperAvatar.index(for: avatarID) else { return nil }
-        // UIImage(named:in:compatibleWith:) uses UIKit's purgeable asset cache.
-        return UIImage(named: "caper-avatar-\(index)", in: bundle, compatibleWith: nil)
+    @MainActor static func image(avatarID: Int?) -> UIImage? {
+        CaperAvatar.image(for: avatarID)
     }
 
     /// Decoded picture frames as a UIImage: GIFs play unless Reduce Motion is on.
@@ -293,5 +294,57 @@ extension NSLayoutConstraint {
         link = nil
         work?()
         work = nil
+    }
+}
+
+private final class UIKitFontCache: @unchecked Sendable {
+    static let shared = UIKitFontCache()
+
+    private struct Key: Hashable {
+        let sizeTenths: Int
+        let weight: UIKitStyle.Weight
+        let scaled: Bool
+        let category: String
+    }
+
+    private let lock = NSLock()
+    private var fonts: [Key: UIFont] = [:]
+    private var observer: NSObjectProtocol?
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(
+            forName: UIContentSizeCategory.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.fonts.removeAll()
+            self.lock.unlock()
+        }
+    }
+
+    func font(_ size: CGFloat, _ weight: UIKitStyle.Weight, scaled: Bool) -> UIFont {
+        let category = scaled ? UITraitCollection.current.preferredContentSizeCategory.rawValue : ""
+        let key = Key(sizeTenths: Int((size * 10).rounded()), weight: weight, scaled: scaled, category: category)
+        lock.lock()
+        if let cached = fonts[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+        let name: String
+        switch weight {
+        case .regular: name = "Figtree-Regular"
+        case .medium: name = "Figtree-Medium"
+        case .bold: name = "Figtree-Bold"
+        case .black: name = "Figtree-Black"
+        }
+        let base = UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
+        let resolved = scaled ? UIFontMetrics.default.scaledFont(for: base) : base
+        lock.lock()
+        fonts[key] = resolved
+        lock.unlock()
+        return resolved
     }
 }

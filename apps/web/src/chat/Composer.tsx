@@ -1,6 +1,7 @@
 import {
   lazy,
   memo,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -437,23 +438,61 @@ const Composer = memo(function Composer({
   }, [pendingId]);
 
   const baseHeightRef = useRef(0);
-  const resize = () =>
+  const lastMeasuredRef = useRef({ value: "", width: 0 });
+  const resize = () => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    const height = composer.offsetHeight;
+    const clientHeight = composer.clientHeight;
+    const scrollHeight = composer.scrollHeight;
+    const clientWidth = composer.clientWidth;
+    const border = height - clientHeight;
+    const prev = lastMeasuredRef.current;
+    // Record initial 1-line base height when freshly mounted without an explicit inline height.
+    if (baseHeightRef.current === 0 && composer.style.height === "" && scrollHeight <= clientHeight && height > 0) {
+      baseHeightRef.current = height;
+    }
+    // Single-line typing that does not overflow needs no style writes, no reflow,
+    // and no chat scroller layout read.
+    if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) {
+      lastMeasuredRef.current = { value, width: clientWidth };
+      return;
+    }
     onResize(() => {
-      const composer = composerRef.current;
-      if (!composer) return false;
-      const height = composer.offsetHeight;
-      const clientHeight = composer.clientHeight;
-      const scrollHeight = composer.scrollHeight;
-      const border = height - clientHeight;
-      // The one-line height is recorded only after measuring below: a draft just sent
-      // still has its multi-line height here, and recording that would keep it tall.
-      // Single-line typing that does not overflow needs no style writes or reflow.
-      if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return false;
       // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
       if (scrollHeight > clientHeight) {
         const nextHeight = scrollHeight + border;
         composer.style.height = `${nextHeight}px`;
+        lastMeasuredRef.current = { value, width: clientWidth };
         return composer.offsetHeight !== height;
+      }
+      // Inserting non-breaking characters at the same width cannot shrink a wrapped textarea,
+      // so skip the height = "0px" shrink probe (avoids 2 forced synchronous layouts per keystroke).
+      if (clientWidth === prev.width && prev.value.length > 0 && value.length > prev.value.length) {
+        let start = 0;
+        while (start < prev.value.length && prev.value.charCodeAt(start) === value.charCodeAt(start)) start++;
+        let end = 0;
+        const maxEnd = prev.value.length - start;
+        while (
+          end < maxEnd &&
+          prev.value.charCodeAt(prev.value.length - 1 - end) === value.charCodeAt(value.length - 1 - end)
+        ) {
+          end++;
+        }
+        if (start + end >= prev.value.length) {
+          let hasBreak = false;
+          for (let i = start, limit = value.length - end; i < limit; i++) {
+            const ch = value.charCodeAt(i);
+            if (ch <= 32 || ch === 45 || ch === 47 || ch === 92) {
+              hasBreak = true;
+              break;
+            }
+          }
+          if (!hasBreak) {
+            lastMeasuredRef.current = { value, width: clientWidth };
+            return false;
+          }
+        }
       }
       // Collapsing the textarea to measure shrinking multi-line drafts must not shrink the form
       // for that moment: the conversation would grow and clamp its scroll position.
@@ -464,24 +503,13 @@ const Composer = memo(function Composer({
       if (form) form.style.minHeight = "";
       const next = composer.offsetHeight;
       if (value === "" && next > 0) baseHeightRef.current = next;
+      lastMeasuredRef.current = { value, width: clientWidth };
       return next !== height;
     });
+  };
   const resizeRef = useRef(resize);
   resizeRef.current = resize;
   useLayoutEffect(resize, [value]);
-  // Width changes rewrap the draft; observe them once rather than per keystroke.
-  useLayoutEffect(() => {
-    const composer = composerRef.current;
-    if (!composer) return;
-    let width = composer.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (composer.clientWidth === width) return;
-      width = composer.clientWidth;
-      resizeRef.current();
-    });
-    observer.observe(composer);
-    return () => observer.disconnect();
-  }, []);
 
   const preview = useLinkPreview(linkPreviews && !editing ? draft : "");
   const hasPreview = !!preview.embed;
@@ -532,13 +560,24 @@ const Composer = memo(function Composer({
     },
   }));
 
-  const chooseEmoji = (emoji: string) => {
+  const chooseEmoji = useCallback((emoji: string) => {
     const input = composerRef.current;
-    const start = input?.selectionStart ?? value.length;
+    const start = input?.selectionStart ?? input?.value.length ?? 0;
     if (!input?.replaceText(start, input.selectionEnd, emoji)) {
       setValidationError("Messages must be 4,000 characters or fewer.");
     }
-  };
+  }, []);
+  const openSchedule = useCallback(() => setScheduleOpen(true), []);
+  const handleSendGif = useCallback(
+    (gif: ChatGif, query: string) => {
+      if (!onSendGif) return;
+      setValidationError(undefined);
+      void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
+        setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
+      );
+    },
+    [onSendGif],
+  );
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = editing
     ? editCanSave
@@ -580,6 +619,20 @@ const Composer = memo(function Composer({
     returnFocus: composerRef,
     onSendText: editing ? undefined : (text) => void submit(text),
   });
+  // Width changes rewrap the draft; re-attach if voicePill unmounted the textarea.
+  const hasVoicePill = !!voice.voicePill;
+  useLayoutEffect(() => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    let width = composer.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (composer.clientWidth === width) return;
+      width = composer.clientWidth;
+      resizeRef.current();
+    });
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [hasVoicePill]);
 
   const clearSendHold = () => {
     if (sendHoldTimer.current !== undefined) {
@@ -660,7 +713,7 @@ const Composer = memo(function Composer({
                 onVoiceNote={attachments ? voice.startVoiceNote : undefined}
                 voiceNoteDisabled={!!attachments?.voice?.blockedReason || !!voice.active}
                 voiceNoteReason={attachments?.voice?.blockedReason}
-                onSchedule={showsSchedule ? () => setScheduleOpen(true) : undefined}
+                onSchedule={showsSchedule ? openSchedule : undefined}
                 scheduleDisabled={!schedulable || !!attachments?.sendWaiting}
                 scheduleReason={schedulable ? undefined : "Type a message to schedule"}
               />
@@ -745,18 +798,7 @@ const Composer = memo(function Composer({
                   onSelect={chooseEmoji}
                   returnFocus={composerRef}
                   gifDisabled={editing ? !!activeEdit.saving : !identityReady || sending || !!pendingSend}
-                  onSendGif={
-                    editing
-                      ? activeEdit.onSelectGif
-                      : onSendGif
-                        ? (gif, query) => {
-                            setValidationError(undefined);
-                            void Promise.resolve(onSendGif(gif, query)).catch((error: unknown) =>
-                              setValidationError(error instanceof Error ? error.message : "GIF could not be sent."),
-                            );
-                          }
-                        : undefined
-                  }
+                  onSendGif={editing ? activeEdit.onSelectGif : onSendGif ? handleSendGif : undefined}
                 />
                 {voice.button}
                 {editing ? (

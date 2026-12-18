@@ -5,6 +5,7 @@ import { getInitialAccount } from "../account/server";
 import ProfileForm, { type ProfileFormHandle } from "../account/ProfileForm";
 import StatusPage from "../components/StatusPage";
 import Wordmark from "../components/Wordmark";
+import InviteContext from "../spaces/InviteContext";
 import { carryPending, signedInPath } from "../spaces/client";
 
 export const Route = createFileRoute("/profile")({
@@ -69,6 +70,7 @@ function Profile() {
             </Link>
           )}
         </div>
+        {!account.username && <InviteContext action="Finish your profile to join" />}
         <h1 className="mt-14 mb-5 max-[480px]:mt-[42px] text-[clamp(2.2rem,7vw,3.1rem)] leading-[1.08] font-bold tracking-[-.025em]">
           {account.username ? "Edit your profile" : "Set up your profile"}
         </h1>
@@ -76,7 +78,7 @@ function Profile() {
           ref={profileForm}
           account={account}
           onCancel={account.username ? () => void navigate({ to: "/spaces" }) : undefined}
-          onSaved={() => navigate({ href: signedInPath({ username: "saved" }, window.location.search) })}
+          onSaved={(updated) => navigate({ href: signedInPath(updated, window.location.search, { autoJoin: true }) })}
         />
         {/* Theme, notifications and privacy live in Settings, from the gear beside your name. */}
         <div className="mt-8 flex flex-wrap items-center justify-end gap-x-4 border-t border-border pt-3 text-[.85rem]">

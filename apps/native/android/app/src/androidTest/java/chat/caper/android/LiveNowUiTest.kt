@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -29,8 +32,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Voice in the sidebar: live channels render compact nested [ChannelVoiceSubRow]s underneath their
- * title rows, your active call lives in [AttachedVoiceDrawer] inside [AccountBar], and
+ * Voice in the sidebar: a live channel is one [ChannelVoiceCard] in its place in the list, your
+ * call's Share and Leave live in [AttachedVoiceDrawer] inside [AccountBar], and
  * [LiveNowSection] above Channels only renders a visited feedback channel's live room.
  */
 @RunWith(AndroidJUnit4::class)
@@ -95,14 +98,14 @@ class LiveNowUiTest {
         compose.runOnIdle { assertEquals(listOf("report"), joined); assertEquals(listOf("report"), opened) }
     }
 
-    @Test fun channelVoiceSubRowShowsOtherRoomPresenceAndJoinPillWithoutOpeningChat() {
+    @Test fun anotherRoomsCardShowsItsTimerNamesAndJoinWithoutOpeningChat() {
         val action = mutableStateOf(VoiceJoinAction(switch = false, joining = false, enabled = true, unavailableLabel = null))
         var opened = 0
         var joined = 0
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(280.dp)) {
-                    ChannelVoiceSubRow(
+                    ChannelVoiceCard(
                         channelName = "design",
                         people = people("Maya", 8),
                         isOwnCall = false,
@@ -117,29 +120,34 @@ class LiveNowUiTest {
                 }
             }
         }
-        val names = compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val title = compose.onNodeWithText("design", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val timer = compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val names = compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
         val join = compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled().getUnclippedBoundsInRoot()
-        assertTrue(names.right <= timer.left && timer.right <= join.left)
+        // The timer ends the title row; the names and Join share the row under it.
+        assertTrue(title.right <= timer.left && timer.bottom <= names.top && names.right <= join.left)
+        compose.onNodeWithText("Live", substring = true).assertDoesNotExist()
 
         compose.onNodeWithText("Maya 1, Maya 2 and 6 more", useUnmergedTree = true).performClick()
         compose.runOnIdle { assertEquals(1, opened); assertEquals(0, joined) }
+        compose.onNodeWithText("design", useUnmergedTree = true).performClick()
+        compose.runOnIdle { assertEquals(2, opened); assertEquals(0, joined) }
         compose.onNodeWithContentDescription("Join voice in #design").performClick()
-        compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
+        compose.runOnIdle { assertEquals(2, opened); assertEquals(1, joined) }
 
         // A Join that can't be pressed yet doesn't open the chat either.
         compose.runOnIdle { action.value = VoiceJoinAction(switch = false, joining = false, enabled = false, unavailableLabel = "Checking voice availability…") }
         compose.onNodeWithContentDescription("Checking voice availability…").performClick()
-        compose.runOnIdle { assertEquals(1, opened); assertEquals(1, joined) }
+        compose.runOnIdle { assertEquals(2, opened); assertEquals(1, joined) }
     }
 
-    @Test fun aNarrowSubRowKeepsTheNamesAndDropsTheTimer() {
+    @Test fun aNarrowCardKeepsTheNamesAndTheTimer() {
         val action = VoiceJoinAction(switch = false, joining = false, enabled = true, unavailableLabel = null)
         compose.setContent {
             CaperTheme {
-                // Phones' Browse drawer leaves a sub-row about this wide.
+                // Phones' Browse drawer leaves a card about this wide.
                 Column(Modifier.width(200.dp)) {
-                    ChannelVoiceSubRow(
+                    ChannelVoiceCard(
                         channelName = "design", people = people("Maya", 4), isOwnCall = false,
                         sessionStartedAt = System.currentTimeMillis() - 2_164_000, voice = null, account = null,
                         joinAction = action, open = {}, join = {}, prepare = {},
@@ -149,11 +157,11 @@ class LiveNowUiTest {
         }
         val names = compose.onNodeWithText("Maya 1, Maya 2 and 2 more", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue(names.right - names.left > 0.dp)
-        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertExists()
         compose.onNodeWithContentDescription("Join voice in #design").assertIsEnabled()
     }
 
-    @Test fun channelVoiceSubRowShowsOwnCallLabelWithoutTimerOrJoinPill() {
+    @Test fun yourCallsCardShowsTheTimerAndListsEveryonesVolume() {
         val voice = mutableStateOf(VoiceState(
             phase = VoiceState.Phase.CONNECTED, channelId = "design", spaceId = "space1", channelName = "design", selfId = "me1",
             participants = listOf(Participant("me1", "Jose", muted = false, deafened = false, tracks = emptyList())),
@@ -162,7 +170,7 @@ class LiveNowUiTest {
         compose.setContent {
             CaperTheme {
                 Column(Modifier.width(280.dp)) {
-                    ChannelVoiceSubRow(
+                    ChannelVoiceCard(
                         channelName = "design",
                         people = voice.value.participants,
                         isOwnCall = true,
@@ -177,44 +185,45 @@ class LiveNowUiTest {
                 }
             }
         }
-        compose.onNodeWithText("In voice", useUnmergedTree = true).assertExists()
-        // The dock above already shows your call's timer.
-        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Just you", useUnmergedTree = true).assertExists()
+        // Everyone sees the room's timer, on your own card too.
+        compose.onNodeWithContentDescription("Call duration", useUnmergedTree = true).assertExists()
         compose.onNodeWithText("Join").assertDoesNotExist()
-        // Alone, a tap on the row opens your own audio controls instead of the chat.
-        compose.onNodeWithText("In voice", useUnmergedTree = true).performClick()
-        compose.onNodeWithContentDescription("Your audio settings").assertExists()
-        compose.onNodeWithText("Input volume").assertExists()
-        compose.onNodeWithText("Output volume").assertExists()
-        compose.onNodeWithText("Close").performClick()
-        compose.onNodeWithText("Input volume").assertDoesNotExist()
+        // A tap on the people lists everyone inline instead of opening the chat; your row opens Input and Output.
+        compose.onNodeWithText("Just you", useUnmergedTree = true).performClick()
+        compose.onNodeWithContentDescription("Input volume").assertDoesNotExist()
+        compose.onNodeWithText("You").performClick()
+        compose.onNodeWithContentDescription("Input volume").assertExists()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "100%"))
+        compose.onNodeWithContentDescription("Output volume").assertExists()
+        compose.onNodeWithText("Hide").performClick()
+        compose.onNodeWithContentDescription("Input volume").assertDoesNotExist()
+        compose.onNodeWithText("Just you", useUnmergedTree = true).assertExists()
         compose.runOnIdle { assertEquals(0, opened) }
 
         compose.runOnIdle {
-            voice.value = voice.value.copy(participants = voice.value.participants + Participant("mazu", "Mazu", muted = false, deafened = false, tracks = emptyList()))
+            voice.value = voice.value.copy(participants = voice.value.participants + Participant("mazu", "Mazu", muted = true, deafened = false, tracks = emptyList()))
         }
         compose.onNodeWithText("You and Mazu", useUnmergedTree = true).assertExists()
 
-        // With someone else there, a tap on their face opens their audio controls instead of the chat.
-        compose.onNodeWithText("User volume").assertDoesNotExist()
+        // A tap on someone's face lists everyone with their Volume and Mute for me open.
+        compose.onNodeWithContentDescription("Mazu volume").assertDoesNotExist()
         compose.onNodeWithContentDescription("Mazu").performClick()
-        compose.onNodeWithText("In #design · 2 people").assertExists()
-        compose.onNodeWithText("User volume").assertExists()
+        compose.onNodeWithContentDescription("Mazu volume").assertExists()
         compose.onNodeWithText("Mute for me").assertExists()
+        compose.onNodeWithContentDescription("Muted", useUnmergedTree = true).assertExists()
+        // One person open at a time: your own row closes theirs.
+        compose.onNodeWithText("You").performClick()
+        compose.onNodeWithContentDescription("Input volume").assertExists()
+        compose.onNodeWithContentDescription("Mazu volume").assertDoesNotExist()
+        compose.onNodeWithText("Hide").performClick()
+
+        // A long press opens the volume sheet: Mazu is the only other person, so theirs open directly.
+        compose.onNodeWithText("You and Mazu", useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithText("In #design · 2 people").assertExists()
+        compose.onNodeWithContentDescription("Mazu volume").assertExists()
         compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("In #design · 2 people").assertDoesNotExist()
-
-        // So does a long press elsewhere on the row: Mazu is the only other person, so theirs open directly.
-        compose.onNodeWithText("You and Mazu", useUnmergedTree = true).performTouchInput { longClick() }
-        compose.onNodeWithText("User volume").assertExists()
-        compose.onNodeWithText("Close").performClick()
-
-        // Your own face opens your own Input and Output volume.
-        compose.onNodeWithContentDescription("Jose (you)").performClick()
-        compose.onNodeWithContentDescription("Your audio settings").assertExists()
-        compose.onNodeWithText("Input volume").assertExists()
-        compose.onNodeWithText("User volume").assertDoesNotExist()
-        compose.onNodeWithText("Close").performClick()
         compose.runOnIdle { assertEquals(0, opened) }
     }
 }

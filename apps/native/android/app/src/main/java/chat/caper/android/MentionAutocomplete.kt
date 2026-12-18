@@ -77,7 +77,7 @@ private fun Char.startsMention(): Boolean = isWhitespace() || this in "([{"
 
 /** The `@name` token ending at a collapsed caret, outside IME composition. */
 internal fun mentionToken(value: TextFieldValue): MentionToken? {
-    if (!value.selection.collapsed || value.composition != null) return null
+    if (!value.selection.collapsed || value.composition != null || '@' !in value.text) return null
     val projection = chat.caper.android.data.formattedMessage(value.text)
     val text = projection.text
     val caret = projection.displayed(value.selection.start)
@@ -211,15 +211,21 @@ internal fun insertMention(value: TextFieldValue, token: MentionToken, username:
 /** A grammatical mention in message text; [name] is lowercase. */
 internal data class MentionSpan(val start: Int, val end: Int, val name: String)
 
+private val recentMentionSpans = chat.caper.android.data.RecentParses<List<MentionSpan>>(parse = { text ->
+    val spans = chat.caper.android.data.CaperMobile.mentionSpans(text)
+    if (spans.isEmpty()) emptyList() else buildList(spans.size / 2) {
+        for (span in spans.indices step 2) {
+            val start = spans[span]
+            val end = spans[span + 1]
+            add(MentionSpan(start, end, text.substring(start + 1, end).lowercase(Locale.ROOT)))
+        }
+    }
+})
+
 /** The tokens of shared/messages/mentions.rs, through Rust. */
 internal fun mentionSpans(text: String): List<MentionSpan> {
     if ('@' !in text) return emptyList()
-    val spans = chat.caper.android.data.CaperMobile.mentionSpans(text)
-    return (spans.indices step 2).map { span ->
-        val start = spans[span]
-        val end = spans[span + 1]
-        MentionSpan(start, end, text.substring(start + 1, end).lowercase(Locale.ROOT))
-    }
+    return recentMentionSpans(text)
 }
 
 /** Complete locally known mentions; unresolved/partial names stay plain while typing. */
@@ -253,7 +259,16 @@ internal class MentionVisualTransformation(private val source: MentionSource) : 
     override fun filter(text: AnnotatedString): TransformedText {
         val cached = lastResult
         if (cached != null && text == lastInput) return cached
-        val formatted = chat.caper.android.data.formattedMessage(text.text)
+        val raw = text.text
+        if (text.spanStyles.isEmpty() && !chat.caper.android.data.hasMarkdownTrigger(raw) &&
+            '@' !in raw && !raw.contains("://") && !raw.contains("www.", ignoreCase = true)
+        ) {
+            return TransformedText(text, OffsetMapping.Identity).also {
+                lastInput = text
+                lastResult = it
+            }
+        }
+        val formatted = chat.caper.android.data.formattedMessage(raw)
         val projected = AnnotatedString.Builder(formatted.text)
         for (span in text.spanStyles) {
             projected.addStyle(span.item, formatted.displayed(span.start), formatted.displayed(span.end))

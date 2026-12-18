@@ -241,7 +241,7 @@ async fn generated_speech_public_sfu_two_native_sessions() {
             let mut intent = AudioIntent::default();
             intent.set_muted(true);
             let session =
-                NativeSession::from_join(api.clone(), joined, intent, None, None, control)
+                NativeSession::from_join(None, api.clone(), joined, intent, None, None, control)
                     .await
                     .map_err(|_| "native transport setup failed")?;
             sessions.push(session);

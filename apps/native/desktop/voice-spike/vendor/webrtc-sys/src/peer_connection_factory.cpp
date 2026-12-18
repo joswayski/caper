@@ -298,11 +298,13 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_audio_track(
 
 std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
     rust::String label) const {
-  // Create an audio source that uses the ADM for capture
+  // Create an audio source that uses the ADM for capture. Playout lives on a
+  // separate factory (so AEC has no render reference here) and Caper runs its
+  // own neural denoiser downstream, so skip redundant AEC and WebRTC NS.
   webrtc::AudioOptions audio_options;
-  audio_options.echo_cancellation = true;
+  audio_options.echo_cancellation = false;
   audio_options.auto_gain_control = true;
-  audio_options.noise_suppression = true;
+  audio_options.noise_suppression = false;
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);

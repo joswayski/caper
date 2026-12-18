@@ -16,8 +16,8 @@ export const Route = createFileRoute("/invite/$code")({
             .map((href) => ({ rel: "preload", as: "image", href }))
         : [],
     meta: [
-      { title: "You're invited - Caper" },
-      { property: "og:title", content: "You're invited to a space on Caper" },
+      { title: "You’re invited — Caper" },
+      { property: "og:title", content: "You’re invited to a space on Caper" },
       { property: "og:description", content: "Open the link to join the conversation." },
       { name: "robots", content: "noindex" },
     ],

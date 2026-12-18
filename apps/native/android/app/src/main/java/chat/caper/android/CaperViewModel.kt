@@ -3,10 +3,12 @@ package chat.caper.android
 import android.Manifest
 import android.app.Application
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.Stable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -58,6 +60,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private val ExternalIdRegex = Regex("^[A-Za-z0-9]{12}$")
 
+@Stable
 class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val api = CaperApi()
     private val activityMutable = MutableStateFlow(ActivityInboxState())
@@ -289,6 +292,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, mutable.value)
     private var accountToken: String? = null
     private var chatToken: String? = null
+    private var inFlightChatSession: Pair<Long, Deferred<String?>>? = null
     private var chatAuthor: ChatAuthor? = null
     private var gateway: GatewayClient? = null
     private var gatewayKey: Triple<String?, String?, Boolean>? = null
@@ -484,6 +488,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var membershipRefresh: Job? = null
     private var unreadRevision = 0L
     private var unreadRefreshScheduled: Job? = null
+    private var inFlightUnreadSpaces: Pair<Long, Deferred<UnreadSpaces>>? = null
+    private var unreadSpacesLoaded = false
     private val channelReads = boundedMap<String, String>(512)
     /** One read marker request per conversation at a time; events meanwhile coalesce into the next ([ReadMarkerQueue]). */
     private val channelReadQueue = ReadMarkerQueue<String>()
@@ -494,8 +500,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var threadUnreadDirty = false
     private val threadReadPending = mutableSetOf<String>()
     private var inviteLinkSequence = 0L
-    /** An opened invite link that has not been shown yet; in memory only, so it never outlives the app. */
+    /** An opened invite link that has not been shown yet; persisted briefly so switching to mail for a sign-in code survives process death. */
     private val pendingInviteLink = MutableStateFlow<InviteLinkRequest?>(null)
+    private val onboardingPrefs by lazy { getApplication<Application>().getSharedPreferences("onboarding", Context.MODE_PRIVATE) }
     /** A message link waiting for sign-in: (channel, message). */
     private val pendingMessageLink = MutableStateFlow<Pair<String, String>?>(null)
     val messageLinkToOpen: StateFlow<Pair<String, String>?> =
@@ -517,6 +524,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var shortcutsRefreshedAt = 0L
 
     init {
+        restorePendingInviteLink()
         loadHome()
         // Working copies only matter to this process; drop any left by an earlier one.
         viewModelScope.launch(Dispatchers.IO) { uploadRoot.listFiles()?.filter { it != uploadSession }?.forEach { it.deleteRecursively() } }
@@ -759,6 +767,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.IO) { tokens.write(result.token) }
         if (request != accountGeneration) return@launchAccountAction
         accountToken = result.token
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         if (result.account.username == null || result.account.displayName == null) {
@@ -786,6 +796,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val saved = profileRequest { api.profile(token, username, displayName, draft.avatar()) }
         check(epoch == accountGeneration)
         applyOwnAccount(saved)
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         mutable.value = mutable.value.copy(chatAuthorId = null)
@@ -846,6 +858,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pictureJobs.values.forEach { it.cancel() }; pictureJobs.clear()
         accountToken = null
         syncProfileFeed()
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
+        inFlightUnreadSpaces?.second?.cancel(); inFlightUnreadSpaces = null; unreadSpacesLoaded = false
         chatToken = null
         chatAuthor = null
         channelReads.clear(); channelReadQueue.clear(); directReadQueue.clear(); ++unreadRevision
@@ -869,6 +883,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pendingInvitationIntent = null
         pendingChannelIntent = null
         pendingDirectIntent = null
+        pendingInviteLink.value = null
+        clearPersistedInviteLink()
         pendingShare.value = null
         ShareShortcuts.clear(getApplication())
         // Local cleanup only: the server already revoked this session's push address.
@@ -968,7 +984,31 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun openInviteLink(url: String) {
         val code = inviteCode(url) ?: return
-        pendingInviteLink.value = InviteLinkRequest(url.trim(), code, ++inviteLinkSequence)
+        val trimmed = url.trim()
+        pendingInviteLink.value = InviteLinkRequest(trimmed, code, ++inviteLinkSequence)
+        onboardingPrefs.edit()
+            .putString(PENDING_INVITE_URL_KEY, trimmed)
+            .putLong(PENDING_INVITE_AT_KEY, System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun restorePendingInviteLink() {
+        val savedUrl = onboardingPrefs.getString(PENDING_INVITE_URL_KEY, null) ?: return
+        val savedAt = onboardingPrefs.getLong(PENDING_INVITE_AT_KEY, 0L)
+        val fresh = System.currentTimeMillis() - savedAt in 0 until PENDING_INVITE_TTL_MS
+        val code = if (fresh) inviteCode(savedUrl) else null
+        if (code != null) {
+            pendingInviteLink.value = InviteLinkRequest(savedUrl, code, ++inviteLinkSequence)
+        } else {
+            clearPersistedInviteLink()
+        }
+    }
+
+    private fun clearPersistedInviteLink() {
+        onboardingPrefs.edit()
+            .remove(PENDING_INVITE_URL_KEY)
+            .remove(PENDING_INVITE_AT_KEY)
+            .apply()
     }
 
     /**
@@ -1050,7 +1090,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The dialog opened for [request]; a newer link that arrived meanwhile still waits. */
     fun inviteLinkShown(request: InviteLinkRequest) {
-        pendingInviteLink.compareAndSet(request, null)
+        if (pendingInviteLink.compareAndSet(request, null)) {
+            clearPersistedInviteLink()
+        }
     }
 
     fun consumeNotificationInvitation() {
@@ -1222,19 +1264,33 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             mutable.value = mutable.value.copy(selectedChannel = channel, messagesLoading = true)
         conversationHistoryJob = viewModelScope.launch {
             try {
-                // Fetched beside the history, and awaited before installing it or allowing any automatic
-                // read acknowledgement. A background badge refresh may already have replaced the cached
-                // unread snapshot.
-                val visitUnreadRequest = if (!channel.direct) async {
+                val report = pendingFocus?.takeIf { it.channelId == channel.id }
+                // Reuse the live cached unread snapshot on instant cached switches when live
+                // notifications are connected and no unread refresh is pending, avoiding a network
+                // round trip while still preserving channelVisitUnread before markConversationRead.
+                val instantCachedVisitUnread = !channel.direct && report == null &&
+                    channel.id in conversationHistories &&
+                    notificationsLive.value && !notificationsDropped && unreadSpacesLoaded &&
+                    inFlightUnreadSpaces?.second?.isActive != true &&
+                    unreadRefreshScheduled?.isActive != true
+                val cachedVisitUnread = if (instantCachedVisitUnread) {
+                    mutable.value.unreadSpaces.asSequence()
+                        .flatMap { it.channels.asSequence() }
+                        .firstOrNull { it.id == channel.id }
+                } else null
+                // Otherwise fetched beside the history (coalesced with any in-flight unreadSpaces
+                // request) and awaited before installing history or acknowledging reads.
+                val visitUnreadRequest = if (!channel.direct && !instantCachedVisitUnread) async {
                     runCatching {
-                        api.unreadSpaces(requireAccountToken()).spaces.flatMap { it.channels }
+                        fetchUnreadSpaces(requireAccountToken(), accountRequest).spaces
+                            .flatMap { it.channels }
                             .firstOrNull { it.id == channel.id }
                     }
                 } else null
-                val report = pendingFocus?.takeIf { it.channelId == channel.id }
                 val history = if (report != null) api.history(accountToken, channel.id, around = report.thread)
                     else conversationHistories[channel.id] ?: prefetched?.await()?.getOrNull() ?: api.history(accountToken, channel.id)
-                val visitUnread = visitUnreadRequest?.await()?.getOrElse { if (it is CancellationException) throw it else null }
+                val visitUnread = if (instantCachedVisitUnread) cachedVisitUnread
+                    else visitUnreadRequest?.await()?.getOrElse { if (it is CancellationException) throw it else null }
                 if (request != generation || accountRequest != accountGeneration || navigation != conversationOpeningRevision) return@launch
                 require(history.channel?.id == channel.id && history.space?.id == channel.spaceId) { "Couldn’t open this conversation." }
                 rememberConversationHistory()
@@ -2129,14 +2185,29 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         unreadRefreshScheduled = viewModelScope.launch { delay(1_000); refreshUnreadSpaces(); refreshDirectConversations() }
     }
 
+    /** Coalesces concurrent `GET /api/spaces/unread` calls for the same account session. */
+    private suspend fun fetchUnreadSpaces(token: String, requestAccountGeneration: Long = accountGeneration): UnreadSpaces {
+        inFlightUnreadSpaces?.takeIf { it.first == requestAccountGeneration && it.second.isActive }?.let {
+            return it.second.await()
+        }
+        val request = viewModelScope.async { api.unreadSpaces(token) }
+        inFlightUnreadSpaces = requestAccountGeneration to request
+        return try {
+            request.await()
+        } finally {
+            if (inFlightUnreadSpaces?.second === request) inFlightUnreadSpaces = null
+        }
+    }
+
     private fun refreshUnreadSpaces() {
         refreshThreadUnread()
         val token = accountToken ?: return
         val account = accountGeneration; val revision = ++unreadRevision
         val snapshotStartedAt = System.currentTimeMillis()
         viewModelScope.launch {
-            runCatching { api.unreadSpaces(token) }.onSuccess {
+            runCatching { fetchUnreadSpaces(token, account) }.onSuccess {
                 if (account == accountGeneration && revision == unreadRevision) {
+                    unreadSpacesLoaded = true
                     mutable.value = mutable.value.copy(unreadSpaces = it.spaces, feedbackWaiting = it.feedbackWaiting)
                     val previousUnread = activityMutable.value.unreadCount
                     it.badgeCount?.let { count -> activityMutable.value = activityMutable.value.copy(unreadCount = count) }
@@ -4789,20 +4860,34 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun createChatSession(requestAccountGeneration: Long): String? {
+        if (requestAccountGeneration != accountGeneration) return null
         if (chatToken != null) return chatToken
+        inFlightChatSession?.takeIf { it.first == requestAccountGeneration && it.second.isActive }?.let {
+            return it.second.await()
+        }
+        val request = viewModelScope.async {
+            try {
+                val name = mutable.value.account?.displayName ?: "Guest"
+                val session = api.chatSession(accountToken, name)
+                if (requestAccountGeneration != accountGeneration) return@async null
+                val account = mutable.value.account
+                if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Couldn’t connect to chat. Try again." }
+                chatToken = session.token
+                chatAuthor = session.author
+                mutable.value = mutable.value.copy(sessionError = null, chatAuthorId = session.author.id)
+                session.token
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestAccountGeneration == accountGeneration) mutable.value = mutable.value.copy(sessionError = message(error))
+                null
+            }
+        }
+        inFlightChatSession = requestAccountGeneration to request
         return try {
-            val name = mutable.value.account?.displayName ?: "Guest"
-            val session = api.chatSession(accountToken, name)
-            if (requestAccountGeneration != accountGeneration) return null
-            val account = mutable.value.account
-            if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Couldn’t connect to chat. Try again." }
-            chatToken = session.token
-            chatAuthor = session.author
-            mutable.value = mutable.value.copy(sessionError = null, chatAuthorId = session.author.id)
-            session.token
-        } catch (error: Throwable) {
-            if (requestAccountGeneration == accountGeneration) mutable.value = mutable.value.copy(sessionError = message(error))
-            null
+            request.await()
+        } finally {
+            if (inFlightChatSession?.second === request) inFlightChatSession = null
         }
     }
 
@@ -5081,11 +5166,28 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val authoritative = mergeReaction(current, update)
         authoritativeReactionMessages[update.messageId] = authoritative
         mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeReaction(it, update) },
-            pinnedMessages = mutable.value.pinnedMessages.map { mergeReaction(it, update) },
+            messages = mutable.value.messages.mapRetaining { mergeReaction(it, update) },
+            pinnedMessages = mutable.value.pinnedMessages.mapRetaining { mergeReaction(it, update) },
         )
         val own = mutable.value.chatAuthorId ?: mutable.value.account?.id
         if (own != null) projectPendingReaction(update.messageId, own)
+    }
+
+    private inline fun <T> List<T>.mapRetaining(transform: (T) -> T): List<T> {
+        var copy: ArrayList<T>? = null
+        for (i in indices) {
+            val item = this[i]
+            val next = transform(item)
+            if (copy != null) {
+                copy.add(next)
+            } else if (next !== item) {
+                copy = ArrayList<T>(size).apply {
+                    for (j in 0 until i) add(this@mapRetaining[j])
+                    add(next)
+                }
+            }
+        }
+        return copy ?: this
     }
 
     /** `message.attachments`: sequenced exactly like reactions, replacing the message's files. */
@@ -5095,16 +5197,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         markConversationRead(update.channelId, update.seq)
         // Pinned snapshots can hold messages outside the loaded page; keep their files current too.
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = mergeAttachments(it, update) }
-        val pinned = mutable.value.pinnedMessages.map { mergeAttachments(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { mergeAttachments(it, update) }
         if (mutable.value.messages.none { it.id == update.messageId }) {
-            mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            if (pinned !== mutable.value.pinnedMessages) {
+                mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            }
             if (!cacheUnseenAttachments(unloadedAttachments, update)) mutable.value.selectedChannel?.id?.let(::resyncChannel)
             return
         }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = mergeAttachments(it, update) }
         val settled = update.attachments.filter { it.state != AttachmentState.PROCESSING }.map { it.id }.toSet()
         mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeAttachments(it, update) },
+            messages = mutable.value.messages.mapRetaining { mergeAttachments(it, update) },
             pinnedMessages = pinned,
             attachmentProgress = mutable.value.attachmentProgress - settled,
         )
@@ -5121,10 +5225,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = mergeCall(it, update) }
         editSnapshots[update.messageId]?.let { editSnapshots[update.messageId] = mergeCall(it, update) }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = mergeCall(it, update) }
-        mutable.value = mutable.value.copy(
-            messages = mutable.value.messages.map { mergeCall(it, update) },
-            pinnedMessages = mutable.value.pinnedMessages.map { mergeCall(it, update) },
-        )
+        val messages = mutable.value.messages.mapRetaining { mergeCall(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { mergeCall(it, update) }
+        if (messages !== mutable.value.messages || pinned !== mutable.value.pinnedMessages) {
+            mutable.value = mutable.value.copy(messages = messages, pinnedMessages = pinned)
+        }
     }
 
     /**
@@ -5136,13 +5241,18 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshots[update.messageId]?.let { pinSnapshots[update.messageId] = withEmbeds(it, update) }
         editSnapshots[update.messageId]?.let { editSnapshots[update.messageId] = withEmbeds(it, update) }
         authoritativeReactionMessages[update.messageId]?.let { authoritativeReactionMessages[update.messageId] = withEmbeds(it, update) }
-        val pinned = mutable.value.pinnedMessages.map { withEmbeds(it, update) }
+        val pinned = mutable.value.pinnedMessages.mapRetaining { withEmbeds(it, update) }
         if (mutable.value.messages.none { it.id == update.messageId }) {
             cacheUnseenEmbeds(unloadedEmbeds, update)
-            mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            if (pinned !== mutable.value.pinnedMessages) {
+                mutable.value = mutable.value.copy(pinnedMessages = pinned)
+            }
             return
         }
-        mutable.value = mutable.value.copy(messages = mutable.value.messages.map { withEmbeds(it, update) }, pinnedMessages = pinned)
+        val messages = mutable.value.messages.mapRetaining { withEmbeds(it, update) }
+        if (messages !== mutable.value.messages || pinned !== mutable.value.pinnedMessages) {
+            mutable.value = mutable.value.copy(messages = messages, pinnedMessages = pinned)
+        }
     }
 
     /** Ephemeral processing percent, like typing: latest value wins and nothing is replayed. */
@@ -5219,6 +5329,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (root == null && state.thread != null) closeThread(refocus = false)
         else if (!inThread && root != null && state.thread?.rootId != root) openThread(root)
     }
+
+    fun currentComposerEditText(edit: ComposerEditState): String = liveComposerEditText ?: edit.text
 
     fun updateComposerEditText(text: String) {
         if (mutable.value.composerEdit == null) return
@@ -5310,6 +5422,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 stashedEditTarget = null
                 stashedEditFiles = emptyList()
                 stashedEditReply = null
+                liveComposerEditText = null
                 val state = mutable.value
                 val nextDrafts = if (restoreTarget != null) {
                     // Uploads are now attached to the edited message; drop local scratch files without cancelling server assets.
@@ -6538,7 +6651,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             channelVisitUnread = nextVisitUnread,
             visit = null, feedbackShown = false,
             thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerEdit = null, composerFocusRequest = null,
-            contextStart = null, contextEnd = null, hasNewerMessages = false, loadingNewer = false,
+            contextStart = null, contextEnd = null, hasMoreMessages = false, hasNewerMessages = false, loadingNewer = false,
             focusedMessageId = null, loadingMessageContext = false, messageContextError = null,
             loadingOlder = false, olderError = null, newerError = null, messagesLoading = false, messagesError = null, refreshError = null,
             voiceRosters = if (keepGateway) mutable.value.voiceRosters else emptyMap(),
@@ -6619,6 +6732,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         const val DRAFT_SAVE_DELAY_MS = 1_000L
         /** The drafts file is written this long after the last change ([scheduleDraftWrite]). */
         const val DRAFT_WRITE_DELAY_MS = 750L
+        private const val PENDING_INVITE_URL_KEY = "pending_invite_url"
+        private const val PENDING_INVITE_AT_KEY = "pending_invite_at"
+        private const val PENDING_INVITE_TTL_MS = 1_800_000L
     }
 }
 

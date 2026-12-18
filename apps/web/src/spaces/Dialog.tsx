@@ -75,3 +75,25 @@ export function Dialog({
     </dialog>
   );
 }
+
+/**
+ * A button's label that keeps the width of the wider of its idle and pending
+ * words, so "Create space" turning into "Creating…" doesn't move the buttons
+ * beside it.
+ */
+export function PendingLabel({
+  pending,
+  label,
+  pendingLabel,
+}: {
+  pending: boolean;
+  label: string;
+  pendingLabel: string;
+}) {
+  return (
+    <span className="pending-label">
+      <span aria-hidden="true">{pending ? label : pendingLabel}</span>
+      <span>{pending ? pendingLabel : label}</span>
+    </span>
+  );
+}

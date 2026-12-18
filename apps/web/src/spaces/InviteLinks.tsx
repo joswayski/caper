@@ -12,7 +12,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import { ArrowRight, Ban, ChevronDown, Copy, RefreshCw, Settings } from "lucide-react";
-import { Dialog } from "./Dialog";
+import { Dialog, PendingLabel } from "./Dialog";
 import {
   type Channel,
   createInviteLink,
@@ -682,8 +682,8 @@ export function JoinInviteLinkForm({
     if (pending) return;
     const code = inviteCode(value);
     if (!code) return setError("Enter an invite link like https://caper.chat/invite/AbCdE12345.");
+    // The last error stays until this answer replaces it, so nothing jumps.
     setPending(true);
-    setError(undefined);
     try {
       const joined = await joinInvite(code);
       onJoined(joined.space, joined.channelId);
@@ -705,7 +705,7 @@ export function JoinInviteLinkForm({
       }}
     >
       <p className="invite-link-example" id={`${id}-example`}>
-        Paste an invite link below.
+        Have an invite link?
       </p>
       <div className="member-add">
         <label className="sr-only" htmlFor={id}>
@@ -735,7 +735,7 @@ export function JoinInviteLinkForm({
           )}
         </div>
         <button type="submit" disabled={disabled || pending || !inviteCode(value)}>
-          {pending ? "Joining…" : "Join"}
+          <PendingLabel pending={pending} label="Join" pendingLabel="Joining…" />
         </button>
       </div>
       {error && (

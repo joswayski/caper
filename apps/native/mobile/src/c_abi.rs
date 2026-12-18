@@ -194,6 +194,24 @@ pub unsafe extern "C" fn caper_mobile_selection_styles(
     .unwrap_or(0)
 }
 
+/// `crate::selection_toolbar_masks(text, start, end)`.
+///
+/// # Safety
+/// `utf8` must point to `len` bytes of UTF-8, or may be null when `len` is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn caper_mobile_selection_toolbar_masks(
+    utf8: *const u8,
+    len: usize,
+    start: i32,
+    end: i32,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded from this function's contract.
+        crate::selection_toolbar_masks(unsafe { text(utf8, len) }, start, end)
+    }))
+    .unwrap_or(0)
+}
+
 /// `crate::emoji_catalog(json)`: loads the catalog the app ships.
 ///
 /// # Safety

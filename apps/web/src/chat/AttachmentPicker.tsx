@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { AudioLines, CalendarClock, Camera, FileText, FileUp, Images, Plus, X, type LucideIcon } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import {
@@ -48,7 +48,7 @@ const hasCamera = () => window.matchMedia("(pointer: coarse)").matches;
  * above the button elsewhere. Holds file/photo attachments, Voice note, and
  * Schedule message so the composer row stays clean and spacious.
  */
-export default function AttachmentPicker({
+const AttachmentPicker = memo(function AttachmentPicker({
   disabled,
   filesEnabled = true,
   title,
@@ -294,7 +294,9 @@ export default function AttachmentPicker({
       )}
     </FloatingNode>
   );
-}
+});
+
+export default AttachmentPicker;
 
 /** The same sheet as the composer's touch drawer, for choosing one picture
  * (a profile picture or space icon): Camera, Photos and Files, images only. */

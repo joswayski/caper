@@ -25,10 +25,13 @@ export function OfficialBadge({ compact = false }: { compact?: boolean }) {
  */
 export function OfficialSpaceOffer({
   offer,
+  inline = false,
   onClose,
   onJoined,
 }: {
   offer: OfficialSpace & { space: Space };
+  /** Render quietly inside the first-space screen instead of popping a blocking dialog over it. */
+  inline?: boolean;
   onClose: () => void;
   onJoined: (space: Space, channelId: string | null) => void;
 }) {
@@ -56,6 +59,59 @@ export function OfficialSpaceOffer({
     }
   };
   const members = offer.memberCount ?? 0;
+  const content = (
+    <div className={inline ? "official-offer official-offer-inline" : "invitation-consent official-offer"}>
+      <div className={inline ? "official-offer-inline-header" : undefined}>
+        <span className="official-offer-icon" aria-hidden="true">
+          <SpaceIcon space={offer.space} />
+        </span>
+        <div>
+          <h3>
+            Join the official {offer.space.name} space? <OfficialBadge />
+          </h3>
+          {inline && members > 0 && (
+            <p className="official-offer-members">
+              {members} {members === 1 ? "member" : "members"}
+            </p>
+          )}
+        </div>
+      </div>
+      <p>
+        Give feedback, ask for help and see what’s new. The Caper team is there, so if anything trips you up while
+        you’re getting set up, just ask.
+      </p>
+      {!inline && (
+        <p>
+          Anywhere in Caper, mention <strong>@caper</strong> (or @feedback) in a message to send it to the team.
+        </p>
+      )}
+      {!inline && members > 0 && (
+        <p className="official-offer-members">
+          {members} {members === 1 ? "member" : "members"}
+        </p>
+      )}
+      {error && (
+        <p className="space-form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="space-dialog-actions">
+        <button className="secondary" type="button" disabled={!!pending} onClick={() => void respond(false)}>
+          {pending === "dismiss" ? "Saving…" : "Not now"}
+        </button>
+        <button
+          className={inline ? "secondary official-offer-inline-join" : "primary"}
+          type="button"
+          data-initial-focus={inline ? undefined : ""}
+          disabled={!!pending}
+          onClick={() => void respond(true)}
+        >
+          {pending === "join" ? "Joining…" : "Join space"}
+        </button>
+      </div>
+    </div>
+  );
+  if (inline) return content;
   return (
     <Dialog
       title="Welcome to Caper"
@@ -64,45 +120,7 @@ export function OfficialSpaceOffer({
         if (!submitting.current) onClose();
       }}
     >
-      <div className="invitation-consent official-offer">
-        <span className="official-offer-icon" aria-hidden="true">
-          <SpaceIcon space={offer.space} />
-        </span>
-        <h3>
-          Join the official {offer.space.name} space? <OfficialBadge />
-        </h3>
-        <p>
-          Give feedback, ask for help and see what’s new. The Caper team is there, so if anything trips you up while
-          you’re getting set up, just ask.
-        </p>
-        <p>
-          Anywhere in Caper, mention <strong>@caper</strong> (or @feedback) in a message to send it to the team.
-        </p>
-        {members > 0 && (
-          <p className="official-offer-members">
-            {members} {members === 1 ? "member" : "members"}
-          </p>
-        )}
-        {error && (
-          <p className="space-form-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="space-dialog-actions">
-          <button className="secondary" type="button" disabled={!!pending} onClick={() => void respond(false)}>
-            {pending === "dismiss" ? "Saving…" : "Not now"}
-          </button>
-          <button
-            className="primary"
-            type="button"
-            data-initial-focus
-            disabled={!!pending}
-            onClick={() => void respond(true)}
-          >
-            {pending === "join" ? "Joining…" : "Join space"}
-          </button>
-        </div>
-      </div>
+      {content}
     </Dialog>
   );
 }

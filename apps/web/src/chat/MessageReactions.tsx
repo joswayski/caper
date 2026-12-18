@@ -171,6 +171,7 @@ const ReactionChip = memo(function ReactionChip({
         type="button"
         ref={buttonRef}
         className="chat-reaction"
+        data-custom={custom ? "" : undefined}
         aria-pressed={mine}
         aria-disabled={!canReact}
         aria-describedby={open ? tooltipId : undefined}

@@ -151,7 +151,9 @@ pub fn set_expanded(widget: &gtk::Widget, open: bool) {
     apply_accessibility(widget, &format!("<state name=\"expanded\">{open}</state>"));
 }
 
-fn apply_accessibility(widget: &gtk::Widget, inner: &str) {
+/// Applies accessible properties or states (`inner`, a template's
+/// `<accessibility>` contents) to an existing widget.
+pub fn apply_accessibility(widget: &gtk::Widget, inner: &str) {
     let class = widget.type_();
     let parent = class.parent().unwrap_or(gtk::Widget::static_type());
     let xml = format!(
@@ -860,6 +862,8 @@ enum ChannelEntryKey {
 struct ChannelsKey {
     space_id: Option<String>,
     manage_channels: bool,
+    can_create_channel: bool,
+    channels_per_space: Option<usize>,
     channels_collapsed: bool,
     has_direct: bool,
     entries: Vec<ChannelEntryKey>,
@@ -870,6 +874,7 @@ struct DirectAvatarKey {
     name: String,
     avatar_id: Option<i32>,
     avatar_asset: Option<String>,
+    avatar_url: Option<String>,
     ready: bool,
 }
 
@@ -878,6 +883,7 @@ struct DirectAccountKey {
     display: String,
     avatar_id: Option<i32>,
     avatar_asset: Option<String>,
+    avatar_url: Option<String>,
     ready: bool,
     unread: bool,
     own_id: Option<String>,
@@ -950,6 +956,10 @@ pub struct App {
     /// What the composer's and the thread's reply shelves show, so a render
     /// rebuilds one only when its quote's media changed.
     reply_shelves: RefCell<[Option<ShelfKey>; 2]>,
+    /// Last rendered "Also send to <b>…</b>" destination label.
+    thread_broadcast_dest: RefCell<Option<String>>,
+    /// Last rendered `Compose::Edit` GIF chip title, if shown in `compose_shelf`.
+    edit_gif_chip: RefCell<Option<String>>,
     /// The rail's last rendered structure and buttons; selection updates in place.
     rail_key: RefCell<Option<RailKey>>,
     rail_buttons: RefCell<Vec<(String, gtk::Button)>>,
@@ -1017,6 +1027,8 @@ pub struct App {
     /// `render_voice` toggles in place: the avatar, its person and muted.
     speaking_rings: RefCell<Vec<(gtk::Widget, String, bool)>>,
     voice_timer: RefCell<Option<gtk::Label>>,
+    /// Which of your call's people lists are open, and whose volume.
+    voice_lists: RefCell<call::VoiceLists>,
     /// Screen shares above the call's conversation (`screens`).
     screens: RefCell<screens::Screens>,
     audio: RefCell<Option<audio::AudioDialog>>,
@@ -1241,6 +1253,7 @@ pub fn start(
         rendered_card: RefCell::default(),
         speaking_rings: RefCell::default(),
         voice_timer: RefCell::default(),
+        voice_lists: RefCell::default(),
         screens: RefCell::default(),
         audio: RefCell::default(),
         room_timers: RefCell::default(),
@@ -1279,6 +1292,8 @@ pub fn start(
         rendered_files: Cell::new(u64::MAX),
         rendered_members: RefCell::default(),
         reply_shelves: RefCell::default(),
+        thread_broadcast_dest: RefCell::default(),
+        edit_gif_chip: RefCell::default(),
         rail_key: RefCell::default(),
         rail_buttons: RefCell::default(),
         channels_key: RefCell::default(),
@@ -1504,6 +1519,26 @@ impl App {
             app.render();
         });
         let app = self.clone();
+        ui.first_join
+            .connect_clicked(move |_| app.open_join_invite());
+        let app = self.clone();
+        ui.first_directs.connect_clicked(move |_| {
+            let existing = {
+                let state = app.state.borrow();
+                let me = state.account.as_ref().map(|account| account.id.as_str());
+                state
+                    .directs
+                    .iter()
+                    .find(|direct| me.is_some_and(|me| direct.is_with(me)))
+                    .map(|direct| direct.id.clone())
+            };
+            if let Some(id) = existing {
+                app.open_direct(id);
+            } else {
+                app.create_self_notes();
+            }
+        });
+        let app = self.clone();
         ui.first_logout.connect_clicked(move |_| app.sign_out());
         // Your avatar and name open the Profile & Status popover (status + Edit profile).
         let app = self.clone();
@@ -1553,6 +1588,11 @@ impl App {
         let app = self.clone();
         ui.empty_message
             .connect_clicked(move |_| app.message_space_owner());
+        let app = self.clone();
+        ui.empty_invite.connect_clicked(move |_| {
+            let channel = app.state.borrow().channel.clone();
+            app.open_invite_people(channel);
+        });
         for button in ui.thread_back.iter().chain([&ui.thread_close]) {
             let app = self.clone();
             button.connect_clicked(move |_| app.close_thread());
@@ -2256,7 +2296,9 @@ impl App {
             None
         };
         state.layout += 1;
-        self.check_official_space(state);
+        if !state.needs_profile() {
+            self.check_official_space(state);
+        }
         // The DM list, uploads, Klipy, drafts and scheduled messages arrive with `Restore`.
         self.refresh_unread(state);
         if let Some(token) = state.token.clone() {
@@ -2331,6 +2373,7 @@ impl App {
                 });
             }
             state.generation += 1;
+            Self::clear_watch(&mut state.calls);
             self.worker.send(Command::StopGateway);
             self.worker.send(Command::StopNotifications);
             self.worker.send(Command::ClearCredential {
@@ -2482,6 +2525,10 @@ impl App {
 
     fn reset_conversation(&self, state: &mut State, bump_navigation: bool) {
         self.ui.composer.rich.end();
+        for popup in self.suggestions.borrow().iter() {
+            popup.hide();
+        }
+        state.unread_dismissed = None;
         // The composer's unsent text stays with its conversation (an edit
         // in progress is not a draft). Leaving while editing cancels any new
         // edit-only uploads and restores the conversation's stashed files.
@@ -3863,6 +3910,7 @@ impl App {
                 .to_string();
             let root = message.thread_root_id.clone();
             state.marked = Some((message.channel_id.clone(), root, message.id.clone()));
+            state.unread_dismissed = None;
             // A later read must move it forward again.
             state.read_through.remove(&message.channel_id);
             self.worker.send(Command::MarkUnread {
@@ -6256,7 +6304,10 @@ impl App {
         // Before draining, so an event arriving meanwhile wakes again.
         self.wakes.draining();
         let mut typing = false;
-        // Only typing and presence arrived: no row, page or panel changed.
+        let mut presence = false;
+        let mut voice_layout = false;
+        // Only typing, presence, or voice roster/status arrived: no row, page
+        // or modal state changed, so skip full `render()` / `render_rows()`.
         let mut ambient = None;
         let mut forwards = Vec::new();
         let mut deferred = Vec::new();
@@ -6264,16 +6315,34 @@ impl App {
             let mut state = self.state.borrow_mut();
             while let Ok(event) = self.worker.events.try_recv() {
                 typing |= matches!(event, Event::Gateway(GatewayEvent::Typing { .. }));
+                presence |= matches!(
+                    event,
+                    Event::Gateway(
+                        GatewayEvent::Presence { .. } | GatewayEvent::ExtraPresence { .. }
+                    )
+                );
+                let is_voice_ambient = matches!(
+                    event,
+                    Event::VoiceActivityLoaded { .. }
+                        | Event::MediaStatus { .. }
+                        | Event::Gateway(
+                            GatewayEvent::VoiceRoster { .. }
+                                | GatewayEvent::VoiceUnavailable { .. }
+                                | GatewayEvent::VoiceReset { .. }
+                        )
+                );
+                voice_layout |= is_voice_ambient;
                 ambient = Some(
                     ambient.unwrap_or(true)
-                        && matches!(
-                            event,
-                            Event::Gateway(
-                                GatewayEvent::Typing { .. }
-                                    | GatewayEvent::Presence { .. }
-                                    | GatewayEvent::ExtraPresence { .. }
-                            )
-                        ),
+                        && (is_voice_ambient
+                            || matches!(
+                                event,
+                                Event::Gateway(
+                                    GatewayEvent::Typing { .. }
+                                        | GatewayEvent::Presence { .. }
+                                        | GatewayEvent::ExtraPresence { .. }
+                                )
+                            )),
                 );
                 match event {
                     Event::Forward {
@@ -6326,14 +6395,57 @@ impl App {
             }
             self.sync_thread_unread(&mut state);
         }
-        // Who is typing and who is online have their own lines; rebuilding
-        // every message row for them is wasted work.
+        // Who is typing, who is online, and voice sidebar state have their own
+        // panels; rebuilding every message row for them is wasted work.
         if ambient == Some(true) {
             if typing {
                 self.tick();
+                self.render_typing();
             }
-            self.render_typing();
-            self.render_members();
+            if voice_layout {
+                self.receive_voice();
+                self.render_voice();
+                self.render_layout();
+            }
+            if presence {
+                self.render_members();
+            }
+            return;
+        }
+        // Non-worker wakes (voice speaking rings, timers, updates, dialogs):
+        // avoid rescanning the whole timeline when no chat/worker event arrived.
+        if ambient.is_none() {
+            let voice_before = {
+                let voice = self.voice.borrow();
+                (
+                    std::mem::discriminant(&voice.state.phase),
+                    voice.active_space.clone(),
+                    voice.state.active_channel().map(str::to_owned),
+                    voice.direct,
+                )
+            };
+            self.poll_profile_picture();
+            if self.profile_dialog.borrow().is_some() {
+                self.render_profile();
+            }
+            self.render_updates();
+            self.poll_whats_new();
+            self.poll_invite_links();
+            self.poll_web_player();
+            self.receive_voice();
+            self.render_voice();
+            let voice_changed = {
+                let voice = self.voice.borrow();
+                (
+                    std::mem::discriminant(&voice.state.phase),
+                    voice.active_space.clone(),
+                    voice.state.active_channel().map(str::to_owned),
+                    voice.direct,
+                ) != voice_before
+            };
+            if voice_changed {
+                self.render();
+            }
             return;
         }
         for (generation, request, result) in forwards {
@@ -7513,6 +7625,7 @@ impl App {
                         state.thread_prefetch.clear();
                         state.thread_subscriptions.clear();
                         state.thread_subscription_prefetch.clear();
+                        state.reactors.clear();
                         if state
                             .timeline
                             .reset(history.messages, &history.cursor)
@@ -7898,6 +8011,15 @@ impl App {
             ui.empty_message_label
                 .set_label(&format!("Message {}", owner.display_name));
         }
+        let invite = empty_visible
+            && !stage
+            && state.direct.is_none()
+            && state.detail.as_ref().is_some_and(|detail| {
+                !detail.space.demo
+                    && detail.member_count.unwrap_or(detail.members.len() as i64) <= 1
+            })
+            && state.can(permissions::CREATE_INVITES);
+        ui.empty_invite.set_visible(invite);
     }
 
     /// The empty stage's Message button: opens your DM with the space's
@@ -8201,11 +8323,14 @@ impl App {
                 space,
                 members,
             } if generation == state.generation && state.space.as_deref() == Some(&space) => {
-                state.presence = members
+                let next: HashMap<String, String> = members
                     .into_iter()
                     .map(|presence| (presence.user_id, presence.status))
                     .collect();
-                state.members_revision = state.members_revision.wrapping_add(1);
+                if state.presence != next {
+                    state.presence = next;
+                    state.members_revision = state.members_revision.wrapping_add(1);
+                }
                 Ok(Apply::Duplicate)
             }
             GatewayEvent::ExtraPresence {
@@ -8300,68 +8425,71 @@ impl App {
         if first_space {
             self.render_first_space(&state);
         }
-        ui.steps.set_visible_child_name(step);
-        if arrived {
-            if state.challenge.is_some() {
-                ui.code.grab_focus();
-            } else {
-                ui.email.grab_focus();
+        if page == "signin" {
+            ui.steps.set_visible_child_name(step);
+            if arrived {
+                if state.challenge.is_some() {
+                    ui.code.grab_focus();
+                } else {
+                    ui.email.grab_focus();
+                }
             }
-        }
-        ui.code_hint.set_label(&format!(
-            "We sent a 6-character code to {}. It expires in 10 minutes.",
-            state.email
-        ));
-        ui.signin_actions
-            .set_visible_child_name(if state.challenge.is_some() {
-                "code"
-            } else {
-                "email"
-            });
-        // As desktop: each action waits for something it can send.
-        ui.email_button.set(
-            "Email me a code",
-            state.busy.then_some("Sending…"),
-            !state.busy && ui.email.text().contains('@'),
-        );
-        let exhausted = state.attempts_remaining == Some(0);
-        ui.code.set_sensitive(!exhausted);
-        // `render_resend` shows or hides the button while resends wait.
-        if exhausted {
-            ui.code_button.set(
-                "Email me a new code",
+            ui.code_hint.set_label(&format!(
+                "We sent a 6-character code to {}. It expires in 10 minutes.",
+                state.email
+            ));
+            ui.signin_actions
+                .set_visible_child_name(if state.challenge.is_some() {
+                    "code"
+                } else {
+                    "email"
+                });
+            // As desktop: each action waits for something it can send.
+            ui.email_button.set(
+                "Email me a code",
                 state.busy.then_some("Sending…"),
-                !state.busy,
+                !state.busy && ui.email.text().contains('@'),
             );
-        } else {
-            let mut code = ui.code.text().to_string();
-            caper_client::sign_in::clean_sign_in_code(&mut code);
-            ui.code_button.set(
-                "Continue",
-                (state.busy && !state.resending).then_some("Checking…"),
-                !state.busy && code.len() == 6,
-            );
-        }
-        ui.last_attempt
-            .set_visible(state.challenge.is_some() && state.attempts_remaining == Some(1));
-        self.render_resend(&state);
-        let error = state.error.as_deref().unwrap_or_default();
-        ui.signin_error.set_label(error);
-        ui.signin_error.set_visible(!error.is_empty());
-        // Outdated or awaiting a new result: dimmed in place.
-        ui.signin_error
-            .set_opacity(if state.signin_error_stale || state.busy {
-                0.55
+            let exhausted = state.attempts_remaining == Some(0);
+            ui.code.set_sensitive(!exhausted);
+            // `render_resend` shows or hides the button while resends wait.
+            if exhausted {
+                ui.code_button.set(
+                    "Email me a new code",
+                    state.busy.then_some("Sending…"),
+                    !state.busy,
+                );
             } else {
-                1.0
-            });
-        // Desktop shows one of the two: the error, else the status.
-        let status = state
-            .signin_status
-            .filter(|_| error.is_empty() && state.challenge.is_some())
-            .unwrap_or_default();
-        ui.signin_status.set_label(status);
-        ui.signin_status.set_visible(!status.is_empty());
+                let mut code = ui.code.text().to_string();
+                caper_client::sign_in::clean_sign_in_code(&mut code);
+                ui.code_button.set(
+                    "Continue",
+                    (state.busy && !state.resending).then_some("Checking…"),
+                    !state.busy && code.len() == 6,
+                );
+            }
+            ui.last_attempt
+                .set_visible(state.challenge.is_some() && state.attempts_remaining == Some(1));
+            self.render_resend(&state);
+            let error = state.error.as_deref().unwrap_or_default();
+            ui.signin_error.set_label(error);
+            ui.signin_error.set_visible(!error.is_empty());
+            // Outdated or awaiting a new result: dimmed in place.
+            ui.signin_error
+                .set_opacity(if state.signin_error_stale || state.busy {
+                    0.55
+                } else {
+                    1.0
+                });
+            // Desktop shows one of the two: the error, else the status.
+            let status = state
+                .signin_status
+                .filter(|_| error.is_empty() && state.challenge.is_some())
+                .unwrap_or_default();
+            ui.signin_status.set_label(status);
+            ui.signin_status.set_visible(!status.is_empty());
+        }
+        let error = state.error.as_deref().unwrap_or_default();
         // A missing session shows in the banner when nothing else does. A
         // preview has none by design: its Join bar says so.
         let session = (error.is_empty() && state.retry == Some(Retry::Session) && state.joined())
@@ -8425,16 +8553,19 @@ impl App {
         } else {
             format!("#{}", state.channel_name)
         };
-        if let Some(label) = ui
-            .thread_composer
-            .broadcast
-            .child()
-            .and_downcast::<gtk::Label>()
-        {
-            label.set_markup(&format!(
-                "Also send to <b>{}</b>",
-                glib::markup_escape_text(&destination)
-            ));
+        if self.thread_broadcast_dest.borrow().as_deref() != Some(destination.as_str()) {
+            if let Some(label) = ui
+                .thread_composer
+                .broadcast
+                .child()
+                .and_downcast::<gtk::Label>()
+            {
+                label.set_markup(&format!(
+                    "Also send to <b>{}</b>",
+                    glib::markup_escape_text(&destination)
+                ));
+            }
+            *self.thread_broadcast_dest.borrow_mut() = Some(destination.clone());
         }
         let narrow = self.is_narrow();
         ui.thread_close.set_visible(!narrow);
@@ -8449,19 +8580,32 @@ impl App {
                 .as_ref()
                 .is_some_and(|thread| thread.subscription_saving);
             let theme = crate::settings::active_theme();
-            ui.thread_sub.set_visible(true);
-            ui.thread_sub.set_sensitive(!saving);
-            ui.thread_sub.set_child(Some(&self.images.icon_image(
-                if following { Icon::Bell } else { Icon::BellOff },
-                &theme.text.muted,
-                18,
-            )));
+            let icon = if following { Icon::Bell } else { Icon::BellOff };
+            let want_texture = self.images.icon(icon, &theme.text.muted);
+            let same_icon = ui
+                .thread_sub
+                .child()
+                .and_downcast::<gtk::Image>()
+                .is_some_and(|image| {
+                    image.paintable().as_ref()
+                        == want_texture
+                            .as_ref()
+                            .map(|t| t.upcast_ref::<gdk::Paintable>())
+                });
+            if !same_icon {
+                ui.thread_sub
+                    .set_child(Some(&self.images.icon_image(icon, &theme.text.muted, 18)));
+            }
             let label = if following {
                 "Mute thread"
             } else {
                 "Follow thread"
             };
-            ui.thread_sub.set_tooltip_text(Some(label));
+            if ui.thread_sub.tooltip_text().as_deref() != Some(label) {
+                ui.thread_sub.set_tooltip_text(Some(label));
+            }
+            ui.thread_sub.set_visible(true);
+            ui.thread_sub.set_sensitive(!saving);
         } else {
             ui.thread_sub.set_visible(false);
         }
@@ -8503,8 +8647,12 @@ impl App {
         } else {
             "Checking file uploads…"
         };
-        ui.composer.attach.set_tooltip_text(Some(why));
-        ui.thread_composer.attach.set_tooltip_text(Some(why));
+        if ui.composer.attach.tooltip_text().as_deref() != Some(why) {
+            ui.composer.attach.set_tooltip_text(Some(why));
+        }
+        if ui.thread_composer.attach.tooltip_text().as_deref() != Some(why) {
+            ui.thread_composer.attach.set_tooltip_text(Some(why));
+        }
         ui.join_bar.set_visible(
             (!joined || send_denied)
                 && !replaced
@@ -8534,6 +8682,7 @@ impl App {
         ui.composer.placeholder.set_label(&prompt);
         match &state.compose {
             Some(Compose::Reply { quote, .. }) => {
+                *self.edit_gif_chip.borrow_mut() = None;
                 ui.compose_arrow.set_visible(true);
                 if quote.is_join() {
                     let tail = if quote.text.is_empty() {
@@ -8574,49 +8723,55 @@ impl App {
                     ui.compose_excerpt.set_visible(false);
                 }
                 self.reply_shelves.borrow_mut()[0] = None;
-                while let Some(child) = ui.compose_shelf.first_child() {
-                    ui.compose_shelf.remove(&child);
-                }
-                if let Some(gif) = gif {
+                let next_title = gif.as_ref().map(|gif| {
                     let kind_label = if gif.kind == caper_client::klipy::Kind::Sticker {
                         "Sticker"
                     } else {
                         "GIF"
                     };
-                    let title = if gif.title.trim().is_empty() {
+                    if gif.title.trim().is_empty() {
                         kind_label.to_owned()
                     } else {
                         format!("{kind_label}: {}", gif.title.trim())
-                    };
-                    let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    chip.add_css_class("reply-file-chip");
-                    let name = gtk::Label::new(Some(&title));
-                    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    name.set_max_width_chars(32);
-                    let remove = gtk::Button::with_label("×");
-                    remove.set_tooltip_text(Some("Remove GIF"));
-                    remove.add_css_class("flat");
-                    let app = self.clone();
-                    remove.connect_clicked(move |_| {
-                        if let Some(Compose::Edit { gif, gif_share, .. }) =
-                            &mut app.state.borrow_mut().compose
-                        {
-                            *gif = None;
-                            *gif_share = None;
-                        }
-                        app.render();
-                    });
-                    chip.append(&name);
-                    chip.append(&remove);
-                    ui.compose_shelf.append(&chip);
-                    ui.compose_shelf.set_visible(true);
-                } else {
-                    ui.compose_shelf.set_visible(false);
+                    }
+                });
+                if *self.edit_gif_chip.borrow() != next_title
+                    || (next_title.is_some() && ui.compose_shelf.first_child().is_none())
+                {
+                    while let Some(child) = ui.compose_shelf.first_child() {
+                        ui.compose_shelf.remove(&child);
+                    }
+                    if let Some(title) = &next_title {
+                        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        chip.add_css_class("reply-file-chip");
+                        let name = gtk::Label::new(Some(title));
+                        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                        name.set_max_width_chars(32);
+                        let remove = gtk::Button::with_label("×");
+                        remove.set_tooltip_text(Some("Remove GIF"));
+                        remove.add_css_class("flat");
+                        let app = self.clone();
+                        remove.connect_clicked(move |_| {
+                            if let Some(Compose::Edit { gif, gif_share, .. }) =
+                                &mut app.state.borrow_mut().compose
+                            {
+                                *gif = None;
+                                *gif_share = None;
+                            }
+                            app.render();
+                        });
+                        chip.append(&name);
+                        chip.append(&remove);
+                        ui.compose_shelf.append(&chip);
+                    }
+                    *self.edit_gif_chip.borrow_mut() = next_title.clone();
                 }
+                ui.compose_shelf.set_visible(next_title.is_some());
                 ui.compose_bar.set_visible(true);
             }
             None => {
                 self.reply_shelves.borrow_mut()[0] = None;
+                *self.edit_gif_chip.borrow_mut() = None;
                 ui.compose_shelf.set_visible(false);
                 ui.compose_bar.set_visible(false);
             }
@@ -9574,6 +9729,12 @@ impl App {
         let next_channels_key = ChannelsKey {
             space_id: detail.map(|detail| detail.space.id.clone()),
             manage_channels: owner,
+            can_create_channel: state.can_create_channel(),
+            channels_per_space: state
+                .admin
+                .limits
+                .as_ref()
+                .map(|limits| limits.channels_per_space),
             channels_collapsed: state.channels_collapsed,
             has_direct: state.direct.is_some(),
             entries: channel_entries,
@@ -9611,14 +9772,27 @@ impl App {
                         .copied()
                         .unwrap_or_default();
                     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    let (own_call, pending_call) = roster
+                        .as_ref()
+                        .map_or((false, false), |card| (card.own, card.pending));
                     line.append(&self.images.icon_image(
                         if channel.private {
                             Icon::Lock
                         } else {
                             Icon::Hash
                         },
-                        // As desktop: the open channel's mark is terracotta.
-                        if open { "#db6849" } else { "#b9bcbe" },
+                        // Your call's mark is voice green (amber while it
+                        // connects); as desktop, the open channel's is
+                        // terracotta.
+                        if pending_call {
+                            "#d8a64f"
+                        } else if own_call {
+                            "#4cc970"
+                        } else if open {
+                            "#db6849"
+                        } else {
+                            "#b9bcbe"
+                        },
                         14,
                     ));
                     let name = label(&channel.name, &[]);
@@ -9656,11 +9830,15 @@ impl App {
                             spoken.push("mentions you".into());
                         }
                     }
-                    if let Some((_, people, _)) = &roster {
-                        spoken.push(format!("{people} in voice"));
+                    if let Some(card) = &roster {
+                        spoken.push(format!("{} in voice", card.people));
                     }
-                    // Live channels put their presence and Join/Switch in the nested
-                    // sub-row below; quiet rows keep the headphones shortcut.
+                    // A live channel is one card: its session timer ends this
+                    // first row, and its faces, names and Join/Switch follow
+                    // below; quiet rows keep the headphones shortcut.
+                    if let Some(timer) = roster.as_ref().and_then(|card| card.timer.as_ref()) {
+                        line.append(timer);
+                    }
                     if roster.is_none()
                         && channel.joined
                         && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
@@ -9677,11 +9855,18 @@ impl App {
                     self.scope_menu_on(&line, scope);
                     let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
                     match roster {
-                        Some((roster, _, _)) => {
-                            let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                            entry.add_css_class("channel-live");
+                        Some(card) => {
+                            let entry = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                            entry.add_css_class("channel-card");
+                            if card.own {
+                                entry.add_css_class("own");
+                            }
+                            if card.pending {
+                                entry.add_css_class("pending");
+                            }
                             entry.append(&line);
-                            entry.append(&roster);
+                            entry.append(&card.body);
+                            row.add_css_class("live-card");
                             row.set_child(Some(&entry));
                         }
                         None => row.set_child(Some(&line)),
@@ -9693,10 +9878,17 @@ impl App {
                     ids.push(channel.id.clone());
                 }
             }
-            if state.direct.is_some() {
+            if state.direct.is_some() || state.feedback_open || state.visiting().is_some() {
                 ui.channels.unselect_all();
             }
             *self.channel_ids.borrow_mut() = ids;
+        } else if state.direct.is_some() || state.feedback_open || state.visiting().is_some() {
+            ui.channels.unselect_all();
+        } else if let Some(open) = state.channel.as_deref()
+            && let Some(index) = self.channel_ids.borrow().iter().position(|id| id == open)
+            && let Some(row) = ui.channels.row_at_index(index as i32)
+        {
+            ui.channels.select_row(Some(&row));
         }
 
         self.render_request_navigation(&state);
@@ -9713,13 +9905,17 @@ impl App {
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| account.username.clone())
                     .unwrap_or_else(|| "You".into());
-                let ready = self
-                    .images
-                    .picture_ready_asset(account.avatar_asset.as_deref());
+                let ready = self.images.picture_ready_asset(
+                    account
+                        .avatar_asset
+                        .as_deref()
+                        .filter(|_| account.avatar_url.is_some()),
+                );
                 DirectAccountKey {
                     display,
                     avatar_id: account.avatar_id,
                     avatar_asset: account.avatar_asset.clone(),
+                    avatar_url: account.avatar_url.clone(),
                     ready,
                     unread: own.is_some_and(|direct| direct.has_unread()),
                     own_id: own.map(|direct| direct.id.clone()),
@@ -9740,13 +9936,16 @@ impl App {
                             .into_iter()
                             .take(2)
                             .map(|peer| {
-                                let ready = self
-                                    .images
-                                    .picture_ready_asset(peer.avatar_asset.as_deref());
+                                let ready = self.images.picture_ready_asset(
+                                    peer.avatar_asset
+                                        .as_deref()
+                                        .filter(|_| peer.avatar_url.is_some()),
+                                );
                                 DirectAvatarKey {
                                     name: peer.display_name.clone(),
                                     avatar_id: peer.avatar_id,
                                     avatar_asset: peer.avatar_asset.clone(),
+                                    avatar_url: peer.avatar_url.clone(),
                                     ready,
                                 }
                             })
@@ -9757,14 +9956,18 @@ impl App {
                                 name: peer.display_name.clone(),
                                 avatar_id: peer.avatar_id,
                                 avatar_asset: peer.avatar_asset.clone(),
-                                ready: self
-                                    .images
-                                    .picture_ready_asset(peer.avatar_asset.as_deref()),
+                                avatar_url: peer.avatar_url.clone(),
+                                ready: self.images.picture_ready_asset(
+                                    peer.avatar_asset
+                                        .as_deref()
+                                        .filter(|_| peer.avatar_url.is_some()),
+                                ),
                             }],
                             None => vec![DirectAvatarKey {
                                 name: title.clone(),
                                 avatar_id: None,
                                 avatar_asset: None,
+                                avatar_url: None,
                                 ready: false,
                             }],
                         }
@@ -9925,10 +10128,19 @@ impl App {
                 ui.directs.append(&row);
                 ids.push(NEW_MESSAGE.into());
             }
-            if state.direct.is_none() {
+            if state.direct.is_none() || state.feedback_open || state.visiting().is_some() {
                 ui.directs.unselect_all();
             }
             *self.direct_ids.borrow_mut() = ids;
+        } else if state.direct.is_none() || state.feedback_open || state.visiting().is_some() {
+            ui.directs.unselect_all();
+        } else if let Some(open) = state.direct.as_deref()
+            && let Some(index) = self.direct_ids.borrow().iter().position(|id| id == open)
+            && let Some(row) = ui.directs.row_at_index(index as i32)
+        {
+            ui.directs.select_row(Some(&row));
+        } else {
+            ui.directs.unselect_all();
         }
         if !rail_held {
             self.sync_rail_glow(&state, selected_space);

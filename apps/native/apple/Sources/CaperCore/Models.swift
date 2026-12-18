@@ -1742,11 +1742,13 @@ enum ReactionEvent {
 }
 
 enum EditEvent {
+    private static let decoder = JSONDecoder()
+
     static func message(_ event: [String: Any], channelID: String) -> ChatMessage? {
         guard event["type"] as? String == "message.edited", event["schemaVersion"] as? Int == 1,
               event["channelId"] as? String == channelID,
               let raw = event["message"], let data = try? JSONSerialization.data(withJSONObject: raw),
-              let message = try? JSONDecoder().decode(ChatMessage.self, from: data),
+              let message = try? Self.decoder.decode(ChatMessage.self, from: data),
               message.channelId == channelID, (message.revision ?? 1) > 1,
               message.content.version == 1, message.content.type == "text",
               let editedAt = message.editedAt,
@@ -1843,10 +1845,12 @@ struct EditSnapshots: Sendable {
 }
 
 enum PinEvent {
+    private static let decoder = JSONDecoder()
+
     static func sequence(_ event: [String: Any], channelID: String) -> String? {
         guard event["schemaVersion"] as? Int == 1, event["channelId"] as? String == channelID,
               let raw = event["message"], let data = try? JSONSerialization.data(withJSONObject: raw),
-              let message = try? JSONDecoder().decode(ChatMessage.self, from: data),
+              let message = try? Self.decoder.decode(ChatMessage.self, from: data),
               let seq = event["seq"] as? String,
               MessagePinEvent(type: event["type"] as? String ?? "", schemaVersion: 1,
                               channelId: channelID, seq: seq, message: message).isValid else { return nil }

@@ -183,7 +183,7 @@ pub(crate) async fn read(
                 COALESCE(m.payload,'{}'::jsonb) AS message,
                 COALESCE(author.display_name,'') AS sender,COALESCE(author.external_id,'') AS sender_id,
                 author.avatar_id AS sender_avatar_id,author.avatar_asset AS sender_avatar_asset,
-                COALESCE(ch.external_id,'') AS channel_id,COALESCE(ch.name,'') AS channel_name,public.direct_group_title(ch.id,n.user_id) AS group_title,
+                COALESCE(ch.external_id,'') AS channel_id,COALESCE(ch.name,'') AS channel_name,CASE WHEN ch.space_id IS NULL THEN public.direct_group_title(ch.id,n.user_id) END AS group_title,
                 s.external_id AS space_id,s.name AS space_name,
                 CASE WHEN n.kind='voice.started' THEN COALESCE(voice.eligible,false)
                 WHEN n.kind='direct.request' THEN COALESCE(req.eligible,false) AND n.created_at > now()-interval '24 hours'

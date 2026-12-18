@@ -912,12 +912,18 @@ fn encode_aac(binary: &Path, samples: &[i16]) -> Result<Vec<u8>, String> {
     let input = Scratch::new("wav");
     std::fs::write(input.path(), wav(samples, SAMPLE_RATE)).map_err(|error| error.to_string())?;
     let output = Scratch::new("m4a");
-    let status = crate::ffmpeg::command(binary)
-        .args(["-loglevel", "error", "-y", "-i"])
-        .arg(input.path())
-        .args(["-vn", "-ac", "1", "-c:a", "aac", "-b:a", "48k"])
-        .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(output.path())
+    let mut command = crate::ffmpeg::command(binary);
+    if crate::ffmpeg::is_helper(binary) {
+        command.arg("voice").arg(input.path()).arg(output.path());
+    } else {
+        command
+            .args(["-loglevel", "error", "-y", "-i"])
+            .arg(input.path())
+            .args(["-vn", "-ac", "1", "-c:a", "aac", "-b:a", "48k"])
+            .args(["-movflags", "+faststart", "-f", "mp4"])
+            .arg(output.path());
+    }
+    let status = command
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -1007,8 +1013,7 @@ impl Recorder {
                         prepare(&prefix, crate::ffmpeg::binary()).map(Some)
                     };
                 }
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|_| ACCESS_NEEDED.to_owned())?;
@@ -1553,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs CAPER_FFMPEG (the bundled FFmpeg)"]
+    #[ignore = "needs CAPER_FFMPEG (the bundled FFmpeg or media helper; CAPER_FFMPEG_FIXTURES with the helper)"]
     fn ffmpeg_encodes_voice_messages_to_aac_in_mp4() {
         let samples: Vec<i16> = (0..SAMPLE_RATE as usize * 3)
             .map(|index| ((index as f32 / 15.0).sin() * 12_000.0) as i16)
@@ -1571,7 +1576,7 @@ mod tests {
         let file = Scratch::new("m4a");
         std::fs::write(file.path(), &bytes[..]).unwrap();
         // `ffmpeg::probe` wants video; read the same summary for sound alone.
-        let summary = crate::ffmpeg::command(binary)
+        let summary = crate::ffmpeg::command(&crate::ffmpeg::fixture_binary())
             .args(["-loglevel", "info", "-i"])
             .arg(file.path())
             .output()

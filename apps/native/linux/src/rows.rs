@@ -486,43 +486,59 @@ impl Row {
         }
         let text = self.markup.plain();
         let files = self.content.attachments.len() + usize::from(self.content.gif.is_some());
-        let mut parts = vec![self.author.clone()];
-        if self.person.admin && !self.person.is_guest {
-            parts.push("Admin".to_owned());
-        }
-        parts.push(self.time.clone());
         let text = text.trim();
-        parts.extend((!text.is_empty()).then(|| text.to_owned()));
+        let mut out = String::with_capacity(self.author.len() + self.time.len() + text.len() + 32);
+        let push = |out: &mut String, part: &str| {
+            if part.is_empty() {
+                return;
+            }
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(part);
+        };
+        push(&mut out, &self.author);
+        if self.person.admin && !self.person.is_guest {
+            push(&mut out, "Admin");
+        }
+        push(&mut out, &self.time);
+        push(&mut out, text);
         if text.is_empty() {
             // Nothing else speaks for the files, so name them: "Image ·
             // picture.png"; a hidden spoiler keeps its name hidden.
-            parts.extend(self.content.attachments.iter().map(|(file, hidden)| {
+            for (file, hidden) in &self.content.attachments {
                 use caper_client::model::AttachmentKind;
+                if file.voice {
+                    push(&mut out, "Voice message");
+                    continue;
+                }
                 let kind = match file.kind {
-                    _ if file.voice => return "Voice message".to_owned(),
                     AttachmentKind::Image => "Image",
                     AttachmentKind::Video => "Video",
                     AttachmentKind::Audio => "Audio",
                     AttachmentKind::File => "File",
                 };
                 if *hidden {
-                    format!("Spoiler {}", kind.to_lowercase())
+                    push(&mut out, &format!("Spoiler {}", kind.to_lowercase()));
                 } else {
-                    format!("{kind} · {}", file.name)
+                    push(&mut out, &format!("{kind} · {}", file.name));
                 }
-            }));
-            parts.extend(self.content.gif.is_some().then(|| "GIF".to_owned()));
-        } else {
-            parts.extend(match files {
-                0 => None,
-                1 => Some("1 attachment".to_owned()),
-                n => Some(format!("{n} attachments")),
-            });
+            }
+            if self.content.gif.is_some() {
+                push(&mut out, "GIF");
+            }
+        } else if files == 1 {
+            push(&mut out, "1 attachment");
+        } else if files > 1 {
+            push(&mut out, &format!("{files} attachments"));
         }
-        parts.extend(self.edited.then(|| "edited".to_owned()));
-        parts.extend(self.pending.then(|| "sending".to_owned()));
-        parts.retain(|part| !part.is_empty());
-        parts.join(", ")
+        if self.edited {
+            push(&mut out, "edited");
+        }
+        if self.pending {
+            push(&mut out, "sending");
+        }
+        out
     }
 
     /// "⊘ N blocked messages — Show" for a run by blocked accounts.
@@ -821,6 +837,7 @@ struct Key<'a> {
     reactors: Option<Cow<'a, [ReactorGroup]>>,
     thread_unread: bool,
     expanded: bool,
+    editing: bool,
     /// Revealed spoilers of the message and of its forwarded original.
     revealed: [Option<Cow<'a, HashSet<String>>>; 2],
     /// Refreshed URLs of its files and its forwarded original's.
@@ -876,6 +893,7 @@ impl<'a> Key<'a> {
                 .map(|cache| Cow::Borrowed(cache.groups.as_slice())),
             thread_unread: viewer.thread_unread.contains_key(&message.id),
             expanded: viewer.expanded_quotes.contains(&message.id),
+            editing: viewer.editing_id == Some(message.id.as_str()),
             revealed: [
                 spoiler(message)
                     .then(|| revealed(format!("{}:{}", viewer.surface, message.id)))
@@ -916,6 +934,7 @@ impl<'a> Key<'a> {
             reactors: self.reactors.map(|groups| Cow::Owned(groups.into_owned())),
             thread_unread: self.thread_unread,
             expanded: self.expanded,
+            editing: self.editing,
             revealed: [owned(revealed), owned(forward)],
             fresh: self
                 .fresh
@@ -939,18 +958,31 @@ fn linked(message: &Message) -> Vec<(String, String)> {
     caper_client::link_cards::links_in(&message.content.text)
 }
 
-/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM"), its local day
-/// ("Monday, May 4, 2026"), and its cached `(timestamp_millis, NaiveDate)`
-/// for grouping without re-parsing RFC 3339 on every rebuild.
-fn when(created_at: &str) -> (String, Option<String>, Option<(i64, chrono::NaiveDate)>) {
-    let local = DateTime::parse_from_rfc3339(created_at)
+/// A time's row label ("3:04 PM", "Yesterday at 3:04 PM"), its full hover
+/// label, its local day ("Monday, May 4, 2026"), and its cached
+/// `(timestamp_millis, NaiveDate)` for grouping — from a single RFC 3339 parse.
+fn when(
+    created_at: &str,
+    now: DateTime<Local>,
+    order: dates::DateOrder,
+) -> (
+    String,
+    String,
+    Option<String>,
+    Option<(i64, chrono::NaiveDate)>,
+) {
+    let Some(local) = DateTime::parse_from_rfc3339(created_at)
         .ok()
-        .map(|date| date.with_timezone(&Local));
-    let parsed = local.map(|date| (date.timestamp_millis(), date.date_naive()));
+        .map(|date| date.with_timezone(&Local))
+    else {
+        return (String::new(), String::new(), None, None);
+    };
+    let parsed = (local.timestamp_millis(), local.date_naive());
     (
-        caper_client::grouping::header_time(created_at),
-        local.map(|date| dates::long(date.date_naive(), dates::current())),
-        parsed,
+        caper_client::grouping::header_time_parsed(local, now, order),
+        caper_client::grouping::full_time_parsed(local, order),
+        Some(dates::long(local.date_naive(), order)),
+        Some(parsed),
     )
 }
 
@@ -1023,6 +1055,8 @@ pub fn build<'a>(
     viewer: &Viewer<'_>,
 ) -> Vec<Rc<Row>> {
     const GROUP_WINDOW_MS: i64 = 5 * 60 * 1_000;
+    let now = Local::now();
+    let order = dates::current();
     let mut rows: Vec<Rc<Row>> = Vec::new();
     let mut previous: Option<(&'a str, Option<(i64, chrono::NaiveDate)>)> = None;
     let mut day: Option<String> = None;
@@ -1112,10 +1146,11 @@ pub fn build<'a>(
                 (owned_id, entry.0, entry.1, entry.2, entry.3)
             }
             _ => {
-                let (time, this_day, parsed) = when(&message.created_at);
+                let (time, full_time, this_day, parsed) = when(&message.created_at, now, order);
                 let row = Rc::new(Row {
                     id: message.id.clone(),
                     time,
+                    full_time,
                     ..message_row(message, blocked, markup, viewer)
                 });
                 (message.id.clone(), key.into_owned(), row, this_day, parsed)
@@ -1134,7 +1169,7 @@ pub fn build<'a>(
     }
     if let Some(draft) = draft {
         let avatar = author_avatar(draft.author);
-        let (time, this_day, parsed) = when(draft.created_at);
+        let (time, full_time, this_day, parsed) = when(draft.created_at, now, order);
         let row = Rc::new(Row {
             id: draft.id.to_owned(),
             day: None,
@@ -1145,7 +1180,7 @@ pub fn build<'a>(
             picture_ready: viewer.images.picture_ready(&avatar),
             avatar,
             time,
-            full_time: caper_client::grouping::full_time(draft.created_at),
+            full_time,
             markup: crate::markup::Body::message(draft.text, &[]),
             pending: true,
             edited: false,
@@ -1240,7 +1275,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
         picture_ready: viewer.images.picture_ready(&avatar),
         avatar,
         time: String::new(),
-        full_time: caper_client::grouping::full_time(&message.created_at),
+        full_time: String::new(),
         markup: if is_join {
             crate::markup::Body::default()
         } else {
@@ -1644,6 +1679,7 @@ struct Widgets {
     call_icon: gtk::Box,
     call_text: gtk::Label,
     call_time: gtk::Label,
+    root_classes: RefCell<Vec<&'static str>>,
     row: RefCell<Option<Rc<Row>>>,
 }
 
@@ -2090,6 +2126,7 @@ fn build_widgets() -> Widgets {
     // connector between them, as egui, web and Android do.
     let connector = gtk::DrawingArea::new();
     connector.set_can_target(false);
+    connector.set_visible(false);
     let swing = Rc::new(RefCell::new(Swing::default()));
     // A jump's highlight lies under the message, below its own wash, hover
     // and text; the message sizes the layer.
@@ -2207,6 +2244,7 @@ fn build_widgets() -> Widgets {
         thread_context,
         tools: slot,
         toolbar: RefCell::new(None),
+        root_classes: RefCell::new(vec!["message-row"]),
         row: RefCell::new(None),
     }
 }
@@ -2221,7 +2259,15 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
         .as_ref()
         .map(|toolbar| toolbar.quick == quick_reactions);
     match current {
-        Some(true) => return,
+        Some(true) => {
+            if let (Some(toolbar), Some(row)) = (
+                widgets.toolbar.borrow().as_ref(),
+                widgets.row.borrow().as_ref(),
+            ) {
+                dress(toolbar, row);
+            }
+            return;
+        }
         Some(false) => {
             if let Some(stale) = widgets.toolbar.take() {
                 widgets.tools.remove(&stale.group);
@@ -2669,7 +2715,6 @@ fn align_join(widgets: &Widgets) {
 /// so; a blocked author's quote says only "Blocked message". Show more
 /// appears once the text runs past three lines.
 fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
-    widgets.connector.queue_draw();
     // A recycled row never saw the pointer leave its previous message.
     widgets.reply.remove_css_class("lit");
     {
@@ -2682,9 +2727,12 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     }
     let Some(quote) = &row.reply else {
         widgets.reply.set_visible(false);
+        widgets.connector.set_visible(false);
         return;
     };
     widgets.reply.set_visible(true);
+    widgets.connector.set_visible(true);
+    widgets.connector.queue_draw();
     widgets
         .quote_avatar
         .root
@@ -2707,10 +2755,15 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     };
     widgets.quote_text.set_visible(text.is_some());
     let mentions = &quote.mentions;
-    let text = text.unwrap_or_default();
-    widgets
-        .quote_text
-        .set_markup(&crate::markup::quiet_mentions(text, text.len(), mentions));
+    let expanded = row.reply_expanded;
+    // Skip parsing full markup when the collapsed branch below will immediately
+    // overwrite `quote_text` with the truncated 3-paragraph preview.
+    if expanded || quote.text.is_none() {
+        let text = text.unwrap_or_default();
+        widgets
+            .quote_text
+            .set_markup(&crate::markup::quiet_mentions(text, text.len(), mentions));
+    }
     if quote.deleted {
         widgets.quote_text.add_css_class("deleted");
     } else {
@@ -2735,7 +2788,6 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     } else {
         widgets.quote_shelf.set_visible(false);
     }
-    let expanded = row.reply_expanded;
     // Underlined as desktop draws it; GTK 4.8 ignores CSS decoration here.
     if let Some(label) = widgets.quote_more.child().and_downcast::<gtk::Label>() {
         label.set_markup(if expanded {
@@ -2748,6 +2800,14 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     let Some(full) = quote.text.clone().filter(|_| !expanded) else {
         return;
     };
+    // Short single-line quotes cannot wrap past 3 lines even in narrow panes:
+    // set markup once and skip scheduling a 60 Hz PangoLayout tick callback.
+    if full.len() <= 40 && !full.contains('\n') {
+        widgets
+            .quote_text
+            .set_markup(&crate::markup::quiet_mentions(&full, full.len(), mentions));
+        return;
+    }
     // As desktop, three rows at most. Pango limits lines per paragraph, so
     // the cut is measured here once the card has a width; until then it
     // shows the first three paragraphs.
@@ -2904,7 +2964,13 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     {
         classes.push("menu-open");
     }
-    widgets.root.set_css_classes(&classes);
+    {
+        let mut prev_classes = widgets.root_classes.borrow_mut();
+        if *prev_classes != classes {
+            widgets.root.set_css_classes(&classes);
+            *prev_classes = classes;
+        }
+    }
     widgets
         .flash
         .show(row.focused.filter(|_| row.blocked_run.is_none()));
@@ -2965,6 +3031,18 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.avatar.set(images, &row.avatar);
     }
     widgets.author.set_label(&row.author);
+    let want_clickable = !row.person.is_guest;
+    if widgets.author.has_css_class("clickable") != want_clickable {
+        if want_clickable {
+            widgets.author.add_css_class("clickable");
+            widgets.author.set_cursor_from_name(Some("pointer"));
+            widgets.avatar.root.set_cursor_from_name(Some("pointer"));
+        } else {
+            widgets.author.remove_css_class("clickable");
+            widgets.author.set_cursor_from_name(None);
+            widgets.avatar.root.set_cursor_from_name(None);
+        }
+    }
     widgets
         .admin
         .set_visible(row.person.admin && !row.person.is_guest);
@@ -3153,15 +3231,19 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets
         .reaction_error
         .set_visible(row.reaction_error.is_some());
-    widgets
-        .reaction_error_label
-        .set_label(row.reaction_error.as_deref().unwrap_or_default());
+    if let Some(error) = row.reaction_error.as_deref() {
+        widgets.reaction_error_label.set_label(error);
+    } else if !widgets.reaction_error_label.text().is_empty() {
+        widgets.reaction_error_label.set_label("");
+    }
     widgets.retry_reaction.set_visible(row.offers.act);
     widgets.replies.set_visible(row.replies.is_some());
     widgets.thread_context.set_visible(row.broadcast);
-    widgets
-        .replies_label
-        .set_markup(row.replies.as_deref().unwrap_or_default());
+    if let Some(replies) = row.replies.as_deref() {
+        widgets.replies_label.set_markup(replies);
+    } else if !widgets.replies_label.text().is_empty() {
+        widgets.replies_label.set_markup("");
+    }
     for (idx, face) in widgets.replies_avatars.iter().enumerate() {
         if let Some(avatar) = row.thread_participants.get(idx) {
             face.root.set_visible(true);
@@ -3173,7 +3255,14 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     widgets.tools.set_visible(row.offers.act);
     if let Some(toolbar) = widgets.toolbar.borrow().as_ref() {
-        dress(toolbar, row);
+        let engaged = widgets.root.has_css_class("active")
+            || widgets
+                .root
+                .state_flags()
+                .intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN);
+        if engaged {
+            dress(toolbar, row);
+        }
     }
 }
 

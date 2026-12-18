@@ -167,6 +167,7 @@ import UIKit
     private var message: ChatMessage?, pending: PendingMessage?
     private var files: UIKitMessageFiles?
     private var gif: UIKitMessageGIF?
+    private var displayed = true
     private let embeds = UIKitMessageEmbeds()
     private let notified = UIKitMessageDialog.label(FeedbackInbox.notified, size: 11)
     private var forward: UIStackView?, original: UIKitOriginalMessage?, forwardButton: UIButton?
@@ -199,9 +200,12 @@ import UIKit
         shownLinks = []; linkViews = []
         MessageLinkCards.shared.hide(in: self)
     }
-    /// The row scrolled into view or out of it: its link cards refresh only
-    /// while it shows (a stale one at once when it returns).
+    /// The row scrolled into view or out of it: pause offscreen looping video
+    /// attachments, animated GIFs, and link-card refreshes while pooled.
     public func setDisplayed(_ displayed: Bool) {
+        self.displayed = displayed
+        files?.setDisplayed(displayed)
+        gif?.setDisplayed(displayed)
         if !displayed { MessageLinkCards.shared.hide(in: self) }
         else if let message { _ = MessageLinkCards.shared.cards(for: message, in: self) }
     }
@@ -238,12 +242,19 @@ import UIKit
     private func render() {
         let attachments = message?.isDeleted == true ? [] : message?.content.attachments ?? pending?.attachments ?? []
         if files == nil && !attachments.isEmpty {
-            files = UIKitMessageFiles(chat: pending == nil ? chat : nil, available: { [weak self] in self?.available() == true }, show: { [weak self] in self?.show($0) })
+            let created = UIKitMessageFiles(chat: pending == nil ? chat : nil, available: { [weak self] in self?.available() == true }, show: { [weak self] in self?.show($0) })
+            created.setDisplayed(displayed)
+            files = created
         }
         files?.update(attachments); files?.alpha = pending == nil ? 1 : 0.7
         let value = message?.isDeleted == true ? nil : message?.content.gif ?? pending?.gif
         if let value {
-            if let gif { gif.update(value) } else { gif = UIKitMessageGIF(value, show: { [weak self] in self?.show($0) }) }; gif?.alpha = pending == nil ? 1 : 0.7
+            if let gif { gif.update(value) } else {
+                let created = UIKitMessageGIF(value, show: { [weak self] in self?.show($0) })
+                created.setDisplayed(displayed)
+                gif = created
+            }
+            gif?.alpha = pending == nil ? 1 : 0.7
         } else { gif?.removeFromSuperview(); gif = nil }
         let cards = (message?.isDeleted == true || message?.content.suppressEmbeds == true) ? [] : message?.content.embeds ?? pending?.embeds ?? []
         embeds.update(cards)

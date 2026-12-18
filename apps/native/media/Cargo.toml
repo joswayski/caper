@@ -1,0 +1,53 @@
+[package]
+name = "caper-media"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+description = "Caper Desktop's media helper for Windows: probes, compresses and decodes videos and HEIC/AVIF stills in its own process"
+publish = false
+# A member of the desktop workspace (../desktop/Cargo.toml) like caper-client.
+# ../desktop/build.ps1 ships it beside Caper.exe as caper-media.exe.
+workspace = "../desktop"
+
+[[bin]]
+name = "caper-media"
+path = "src/main.rs"
+
+[features]
+# rav1d's x86-64 assembly (needs NASM at build time); release builds enable it
+# when NASM is installed, like caper-windows' avif-asm.
+asm = ["rav1d/asm"]
+
+[dependencies]
+# The AV1 decoder for AVIF photos and AV1 videos: the memory-safe Rust port of
+# dav1d (BSD-2-Clause), through its dav1d-compatible API.
+rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+# Frame conversion and scaling across cores.
+rayon = "1.12"
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[build-dependencies]
+# libde265 (LGPL-3.0, vendor/libde265), the HEVC decoder for HEIC photos and
+# HEVC videos when Windows has no HEVC decoder of its own.
+cc = "1.0"
+
+[lints.rust]
+# Media Foundation, libde265 and rav1d are C-style APIs; their calls are
+# unsafe, everything else stays safe.
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "allow", priority = -1 }
+too_many_arguments = "allow"

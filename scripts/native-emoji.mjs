@@ -1,9 +1,10 @@
 // Regenerate the native artwork from the same locked packages as the web picker.
-// Requires npm ci and librsvg (rsvg-convert). Native builds consume the committed output.
+// Requires npm ci, librsvg (rsvg-convert) and libwebp (cwebp, dwebp). Native
+// builds consume the committed output.
 import { execFile } from "node:child_process";
-import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -219,6 +220,7 @@ const entries = files.map((file, index) => {
 });
 // Metadata-only updates need not rerasterize unchanged licensed artwork.
 const concurrency = Math.max(2, availableParallelism());
+const scratch = await mkdtemp(join(tmpdir(), "caper-emoji-"));
 for (let index = 0; !process.argv.includes("--catalog-only") && index < files.length; index += PER_SHEET) {
   const batch = files.slice(index, index + PER_SHEET);
   const tiles = await mapPool(batch, concurrency, (file) => rasterizeSvg(join(source, file)));
@@ -236,9 +238,27 @@ for (let index = 0; !process.argv.includes("--catalog-only") && index < files.le
       tile.rgba.copy(sheet, dstOffset, srcOffset, srcOffset + CELL * 4);
     }
   }
-  const output = join(target, `sheet-${index / PER_SHEET}.png`);
-  await writeFile(output, encodePngRgba(SHEET, SHEET, sheet));
+  // Lossless WebP: the same pixels in about half the bytes of PNG.
+  const output = join(target, `sheet-${index / PER_SHEET}.webp`);
+  await writeFile(join(scratch, "sheet.png"), encodePngRgba(SHEET, SHEET, sheet));
+  await execFileAsync("cwebp", [
+    "-quiet",
+    "-lossless",
+    "-z",
+    "9",
+    "-exact",
+    "-metadata",
+    "none",
+    join(scratch, "sheet.png"),
+    "-o",
+    output,
+  ]);
+  await execFileAsync("dwebp", ["-quiet", output, "-o", join(scratch, "check.png")]);
+  if (!decodePngRgba(await readFile(join(scratch, "check.png"))).rgba.equals(sheet)) {
+    throw new Error(`${output} does not decode to the rasterized sheet`);
+  }
 }
+await rm(scratch, { recursive: true, force: true });
 await writeFile(join(target, "catalog.json"), JSON.stringify(entries) + "\n");
 // SwiftPM bundles resources inside its target directory. Keep that generated
 // copy (including attribution/licenses) identical to Android/desktop's source.

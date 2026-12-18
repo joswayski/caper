@@ -18,8 +18,28 @@ impl App {
         let Ok(state) = self.state.try_borrow() else {
             return;
         };
-        let channel = state.channel.clone().unwrap_or_default();
+        if state.page() != super::Page::Chat
+            || state.feedback_open
+            || state.visiting().is_some()
+            || state.open_request().is_some()
+            || state.has_newer
+        {
+            drop(state);
+            self.ui.unread.show(None);
+            return;
+        }
         let divider = state.rows.iter().position(|row| row.unread);
+        if divider.is_none() && state.unread_boundary.is_none() {
+            drop(state);
+            self.ui.unread.show(None);
+            return;
+        }
+        let channel = state.channel.clone().unwrap_or_default();
+        let oldest_seq = state
+            .timeline
+            .messages()
+            .next()
+            .and_then(|message| message.seq.parse::<u64>().ok());
         let banner = unread_banner::banner(
             Unread {
                 divider: divider.map(|index| (state.rows[index].id.as_str(), Some(index))),
@@ -27,7 +47,11 @@ impl App {
                 above: divider.is_some_and(|index| self.divider_above(index, state.rows.len())),
                 snapshot: state
                     .unread_boundary
-                    .filter(|_| state.direct.is_none() && state.visiting().is_none())
+                    .filter(|(read, _, _)| {
+                        state.direct.is_none()
+                            && !state.marked_here()
+                            && oldest_seq.is_none_or(|oldest| oldest > read.saturating_add(1))
+                    })
                     .map(|(read, _, count)| (read, count)),
                 has_more: state.has_more,
                 loading_older: state.loading_older,
@@ -106,8 +130,11 @@ impl App {
             if state.marked_here() {
                 state.marked = None;
             }
+            state.unread_visit_pending = false;
             state.unread_boundary = None;
             self.mark_read(&mut state);
+            self.clear_open_unread(&mut state);
+            state.layout += 1;
         }
         self.ui.list.view.grab_focus();
         self.render();

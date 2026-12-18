@@ -345,6 +345,9 @@ impl UnreadSpaces {
             .flat_map(|space| &space.channels)
             .find(|entry| entry.id == channel)
             .and_then(|entry| {
+                if entry.unread_count == Some(0) {
+                    return None;
+                }
                 let read = sequence(entry.read_seq.as_deref()?).ok()?;
                 let last = sequence(&entry.last_seq).ok()?;
                 (read < last).then_some((read, last, entry.unread_count.unwrap_or(0)))
@@ -877,7 +880,7 @@ fn named_conversations<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Spectators receive identity and status, never media track capabilities.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceOccupant {
     pub id: String,
@@ -1237,37 +1240,6 @@ impl SpaceDetail {
             .collect();
         roles.sort_by_key(|role| std::cmp::Reverse(role.position));
         roles
-    }
-
-    /// Pre-indexed map of colored non-`@everyone` role IDs to `(position, color)`
-    /// so callers coloring many members resolve each member in O(member_roles)
-    /// instead of scanning every space role per member.
-    pub fn member_color_map(&self) -> std::collections::HashMap<&str, (i64, u32)> {
-        self.roles
-            .iter()
-            .filter_map(|role| {
-                (!role.everyone)
-                    .then_some(role.color)
-                    .flatten()
-                    .map(|color| (role.id.as_str(), (role.position, color)))
-            })
-            .collect()
-    }
-
-    /// Resolves a member's highest colored role using [`Self::member_color_map`].
-    pub fn member_color_with(
-        colors: &std::collections::HashMap<&str, (i64, u32)>,
-        member: &Member,
-    ) -> Option<u32> {
-        if colors.is_empty() || member.role_ids.is_empty() {
-            return None;
-        }
-        member
-            .role_ids
-            .iter()
-            .filter_map(|id| colors.get(id.as_str()).copied())
-            .max_by_key(|(position, _)| *position)
-            .map(|(_, color)| color)
     }
 
     /// The color of a member's highest colored role, for their name.
@@ -3032,8 +3004,7 @@ impl MessageMutations {
                 rows.remove(id);
             } else {
                 let message = timeline
-                    .messages()
-                    .find(|message| &message.id == id)
+                    .get(id)
                     .or_else(|| rows.get(id))
                     .unwrap_or(original)
                     .clone();
@@ -3291,12 +3262,12 @@ impl Timeline {
     /// Pinned copies (including pins of unloaded messages) show the same
     /// files as the timeline.
     fn merge_pinned_attachments(&mut self, update: &AttachmentUpdate) {
-        for pinned in self
-            .pinned
-            .values_mut()
-            .chain(self.unseen_pins.values_mut())
-            .filter(|pinned| pinned.id == update.message_id)
+        if let Some(pin_seq) = self.pinned_by_id.get(&update.message_id).copied()
+            && let Some(pinned) = self.pinned.get_mut(&pin_seq)
         {
+            pinned.adopt_newer_attachments(update.attachments.clone(), Some(update.seq.clone()));
+        }
+        if let Some(pinned) = self.unseen_pins.get_mut(&update.message_id) {
             pinned.adopt_newer_attachments(update.attachments.clone(), Some(update.seq.clone()));
         }
     }
@@ -3315,14 +3286,19 @@ impl Timeline {
         let loaded = row
             .as_ref()
             .is_some_and(|message| message.channel_id == update.channel_id);
+        let pinned_row = self
+            .pinned_by_id
+            .get(&update.message_id)
+            .copied()
+            .and_then(|pin_seq| self.pinned.get_mut(&pin_seq));
+        let unseen_pin_row = self.unseen_pins.get_mut(&update.message_id);
+        let edit_row = self.edits.get_mut(&update.message_id);
         for message in row
             .into_iter()
-            .chain(self.pinned.values_mut())
-            .chain(self.unseen_pins.values_mut())
-            .chain(self.edits.values_mut())
-            .filter(|message| {
-                message.id == update.message_id && message.channel_id == update.channel_id
-            })
+            .chain(pinned_row)
+            .chain(unseen_pin_row)
+            .chain(edit_row)
+            .filter(|message| message.channel_id == update.channel_id)
         {
             changed |= message.adopt_embeds(update.revision, &update.embeds);
         }
@@ -3473,13 +3449,30 @@ impl Timeline {
         if let Some(snapshot) = self.forward_updates.get_mut(&message.id) {
             snapshot.merge_edit(&message);
         }
-        for loaded in self
-            .messages
-            .values_mut()
-            .chain(self.pinned.values_mut())
-            .chain(self.unseen_pins.values_mut())
-        {
-            loaded.merge_edit(&message);
+        if message.is_deleted() {
+            // A deletion also updates `reply_to` snippets across other messages.
+            for loaded in self
+                .messages
+                .values_mut()
+                .chain(self.pinned.values_mut())
+                .chain(self.unseen_pins.values_mut())
+            {
+                loaded.merge_edit(&message);
+            }
+        } else {
+            if let Some(&seq) = self.ids.get(&message.id)
+                && let Some(loaded) = self.messages.get_mut(&seq)
+            {
+                loaded.merge_edit(&message);
+            }
+            if let Some(&pin_seq) = self.pinned_by_id.get(&message.id)
+                && let Some(pinned) = self.pinned.get_mut(&pin_seq)
+            {
+                pinned.merge_edit(&message);
+            }
+            if let Some(pinned) = self.unseen_pins.get_mut(&message.id) {
+                pinned.merge_edit(&message);
+            }
         }
         Ok(true)
     }
@@ -3692,11 +3685,15 @@ impl Timeline {
             .ids
             .get(&update.message_id)
             .and_then(|seq| self.messages.get_mut(seq));
+        let pinned_row = self
+            .pinned_by_id
+            .get(&update.message_id)
+            .copied()
+            .and_then(|pin_seq| self.pinned.get_mut(&pin_seq));
         for message in loaded
             .into_iter()
-            .chain(self.pinned.values_mut())
+            .chain(pinned_row)
             .chain(self.unseen_pins.get_mut(&update.message_id))
-            .filter(|item| item.id == update.message_id)
         {
             if message.channel_id != update.channel_id {
                 return Err("reaction update is for another channel".into());
@@ -3769,10 +3766,15 @@ impl Timeline {
         self.forward_updates
             .insert(message.id.clone(), snapshot.clone());
         let loaded = self.ids.get(&message.id).copied();
+        let pinned_row = self
+            .pinned_by_id
+            .get(&message.id)
+            .copied()
+            .and_then(|pin_seq| self.pinned.get_mut(&pin_seq));
         for visible in loaded
             .and_then(|seq| self.messages.get_mut(&seq))
             .into_iter()
-            .chain(self.pinned.values_mut().filter(|m| m.id == message.id))
+            .chain(pinned_row)
         {
             overlay_forward(visible, &snapshot);
         }
@@ -3791,6 +3793,13 @@ impl Timeline {
 
     pub fn messages(&self) -> impl Iterator<Item = &Message> {
         self.messages.values()
+    }
+
+    /// Loaded messages strictly after `seq`, in timeline order, in O(log N + K).
+    pub fn messages_after(&self, seq: u64) -> impl Iterator<Item = &Message> {
+        self.messages
+            .range((std::ops::Bound::Excluded(seq), std::ops::Bound::Unbounded))
+            .map(|(_, message)| message)
     }
 
     /// The loaded message with this ID, without scanning the timeline.
@@ -3975,11 +3984,12 @@ impl Timeline {
             self.messages.insert(seq, message);
         }
         if let Some(message) = self.messages.get(&seq) {
-            for pinned in self
-                .pinned
-                .values_mut()
-                .chain(self.unseen_pins.values_mut())
+            if let Some(&pin_seq) = self.pinned_by_id.get(&message.id)
+                && let Some(pinned) = self.pinned.get_mut(&pin_seq)
             {
+                overlay_reactions(pinned, message);
+            }
+            if let Some(pinned) = self.unseen_pins.get_mut(&message.id) {
                 overlay_reactions(pinned, message);
             }
         }

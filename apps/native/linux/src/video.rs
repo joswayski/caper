@@ -345,7 +345,7 @@ impl Stage {
         let Some(binary) = caper_client::ffmpeg::binary() else {
             return failed(
                 self,
-                "Video playback needs the FFmpeg that ships with Caper.",
+                "Video playback needs the media support that ships with Caper.",
             );
         };
         let Some(local) = self

@@ -123,6 +123,9 @@ pub struct Token {
 /// egui cursors, positions count Unicode scalars, not UTF-8 bytes. The `:` emoji
 /// token can never be active at the same caret: its run cannot reach an `@`.
 pub fn token(text: &str, caret: usize) -> Option<Token> {
+    if !text.as_bytes().contains(&b'@') {
+        return None;
+    }
     if caret > text.chars().count() {
         return None;
     }

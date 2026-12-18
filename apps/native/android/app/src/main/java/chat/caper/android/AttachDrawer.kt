@@ -184,7 +184,7 @@ internal object AttachDrawerCache {
 
     /** The last list read, with the access it was read under. */
     @Volatile var library: Pair<LibraryAccess, List<LibraryItem>>? = null
-    val thumbnails = object : LruCache<String, ImageBitmap>(minOf(Runtime.getRuntime().maxMemory() / 6, 64L * 1024 * 1024).toInt()) {
+    val thumbnails = object : LruCache<String, ImageBitmap>(minOf(Runtime.getRuntime().maxMemory() / 16, 16L * 1024 * 1024).toInt()) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     @Volatile private var warmed = Long.MIN_VALUE / 2

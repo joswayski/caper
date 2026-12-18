@@ -446,11 +446,19 @@ impl App {
                         .fetch_media(&url)
                         .map_err(|_| "Could not download that picture. Try again.".to_string())
                         .and_then(|bytes| {
-                            let scratch = Arc::new(Scratch::new(if pictures::is_gif(&bytes) {
+                            let ext = if pictures::is_gif(&bytes) {
                                 "gif"
+                            } else if bytes.len() >= 12
+                                && &bytes[0..4] == b"RIFF"
+                                && &bytes[8..12] == b"WEBP"
+                            {
+                                "webp"
+                            } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+                                "jpg"
                             } else {
                                 "png"
-                            }));
+                            };
+                            let scratch = Arc::new(Scratch::new(ext));
                             std::fs::write(scratch.path(), bytes)
                                 .map_err(|_| "Could not save that picture.".to_string())?;
                             Ok(scratch)
@@ -556,7 +564,11 @@ impl App {
             return;
         }
         match (staged, space) {
-            (Some(picked), Some(space)) => self.stage_space_icon(space, picked),
+            (Some(picked), Some(space))
+                if self.managed_space().as_deref() == Some(space.as_str()) =>
+            {
+                self.stage_space_icon(space, picked);
+            }
             _ => self.space_icon_changed(),
         }
     }

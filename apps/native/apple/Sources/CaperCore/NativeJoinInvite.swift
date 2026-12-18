@@ -33,11 +33,12 @@ import Observation
             code = parsed
         }
         let joining = preview != nil
-        pending = true; error = nil
+        // The last error stays until this answer replaces it, so the buttons don't jump.
+        pending = true
         Task {
             do {
                 if joining { try await model.joinInvite(code: code); pending = false; close() }
-                else { preview = try await model.invitePreview(code: code) }
+                else { preview = try await model.invitePreview(code: code); self.error = nil }
             } catch {
                 if let failure = error as? APIError, failure.status == 404 { self.error = InviteLinks.invalid }
                 else { self.error = FriendlyError.message(for: error) }
@@ -66,6 +67,7 @@ import AppKit
         field.setAccessibilityLabel("Invite link"); field.setAccessibilityIdentifier("invite-link-field")
         failure.setAccessibilityIdentifier("invite-link-error"); preview.setAccessibilityIdentifier("invite-preview")
         submit = AppKitKitButton("Continue", kind: .primary) { [state] in state.submit() }; submit.keyEquivalent = "\r"
+        submit.steadyTitles = ["Continue", "Checking…", "Open space", "Opening…", "Join space", "Joining…"]
         cancel = AppKitKitButton("Cancel") { [state] in if !state.pending { close() } }
         let actions = NSStackView(views: [NSView(), cancel, submit]); actions.spacing = 8
         setRows([field, preview, failure, actions])

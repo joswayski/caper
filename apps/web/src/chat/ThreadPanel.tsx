@@ -208,57 +208,6 @@ const ThreadComposer = memo(function ThreadComposer({
   const baseHeightRef = useRef(0);
   const sizedFor = useRef<string>(undefined);
   const resizeComposer = useRef<() => void>(undefined);
-  useLayoutEffect(() => {
-    const input = composer.current;
-    if (!input) return;
-    baseHeightRef.current = 0;
-    const key = `${rootId}:${readOnly}:${threadHasNewer}`;
-    const resizeInput = () => {
-      const sameContext = sizedFor.current === key;
-      const height = input.offsetHeight;
-      const clientHeight = input.clientHeight;
-      const scrollHeight = input.scrollHeight;
-      const border = height - clientHeight;
-      if (!sameContext) baseHeightRef.current = 0;
-      // Single-line typing that does not overflow needs no style writes or reflow.
-      if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
-        return;
-      const before = sameContext ? input.style.height : undefined;
-      sizedFor.current = key;
-      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
-      if (sameContext && scrollHeight > clientHeight) {
-        input.style.height = `${scrollHeight + border}px`;
-        if (input.offsetHeight !== height && followRef.current && scrollRef.current && !threadHasNewer)
-          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        return;
-      }
-      const form = input.closest("form");
-      if (form) form.style.minHeight = `${form.offsetHeight}px`;
-      input.style.height = "0px";
-      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
-      if (form) form.style.minHeight = "";
-      if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
-      // Most keystrokes keep the height; only a new line moves the replies above.
-      if (input.style.height !== before && followRef.current && scrollRef.current && !threadHasNewer)
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    };
-    resizeComposer.current = resizeInput;
-    resizeInput();
-    let width = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
-      resizeInput();
-    });
-    observer.observe(input);
-    return () => {
-      observer.disconnect();
-      if (resizeComposer.current === resizeInput) resizeComposer.current = undefined;
-    };
-  }, [rootId, readOnly, threadHasNewer, followRef, scrollRef]);
-  useLayoutEffect(() => {
-    resizeComposer.current?.();
-  }, [inputText]);
   const update = (change: Partial<typeof draft>) => {
     if (rootId) {
       const next = { ...draft, ...change, ...(channelId ? { channelId } : {}) };
@@ -406,6 +355,71 @@ const ThreadComposer = memo(function ThreadComposer({
     returnFocus: composer,
     onSendText: editing ? undefined : (text) => void submit(text),
   });
+  const hasVoicePill = !!voice.voicePill;
+  useLayoutEffect(() => {
+    const input = composer.current;
+    if (!input) return;
+    baseHeightRef.current = 0;
+    const key = `${rootId}:${readOnly}:${threadHasNewer}`;
+    let prevInputValue = input.value;
+    const resizeInput = (widthChanged = false) => {
+      const sameContext = sizedFor.current === key;
+      const curValue = input.value;
+      const prevValue = prevInputValue;
+      prevInputValue = curValue;
+      const height = input.offsetHeight;
+      const clientHeight = input.clientHeight;
+      const scrollHeight = input.scrollHeight;
+      const border = height - clientHeight;
+      if (!sameContext) baseHeightRef.current = 0;
+      // Single-line typing that does not overflow needs no style writes or reflow.
+      if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
+        return;
+      const before = sameContext ? input.style.height : undefined;
+      sizedFor.current = key;
+      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
+      if (sameContext && scrollHeight > clientHeight) {
+        input.style.height = `${scrollHeight + border}px`;
+        if (input.offsetHeight !== height && followRef.current && scrollRef.current && !threadHasNewer)
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        return;
+      }
+      if (
+        sameContext &&
+        !widthChanged &&
+        prevValue.length > 0 &&
+        curValue.length >= prevValue.length &&
+        (curValue.startsWith(prevValue) || curValue.endsWith(prevValue))
+      ) {
+        return;
+      }
+      const form = input.closest("form");
+      if (form) form.style.minHeight = `${form.offsetHeight}px`;
+      input.style.height = "0px";
+      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+      if (form) form.style.minHeight = "";
+      if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
+      // Most keystrokes keep the height; only a new line moves the replies above.
+      if (input.style.height !== before && followRef.current && scrollRef.current && !threadHasNewer)
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    };
+    resizeComposer.current = () => resizeInput(false);
+    resizeInput(true);
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      resizeInput(true);
+    });
+    observer.observe(input);
+    return () => {
+      observer.disconnect();
+      if (resizeComposer.current === resizeInput) resizeComposer.current = undefined;
+    };
+  }, [rootId, readOnly, threadHasNewer, hasVoicePill, followRef, scrollRef]);
+  useLayoutEffect(() => {
+    resizeComposer.current?.();
+  }, [inputText]);
   queued.submit.current = () => void submit();
   return (
     <div className="chat-composer chat-thread-composer" ref={frameRef}>
@@ -989,23 +1003,36 @@ function ThreadPanel({
   const virtualizeReplies = replyRows.length > 50 && !!scroller;
   // Runs before the follow effect so a focused reply is not first scrolled past.
   // The focus stays through paging, so scrolling back to the bottom (or
-  // sending) is what resumes following.
+  // sending) is what resumes following. Only scroll once per focused message so
+  // subsequent edits, reactions, or replies don't yank the reader back.
+  const scrolledFocusRef = useRef<string>(undefined);
   useLayoutEffect(() => {
     const id = state.thread?.focusMessageId;
-    if (!id || state.thread?.loading) return;
+    if (!id) {
+      scrolledFocusRef.current = undefined;
+      return;
+    }
+    if (state.thread?.loading) return;
+    const focusKey = `${rootId ?? ""}:${id}`;
+    if (scrolledFocusRef.current === focusKey) return;
     follow.current = false;
     const frame = requestAnimationFrame(() => {
       if (virtualizeReplies && virtuosoRef.current) {
         const index = replyRows.findIndex((message) => "id" in message && message.id === id);
         if (index >= 0) {
+          scrolledFocusRef.current = focusKey;
           virtuosoRef.current.scrollToIndex({ index, align: "center", behavior: "auto" });
           return;
         }
       }
-      scroll.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+      const element = scroll.current?.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+      if (element) {
+        scrolledFocusRef.current = focusKey;
+        element.scrollIntoView({ block: "center" });
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [state.thread?.focusMessageId, state.thread?.loading, virtualizeReplies, replyRows]);
+  }, [rootId, state.thread?.focusMessageId, state.thread?.loading, virtualizeReplies, replyRows]);
   useLayoutEffect(() => {
     // Own sends reveal their pending row immediately, even while reading an
     // older window. Incoming replies must preserve the reader's position.

@@ -18,7 +18,7 @@ use crate::avatars::Face;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::Icon;
 use crate::live::Live;
-use crate::overlay::{Rect, Tone};
+use crate::overlay::{Dialog, Rect, Tone};
 use crate::theme::*;
 use crate::{App, text};
 use caper_client::model::{DirectConversation, DirectStatus, NotificationLevel};
@@ -639,16 +639,6 @@ pub fn draw(
             &g.formats.direct_name
         };
         let name = g.layout(&gfx::wide(&row.name), format, (right - x).max(1.0))?;
-        unsafe {
-            name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            let sign = DWRITE_TRIMMING {
-                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                delimiter: 0,
-                delimiterCount: 0,
-            };
-            let ellipsis = g.dwrite.CreateEllipsisTrimmingSign(format)?;
-            name.SetTrimming(&sign, &ellipsis)?;
-        }
         crate::emoji::apply(&name, &row.name, 13.0, 1.0)?;
         let m = gfx::metrics(&name);
         let brush = if row.active || lit || row.unread {
@@ -1961,7 +1951,7 @@ impl App {
         }
     }
 
-    fn set_empty_squishy_timer(&mut self, on: bool) {
+    pub(crate) fn set_empty_squishy_timer(&mut self, on: bool) {
         if self.empty_squishy_timer == on {
             return;
         }
@@ -2032,21 +2022,50 @@ impl App {
         self.empty_message_bounds
     }
 
-    /// Its label, as drawn.
-    pub fn empty_message_name(&self) -> String {
-        self.live
-            .as_ref()
-            .and_then(Live::space_owner_to_message)
-            .map_or_else(String::new, |owner| {
-                format!("Message {}", owner.display_name)
-            })
+    /// Primary action drawn on the empty stage / solo empty channel:
+    /// Message <owner>, Create your first space, or Invite people.
+    fn empty_action(&self) -> Option<(Icon, String)> {
+        let live = self.live.as_ref()?;
+        if !self.c.has_conversation() {
+            if let Some(owner) = live.space_owner_to_message() {
+                return Some((
+                    Icon::MessageCircle,
+                    format!("Message {}", owner.display_name),
+                ));
+            }
+            if live.has_no_spaces() {
+                return Some((Icon::Plus, "Create your first space".into()));
+            }
+        } else if live.solo_space_can_invite() {
+            return Some((Icon::UserPlus, "Invite people".into()));
+        }
+        None
     }
 
-    /// The empty stage's Message button: your DM with the space's owner.
+    /// Its label, as drawn.
+    pub fn empty_message_name(&self) -> String {
+        self.empty_action()
+            .map_or_else(String::new, |(_, label)| label)
+    }
+
+    /// Activates the empty stage's primary action button.
     pub fn message_space_owner(&mut self) {
         self.set_browsing(false);
-        if let Some(live) = &mut self.live {
-            live.message_space_owner();
+        if !self.c.has_conversation() {
+            if self
+                .live
+                .as_ref()
+                .and_then(Live::space_owner_to_message)
+                .is_some()
+            {
+                if let Some(live) = &mut self.live {
+                    live.message_space_owner();
+                }
+            } else if self.live.as_ref().is_some_and(Live::has_no_spaces) {
+                self.open_dialog(Dialog::create_space());
+            }
+        } else if self.live.as_ref().is_some_and(Live::solo_space_can_invite) {
+            self.open_invite_people(self.ids.open.clone());
         }
         self.need = true;
     }
@@ -2156,13 +2175,10 @@ impl App {
             unsafe { IsIconic(self.hwnd).as_bool() || GetForegroundWindow() != self.hwnd };
         self.set_empty_squishy_timer(!inactive && !self.empty_squishy.is_idle_at_rest());
         let (title, note) = self.c.empty_text();
-        // No channels to browse: "Message <owner>" under the note (web).
-        let message = self
-            .live
-            .as_ref()
-            .filter(|_| !self.c.has_conversation())
-            .and_then(Live::space_owner_to_message)
-            .map(|owner| format!("Message {}", owner.display_name));
+        // Primary CTA under the empty-state note: Message <owner>, Create your first space, or Invite people.
+        let action = self.empty_action();
+        let message = action.as_ref().map(|(_, label)| label.clone());
+        let action_icon = action.as_ref().map(|(icon, _)| *icon);
         let lw = self.list_w();
         let vh = self.vh();
         // Unchanged text, place and scale, and a caper that hasn't moved
@@ -2237,11 +2253,11 @@ impl App {
                 text::draw(dc, t, 0.0, caper_h, &g.brushes.text);
             }
             text::draw(dc, &n, 0.0, caper_h + th, &g.brushes.muted);
-            if let Some(label) = &message {
+            if let (Some(icon), Some(label)) = (action_icon, &message) {
                 crate::overlay::draw_icon_button(
                     g,
                     dc,
-                    Icon::MessageCircle,
+                    icon,
                     label,
                     button,
                     Tone::Primary,

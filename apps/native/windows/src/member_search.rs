@@ -94,6 +94,7 @@ pub struct MemberLayoutCache {
     channel_members: Option<(String, std::collections::HashSet<String>)>,
     members: Vec<(String, Presence)>,
     names: Vec<String>,
+    usernames: Vec<Option<String>>,
     layout: std::rc::Rc<MemberLayout>,
 }
 
@@ -126,14 +127,27 @@ impl MemberLayoutCache {
             return false;
         }
         if search_open && !search_text.is_empty() {
-            if self.names.len() != app.c.listed_members {
+            if self.names.len() != app.c.listed_members
+                || self.usernames.len() != app.c.listed_members
+            {
                 return false;
             }
+            let usernames = app
+                .live
+                .as_ref()
+                .map(|l| l.member_usernames())
+                .unwrap_or_default();
             return self.names.iter().enumerate().all(|(i, name)| {
+                let current_username = app
+                    .ids
+                    .members
+                    .get(i)
+                    .and_then(|id| usernames.get(id.as_str()).copied());
                 app.c
                     .members
                     .get(i)
                     .is_some_and(|m| m.name.as_str() == name.as_str())
+                    && self.usernames[i].as_deref() == current_username
             });
         }
         true
@@ -236,8 +250,13 @@ impl App {
                 )
             })
             .collect();
-        let names = if search_open && !search_text.is_empty() {
-            (0..self.c.listed_members)
+        let (names, usernames) = if search_open && !search_text.is_empty() {
+            let map = self
+                .live
+                .as_ref()
+                .map(|l| l.member_usernames())
+                .unwrap_or_default();
+            let names = (0..self.c.listed_members)
                 .map(|i| {
                     self.c
                         .members
@@ -245,9 +264,19 @@ impl App {
                         .map(|m| m.name.clone())
                         .unwrap_or_default()
                 })
-                .collect()
+                .collect();
+            let usernames = (0..self.c.listed_members)
+                .map(|i| {
+                    self.ids
+                        .members
+                        .get(i)
+                        .and_then(|id| map.get(id.as_str()).copied())
+                        .map(str::to_owned)
+                })
+                .collect();
+            (names, usernames)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         *self.member_layout_cache.borrow_mut() = Some(MemberLayoutCache {
             listed: self.c.listed_members,
@@ -258,6 +287,7 @@ impl App {
             channel_members: self.c.channel_members.clone(),
             members,
             names,
+            usernames,
             layout: std::rc::Rc::clone(&layout),
         });
         layout
@@ -463,7 +493,7 @@ impl App {
             let now = statuses.get(id).copied().unwrap_or(Presence::Unknown);
             changed |= std::mem::replace(&mut person.presence, now) != now;
         }
-        if changed {
+        if changed && self.members_w() > 0.0 {
             self.dirty.members = true;
             self.need = true;
         }
@@ -859,7 +889,7 @@ impl App {
             s.hover = hover;
             changed = true;
         }
-        if changed {
+        if changed && self.members_w() > 0.0 {
             self.dirty.members = true;
             self.need = true;
         }

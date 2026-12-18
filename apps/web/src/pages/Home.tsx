@@ -13,6 +13,7 @@ import {
   useRole,
 } from "@floating-ui/react";
 import {
+  ArrowRight,
   BookOpen,
   ChartNoAxesColumnIncreasing,
   Check,
@@ -29,6 +30,7 @@ import LiveWindow from "../components/LiveWindow";
 import Wordmark from "../components/Wordmark";
 import { liveRestScript } from "../components/liveMotion";
 import type { LatestChange } from "../release-highlights";
+import HomeShowcase from "./HomeShowcase";
 import {
   desktopRelease,
   detectDownloadPlatform,
@@ -42,7 +44,7 @@ import {
 const repositoryUrl = "https://github.com/joswayski/caper";
 const xUrl = "https://x.com/josevalerio";
 const contactEmail = "jose@caper.chat";
-const feedbackInviteUrl = "https://caper.chat/invite/feedback";
+const feedbackInviteUrl = "/invite/feedback";
 const rotatingWords = ["people", "friends", "teammates", "family", "group"];
 
 type HomeProps = {
@@ -63,6 +65,13 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
       : platform === "ios" || platform === "android"
         ? mobileBetas[platform]
         : downloads[platform];
+  const joinTo = !account ? "/login" : account.username && account.displayName ? "/spaces" : "/profile";
+  const webActionLabel = !account
+    ? "Open in browser"
+    : account.username && account.displayName
+      ? "Open Caper"
+      : "Finish setup";
+  const hasPrimaryDownload = isLinux || (!!download && platform !== "android");
 
   useEffect(() => {
     // iPadOS can send a Mac user agent; touch points distinguish it after hydration.
@@ -116,6 +125,10 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
                   <span>{download.label}</span>
                 </a>
               )}
+              <a className={hasPrimaryDownload ? "source-button" : "download-button"} href={joinTo}>
+                <span>{webActionLabel}</span>
+                <ArrowRight aria-hidden="true" />
+              </a>
               <a className="source-button" href={repositoryUrl} target="_blank" rel="noreferrer">
                 <GitHubIcon />
                 View source
@@ -128,10 +141,12 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
           </section>
         </div>
 
-        <LiveWindow joinTo={!account ? "/login" : account.username && account.displayName ? "/spaces" : "/profile"} />
+        <LiveWindow joinTo={joinTo} />
       </section>
       {/* Runs during parsing, once the hero it measures is complete. */}
       <script dangerouslySetInnerHTML={{ __html: liveRestScript }} suppressHydrationWarning />
+
+      <HomeShowcase />
 
       <section className="latest-changes shell" aria-labelledby="latest-changes-heading">
         <h2 id="latest-changes-heading">Latest changes</h2>
@@ -187,11 +202,11 @@ function FeedbackList() {
   return (
     <ul className="contact-list">
       <li>
-        <a className="contact-row" href={feedbackInviteUrl} target="_blank" rel="noreferrer">
+        <a className="contact-row" href={feedbackInviteUrl}>
           <Hash aria-hidden="true" />
           <span className="contact-action">Post in #feedback</span>
           <span className="contact-detail">caper.chat</span>
-          <ExternalLink aria-hidden="true" className="contact-trailing" />
+          <ArrowRight aria-hidden="true" className="contact-trailing" />
         </a>
       </li>
       <li>

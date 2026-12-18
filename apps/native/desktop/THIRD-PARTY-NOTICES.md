@@ -48,9 +48,28 @@ uses `rfd` (MIT). Edits drawn before sending are rasterised with `tiny-skia`
 (BSD-3-Clause, through `resvg`) and text outlines read with `ab_glyph`
 (Apache-2.0).
 
-## FFmpeg (video compression, playback and AVIF/HEIC decoding)
+## Media helper on Windows (video compression, playback and AVIF/HEIC decoding)
 
-Desktop packages include a separate `ffmpeg` executable: a static, trimmed
+The Windows package includes `caper-media.exe` (Apache-2.0, built from
+`apps/native/media`), run by Caper as a separate program. It uses the
+operating system's Media Foundation for H.264 and AAC, and bundles two
+decoders:
+
+- [libde265](https://github.com/strukturag/libde265) 1.1.3 (HEVC), licensed
+  under the GNU LGPL version 3, linked statically. Its source is in this
+  repository at `apps/native/media/vendor/libde265`, with one change, to keep
+  newer colour codes, described in its `CAPER-CHANGES.md`, and from which
+  `caper-media.exe` can be rebuilt with a modified copy (`cargo build
+  --package caper-media` in `apps/native/desktop`). Its licence texts ship
+  beside the app as `LIBDE265-COPYING`.
+- [rav1d](https://github.com/memorysafety/rav1d) 1.1.0 (AV1), the Rust port of
+  dav1d, BSD-2-Clause, Copyright (c) 2018-2019 VideoLAN and dav1d authors,
+  2023-2024 VideoLAN, dav1d authors and Internet Security Research Group. Its
+  licence ships beside the app as `RAV1D-COPYING`.
+
+## FFmpeg on Linux (video compression, playback and AVIF/HEIC decoding)
+
+The Linux packages include a separate `ffmpeg` executable: a static, trimmed
 [FFmpeg](https://ffmpeg.org) 9.0.2 with [x264](https://code.videolan.org/videolan/x264),
 [dav1d](https://code.videolan.org/videolan/dav1d) 1.5.4 and
 [zimg](https://github.com/sekrit-twc/zimg) 3.0.6, built from pinned sources by
@@ -59,22 +78,16 @@ GNU GPL version 2 or later; Caper runs it as a separate program over pipes and
 does not link it. Its licence texts (`FFmpeg-COPYING.GPLv2`,
 `FFmpeg-LICENSE.md`, `x264-COPYING`, `dav1d-COPYING` (BSD-2-Clause),
 `zimg-COPYING` (WTFPL)), the exact source links and the build recipe ship
-beside it in `ffmpeg-licenses/`. On Windows it may use the operating system's
-Media Foundation H.264 encoder.
+beside it in `ffmpeg-licenses/`.
 
 ## Native audio
 
 The bundled DPDFNet-8 HR model is the same Apache-2.0 asset used by the web
-client (`DPDFNET-LICENSE`). Native ONNX Runtime 1.23.2 uses MIT; packages carry
-`ONNX-RUNTIME-LICENSE` and `ONNX-RUNTIME-THIRD-PARTY-NOTICES.txt`. The `ort` Rust
-wrapper is MIT/Apache-2.0. The pure-Rust RNNoise fallback, nnnoiseless 0.5.2, uses
+client (`DPDFNET-LICENSE`). Caper runs it with its own engine
+(`apps/native/denoise`, Apache-2.0); no ONNX Runtime ships. The pure-Rust RNNoise fallback, nnnoiseless 0.5.2, uses
 BSD-3-Clause (`nnnoiseless-COPYING.md`) and includes rustfft
 (MIT OR Apache-2.0). Native effects playback uses rodio and CPAL
 (MIT OR Apache-2.0) with the existing Caper WAV assets.
-
-Windows packages include Microsoft-signed app-local VC++ runtime DLLs from the
-Visual Studio build toolchain under Microsoft's redistributable terms. These
-are not part of Rust's statically linked runtime or covered by Caper's license.
 
 ## Lucide icons
 

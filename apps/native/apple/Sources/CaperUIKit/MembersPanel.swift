@@ -54,6 +54,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             dimming.isHidden = side
             panel.layer.cornerRadius = side ? 0 : CaperTheme.Radius.canvas
             panel.layer.shadowOpacity = side ? 0 : 0.45
+            if side { panel.layer.shadowPath = nil } else { setNeedsLayout() }
             panel.layer.borderWidth = side ? 0 : 1
             sideRule.isHidden = !side
             handle.isHidden = !side
@@ -382,6 +383,15 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         animator.addCompletion { [weak self] position in if position == .end { self?.hide() } }
         slide = animator
         animator.startAnimation()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if !side && !panel.bounds.isEmpty {
+            panel.layer.shadowPath = UIBezierPath(roundedRect: panel.bounds, cornerRadius: panel.layer.cornerRadius).cgPath
+        } else {
+            panel.layer.shadowPath = nil
+        }
     }
 
     private func hide() {

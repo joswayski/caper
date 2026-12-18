@@ -19,6 +19,7 @@ import type {
   SpaceLimits,
   UnreadSpace,
 } from "../spaces/client";
+import type { SearchHit, SearchResponse } from "../spaces/search";
 import { pickShow, shows, type DemoPerson, type ShowScenario, type Step } from "./scenario";
 
 type Json = Record<string, unknown> | unknown[];
@@ -626,6 +627,50 @@ export class DemoServer {
     };
   }
 
+  private search(url: URL): SearchResponse {
+    const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+    const scope = url.searchParams.get("scope") ?? "all";
+    const spaceId = url.searchParams.get("spaceId");
+    const limit = Math.min(25, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+    const terms = q.split(/\s+/).filter(Boolean);
+    const hits: SearchHit[] = [];
+
+    for (const runtime of this.runtimes) {
+      if (scope === "space" && spaceId && runtime.show.space.id !== spaceId) continue;
+      for (const channel of runtime.show.channels) {
+        const log = this.logs.get(channel.id);
+        if (!log) continue;
+        for (const message of log.messages.values()) {
+          const text = message.content.text ?? "";
+          const haystack = `${text} ${message.author.name} ${channel.name} ${runtime.show.space.name}`.toLowerCase();
+          if (terms.length > 0 && !terms.every((t) => haystack.includes(t))) continue;
+          hits.push({
+            message,
+            spaceId: runtime.show.space.id,
+            spaceName: runtime.show.space.name,
+            channelId: channel.id,
+            channelName: channel.name,
+            channelKind: "space",
+            matchKind: "message",
+            matchSource: "hybrid",
+            matchedAssetId: null,
+            snippet: text,
+            score: 1,
+          });
+        }
+      }
+    }
+
+    hits.sort((a, b) => b.message.createdAt.localeCompare(a.message.createdAt));
+    return {
+      results: hits.slice(0, limit),
+      hasMore: hits.length > limit,
+      nextOffset: hits.length > limit ? limit : null,
+      engine: "turbopuffer",
+      sort: "relevant",
+    };
+  }
+
   async handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -649,6 +694,8 @@ export class DemoServer {
       if (path === "/api/people") return json({ people: this.activeRuntime.show.people.map(personOf) });
       if (path === "/api/notifications/inbox") return json(this.inbox());
       if (path === "/api/notifications/settings") return json(this.notificationSettings());
+      if (path === "/api/search") return json(this.search(url));
+      if (path === "/api/search/history") return json({ items: [] });
       if (path === "/api/drafts") return json({ drafts: [] });
       if (path === "/api/blocks") return json({ blocks: [] });
       if (path === "/api/assets/usage") return json({});
@@ -671,6 +718,8 @@ export class DemoServer {
       return json(session);
     }
     // Read receipts and other bookkeeping succeed without changing anything.
+    if (method === "POST" && path === "/api/search/history") return json({ ok: true });
+    if (method === "DELETE" && path.startsWith("/api/search/history")) return new Response(null, { status: 204 });
     if (method === "POST" && path === "/api/squishes") return new Response(null, { status: 204 });
     if (path.endsWith("/read") && (method === "PUT" || method === "POST")) return new Response(null, { status: 204 });
     if (method !== "GET") return demoOnly();

@@ -293,6 +293,9 @@ pub fn focused(a: &App) -> Option<Id> {
     if let Some(p) = a.picker.as_ref().filter(|_| a.dialog_emoji_open()) {
         return p.search.focused.then_some(Id::Pick(PPart::Search));
     }
+    if let Some(p) = a.gifs.as_ref().filter(|_| a.inbox_gifs_open()) {
+        return p.search.focused.then_some(Id::Gif(GPart::Search));
+    }
     if let Some(d) = &a.dialog {
         if let Some(f) = &d.forwarding {
             return Some(Id::ForwardDialog(f.focus));
@@ -454,10 +457,12 @@ fn children(a: &App, id: Id) -> Vec<Id> {
         if d.kind == Kind::Profile {
             return d.parts().map(Id::ProfileEdit).collect();
         }
-        // A dialog's emoji picker (category or typing status) reads before it.
+        // A dialog's emoji or GIF picker reads before it.
         let picker = a.dialog_emoji_open().then_some(Id::Picker);
+        let gifs = a.inbox_gifs_open().then_some(Id::Gifs);
         return picker
             .into_iter()
+            .chain(gifs)
             .chain(d.parts().map(Id::Dialog))
             .collect();
     }
@@ -865,9 +870,10 @@ fn exists(a: &App, id: Id) -> bool {
                 && a.tools(i).iter().any(|s| s.tool == t)
         }
         Id::Picker => a.picker.is_some() && (a.dialog.is_none() || a.dialog_emoji_open()),
-        Id::Gifs => a.gifs.is_some() && a.dialog.is_none(),
+        Id::Gifs => a.gifs.is_some() && (a.dialog.is_none() || a.inbox_gifs_open()),
         Id::Gif(part) => {
-            a.dialog.is_none() && a.gifs.as_ref().is_some_and(|p| p.parts().contains(&part))
+            (a.dialog.is_none() || a.inbox_gifs_open())
+                && a.gifs.as_ref().is_some_and(|p| p.parts().contains(&part))
         }
         Id::Pick(part) => {
             (a.dialog.is_none() || a.dialog_emoji_open())
@@ -2530,6 +2536,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                                 | crate::call::VPart::Deafen
                                 | crate::call::VPart::Leave
                                 | crate::call::VPart::Dismiss
+                                | crate::call::VPart::Open
                                 | crate::call::VPart::People
                                 | crate::call::VPart::Person(_)
                                 | crate::call::VPart::Volume
@@ -2609,6 +2616,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                     (Id::ThreadPart(p), _) => a.thread_part_enabled(p),
                     (Id::BoxPart(crate::uploads::Part::Attach), _) => {
                         a.live.as_ref().is_some_and(|l| l.can_attach())
+                    }
+                    (Id::Unread(crate::unread_banner::Part::Jump), _) => {
+                        a.unread_banner().is_some_and(|b| b.enabled())
                     }
                     (Id::Newer, _) => a.foot_head().enabled,
                     (Id::MemberMore, _) => a.paging.as_ref().is_some_and(|p| p.more == Some(false)),
@@ -3191,10 +3201,12 @@ impl IRangeValueProvider_Impl for Node_Impl {
     }
 
     fn SmallChange(&self) -> Result<f64> {
-        Ok(if matches!(self.id, Id::Resize(_)) {
-            10.0
-        } else {
-            1.0
+        Ok(match self.id {
+            Id::Resize(_) => 10.0,
+            // A Fill bar's arrow-key step.
+            Id::Voice(_) => f64::from(crate::fill_bar::value::STEP),
+            Id::Settings(p) if p.is_volume() => f64::from(crate::fill_bar::value::STEP),
+            _ => 1.0,
         })
     }
 }
@@ -3732,20 +3744,19 @@ impl ITextRangeProvider_Impl for TextRange_Impl {
 /// Raised after edits in the focused field while a client listens.
 pub fn raise_composer_events() {
     unsafe {
+        if !UiaClientsAreListening().as_bool() {
+            return;
+        }
         if let Some(Id::ThreadPart(part @ TPart::Row(_))) =
             crate::with_app(|a| focused(a)).flatten()
         {
-            if UiaClientsAreListening().as_bool() {
-                let _ = UiaRaiseAutomationEvent(
-                    &node(Id::ThreadPart(part)),
-                    UIA_Text_TextSelectionChangedEventId,
-                );
-            }
+            let _ = UiaRaiseAutomationEvent(
+                &node(Id::ThreadPart(part)),
+                UIA_Text_TextSelectionChangedEventId,
+            );
             return;
         }
-        if UiaClientsAreListening().as_bool()
-            && let Some(id) = editable()
-        {
+        if let Some(id) = editable() {
             let n = node(id);
             let _ = UiaRaiseAutomationEvent(&n, UIA_Text_TextChangedEventId);
             let _ = UiaRaiseAutomationEvent(&n, UIA_Text_TextSelectionChangedEventId);
@@ -3837,6 +3848,12 @@ pub fn raise_reaction_error(i: usize) {
 /// The visible text field, if the current modal has one.
 fn editable() -> Option<Id> {
     crate::with_app(|a| {
+        if a.dialog_emoji_open() {
+            return Some(Id::Pick(PPart::Search));
+        }
+        if a.inbox_gifs_open() {
+            return Some(Id::Gif(GPart::Search));
+        }
         if let Some(e) = &a.attachment_editor {
             return e
                 .part_rect(EPart::Field)

@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 const PARSED_DATES = new Map<string, { date: Date; dayKey: string; midnight: number }>();
 
-function parseTimestamp(value: string) {
+export function parseTimestamp(value: string) {
   const cached = PARSED_DATES.get(value);
   if (cached) return cached;
   const date = new Date(value);
@@ -14,9 +14,31 @@ function parseTimestamp(value: string) {
         midnight: new Date(date.getFullYear(), date.getMonth(), date.getDate()).valueOf(),
       }
     : { date, dayKey: "", midnight: NaN };
-  if (PARSED_DATES.size >= 1024) PARSED_DATES.clear();
+  if (PARSED_DATES.size >= 4096) PARSED_DATES.clear();
   PARSED_DATES.set(value, entry);
   return entry;
+}
+
+const FORMATTER_CACHE = new WeakMap<Formatter, Map<string, string>>();
+const FULL_TIME_CACHE = new WeakMap<Formatter, WeakMap<Formatter, Map<string, string>>>();
+const MESSAGE_TIME_CACHE = new WeakMap<
+  Formatter,
+  WeakMap<Formatter, { midnight: number; values: Map<string, string> }>
+>();
+const FORMAT_CACHE_LIMIT = 2048;
+
+function cachedFormat(formatter: Formatter, key: string, date: Date): string {
+  let map = FORMATTER_CACHE.get(formatter);
+  if (!map) {
+    map = new Map();
+    FORMATTER_CACHE.set(formatter, map);
+  }
+  const hit = map.get(key);
+  if (hit !== undefined) return hit;
+  if (map.size >= FORMAT_CACHE_LIMIT) map.clear();
+  const formatted = formatter.format(date);
+  map.set(key, formatted);
+  return formatted;
 }
 
 // Compare calendar days, not elapsed 24-hour periods (DST days vary in length).
@@ -24,31 +46,79 @@ export function dateDivider(value: string, previous?: string, formatter?: Format
   const parsed = parseTimestamp(value);
   if (Number.isNaN(parsed.midnight)) return undefined;
   if (previous && parsed.dayKey === parseTimestamp(previous).dayKey) return undefined;
-  return (formatter ?? dayFormatter()).format(parsed.date);
+  if (!formatter) return dayFormatter().format(parsed.date);
+  return cachedFormat(formatter, parsed.dayKey, parsed.date);
 }
 
 /** A timeline shares one across its rows: constructing a formatter costs far more than using it. */
 export const dayFormatter = (order?: DateFormat) => dateFormatter({ dateStyle: "full" }, order);
 
+let cachedNowDayExpires = 0;
+let cachedNowMidnight = 0;
+
+function currentMidnight(): number {
+  const ts = Date.now();
+  if (ts < cachedNowDayExpires) return cachedNowMidnight;
+  const now = new Date(ts);
+  cachedNowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
+  // Re-check at the next local midnight (or in 1 hour across DST transitions).
+  cachedNowDayExpires = Math.min(cachedNowMidnight + 86_400_000, ts + 3_600_000);
+  return cachedNowMidnight;
+}
+
 /**
  * A message header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
  * "11/28/26, 1:43 PM", so a row still says its day once its divider scrolls away.
  */
-export function messageTime(value: string, time: Formatter, dateTime: Formatter, now = new Date()): string {
+export function messageTime(value: string, time: Formatter, dateTime: Formatter, now?: Date): string {
   const parsed = parseTimestamp(value);
   if (Number.isNaN(parsed.midnight)) return "";
-  const nowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
+  const nowMidnight = now ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf() : currentMidnight();
+  let byDateTime = MESSAGE_TIME_CACHE.get(time);
+  if (!byDateTime) {
+    byDateTime = new WeakMap();
+    MESSAGE_TIME_CACHE.set(time, byDateTime);
+  }
+  let entry = byDateTime.get(dateTime);
+  if (!entry || entry.midnight !== nowMidnight) {
+    entry = { midnight: nowMidnight, values: new Map() };
+    byDateTime.set(dateTime, entry);
+  }
+  const hit = entry.values.get(value);
+  if (hit !== undefined) return hit;
   // Round: a day across a DST change is 23 or 25 hours long.
   const days = Math.round((nowMidnight - parsed.midnight) / 86_400_000);
-  if (days <= 0) return time.format(parsed.date);
-  if (days === 1) return `Yesterday at ${time.format(parsed.date)}`;
-  return dateTime.format(parsed.date);
+  const formatted =
+    days <= 0
+      ? cachedFormat(time, value, parsed.date)
+      : days === 1
+        ? `Yesterday at ${cachedFormat(time, value, parsed.date)}`
+        : cachedFormat(dateTime, value, parsed.date);
+  if (entry.values.size >= FORMAT_CACHE_LIMIT) entry.values.clear();
+  entry.values.set(value, formatted);
+  return formatted;
 }
 
 /** A message time's hover label: "Monday, November 30, 2026 at 12:04 AM", from the timeline's shared formatters. */
 export function messageFullTime(value: string, day: Formatter, time: Formatter): string {
   const parsed = parseTimestamp(value);
-  return Number.isNaN(parsed.midnight) ? "" : `${day.format(parsed.date)} at ${time.format(parsed.date)}`;
+  if (Number.isNaN(parsed.midnight)) return "";
+  let byTime = FULL_TIME_CACHE.get(day);
+  if (!byTime) {
+    byTime = new WeakMap();
+    FULL_TIME_CACHE.set(day, byTime);
+  }
+  let values = byTime.get(time);
+  if (!values) {
+    values = new Map();
+    byTime.set(time, values);
+  }
+  const hit = values.get(value);
+  if (hit !== undefined) return hit;
+  const formatted = `${cachedFormat(day, parsed.dayKey, parsed.date)} at ${cachedFormat(time, value, parsed.date)}`;
+  if (values.size >= FORMAT_CACHE_LIMIT) values.clear();
+  values.set(value, formatted);
+  return formatted;
 }
 
 export const messageDateTimeFormatter = (order?: DateFormat, clock?: TimeFormat) =>

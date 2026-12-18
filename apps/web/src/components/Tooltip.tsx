@@ -147,6 +147,7 @@ export default function Tooltip({
     // Attach global dismiss/reposition listeners and layout tracking only while open.
     stopFollowing();
     let last = "";
+    let syncFrame = 0;
     const sync = () => {
       if (!tooltip.matches(":popover-open")) return stopFollowing();
       if (!anchor.isConnected) return hide();
@@ -154,6 +155,14 @@ export default function Tooltip({
       const key = `${bounds.left},${bounds.top},${bounds.width},${bounds.height}`;
       if (last && key !== last) position();
       last = key;
+    };
+    const scheduleSync = () => {
+      if (!anchor.isConnected) return hide();
+      if (syncFrame) return;
+      syncFrame = requestAnimationFrame(() => {
+        syncFrame = 0;
+        sync();
+      });
     };
     const onResize = () => tooltip.matches(":popover-open") && position();
     const onScroll = () => hide();
@@ -174,7 +183,7 @@ export default function Tooltip({
     observer?.observe(anchor);
     if (anchor.parentElement) observer?.observe(anchor.parentElement);
     const mutationObserver =
-      typeof MutationObserver !== "undefined" && document.body ? new MutationObserver(sync) : undefined;
+      typeof MutationObserver !== "undefined" && document.body ? new MutationObserver(scheduleSync) : undefined;
     mutationObserver?.observe(anchor.parentElement ?? document.body, {
       childList: true,
       subtree: true,
@@ -190,6 +199,10 @@ export default function Tooltip({
     window.addEventListener("scroll", onScroll, true);
     document.addEventListener("keydown", onKeyDown);
     followCleanup.current = () => {
+      if (syncFrame) {
+        cancelAnimationFrame(syncFrame);
+        syncFrame = 0;
+      }
       observer?.disconnect();
       mutationObserver?.disconnect();
       window.removeEventListener("resize", onResize);

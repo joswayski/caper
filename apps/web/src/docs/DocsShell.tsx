@@ -12,6 +12,7 @@ import {
   Hash,
   Menu,
   Moon,
+  Search,
   Shield,
   SlidersHorizontal,
   Sun,
@@ -41,6 +42,7 @@ interface NavGroup {
 const REFERENCE_ITEMS: NavItem[] = [
   { label: "Limits & quotas", to: "/docs/limits", icon: SlidersHorizontal },
   { label: "Permissions", to: "/docs/permissions", icon: Shield },
+  { label: "Search & CaperQL", to: "/docs/search", icon: Search },
 ];
 
 const RESOURCE_GROUP: NavGroup = {

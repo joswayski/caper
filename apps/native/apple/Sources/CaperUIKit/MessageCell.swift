@@ -830,6 +830,10 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
 
     private var chipsWidth: CGFloat = 0
 
+    /// Whether this row has width-dependent subviews (media, reply quote, or
+    /// reaction chips) that need a pre-measure layout pass before fitting.
+    var needsPreMeasureLayout: Bool { !extras.isHidden || !replyContext.isHidden || !chips.isHidden }
+
     /// Called by the cell before it measures itself at `width`, so the reply
     /// card wraps its quote at the column's width rather than at zero.
     func prepareFitting(width: CGFloat) {
@@ -1029,6 +1033,16 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
     private static func render(_ row: MessageRowState, revealed: Set<Int>) -> NSAttributedString {
         // Inrond 14 at the reader's text size, as SwiftUI's custom fonts scale.
         let size = UIFontMetrics.default.scaledValue(for: 14)
+        let key = DecoratedMessageBodyCache.shared.key(
+            text: row.text,
+            mentions: row.mentions,
+            pending: row.pending,
+            revealed: revealed,
+            size: size
+        )
+        if let cached = DecoratedMessageBodyCache.shared.object(forKey: key) {
+            return cached
+        }
         let text = NSMutableAttributedString(attributedString: NativePresentation.messageText(row.text, size: size, mentions: row.mentions))
         text.enumerateAttribute(NativePresentation.mentionAttribute, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             if value == nil { text.addAttribute(.foregroundColor, value: row.pending ? UIKitStyle.muted : UIKitStyle.body, range: range) }
@@ -1040,15 +1054,18 @@ final class MessageRowView: UIView, UIGestureRecognizerDelegate, UITextViewDeleg
         NativePresentation.concealSpoilers(text, revealed: revealed)
         LinkPills.decorate(text, size: size)
         // Resolved people open their card; after the link pills, which they never get.
-        guard !row.pending else { return text }
-        text.enumerateAttribute(NativePresentation.mentionAttribute, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard let id = value as? String, !id.isEmpty else { return }
-            var components = URLComponents()
-            components.scheme = MessageTextView.mentionScheme
-            components.path = id
-            if let url = components.url { text.addAttribute(.link, value: url, range: range) }
+        if !row.pending {
+            text.enumerateAttribute(NativePresentation.mentionAttribute, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                guard let id = value as? String, !id.isEmpty else { return }
+                var components = URLComponents()
+                components.scheme = MessageTextView.mentionScheme
+                components.path = id
+                if let url = components.url { text.addAttribute(.link, value: url, range: range) }
+            }
         }
-        return text
+        let immutable = NSAttributedString(attributedString: text)
+        DecoratedMessageBodyCache.shared.setObject(immutable, forKey: key)
+        return immutable
     }
 
     private func actions(for row: MessageRowState) -> [UIAccessibilityCustomAction] {
@@ -1158,9 +1175,9 @@ extension UICollectionViewCell {
     /// the row's current height, so a row that got shorter in place (an
     /// edit, a smaller attachment) kept its old height, its header
     /// stretching into the slack and leaving a gap under the avatar.
-    func fitted(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+    func fitted(_ attributes: UICollectionViewLayoutAttributes, prelayout: Bool = true) -> UICollectionViewLayoutAttributes {
         if abs(bounds.width - attributes.size.width) > 0.5 { bounds.size.width = attributes.size.width }
-        layoutIfNeeded()
+        if prelayout { layoutIfNeeded() }
         let fitted = attributes.copy() as! UICollectionViewLayoutAttributes
         fitted.size.height = contentView.systemLayoutSizeFitting(
             CGSize(width: attributes.size.width, height: UIView.layoutFittingCompressedSize.height),
@@ -1230,7 +1247,7 @@ final class MessageCell: UICollectionViewCell {
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
         row.prepareFitting(width: attributes.size.width)
-        return fitted(attributes)
+        return fitted(attributes, prelayout: row.needsPreMeasureLayout)
     }
 
     override func prepareForReuse() {
@@ -1561,6 +1578,7 @@ final class DayDividerCell: UICollectionViewCell {
 final class ThreadLinkButton: UIControl {
     private let faces = UIStackView()
     private let label = UILabel()
+    private var currentLink: ThreadLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1590,6 +1608,8 @@ final class ThreadLinkButton: UIControl {
     override func accessibilityActivate() -> Bool { sendActions(for: .touchUpInside); return true }
 
     func configure(_ link: ThreadLink) {
+        guard link != currentLink else { return }
+        currentLink = link
         faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let text = NSMutableAttributedString()
         let medium = UIKitStyle.font(11, .medium)
@@ -1655,5 +1675,100 @@ final class ThreadLinkButton: UIControl {
             controller.view.endEditing(true)
             controller.present(UIKitHosting.messageHistory(chat: model.chat, message: message), animated: !UIKitStyle.reduceMotion)
         } }
+    }
+}
+
+private final class DecoratedMessageBodyCacheKey: NSObject {
+    let text: String
+    let mentions: [MessageMention]
+    let pending: Bool
+    let revealed: Set<Int>
+    let sizeTenths: Int
+    let themeRevision: Int
+    let isLight: Bool
+    private let cachedHash: Int
+
+    init(text: String, mentions: [MessageMention], pending: Bool, revealed: Set<Int>, sizeTenths: Int, themeRevision: Int, isLight: Bool) {
+        self.text = text
+        self.mentions = mentions
+        self.pending = pending
+        self.revealed = revealed
+        self.sizeTenths = sizeTenths
+        self.themeRevision = themeRevision
+        self.isLight = isLight
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(mentions)
+        hasher.combine(pending)
+        hasher.combine(revealed)
+        hasher.combine(sizeTenths)
+        hasher.combine(themeRevision)
+        hasher.combine(isLight)
+        self.cachedHash = hasher.finalize()
+    }
+
+    override var hash: Int { cachedHash }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? DecoratedMessageBodyCacheKey else { return false }
+        return cachedHash == other.cachedHash
+            && pending == other.pending
+            && sizeTenths == other.sizeTenths
+            && themeRevision == other.themeRevision
+            && isLight == other.isLight
+            && text == other.text
+            && mentions == other.mentions
+            && revealed == other.revealed
+    }
+}
+
+@MainActor private final class DecoratedMessageBodyCache {
+    static let shared = DecoratedMessageBodyCache()
+    private let cache = NSCache<DecoratedMessageBodyCacheKey, NSAttributedString>()
+    private var themeRevision = 0
+    private var observers: [NSObjectProtocol] = []
+
+    private init() {
+        cache.countLimit = 400
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: CaperThemeStore.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.themeRevision &+= 1
+                    self.cache.removeAllObjects()
+                }
+            },
+            center.addObserver(forName: UIContentSizeCategory.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.cache.removeAllObjects()
+                }
+            },
+            center.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.cache.removeAllObjects()
+                }
+            },
+        ]
+    }
+
+    func key(text: String, mentions: [MessageMention], pending: Bool, revealed: Set<Int>, size: CGFloat) -> DecoratedMessageBodyCacheKey {
+        DecoratedMessageBodyCacheKey(
+            text: text,
+            mentions: mentions,
+            pending: pending,
+            revealed: revealed,
+            sizeTenths: Int((size * 10).rounded()),
+            themeRevision: themeRevision,
+            isLight: CaperThemeStore.isLightTheme
+        )
+    }
+
+    func object(forKey key: DecoratedMessageBodyCacheKey) -> NSAttributedString? {
+        cache.object(forKey: key)
+    }
+
+    func setObject(_ value: NSAttributedString, forKey key: DecoratedMessageBodyCacheKey) {
+        cache.setObject(value, forKey: key)
     }
 }

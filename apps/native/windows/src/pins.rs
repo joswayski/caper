@@ -810,6 +810,7 @@ impl App {
         if !std::mem::take(&mut self.dirty.pins) {
             return Ok(());
         }
+        let gifs_watched = self.gifs_watched();
         let s = self.scale;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         let g = &self.g;
@@ -832,7 +833,9 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_PINS);
             if let Some(ctx) = media {
-                if let Some(next) = ctx.next {
+                if let Some(next) = ctx.next
+                    && gifs_watched
+                {
                     SetTimer(
                         Some(self.hwnd),
                         TIMER_PINS,

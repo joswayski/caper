@@ -231,6 +231,190 @@ internal fun DrawScope.drawStrataWave(
     }
 }
 
+/** Precomputed static waveform paths, brushes, and strokes cached per (size, density, seed, levels). */
+internal class CachedPreviewStrata(
+    val width: Float,
+    val height: Float,
+    val density: Float,
+    val fillPaths: Array<Path>,
+    val topPaths: Array<Path>,
+    val botPaths: Array<Path>,
+    val topStrokes: Array<Stroke>,
+    val botStrokes: Array<Stroke>,
+    val idleFillBrushes: Array<Brush>,
+    val idleTopBrushes: Array<Brush>,
+    val idleBotBrushes: Array<Brush>,
+    val unplayedFillBrushes: Array<Brush>,
+    val unplayedTopBrushes: Array<Brush>,
+    val unplayedBotBrushes: Array<Brush>,
+    val playedFillBrushes: Array<Brush>,
+    val playedTopBrushes: Array<Brush>,
+    val playedBotBrushes: Array<Brush>,
+)
+
+internal fun buildCachedPreviewStrata(
+    width: Float,
+    height: Float,
+    density: Float,
+    seed: VoiceStrataSeed,
+    levels: FloatArray?,
+): CachedPreviewStrata? {
+    if (width <= 4f || height <= 4f) return null
+    val midY = height * 0.5f
+    val points = (width / (4.5f * density)).roundToInt().coerceIn(28, 88)
+    val dx = width / (points - 1).toFloat()
+    val peaks = VoiceMessages.interpolate(levels, 56)
+    val colors = seed.colors
+
+    fun gradientBrush(opacity: Float): Brush {
+        val stops = arrayOf(
+            0.00f to colors[0 % colors.size].copy(alpha = (opacity * 0.72f).coerceIn(0f, 1f)),
+            0.25f to colors[1 % colors.size].copy(alpha = opacity.coerceIn(0f, 1f)),
+            0.55f to colors[2 % colors.size].copy(alpha = opacity.coerceIn(0f, 1f)),
+            0.82f to colors[3 % colors.size].copy(alpha = opacity.coerceIn(0f, 1f)),
+            1.00f to colors[4 % colors.size].copy(alpha = (opacity * 0.80f).coerceIn(0f, 1f)),
+        )
+        return Brush.horizontalGradient(colorStops = stops, startX = 0f, endX = width)
+    }
+
+    val radii = doubleArrayOf(2.6, 1.5, 0.7, 0.25)
+    val scales = floatArrayOf(1.08f, 0.90f, 0.68f, 0.42f)
+
+    fun samplePeak(u: Double, radius: Double): Double {
+        if (peaks.isEmpty()) return 0.18
+        val center = u * (peaks.size - 1)
+        val span = ceil(radius * 2.0).toInt()
+        val base = center.roundToInt()
+        val last = peaks.size - 1
+        var sum = 0.0
+        var weight = 0.0
+        for (d in -span..span) {
+            val idx = (base + d).coerceIn(0, last)
+            val wt = exp(-(d * d).toDouble() / (2.0 * radius * radius))
+            sum += peaks[idx].toDouble() * wt
+            weight += wt
+        }
+        return if (weight > 0.0) sum / weight else 0.18
+    }
+
+    val profiles = Array(4) { layer ->
+        val maxAmp = height * 0.45f * scales[layer]
+        val r = radii[layer]
+        FloatArray(points) { i ->
+            val u = i.toDouble() / (points - 1).toDouble()
+            val edgeL = sin(min(1.0, u / 0.08) * (PI / 2.0))
+            val edgeR = sin(min(1.0, (1.0 - u) / 0.08) * (PI / 2.0))
+            val env = max(0.18, edgeL * edgeR)
+            val v = samplePeak(u, r).pow(0.78).coerceIn(0.06, 1.0)
+            val ripple = 1.0 + 0.09 * seed.jitter * sin(u * seed.freqA * 3.1 + seed.phaseA + layer * 0.9)
+            max(0.8 * env, v * ripple * maxAmp * env).toFloat()
+        }
+    }
+
+    val fillPaths = Array(2) { idx ->
+        val prof = profiles[idx]
+        Path().apply {
+            moveTo(0f, midY - prof[0])
+            for (i in 1 until points) lineTo(i * dx, midY - prof[i])
+            for (i in points - 1 downTo 0) lineTo(i * dx, midY + prof[i])
+            close()
+        }
+    }
+    val topPaths = Array(4) { idx ->
+        val prof = profiles[idx]
+        Path().apply {
+            moveTo(0f, midY - prof[0])
+            for (i in 1 until points) lineTo(i * dx, midY - prof[i])
+        }
+    }
+    val botPaths = Array(4) { idx ->
+        val prof = profiles[idx]
+        Path().apply {
+            moveTo(0f, midY + prof[0])
+            for (i in 1 until points) lineTo(i * dx, midY + prof[i])
+        }
+    }
+    val strokeWidths = floatArrayOf(1.0f, 1.55f, 1.15f, 1.0f)
+    val strokeAlphas = floatArrayOf(0.50f, 0.94f, 0.72f, 0.66f)
+    val fillAlphas = floatArrayOf(0.17f, 0.22f)
+    val topStrokes = Array(4) { idx ->
+        Stroke(width = strokeWidths[idx] * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+    val botStrokes = Array(4) { idx ->
+        Stroke(width = strokeWidths[idx] * 0.82f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+    fun buildFills(intensity: Float) = Array(2) { idx -> gradientBrush(fillAlphas[idx] * intensity) }
+    fun buildTops(intensity: Float) = Array(4) { idx -> gradientBrush(strokeAlphas[idx] * intensity) }
+    fun buildBots(intensity: Float) = Array(4) { idx -> gradientBrush(strokeAlphas[idx] * intensity * 0.58f) }
+
+    return CachedPreviewStrata(
+        width = width,
+        height = height,
+        density = density,
+        fillPaths = fillPaths,
+        topPaths = topPaths,
+        botPaths = botPaths,
+        topStrokes = topStrokes,
+        botStrokes = botStrokes,
+        idleFillBrushes = buildFills(0.92f),
+        idleTopBrushes = buildTops(0.92f),
+        idleBotBrushes = buildBots(0.92f),
+        unplayedFillBrushes = buildFills(0.42f),
+        unplayedTopBrushes = buildTops(0.42f),
+        unplayedBotBrushes = buildBots(0.42f),
+        playedFillBrushes = buildFills(1.0f),
+        playedTopBrushes = buildTops(1.0f),
+        playedBotBrushes = buildBots(1.0f),
+    )
+}
+
+internal fun DrawScope.drawCachedPreviewStrata(
+    cached: CachedPreviewStrata,
+    progress: Float,
+    showPlayhead: Boolean = false,
+) {
+    val w = cached.width
+    val h = cached.height
+    val d = cached.density
+    val clamped = progress.coerceIn(0f, 1f)
+
+    fun paint(fills: Array<Brush>, tops: Array<Brush>, bots: Array<Brush>) {
+        for (i in 0 until 2) drawPath(cached.fillPaths[i], brush = fills[i])
+        for (i in 0 until 4) {
+            drawPath(cached.topPaths[i], brush = tops[i], style = cached.topStrokes[i])
+            drawPath(cached.botPaths[i], brush = bots[i], style = cached.botStrokes[i])
+        }
+    }
+
+    if (!showPlayhead && clamped <= 0.002f) {
+        clipRect(0f, 0f, w, h) {
+            paint(cached.idleFillBrushes, cached.idleTopBrushes, cached.idleBotBrushes)
+        }
+        return
+    }
+
+    val splitX = clamped * w
+    clipRect(splitX, 0f, w, h) {
+        paint(cached.unplayedFillBrushes, cached.unplayedTopBrushes, cached.unplayedBotBrushes)
+    }
+    if (splitX > 0f) {
+        clipRect(0f, 0f, splitX, h) {
+            paint(cached.playedFillBrushes, cached.playedTopBrushes, cached.playedBotBrushes)
+        }
+    }
+
+    if (showPlayhead || clamped < 0.998f) {
+        val lineX = splitX.coerceIn(1.5f * d, w - 1.5f * d)
+        drawLine(
+            color = Color(0xFFF4F4F6).copy(alpha = 0.92f),
+            start = Offset(lineX, 3f * d),
+            end = Offset(lineX, h - 3f * d),
+            strokeWidth = 1.5f * d,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
 /** Static scrubbable Multi-strata prismatic waveform for voice-note previews and sent voice notes. */
 internal fun DrawScope.drawPreviewStrataWave(
     seed: VoiceStrataSeed,

@@ -3,23 +3,24 @@ interface PreparedWorker {
   ready: Promise<void>;
   /** True once the model has finished initializing. */
   settled: boolean;
+  setOwner(owner: DpdfnetPreparation | undefined): void;
   stop(): void;
 }
 
 /** How long an initialized worker nobody took stays alive after the last
- * request for it. It holds about 110 MB of the page's memory, and starting
+ * request for it. It holds about 60 MB of the page's memory, and starting
  * another from the HTTP cache takes a fraction of a second. */
 export const SPARE_IDLE_MS = 30_000;
 
 const prefetched = new Set<string>();
 
-/** Downloads the model and runtime (about 27 MB, immutable) into the browser's
+/** Downloads the engine and model (about 15 MB, immutable) into the browser's
  * HTTP cache without compiling or keeping them, once per page, so a later
  * preparation only initializes. Best effort: a failure means that preparation
  * downloads them itself. */
 export function prefetchDpdfnet() {
   if (typeof document === "undefined") return;
-  for (const url of ["/audio/dpdfnet8-v2/ort-wasm-simd-threaded.wasm", "/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx"]) {
+  for (const url of ["/audio/dpdfnet-engine-v1/caper_denoise.wasm", "/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx"]) {
     if (prefetched.has(url)) continue;
     prefetched.add(url);
     const link = document.createElement("link");
@@ -75,15 +76,41 @@ export class DpdfnetPreparation {
     const prepared = this.get();
     clearTimeout(this.idle);
     this.prepared = undefined;
+    prepared.setOwner(undefined);
     // Transfer synchronously so the capture owns cleanup before awaiting readiness.
     // A used worker is never returned: its recurrent/DSP state belongs to that capture.
     return prepared;
+  }
+
+  /** Moves an existing prepared (or in-flight) worker out of this instance so
+   * another client (e.g. after switching voice channel before join) can take
+   * ownership without terminating and recompiling the engine and model. */
+  detach(): PreparedWorker | undefined {
+    const prepared = this.prepared;
+    clearTimeout(this.idle);
+    this.prepared = undefined;
+    prepared?.setOwner(undefined);
+    return prepared;
+  }
+
+  /** Adopts a previously detached prepared worker if this instance does not
+   * already hold one. Any unused extra worker is stopped. */
+  adopt(prepared: PreparedWorker | undefined) {
+    if (!prepared) return;
+    if (this.prepared) {
+      prepared.stop();
+      return;
+    }
+    this.prepared = prepared;
+    prepared.setOwner(this);
+    if (prepared.settled) this.keep();
   }
 
   stop() {
     const prepared = this.prepared;
     clearTimeout(this.idle);
     this.prepared = undefined;
+    prepared?.setOwner(undefined);
     prepared?.stop();
   }
 
@@ -95,7 +122,7 @@ export class DpdfnetPreparation {
 
   private get(): PreparedWorker {
     if (this.prepared) return this.prepared;
-    const worker = new Worker(this.profile === 8 ? "/audio/dpdfnet8-v2/worker.js" : "/audio/dpdfnet2-v1/worker.js", {
+    const worker = new Worker(`/audio/dpdfnet-engine-v1/worker.js?model=${this.profile}`, {
       type: "module",
       name: `caper-dpdfnet${this.profile}`,
     });
@@ -106,10 +133,14 @@ export class DpdfnetPreparation {
       reject = no;
     });
     let stopped = false;
+    let owner: DpdfnetPreparation | undefined;
     const prepared: PreparedWorker = {
       worker,
       ready,
       settled: false,
+      setOwner(next) {
+        owner = next;
+      },
       stop() {
         if (stopped) return;
         stopped = true;
@@ -120,8 +151,9 @@ export class DpdfnetPreparation {
         reject(new Error("Noise suppression preparation stopped"));
       },
     };
+    prepared.setOwner(this);
     const fail = (error: Error) => {
-      if (this.prepared === prepared) this.prepared = undefined;
+      if (owner?.prepared === prepared) owner.prepared = undefined;
       reject(error);
       prepared.stop();
     };
@@ -130,7 +162,7 @@ export class DpdfnetPreparation {
       if (data?.type === "ready") {
         clearTimeout(timer);
         prepared.settled = true;
-        if (this.prepared === prepared) this.keep();
+        if (owner?.prepared === prepared) owner.keep();
         resolve();
       } else fail(new Error("Noise suppression failed"));
     };

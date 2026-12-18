@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { attachLiveMotion } from "./liveMotion";
 import SquishyCaper, { type SquishyCaperHandle, type SquishyInteractionEvent } from "./SquishyCaper";
 import "./live-window.css";
@@ -50,7 +50,7 @@ const READY_FALLBACK_MS = 4_000;
 /** Remove the overlay and particle canvas once the burst settles. */
 const FX_CLEANUP_MS = 820;
 /** Brief buffer after the demo reveals before the Join pill pops up and accepts clicks. */
-const ACTIVATOR_DELAY_MS = 3_000;
+const ACTIVATOR_DELAY_MS = 400;
 
 function drawStar(ctx: CanvasRenderingContext2D, r: number) {
   ctx.beginPath();
@@ -83,6 +83,7 @@ function drawHeart(ctx: CanvasRenderingContext2D, r: number) {
  * hearts, and blushing, and then bursts open into the live 3D window.
  */
 export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" | "/spaces" }) {
+  const navigate = useNavigate();
   const stageRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -94,6 +95,10 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
   const [activatorReady, setActivatorReady] = useState(false);
   const phaseRef = useRef<DemoPhase>("loading");
   phaseRef.current = phase;
+  const activatorReadyRef = useRef(false);
+  activatorReadyRef.current = activatorReady;
+  const joinToRef = useRef(joinTo);
+  joinToRef.current = joinTo;
 
   const burstRef = useRef<() => void>(() => undefined);
   const scheduleRevealRef = useRef<() => void>(() => undefined);
@@ -111,13 +116,15 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     if (!stage || !scene) return;
     const attached = attachLiveMotion(stage, scene, {
       bounds: () => stage.closest<HTMLElement>("[data-live-bounds]"),
-      activate: () => undefined,
+      activate: () => {
+        if (activatorReadyRef.current) void navigate({ to: joinToRef.current });
+      },
       deactivate: () => undefined,
       interacted: () => undefined,
     });
     stage.dataset.ready = "";
     return () => attached.detach();
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -419,11 +426,15 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
     };
   }, [fxVisible]);
 
-  // Brief 3-second buffer after the demo reveals before the Join pill pops up and accepts clicks,
-  // so fast clicking on the intro Squishy Caper never clicks straight through to /login or /spaces.
+  // Brief buffer after the demo reveals before the Join pill accepts clicks,
+  // so fast clicking on the intro Squishy Caper never clicks straight through.
   useEffect(() => {
     if (phase !== "revealed") {
       setActivatorReady(false);
+      return;
+    }
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setActivatorReady(true);
       return;
     }
     const timer = window.setTimeout(() => setActivatorReady(true), ACTIVATOR_DELAY_MS);
@@ -438,7 +449,6 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
       ref={stageRef}
       suppressHydrationWarning
     >
-      <div className="live-glow" aria-hidden="true" />
       <div className="live-scene" ref={sceneRef} suppressHydrationWarning>
         <div className="live-shadow" aria-hidden="true" />
         <div className="live-chassis" aria-hidden="true">
@@ -488,6 +498,7 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
           </span>
         </Link>
       </div>
+      <p className="live-caption">Simulated conversation</p>
       {fxVisible && (
         <>
           <div className="live-loader" data-live-control aria-hidden={phase === "revealed"}>

@@ -32,6 +32,7 @@ export default function HoverTips() {
     let targetObserver: ResizeObserver | undefined;
     let tipObserver: MutationObserver | undefined;
     let disconnectObserver: MutationObserver | undefined;
+    let verifyFrame = 0;
     let hiddenAt = -Infinity;
     const open = () => tooltip.matches(":popover-open");
 
@@ -60,9 +61,15 @@ export default function HoverTips() {
       tipObserver = undefined;
       disconnectObserver?.disconnect();
       disconnectObserver = undefined;
+      if (verifyFrame) {
+        cancelAnimationFrame(verifyFrame);
+        verifyFrame = 0;
+      }
     };
     const hide = () => {
+      if (!anchor && timer === undefined) return;
       clearTimeout(timer);
+      timer = undefined;
       stopWatching();
       anchor = undefined;
       if (open()) {
@@ -91,13 +98,30 @@ export default function HoverTips() {
       if (typeof MutationObserver !== "undefined") {
         tipObserver = new MutationObserver(() => {
           if (anchor !== target) return;
-          if (!target.isConnected || !target.dataset.tip) hide();
-          else tooltip.textContent = target.dataset.tip;
+          if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) hide();
+          else {
+            tooltip.textContent = target.dataset.tip;
+            position(target);
+          }
         });
         tipObserver.observe(target, { attributes: true, attributeFilter: ["data-tip"] });
         if (document.body) {
-          disconnectObserver = new MutationObserver(() => {
-            if (anchor === target && !target.isConnected) hide();
+          disconnectObserver = new MutationObserver((records) => {
+            if (anchor !== target) return;
+            if (!target.isConnected) {
+              hide();
+              return;
+            }
+            // Avoid forcing synchronous layout on every unrelated DOM addition
+            // (typing dots, incoming messages, Virtuoso recycling). ResizeObserver
+            // already catches box collapses; only check rects once per frame when
+            // nodes were actually removed.
+            if (!verifyFrame && records.some((record) => record.removedNodes.length > 0)) {
+              verifyFrame = requestAnimationFrame(() => {
+                verifyFrame = 0;
+                if (anchor === target && (!target.isConnected || target.getClientRects().length === 0)) hide();
+              });
+            }
           });
           disconnectObserver.observe(document.body, { childList: true, subtree: true });
         }
@@ -140,7 +164,7 @@ export default function HoverTips() {
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("blur", hide);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", hide, { capture: true, passive: true });
     window.addEventListener("resize", hide);
     return () => {
       hide();

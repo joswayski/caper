@@ -3,7 +3,7 @@ import { getAccount } from "../account/client";
 import Spaces from "../spaces/Spaces";
 import { beforeSpaces, listDirectConversations, listSpaces, type DirectConversation } from "../spaces/client";
 import SpacesLoading from "../spaces/SpacesLoading";
-import { readStartup } from "../spaces/startup";
+import { readStartup, trackStartupDirects } from "../spaces/startup";
 
 export const Route = createFileRoute("/spaces")({
   ssr: false,
@@ -48,12 +48,13 @@ export const Route = createFileRoute("/spaces")({
       const navigation = import("../spaces/navigation");
       // The conversation the link or last visit names needs neither read; start it now too.
       void navigation.then((module) => module.speculateSpaceLanding(new URLSearchParams(location.searchStr)));
-      // Read DMs beside the landing conversation so the sidebar arrives whole.
+      // Read DMs beside the landing conversation so the sidebar arrives whole when fast.
       let initialDirects: DirectConversation[] | undefined;
       const directs = listDirectConversations().then(
         (result) => (initialDirects = result.conversations),
         () => undefined,
       );
+      trackStartupDirects(directs);
       const account = await getAccount();
       // Sign-in and the profile step return to the conversation this link names.
       if (!account) throw redirect({ href: beforeSpaces("/login", location.searchStr), replace: true });
@@ -67,14 +68,17 @@ export const Route = createFileRoute("/spaces")({
         ? await nav.prepareSpaceLanding(account.id, initialSpaceList.spaces, query)
         : undefined;
       void nav.preloadConversationMedia(landing?.initialView?.history?.messages);
-      // The DM list sizes the sidebar: give it a moment so it doesn't grow after drawing.
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 1_000);
-        void directs.finally(() => {
-          clearTimeout(timer);
-          resolve();
+      // Only wait for DMs on route entry when landing on a DM; space channels let
+      // Spaces hydrate the sidebar progressively without blocking up to 1s.
+      if (query.has("dm")) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_000);
+          void directs.finally(() => {
+            clearTimeout(timer);
+            resolve();
+          });
         });
-      });
+      }
       return {
         initialAccount: account,
         initialSpaceList,

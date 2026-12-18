@@ -22,10 +22,10 @@ use url::Url;
 pub struct Api {
     base: Url,
     client: Client,
-    /// CDN downloads: no credentials, no redirects, and no overall deadline so
-    /// large videos can finish, but a response that stops sending fails after
-    /// [`MEDIA_STALL`] (see [`media_client`]).
-    media: Client,
+    /// Optional per-instance override for CDN downloads (used by tests with a
+    /// shorter stall timeout); production shares [`shared_media_client`] lazily
+    /// so startup doesn't spin up redundant reqwest runtimes and TLS pools.
+    media: Option<Client>,
     /// Presigned storage uploads: built lazily on first upload so idle
     /// sessions don't spin up a dedicated reqwest runtime/TLS pool.
     upload: Arc<std::sync::OnceLock<Client>>,
@@ -79,12 +79,10 @@ impl Api {
             .default_headers(client_label())
             .build()
             .map_err(|_| "Could not initialize secure networking")?;
-        let media = media_client(MEDIA_STALL)
-            .map_err(|_| "Could not initialize secure networking".to_owned())?;
         Ok(Self {
             base,
             client,
-            media,
+            media: None,
             upload: Arc::new(std::sync::OnceLock::new()),
             chat_session: Arc::new(Mutex::new(None)),
         })
@@ -2355,9 +2353,21 @@ impl Api {
     /// files open in the system browser, which decodes gzip itself.
     /// Stream a media URL into `path` (the viewer’s Save; videos can be large,
     /// so there is no overall deadline, but a stalled response fails).
+    fn media_http(&self) -> Option<&Client> {
+        match &self.media {
+            Some(client) => Some(client),
+            None => shared_media_client(),
+        }
+    }
+
     pub fn download_media(&self, url: &str, path: &std::path::Path) -> Result<(), Option<u16>> {
         let url = media_url(url).ok_or(None)?;
-        let mut response = self.media.get(url).send().map_err(|_| None)?;
+        let mut response = self
+            .media_http()
+            .ok_or(None)?
+            .get(url)
+            .send()
+            .map_err(|_| None)?;
         let status = response.status();
         if !status.is_success() {
             return Err(Some(status.as_u16()));
@@ -2375,7 +2385,8 @@ impl Api {
         const MAX_MEDIA_BYTES: u64 = 40 * 1024 * 1024;
         let url = media_url(url).ok_or(None)?;
         let response = self
-            .media
+            .media_http()
+            .ok_or(None)?
             .get(url)
             .timeout(Duration::from_secs(60))
             .send()
@@ -2734,6 +2745,16 @@ pub(crate) fn media_client(stall: Duration) -> reqwest::Result<Client> {
         .no_gzip()
         .no_brotli()
         .build()
+}
+
+/// Process-wide lazy client shared by CDN attachment fetches, the local media
+/// proxy, and OS notification image downloads so they share one blocking
+/// runtime thread, TLS root store, and connection pool.
+pub(crate) fn shared_media_client() -> Option<&'static Client> {
+    static SHARED: std::sync::OnceLock<Option<Client>> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| media_client(MEDIA_STALL).ok())
+        .as_ref()
 }
 
 pub fn media_url(url: &str) -> Option<Url> {
@@ -3182,7 +3203,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("caper-save-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let mut api = Api::new("http://127.0.0.1:9").unwrap();
-        api.media = super::media_client(Duration::from_millis(300)).unwrap();
+        api.media = Some(super::media_client(Duration::from_millis(300)).unwrap());
 
         // Headers and a first chunk, then nothing: Save fails instead of
         // hanging, and leaves no partial file behind.

@@ -748,6 +748,11 @@ pub struct Dialog {
     /// save bars, and expanding sections grow downward without shifting controls
     /// above them.
     pub(crate) top: Option<(f32, f32, f32)>,
+    /// The error's room and the Cancel and primary buttons' widths as last
+    /// laid out while idle. A request in flight keeps them, so its cleared
+    /// error and shorter label ("Accepting…") don't move the buttons, and
+    /// the same error coming back doesn't move them either.
+    steady: (f32, f32, f32),
 }
 
 /// Places a content-sized dialog vertically without shifting its top edge when
@@ -863,6 +868,7 @@ impl Dialog {
             parts: Vec::new(),
             card: (0.0, 0.0, 0.0, 0.0),
             top: None,
+            steady: (0.0, 0.0, 0.0),
         }
     }
 
@@ -1649,17 +1655,29 @@ impl Dialog {
             }
         }
         // The review lists its error among its lines.
+        let mut room = 0.0;
         if let Some(e) = self.error.as_ref().filter(|_| self.kind != Kind::Update) {
-            y += 8.0;
             let l = layout(g, e, &g.formats.error, inner)?;
-            parts.push((Part::Error, (0.0, y, inner, height(&l))));
-            y += height(&l);
+            parts.push((Part::Error, (0.0, y + 8.0, inner, height(&l))));
+            room = 8.0 + height(&l);
         }
-        y += 20.0;
         let primary = layout(g, self.primary_label(), &g.formats.button, 1e6)?;
-        let pw = (width(&primary) + 24.0).max(112.0);
+        let mut pw = (width(&primary) + 24.0).max(112.0);
         let cancel = layout(g, self.cancel_label(), &g.formats.button, 1e6)?;
-        let cw = width(&cancel) + 24.0;
+        let mut cw = width(&cancel) + 24.0;
+        if self.kind == Kind::Invitation {
+            // Decline becomes Declining… in place.
+            let l = layout(g, "Declining\u{2026}", &g.formats.button, 1e6)?;
+            cw = cw.max(width(&l) + 24.0);
+        }
+        if self.busy {
+            room = room.max(self.steady.0);
+            cw = cw.max(self.steady.1);
+            pw = pw.max(self.steady.2);
+        } else {
+            self.steady = (room, cw, pw);
+        }
+        y += room + 20.0;
         parts.push((Part::Cancel, (inner - pw - 8.0 - cw, y, cw, BUTTON_H)));
         parts.push((Part::Primary, (inner - pw, y, pw, BUTTON_H)));
         y += BUTTON_H;
@@ -2830,6 +2848,9 @@ impl App {
         if self.dialog_emoji_open() {
             self.close_picker();
         }
+        if self.inbox_gifs_open() {
+            self.close_gifs(false);
+        }
         if let Some(d) = self.dialog.take() {
             if d.is_search() {
                 self.dirty.header = true;
@@ -2837,11 +2858,21 @@ impl App {
             if matches!(d.kind, Kind::Profile | Kind::TypingStatus) {
                 self.settings_back = None;
             }
+            if d.inviting
+                .as_deref()
+                .and_then(crate::invite_people::InvitePeople::managed_space)
+                .is_some()
+                && let Some(live) = &mut self.live
+            {
+                live.space_icon.picking = None;
+                live.space_icon.fetching = None;
+                live.space_icon.animated = None;
+            }
             // Closed some other way than back to the inbox: the row's
             // reply state goes too.
             if d.kind == Kind::InboxReply
                 && let Some(live) = &mut self.live
-                && live.activity_reply.take().is_some()
+                && live.drop_activity_reply()
             {
                 live.close_activity();
             }
@@ -3147,7 +3178,7 @@ impl App {
             }
             Part::Primary if d.kind == Kind::JoinInvite => {
                 let Some(live) = &mut self.live else { return };
-                d.error = None;
+                // The last error stays until the answer replaces it.
                 match d.invite.as_ref().map(|p| p.code.clone()) {
                     Some(code) => {
                         d.busy = true;
@@ -3975,7 +4006,7 @@ impl App {
                         }
                     }
                     _ if d.field.focused
-                        && !d.busy
+                        && d.enabled(Part::Field)
                         && d.field.edit_key(hwnd, vk, ctrl, shift, false) =>
                     {
                         // A new query highlights its best match.
@@ -4023,7 +4054,7 @@ impl App {
                         | Kind::TypingStatus
                         | Kind::InboxReply
                 ) && d.field.focused
-                    && !d.busy
+                    && d.enabled(Part::Field)
                     && !ctrl
                     && c >= 0x20
                     && c != 0x7f
@@ -4053,7 +4084,7 @@ impl App {
                             .offset((menu.x * s).round(), (menu.y * s).round())?;
                         self.menu_p.draw(s, |dc| menu.draw(g, dc))?;
                     }
-                    None => self.menu_p.offset(-10_000.0, 0.0)?,
+                    None => self.menu_p.hide()?,
                 }
             }
             return self.draw_viewer();
@@ -4070,7 +4101,7 @@ impl App {
                     .offset((menu.x * s).round(), (menu.y * s).round())?;
                 self.menu_p.draw(s, |dc| menu.draw(g, dc))?;
             }
-            None => self.menu_p.offset(-10_000.0, 0.0)?,
+            None => self.menu_p.hide()?,
         }
         if let Some(e) = &self.attachment_editor {
             self.dialog_card_p.hide()?;

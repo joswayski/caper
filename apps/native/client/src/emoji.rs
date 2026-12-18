@@ -254,27 +254,35 @@ pub fn insert(text: &str, token: &Token, emoji: &str) -> Option<(String, usize)>
 pub const CELL_EDGE: u32 = 128;
 pub const SHEET_EDGE: u32 = CELL_EDGE * 16;
 
-/// Sheet `page` of the bundled Twemoji: 2048px PNG, 128px cells at each
-/// entry's `x`/`y`.
+/// Sheet `page` of the bundled Twemoji: a 2048px lossless WebP, 128px cells
+/// at each entry's `x`/`y`.
 pub fn sheet(page: usize) -> &'static [u8] {
     match page {
-        0 => include_bytes!("../../../../shared/emoji/sheet-0.png"),
-        1 => include_bytes!("../../../../shared/emoji/sheet-1.png"),
-        2 => include_bytes!("../../../../shared/emoji/sheet-2.png"),
-        3 => include_bytes!("../../../../shared/emoji/sheet-3.png"),
-        4 => include_bytes!("../../../../shared/emoji/sheet-4.png"),
-        5 => include_bytes!("../../../../shared/emoji/sheet-5.png"),
-        6 => include_bytes!("../../../../shared/emoji/sheet-6.png"),
-        7 => include_bytes!("../../../../shared/emoji/sheet-7.png"),
-        8 => include_bytes!("../../../../shared/emoji/sheet-8.png"),
-        9 => include_bytes!("../../../../shared/emoji/sheet-9.png"),
-        10 => include_bytes!("../../../../shared/emoji/sheet-10.png"),
-        11 => include_bytes!("../../../../shared/emoji/sheet-11.png"),
-        12 => include_bytes!("../../../../shared/emoji/sheet-12.png"),
-        13 => include_bytes!("../../../../shared/emoji/sheet-13.png"),
-        14 => include_bytes!("../../../../shared/emoji/sheet-14.png"),
+        0 => include_bytes!("../../../../shared/emoji/sheet-0.webp"),
+        1 => include_bytes!("../../../../shared/emoji/sheet-1.webp"),
+        2 => include_bytes!("../../../../shared/emoji/sheet-2.webp"),
+        3 => include_bytes!("../../../../shared/emoji/sheet-3.webp"),
+        4 => include_bytes!("../../../../shared/emoji/sheet-4.webp"),
+        5 => include_bytes!("../../../../shared/emoji/sheet-5.webp"),
+        6 => include_bytes!("../../../../shared/emoji/sheet-6.webp"),
+        7 => include_bytes!("../../../../shared/emoji/sheet-7.webp"),
+        8 => include_bytes!("../../../../shared/emoji/sheet-8.webp"),
+        9 => include_bytes!("../../../../shared/emoji/sheet-9.webp"),
+        10 => include_bytes!("../../../../shared/emoji/sheet-10.webp"),
+        11 => include_bytes!("../../../../shared/emoji/sheet-11.webp"),
+        12 => include_bytes!("../../../../shared/emoji/sheet-12.webp"),
+        13 => include_bytes!("../../../../shared/emoji/sheet-13.webp"),
+        14 => include_bytes!("../../../../shared/emoji/sheet-14.webp"),
         _ => unreachable!("catalog references an unknown emoji sheet"),
     }
+}
+
+/// Sheet `page` decoded to straight (not premultiplied) RGBA rows,
+/// [`SHEET_EDGE`] pixels square.
+pub fn sheet_rgba(page: usize) -> Option<Vec<u8>> {
+    image::load_from_memory_with_format(sheet(page), image::ImageFormat::WebP)
+        .ok()
+        .map(|sheet| sheet.into_rgba8().into_raw())
 }
 
 pub fn unicode_id(value: &str) -> String {
@@ -472,13 +480,18 @@ mod tests {
     #[test]
     fn bundled_sheets_match_catalog_geometry() {
         for page in 0..15 {
-            let png = sheet(page);
-            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n", "sheet-{page} PNG header");
-            let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
-            let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
-            assert_eq!((width, height), (SHEET_EDGE, SHEET_EDGE), "sheet-{page}");
-            assert_eq!(png[24], 8, "sheet-{page} 8-bit depth");
-            assert_eq!(png[25], 6, "sheet-{page} RGBA color type");
+            // Lossless (VP8L), so the pixels are exactly the rasterized artwork.
+            assert_eq!(
+                &sheet(page)[8..16],
+                b"WEBPVP8L",
+                "sheet-{page} lossless WebP"
+            );
+            let pixels = sheet_rgba(page).unwrap();
+            assert_eq!(
+                pixels.len(),
+                (SHEET_EDGE * SHEET_EDGE * 4) as usize,
+                "sheet-{page}"
+            );
         }
         for entry in catalog() {
             assert_eq!(entry.x % CELL_EDGE, 0, "{}", entry.id);

@@ -29,8 +29,10 @@ if [ "${1:-}" = --uninstall ]; then
 fi
 
 mkdir -p "$lib" "$(dirname "$bin")" "$(dirname "$desktop")" "$(dirname "$icon")"
-# FFmpeg and ONNX Runtime stay beside the binary, where it looks for them.
-install -m 0755 "$here/lib/caper-linux" "$here/lib/ffmpeg" "$here/lib/libonnxruntime.so.1.23.2" "$lib/"
+# FFmpeg stays beside the binary, where it looks for it.
+install -m 0755 "$here/lib/caper-linux" "$here/lib/ffmpeg" "$lib/"
+# Earlier packages shipped ONNX Runtime; the app no longer loads it.
+rm -f "$lib/libonnxruntime.so.1.23.2"
 # The link preview player helper, when the build has it.
 if [ -f "$here/lib/caper-web-player" ]; then
   install -m 0755 "$here/lib/caper-web-player" "$lib/"

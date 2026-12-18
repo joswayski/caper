@@ -111,15 +111,20 @@ const initialState: ChatViewState = {
 };
 
 /** Ids of attachments the server is still processing. */
-/** The same list when `map` keeps every item, so unchanged timelines keep their identity. */
+/** The same list when `map` keeps every item, so unchanged timelines keep their identity without allocating. */
 function sameOrMapped<T>(items: T[], map: (item: T) => T) {
-  let changed = false;
-  const mapped = items.map((item) => {
+  let mapped: T[] | undefined;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     const next = map(item);
-    if (next !== item) changed = true;
-    return next;
-  });
-  return changed ? mapped : items;
+    if (mapped) {
+      mapped[i] = next;
+    } else if (next !== item) {
+      mapped = items.slice();
+      mapped[i] = next;
+    }
+  }
+  return mapped ?? items;
 }
 
 function processingIds(messages: ChatMessage[]) {
@@ -769,6 +774,10 @@ export class ChatClient {
 
   /** Coalesced live updates plus the foreground poll repair cross-device reads. */
   refreshUnreadThreads(): Promise<void> {
+    if (this.threadUnreadTimer !== undefined) {
+      clearTimeout(this.threadUnreadTimer);
+      this.threadUnreadTimer = undefined;
+    }
     if (!this.accountId || !this.state.channelId || this.controller.signal.aborted) return Promise.resolve();
     this.threadUnreadDirty = true;
     if (this.threadUnreadRequest) return this.threadUnreadRequest;
@@ -1941,7 +1950,7 @@ export class ChatClient {
             this.typers.clear();
             this.refreshTypers();
           }
-          this.update({ online });
+          if (this.state.online !== online) this.update({ online });
         },
         typing: (event) => this.receiveTyping(event),
         resync: () => {
@@ -2148,8 +2157,8 @@ export class ChatClient {
         change.pendingSend = { ...pending, author: pendingAuthor };
     }
     this.state = { ...this.state, ...change };
-    if (change.messages)
-      this.state.channelMessages = change.messages.filter(
+    if (change.messages) {
+      const nextChannelMessages = change.messages.filter(
         (message) =>
           isChannelMessage(message) &&
           !this.threadOnlyRows.has(message.id) &&
@@ -2157,6 +2166,13 @@ export class ChatClient {
             (sequence(message.seq) >= this.contextWindow.start &&
               (this.contextWindow.end === undefined || sequence(message.seq) <= this.contextWindow.end))),
       );
+      const prev = this.state.channelMessages;
+      const unchanged =
+        prev !== undefined &&
+        prev.length === nextChannelMessages.length &&
+        prev.every((message, index) => message === nextChannelMessages[index]);
+      if (!unchanged) this.state.channelMessages = nextChannelMessages;
+    }
     if ((change.messages || change.pinnedMessages) && Object.keys(this.state.attachmentProgress).length) {
       const processing = processingIds([...this.state.messages, ...this.state.pinnedMessages]);
       const progress = Object.fromEntries(

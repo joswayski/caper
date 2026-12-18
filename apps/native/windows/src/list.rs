@@ -763,6 +763,46 @@ impl Rows {
         self.lo = self.rows.len();
     }
 
+    /// Moves unchanged built rows from `old` into `self` when the wrap width
+    /// and reaction permissions match, so a single reply/reaction/edit in a
+    /// thread does not destroy and rebuild every DirectWrite layout.
+    pub fn reuse_from(
+        &mut self,
+        mut old: Self,
+        old_c: &Conversation,
+        old_ids: &HashMap<String, usize>,
+        new_c: &Conversation,
+    ) {
+        if (old.width - self.width).abs() > 0.01
+            || old_c.can_add_reactions != new_c.can_add_reactions
+        {
+            return;
+        }
+        for (j, new_m) in new_c.messages.iter().enumerate() {
+            let Some(&old_i) = old_ids.get(&new_m.id) else {
+                continue;
+            };
+            let Some(old_m) = old_c.messages.get(old_i) else {
+                continue;
+            };
+            if old_m.author != new_m.author
+                || new_m.join.is_some()
+                || old_m != new_m
+                || old_c.members.get(old_m.author) != new_c.members.get(new_m.author)
+                || new_m
+                    .spans
+                    .iter()
+                    .any(|s| matches!(s, crate::model::Span::Mention(_)))
+            {
+                continue;
+            }
+            if let Some(row) = old.rows.get_mut(old_i).and_then(Option::take) {
+                self.heights[j] = old.heights[old_i];
+                self.rows[j] = Some(row);
+            }
+        }
+    }
+
     pub fn ensure(&mut self, g: &Gfx, c: &Conversation, i: usize) -> Result<()> {
         match &mut self.rows[i] {
             None => self.rows[i] = Some(build(g, c, i, self.width)?),
@@ -1914,10 +1954,7 @@ impl Rows {
         // pictures are only decoration.
         if let Some(j) = &row.join {
             let (tx, ty) = (x - row.text_x(), y - (top + row.text_y));
-            if !gfx::on_text(&row.text, tx, ty) {
-                return None;
-            }
-            let p = gfx::hit_point(&row.text, tx, ty);
+            let p = gfx::hit_text_point(&row.text, tx, ty)?;
             return j
                 .names
                 .iter()
@@ -1948,10 +1985,10 @@ impl Rows {
             }
         }
         let (tx, ty) = (x - BODY_X, y - (top + row.text_y));
-        if row.mentions.is_empty() || !gfx::on_text(&row.text, tx, ty) {
+        if row.mentions.is_empty() {
             return None;
         }
-        let p = gfx::hit_point(&row.text, tx, ty);
+        let p = gfx::hit_text_point(&row.text, tx, ty)?;
         let k = row
             .mentions
             .iter()
@@ -2004,11 +2041,11 @@ impl Rows {
             return Some(Hover::Mention(s, e));
         }
         let tx = x - row.text_x();
-        if !row.links.is_empty() && gfx::on_text(&row.text, tx, y - ty) {
-            let p = gfx::hit_point(&row.text, tx, y - ty);
-            if let Some(k) = row.links.iter().position(|(s, l, _)| p >= *s && p < s + l) {
-                return Some(Hover::Link(k));
-            }
+        if !row.links.is_empty()
+            && let Some(p) = gfx::hit_text_point(&row.text, tx, y - ty)
+            && let Some(k) = row.links.iter().position(|(s, l, _)| p >= *s && p < s + l)
+        {
+            return Some(Hover::Link(k));
         }
         if self
             .edited_marker(i, m.time.ends_with("(edited)"))
@@ -2049,13 +2086,21 @@ impl Rows {
             .find(|(p, r, _)| *p != ForwardPart::Body && inside(r))?;
         match p {
             ForwardPart::Transcript(_) | ForwardPart::Body => None,
+            ForwardPart::Jump(k) if row.link_cards.get(k).is_none_or(|c| c.original.is_none()) => {
+                None
+            }
             ForwardPart::File(k) => {
                 let voice = row
                     .forward
                     .as_ref()
                     .and_then(|card| card.original.as_ref())
-                    .and_then(|(_, nested)| nested.files.list.iter().find(|f| f.index == k))
-                    .filter(|f| f.voice);
+                    .and_then(|(c, nested)| {
+                        let a = c.messages.first()?.attachments.get(k)?;
+                        if crate::files::hidden(a, &c.messages[0].revealed) {
+                            return None;
+                        }
+                        nested.files.list.iter().find(|f| f.index == k && f.voice)
+                    });
                 match voice {
                     Some(f) => matches!(
                         crate::playback::part_at(f, r, x, y),
@@ -2342,6 +2387,23 @@ pub fn draw_row(
     sel: Option<(u32, u32)>,
     files: Option<&mut crate::files::Ctx>,
 ) -> Result<()> {
+    draw_row_with_screen_y(g, dc, c, rows, i, y, f64::from(y), sel, files)
+}
+
+/// Like [`draw_row`], with an explicit viewport-relative `screen_y` for reply-string
+/// physics (`Dangle::tick`) so partial strip repaints do not look like scroll jumps.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_row_with_screen_y(
+    g: &Gfx,
+    dc: &ID2D1DeviceContext,
+    c: &Conversation,
+    rows: &mut Rows,
+    i: usize,
+    y: f32,
+    screen_y: f64,
+    sel: Option<(u32, u32)>,
+    files: Option<&mut crate::files::Ctx>,
+) -> Result<()> {
     let m = &c.messages[i];
     let bitmap = if m.picture.is_some() {
         rows.picture(g, c, i)
@@ -2376,6 +2438,7 @@ pub fn draw_row(
                 i,
                 i,
                 y + rise,
+                screen_y + f64::from(rise),
                 sel,
                 bitmap,
                 files,
@@ -2390,6 +2453,7 @@ pub fn draw_row(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_content(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
@@ -2398,6 +2462,7 @@ fn draw_content(
     i: usize,
     media_row: usize,
     y: f32,
+    screen_y: f64,
     sel: Option<(u32, u32)>,
     bitmap: Option<ID2D1Bitmap1>,
     mut files: Option<&mut crate::files::Ctx>,
@@ -2663,10 +2728,10 @@ fn draw_content(
                 let bx = BODY_X + h.name_w + BADGE_GAP;
                 let by = hy + (gfx::metrics(&h.name).height - BADGE_H) / 2.0;
                 let pill = rect(bx, by, bx + w, by + BADGE_H);
-                if let Ok(fill) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.10), None) {
+                if let Ok(fill) = g.solid_alpha(gold, 0.10) {
                     fill_round(dc, pill, RADIUS_SMALL, &fill);
                 }
-                if let Ok(edge) = dc.CreateSolidColorBrush(&gfx::color(gold, 0.55), None) {
+                if let Ok(edge) = g.solid_alpha(gold, 0.55) {
                     stroke_round(dc, pill, RADIUS_SMALL, &edge);
                 }
                 let th = gfx::metrics(l).height;
@@ -2732,15 +2797,19 @@ fn draw_content(
             if dangles.len() > 512 {
                 dangles.clear();
             }
-            let (dangle, last) = dangles
-                .entry(m.id.clone())
-                .or_insert_with(|| (Dangle::new(&m.id, anchors), now));
+            let (dangle, last) = if let Some(slot) = dangles.get_mut(&m.id) {
+                slot
+            } else {
+                dangles
+                    .entry(m.id.clone())
+                    .or_insert_with(|| (Dangle::new(&m.id, anchors), now))
+            };
             if dangle.anchors() != anchors {
                 *dangle = Dangle::new(&m.id, anchors);
             }
             let dt = (now - *last).as_secs_f64();
             *last = now;
-            if dangle.tick(f64::from(y), dt, crate::files::motion()) {
+            if dangle.tick(screen_y, dt, crate::files::motion()) {
                 DANGLING.with_borrow_mut(|rows| rows.push(media_row));
             }
             reply_string(g, dc, dangle, y);
@@ -2828,20 +2897,18 @@ fn draw_content(
                     fill_round(dc, btn, RADIUS_SMALL, &g.brushes.hover);
                 }
                 stroke_round(dc, btn, RADIUS_SMALL, &g.brushes.border);
-                if let Ok(lbl) = g.layout(&gfx::wide("Copy"), &g.formats.file_detail, 44.0) {
-                    let m = gfx::metrics(&lbl);
-                    crate::text::draw(
-                        dc,
-                        &lbl,
-                        btn.left + (48.0 - m.widthIncludingTrailingWhitespace) / 2.0,
-                        btn.top + (18.0 - m.height) / 2.0,
-                        if copy_lit {
-                            &g.brushes.text
-                        } else {
-                            &g.brushes.muted
-                        },
-                    );
-                }
+                let (lbl, w, h) = &g.copy_label;
+                crate::text::draw(
+                    dc,
+                    lbl,
+                    btn.left + (48.0 - w) / 2.0,
+                    btn.top + (18.0 - h) / 2.0,
+                    if copy_lit {
+                        &g.brushes.text
+                    } else {
+                        &g.brushes.muted
+                    },
+                );
             }
         }
         // Inline code pills.
@@ -3052,7 +3119,19 @@ fn draw_content(
                             ForwardPart::Spoiler(k) => Some(Hover::Spoiler(k)),
                             ForwardPart::Hide(k) => Some(Hover::Hide(k)),
                             ForwardPart::File(k)
-                                if nested.files.list.iter().any(|f| f.index == k && f.voice) =>
+                                if c.messages
+                                    .first()
+                                    .and_then(|m| {
+                                        m.attachments
+                                            .get(k)
+                                            .map(|a| !crate::files::hidden(a, &m.revealed))
+                                    })
+                                    .unwrap_or(false)
+                                    && nested
+                                        .files
+                                        .list
+                                        .iter()
+                                        .any(|f| f.index == k && f.voice) =>
                             {
                                 Some(Hover::Play(k))
                             }
@@ -3076,6 +3155,7 @@ fn draw_content(
                     0,
                     media_row,
                     sy,
+                    f64::from(sy),
                     None,
                     None,
                     files.as_deref_mut(),
@@ -3549,7 +3629,7 @@ fn reply_string(g: &Gfx, dc: &ID2D1DeviceContext, dangle: &Dangle, y: f32) {
         if sink.Close().is_err() {
             return;
         }
-        if let Ok(brush) = dc.CreateSolidColorBrush(&gfx::color(0xD9363E, 0.85), None) {
+        if let Ok(brush) = g.solid_alpha(0xD9363E, 0.85) {
             dc.DrawGeometry(&path, &brush, 1.1, None);
         }
     }

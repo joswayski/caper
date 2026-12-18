@@ -18,6 +18,9 @@ typedef struct {
 // model session and a serial worker; no inference or allocation on HAL.
 CaperDenoisePipeline *CaperDenoisePipelineCreate(const char *modelPath, double hardwareRate);
 void CaperDenoisePipelineDestroy(CaperDenoisePipeline *pipeline);
+// Clears queued samples and resets recurrent/OLA state in place so mic switches
+// at the same sample rate reuse the already-compiled ONNX session.
+void CaperDenoisePipelineReset(CaperDenoisePipeline *pipeline);
 // Called only by the single capture callback. Returns zero until three hops
 // are ready and on overload/failure; never falls through to unprocessed audio.
 int CaperDenoisePipelineProcess(CaperDenoisePipeline *pipeline,

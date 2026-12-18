@@ -1,145 +1,120 @@
-//! Native DPDFNet-8 inference. The model and initialization metadata are the
-//! exact assets shipped by the web client; each capture owns a separate state.
+//! Native DPDFNet-8 inference through Caper's own engine (apps/native/denoise).
+//! The model is the exact file the web client ships; the compiled model is
+//! shared and each capture owns a separate denoiser state.
 
-use super::dpdfnet_dsp::{DpdfnetStream, HOP};
-use ort::{session::Session, value::TensorRef};
-use serde::Deserialize;
+use caper_denoise::{Denoiser, HOP, Model};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const MODEL: &[u8] =
     include_bytes!("../../../../web/public/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx");
-const METADATA: &str = include_str!("../../../../web/public/audio/dpdfnet8-v2/metadata.json");
+/// Keep the compiled model (about 30 MB) warm across channel switches,
+/// rejoins, and mic-test transitions, then free it after a minute of idle time.
+const IDLE_CACHE_TTL: Duration = Duration::from_secs(60);
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Metadata {
-    state_size: usize,
-    erb_norm_state_size: usize,
-    erb_norm_init: Vec<f32>,
-    spec_norm_init: Vec<f32>,
+struct IdleCache {
+    slot: Mutex<Option<(Model, Instant)>>,
+    notify: Condvar,
 }
 
-use std::sync::OnceLock;
-
-static ORT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
-static INITIAL_STATE: OnceLock<Result<Vec<f32>, String>> = OnceLock::new();
-
-fn parse_initial_state() -> Result<Vec<f32>, String> {
-    let metadata: Metadata = serde_json::from_str(METADATA).map_err(|e| e.to_string())?;
-    if metadata.state_size != 90228
-        || metadata.erb_norm_state_size != metadata.erb_norm_init.len()
-        || metadata.erb_norm_init.len() + metadata.spec_norm_init.len() > metadata.state_size
-    {
-        return Err("invalid denoiser metadata".into());
+impl IdleCache {
+    fn get() -> &'static Self {
+        static CACHE: OnceLock<IdleCache> = OnceLock::new();
+        CACHE.get_or_init(|| Self {
+            slot: Mutex::new(None),
+            notify: Condvar::new(),
+        })
     }
-    let mut state = vec![0.0; metadata.state_size];
-    state[..metadata.erb_norm_init.len()].copy_from_slice(&metadata.erb_norm_init);
-    let offset = metadata.erb_norm_state_size;
-    state[offset..offset + metadata.spec_norm_init.len()].copy_from_slice(&metadata.spec_norm_init);
-    Ok(state)
-}
 
-fn initial_state() -> Result<Vec<f32>, String> {
-    INITIAL_STATE.get_or_init(parse_initial_state).clone()
-}
-
-fn init_ort() -> Result<(), String> {
-    ORT_INIT
-        .get_or_init(|| {
-            // Tests may specify a pinned runtime path. Packaged builds put the
-            // verified native library beside the executable (or in lib/ on Linux).
-            let path = std::env::var_os("CAPER_ONNXRUNTIME_LIBRARY")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| {
-                    let exe = std::env::current_exe().unwrap_or_default();
-                    let name = if cfg!(windows) {
-                        "onnxruntime.dll"
-                    } else {
-                        "libonnxruntime.so.1.23.2"
+    fn ensure_reaper() {
+        static REAPER: OnceLock<()> = OnceLock::new();
+        REAPER.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("caper-denoise-reaper".into())
+                .spawn(|| {
+                    let cache = Self::get();
+                    let Ok(mut guard) = cache.slot.lock() else {
+                        return;
                     };
-                    let adjacent = exe
-                        .parent()
-                        .unwrap_or_else(|| std::path::Path::new("."))
-                        .join(name);
-                    if adjacent.is_file() || cfg!(windows) {
-                        adjacent
-                    } else {
-                        std::path::PathBuf::from("/usr/lib/caper-desktop").join(name)
+                    loop {
+                        let Some((_, expires_at)) = guard.as_ref() else {
+                            guard = match cache.notify.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                            continue;
+                        };
+                        let now = Instant::now();
+                        if now >= *expires_at {
+                            let expired = guard.take();
+                            drop(guard);
+                            drop(expired);
+                            guard = match cache.slot.lock() {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                            continue;
+                        }
+                        let wait = expires_at.saturating_duration_since(now);
+                        guard = match cache.notify.wait_timeout(guard, wait) {
+                            Ok((g, _)) => g,
+                            Err(_) => return,
+                        };
                     }
                 });
-            ort::init_from(path).map_err(|e| e.to_string())?.commit();
-            Ok(())
-        })
-        .clone()
+        });
+    }
+
+    /// The cached model, or a freshly compiled one.
+    fn model(&self) -> Result<Model, String> {
+        let cached = self
+            .slot
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|(model, _)| model.clone()));
+        match cached {
+            Some(model) => Ok(model),
+            None => Model::new(MODEL),
+        }
+    }
+
+    /// Restarts the idle countdown with the model a capture just released.
+    fn release(&self, model: Model) {
+        Self::ensure_reaper();
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = Some((model, Instant::now() + IDLE_CACHE_TTL));
+            self.notify.notify_one();
+        }
+    }
 }
 
 pub struct Dpdfnet {
-    session: Session,
-    stream: DpdfnetStream,
+    model: Model,
+    denoiser: Denoiser,
+}
+
+impl Drop for Dpdfnet {
+    fn drop(&mut self) {
+        IdleCache::get().release(self.model.clone());
+    }
 }
 
 impl Dpdfnet {
     pub fn new() -> Result<Self, String> {
-        init_ort()?;
-        let mut session = Session::builder()
-            .map_err(|e| e.to_string())?
-            .with_intra_threads(1)
-            .map_err(|e| e.to_string())?
-            .commit_from_memory(MODEL)
-            .map_err(|e| e.to_string())?;
-        let state = initial_state()?;
-        // Warm up the graph without carrying its recurrent state into capture.
-        let mut warm_spec = [0.0; 962];
-        let mut warm_state = vec![0.0; state.len()];
-        Self::infer_into(
-            &mut session,
-            &[0.0; 962],
-            &state,
-            &mut warm_spec,
-            &mut warm_state,
-        )?;
+        let model = IdleCache::get().model()?;
         Ok(Self {
-            session,
-            stream: DpdfnetStream::new(state),
+            denoiser: Denoiser::new(&model),
+            model,
         })
     }
 
-    fn infer_into(
-        session: &mut Session,
-        spec: &[f32],
-        state: &[f32],
-        spec_out: &mut [f32],
-        state_out: &mut [f32],
-    ) -> Result<(), String> {
-        let spec =
-            TensorRef::from_array_view(([1usize, 1, 481, 2], spec)).map_err(|e| e.to_string())?;
-        let state = TensorRef::from_array_view(([90228usize], state)).map_err(|e| e.to_string())?;
-        let outputs = session
-            .run(ort::inputs!["spec" => spec, "state_in" => state])
-            .map_err(|e| e.to_string())?;
-        let (_, spec) = outputs["spec_e"]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| e.to_string())?;
-        let (_, state) = outputs["state_out"]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| e.to_string())?;
-        if spec.len() != spec_out.len() || state.len() != state_out.len() {
-            return Err("invalid denoiser output".into());
-        }
-        spec_out.copy_from_slice(spec);
-        state_out.copy_from_slice(state);
-        Ok(())
-    }
-
     pub fn reset(&mut self) -> Result<(), String> {
-        self.stream = DpdfnetStream::new(initial_state()?);
+        self.denoiser.reset();
         Ok(())
     }
 
     pub fn process(&mut self, hop: &[f32; HOP]) -> Result<[f32; HOP], String> {
-        self.stream
-            .process_into(hop, |spec, state, spec_out, state_out| {
-                Self::infer_into(&mut self.session, spec, state, spec_out, state_out)
-            })
+        self.denoiser.process(hop)
     }
 }
 
@@ -148,44 +123,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initial_state_matches_web_metadata() {
-        let state = initial_state().unwrap();
-        assert_eq!(state.len(), 90228);
-        assert!((state[0] + 32.557_3).abs() < 1e-4);
-        assert!(state.iter().all(|sample| sample.is_finite()));
-    }
-
-    #[test]
-    #[ignore = "requires the pinned, locally installed ONNX Runtime library"]
-    fn native_inference_is_finite_and_owns_fresh_state() {
-        let mut model = Dpdfnet::new().unwrap();
-        // Independently generated with Python onnxruntime==1.23.2 and the
-        // shipped metadata/model: one zero spectrum with fresh recurrent state.
-        let mut spec_out = vec![0.0; 962];
-        let mut next = vec![0.0; 90228];
-        Dpdfnet::infer_into(
-            &mut model.session,
-            &vec![0.0; 962],
-            &initial_state().unwrap(),
-            &mut spec_out,
-            &mut next,
-        )
-        .unwrap();
-        for (actual, reference) in
-            next.iter()
-                .zip([-33.906_155, -36.124_78, -40.076_527, -41.081_028])
-        {
-            assert!(
-                (actual - reference).abs() < 0.0001,
-                "native ORT differs from reference"
-            );
-        }
-        for hop in 0..10 {
-            let input = std::array::from_fn(|i| {
+    fn fresh_denoisers_share_the_model_and_keep_their_own_state() {
+        let tone = |hop: usize| -> [f32; HOP] {
+            std::array::from_fn(|i| {
                 let t = (hop * HOP + i) as f32 / 48000.0;
                 (t * std::f32::consts::TAU * 311.0).sin() * 0.07
-            });
-            assert!(model.process(&input).unwrap().iter().all(|x| x.is_finite()));
+            })
+        };
+        let mut a = Dpdfnet::new().unwrap();
+        let first: Vec<_> = (0..10).map(|h| a.process(&tone(h)).unwrap()).collect();
+        assert!(first.iter().flatten().all(|x| x.is_finite()));
+        // A second capture, and the first after reset, repeat it exactly.
+        let mut b = Dpdfnet::new().unwrap();
+        a.reset().unwrap();
+        for (h, expected) in first.iter().enumerate() {
+            assert_eq!(&b.process(&tone(h)).unwrap(), expected);
+            assert_eq!(&a.process(&tone(h)).unwrap(), expected);
         }
     }
 }

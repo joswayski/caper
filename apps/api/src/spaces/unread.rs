@@ -15,52 +15,99 @@ pub(super) async fn list(
     let pool = pool(&state)?;
     let unread_fut = async {
         sqlx::query_as::<_, (String, String, i64, i64, i64, i64)>(
-            "WITH visible AS (
-              SELECT s.id AS space_id,s.external_id AS space,c.id,c.external_id AS channel,COALESCE(r.seq,0) AS read_seq,
-                     EXISTS(SELECT 1 FROM public.channel_joins cj
-                            WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL) AS joined
+            "WITH unread_candidates AS MATERIALIZED (
+              SELECT s.id AS space_id,s.external_id AS space,c.id,c.external_id AS channel,c.private,COALESCE(r.seq,0) AS read_seq
               FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id
               JOIN public.channels c ON c.space_id=s.id
               LEFT JOIN public.channel_reads r ON r.channel_id=c.id AND r.user_id=$1
               WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
                 AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
-                AND public.can_view_channel(c.id,$1)
+            ), space_perms AS MATERIALIZED (
+              SELECT space_id, public.space_permissions(space_id, $1) AS space_bits
+              FROM (SELECT DISTINCT space_id FROM unread_candidates) sp
+            ), my_non_everyone_roles AS (
+              SELECT mr.role_id
+              FROM public.space_member_roles mr
+              JOIN space_perms sp ON sp.space_id=mr.space_id
+              JOIN public.space_roles r ON r.id=mr.role_id AND NOT r.everyone AND r.deleted_at IS NULL
+              WHERE mr.user_id=$1 AND mr.deleted_at IS NULL
+            ), everyone_ow AS (
+              SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+              FROM public.channel_overwrites o
+              JOIN unread_candidates c ON c.id=o.channel_id
+              JOIN public.space_roles r ON r.id=o.role_id AND r.everyone AND r.deleted_at IS NULL
+              WHERE o.deleted_at IS NULL
+              GROUP BY o.channel_id
+            ), role_ow AS (
+              SELECT o.channel_id, COALESCE(bit_or(o.allow), 0::bigint) AS allow, COALESCE(bit_or(o.deny), 0::bigint) AS deny
+              FROM public.channel_overwrites o
+              JOIN unread_candidates c ON c.id=o.channel_id
+              JOIN my_non_everyone_roles mr ON mr.role_id=o.role_id
+              WHERE o.deleted_at IS NULL
+              GROUP BY o.channel_id
+            ), member_ow AS (
+              SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+              FROM public.channel_overwrites o
+              JOIN unread_candidates c ON c.id=o.channel_id
+              WHERE o.user_id=$1 AND o.deleted_at IS NULL
+              GROUP BY o.channel_id
+            ), private_grants AS (
+              SELECT DISTINCT cm.channel_id
+              FROM public.channel_members cm
+              JOIN unread_candidates c ON c.id=cm.channel_id AND c.private
+              WHERE cm.user_id=$1 AND cm.deleted_at IS NULL
+            ), visible AS MATERIALIZED (
+              SELECT c.space_id,c.space,c.id,c.channel,c.read_seq,
+                     EXISTS(SELECT 1 FROM public.channel_joins cj
+                            WHERE cj.channel_id=c.id AND cj.user_id=$1 AND cj.deleted_at IS NULL) AS joined
+              FROM unread_candidates c
+              JOIN space_perms sp ON sp.space_id=c.space_id
+              LEFT JOIN everyone_ow e ON e.channel_id=c.id
+              LEFT JOIN role_ow ro ON ro.channel_id=c.id
+              LEFT JOIN member_ow mo ON mo.channel_id=c.id
+              LEFT JOIN private_grants pg ON pg.channel_id=c.id
+              WHERE (sp.space_bits & 65536::bigint) <> 0
+                 OR ((((((sp.space_bits & ~(COALESCE(e.deny, 0::bigint) | CASE WHEN c.private THEN 1::bigint ELSE 0::bigint END))
+                         | COALESCE(e.allow, 0::bigint))
+                        & ~COALESCE(ro.deny, 0::bigint))
+                       | COALESCE(ro.allow, 0::bigint))
+                      & ~COALESCE(mo.deny, 0::bigint))
+                     | COALESCE(mo.allow, 0::bigint)
+                     | CASE WHEN pg.channel_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END) & 1::bigint <> 0
             ), my_roles AS MATERIALIZED (
               SELECT smr.space_id, sr.external_id
               FROM public.space_member_roles smr
               JOIN public.space_roles sr ON sr.id=smr.role_id
               WHERE smr.user_id=$1 AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
-            ), mentioned_ids AS MATERIALIZED (
+                AND smr.space_id IN (SELECT space_id FROM visible)
+            ), mentioned_rows AS (
               -- Split user and role mentions into two index-friendly branches so
-              -- PostgreSQL uses the partial GIN index `messages_mentions` on both.
-              SELECT m.id
+              -- PostgreSQL uses the partial GIN index `messages_mentions` on both,
+              -- gated on `visible` so 0 unread channels does zero mention scans.
+              SELECT m.id, m.channel_id, m.channel_seq, m.user_id, m.thread_root_id, m.broadcast
               FROM public.messages m
+              JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
               WHERE m.forward_source_id IS NULL AND m.deleted_at IS NULL
+                AND m.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
                 AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
               UNION
-              SELECT m.id
+              SELECT m.id, m.channel_id, m.channel_seq, m.user_id, m.thread_root_id, m.broadcast
               FROM my_roles mr
+              JOIN visible v ON v.space_id=mr.space_id
               JOIN public.messages m
-                ON m.forward_source_id IS NULL AND m.deleted_at IS NULL
+                ON m.channel_id=v.id AND m.channel_seq>v.read_seq
+               AND m.forward_source_id IS NULL AND m.deleted_at IS NULL
+               AND m.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
                AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id))
             ), mentioned AS (
-              SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
-              FROM mentioned_ids mi
-              JOIN public.messages m ON m.id=mi.id
-              JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
+              SELECT m.channel_id AS id,max(m.channel_seq) AS seq,count(*) AS unread_count
+              FROM mentioned_rows m
               JOIN public.users author ON author.id=m.user_id AND author.deleted_at IS NULL
-              WHERE m.user_id<>$1 AND NOT (v.joined AND (m.thread_root_id IS NULL OR m.broadcast))
-                AND (
-                  m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
-                  OR EXISTS(SELECT 1 FROM my_roles mr
-                            WHERE mr.space_id=v.space_id
-                              AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
-                )
-                AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir
+              WHERE NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir
                      WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                      WHERE b.blocker_id=$1 AND b.blocked_id=m.user_id AND b.deleted_at IS NULL)
-              GROUP BY v.id
+              GROUP BY m.channel_id
             )
             SELECT v.space,v.channel,GREATEST(latest.seq,mention.seq),v.read_seq,
                    COALESCE(latest.unread_count,0)+COALESCE(mention.unread_count,0),
@@ -139,6 +186,63 @@ pub(super) async fn read(
     Json(input): Json<ReadInput>,
 ) -> Result<StatusCode, ApiError> {
     let seq = crate::chat::cursor(&input.seq)?;
+    if !input.mark_unread {
+        // Fast single-statement path for ordinary forward-only reads: verifies
+        // access, advances `channel_reads`, and schedules badge sync in 1 RTT.
+        let updated: Option<Option<i64>> = sqlx::query_scalar(
+            "WITH target AS (
+               SELECT c.id, LEAST($4, c.last_seq) AS seq,
+                      (SELECT r.seq FROM public.channel_reads r WHERE r.channel_id=c.id AND r.user_id=$3) AS previous
+               FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
+               WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND NOT s.demo AND c.deleted_at IS NULL
+                 AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3 AND sm.deleted_at IS NULL)
+                 AND public.can_view_channel(c.id,$3)
+             ), updated AS (
+               INSERT INTO public.channel_reads(channel_id,user_id,seq)
+               SELECT t.id, $3, t.seq FROM target t
+               WHERE t.previous IS NULL OR t.previous < t.seq
+               ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST(channel_reads.seq,EXCLUDED.seq)
+               WHERE channel_reads.seq < EXCLUDED.seq
+               RETURNING seq
+             ), badge AS (
+               INSERT INTO public.notification_badge_syncs(device_id,pending,requested_at,available_at,attempts)
+               SELECT d.id,true,now(),now()+interval '2 seconds',0
+               FROM public.notification_devices d
+               JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
+               WHERE EXISTS(SELECT 1 FROM updated)
+                 AND d.user_id=$3 AND d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now()
+                 AND d.transport<>'webPush'
+               ON CONFLICT (device_id) DO UPDATE SET requested_at=now(),
+                 available_at=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.available_at
+                                   ELSE EXCLUDED.available_at END,
+                 attempts=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.attempts ELSE 0 END,
+                 pending=true
+             )
+             SELECT (SELECT seq FROM updated) FROM target",
+        )
+        .bind(&space)
+        .bind(&channel)
+        .bind(principal.user.id)
+        .bind(seq)
+        .fetch_optional(pool(&state)?)
+        .await
+        .map_err(database_error)?;
+        let Some(updated_seq) = updated else {
+            return Err(not_found());
+        };
+        if let Some(seq) = updated_seq {
+            crate::push::inbox_changed(state.chat.as_ref(), vec![principal.user.id]);
+            crate::profiles::read_changed(
+                &state,
+                principal.user.id,
+                Some(space),
+                channel,
+                seq,
+                None,
+            );
+        }
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     // The channel and the reader's current position, locked so a concurrent
     // read or mark unread applies after this one rather than between.
@@ -294,26 +398,19 @@ pub(super) async fn read_space(
     tx.commit().await.map_err(database_error)?;
     if !targets.is_empty() || !thread_targets.is_empty() {
         crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
+        let mut updates = Vec::with_capacity(targets.len() + thread_targets.len());
         for (_, channel, seq) in &targets {
-            crate::profiles::read_changed(
-                &state,
-                principal.user.id,
-                Some(space.clone()),
-                channel.clone(),
-                *seq,
-                None,
-            );
+            updates.push((Some(space.clone()), channel.clone(), *seq, None));
         }
         for (_, channel, root, seq) in &thread_targets {
-            crate::profiles::read_changed(
-                &state,
-                principal.user.id,
+            updates.push((
                 Some(space.clone()),
                 channel.clone(),
                 *seq,
                 Some(root.clone()),
-            );
+            ));
         }
+        crate::profiles::reads_changed(&state, principal.user.id, updates);
     }
     Ok(Json(json!({
         "channels": targets.into_iter().map(|(_, id, seq)| {

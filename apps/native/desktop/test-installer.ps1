@@ -26,7 +26,7 @@ if ([BitConverter]::ToUInt16($Bytes, $Pe + 24 + 68) -ne 2) { throw 'Caper.exe mu
 foreach ($Attempt in 1..2) {
   $Process = Start-Process -FilePath $Setup -ArgumentList '/S' -Wait -PassThru
   if ($Process.ExitCode -ne 0) { throw "Installer failed: $($Process.ExitCode)" }
-  # Recursive: FFmpeg's licences sit in ffmpeg-licenses\.
+  # Recursive, so any licence folder in the stage is checked.
   $StageRoot = (Resolve-Path $Stage).Path.TrimEnd('\')
   foreach ($File in Get-ChildItem $Stage -File -Recurse) {
     $Installed = Join-Path $Install ('app\' + $File.FullName.Substring($StageRoot.Length + 1))

@@ -424,7 +424,11 @@ impl App {
     /// left, as web.
     pub fn track_name_hover(&mut self) {
         let hover = self.pointer.and_then(|(x, y)| {
-            if !self.in_history(x, y) || self.live.is_none() {
+            if !self.in_history(x, y)
+                || self.unread_at(x, y)
+                || self.jump_at(x, y)
+                || self.live.is_none()
+            {
                 return None;
             }
             let ay = self.scroll_top + (y - self.history_y()) as f64;
@@ -474,7 +478,11 @@ impl App {
     /// and settles the one it left, as web.
     pub fn track_part_hover(&mut self) {
         let hover = self.pointer.and_then(|(x, y)| {
-            if !self.in_history(x, y) || self.live.is_none() {
+            if !self.in_history(x, y)
+                || self.unread_at(x, y)
+                || self.jump_at(x, y)
+                || self.live.is_none()
+            {
                 return None;
             }
             let ay = self.scroll_top + (y - self.history_y()) as f64;

@@ -450,13 +450,9 @@ impl Images {
                 if decoded.len() >= MAX_DECODED_SHEETS {
                     decoded.remove(0);
                 }
-                let sheet = gdk::Texture::from_bytes(&glib::Bytes::from_static(
-                    caper_client::emoji::sheet(entry.sheet),
-                ))
-                .ok()?;
-                let mut pixels = vec![0; SHEET_EDGE * SHEET_EDGE * 4];
-                sheet.download(&mut pixels, SHEET_EDGE * 4);
-                decoded.push((entry.sheet, pixels));
+                // Keep straight RGBA and let `texture_from` convert only the
+                // extracted 128×128 cell instead of premultiplying all 4M pixels.
+                decoded.push((entry.sheet, caper_client::emoji::sheet_rgba(entry.sheet)?));
                 decoded.len() - 1
             };
         let (_, sheet) = &decoded[sheet_idx];
@@ -467,8 +463,7 @@ impl Images {
         }
         drop(decoded);
         self.arm_emoji_sheet_eviction();
-        // `download` writes GDK's default format, premultiplied BGRA.
-        let texture = texture_from(EMOJI_EDGE, EMOJI_EDGE, cell, true, true);
+        let texture = texture_from(EMOJI_EDGE, EMOJI_EDGE, cell, false, false);
         let mut cells = self.emoji.borrow_mut();
         cells.insert(entry.id.clone(), texture.clone());
         // A browsed picker leaves thousands of cells behind (64 KiB each).
@@ -494,6 +489,13 @@ impl Images {
     pub fn release_hidden(&self) {
         self.trim_emoji();
         self.emoji_sheet.borrow_mut().clear();
+        {
+            let mut mascots = self.mascots.borrow_mut();
+            mascots.retain(|_, texture| texture.ref_count() > 1);
+            self.mascot_order
+                .borrow_mut()
+                .retain(|id| mascots.contains_key(id));
+        }
         self.media.trim_idle();
         let mut guard = self.pictures.borrow_mut();
         let pictures = &mut *guard;
@@ -578,7 +580,7 @@ impl Images {
             return Some(texture.clone());
         }
         let texture = render_svg(
-            caper_client::avatar_images::SVG[usize::from(index)],
+            caper_client::avatar_images::svg(usize::from(index))?.as_bytes(),
             AVATAR_EDGE,
         )?;
         let mut mascots = self.mascots.borrow_mut();
@@ -640,7 +642,7 @@ impl Images {
         let cairo_format = gtk::check_version(4, 14, 0).is_none();
         let (api, signals) = (self.api.clone(), self.signals.clone());
         let (asset, url) = (asset.to_owned(), url.to_owned());
-        std::thread::spawn(move || {
+        caper_client::media::spawn_picture_fetch(move || {
             let mut image = api
                 .fetch_media(&url)
                 .ok()

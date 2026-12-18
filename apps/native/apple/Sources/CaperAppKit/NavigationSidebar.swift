@@ -470,6 +470,11 @@ import CaperCore
         updateGlow(tops: tops)
     }
 
+    private var cachedSpacePictures: [String: CaperPicture] = [:]
+    private var cachedDirectIDs: Set<String> = []
+    private var cachedSelfDirectIDs: Set<String> = []
+    private var cachedDirectPictures: [String: CaperPicture] = [:]
+
     /// Drives the unified rail + sidebar liquid navigation glow from current
     /// space tile slots and the active channel or DM row geometry.
     private func updateGlow(tops: [CGFloat]? = nil, selectedOverride: String? = nil) {
@@ -481,12 +486,11 @@ import CaperCore
         let railBottom = hasFooter ? railScroll.convert(NSPoint(x: 0, y: railScroll.bounds.height), to: sidebar).y : stageHeight
         let canScrollDown = railScroll.contentView.bounds.maxY < rail.bounds.height - 2
         railFade.isHidden = !(hasFooter && canScrollDown)
-        let spacePictures = Dictionary(model.spaces.map { ($0.id, $0.iconPicture) }, uniquingKeysWith: { first, _ in first })
         let tiles = zip(railSpaceIDs, tops).map { id, top in
             SpaceGlowTile(
                 id: id,
                 center: railScrollOffset + top + NativeRailFace.inset + NativeRailFace.side / 2,
-                picture: spacePictures[id] ?? nil
+                picture: cachedSpacePictures[id]
             )
         }
         // A space opening from a DM holds the glow on its tile, not the DM still shown.
@@ -499,10 +503,8 @@ import CaperCore
         var directItems: [SpaceGlowDirectItem] = []
 
         if inDirect, let dmID = model.selectedDirectMessageID {
-            let directByID = Dictionary(model.directMessages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let conversation = directByID[dmID]
-            if let conversation {
-                if conversation.isSelf(accountID: model.account?.id) {
+            if cachedDirectIDs.contains(dmID) {
+                if cachedSelfDirectIDs.contains(dmID) {
                     expectingRow = true
                     activeDirectPicture = model.account?.avatarPicture
                     let rect = selfNotes.convert(selfNotes.bounds, to: sidebar)
@@ -510,8 +512,7 @@ import CaperCore
                         activeRow = SpaceGlowRow(key: "dm:\(dmID)", rect: rect, radius: CaperTheme.Radius.control)
                     }
                 } else {
-                    activeDirectPicture = conversation.peer?.avatarPicture
-                        ?? conversation.pictured(accountID: model.account?.id).first?.avatarPicture
+                    activeDirectPicture = cachedDirectPictures[dmID]
                     let rowView: NSView? = (directRows[dmID] as NSView?) ?? requestButtons[dmID]
                     if let rowView {
                         expectingRow = true
@@ -531,9 +532,7 @@ import CaperCore
             for (id, rowView) in directRows {
                 let rect = rowView.convert(rowView.bounds, to: sidebar)
                 guard rect.height > 0 else { continue }
-                let conv = directByID[id]
-                let pic = conv?.peer?.avatarPicture ?? conv?.pictured(accountID: model.account?.id).first?.avatarPicture
-                directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: pic))
+                directItems.append(SpaceGlowDirectItem(center: rect.midY, picture: cachedDirectPictures[id]))
             }
             directItems.sort { $0.center < $1.center }
         } else if let chID = model.selectedChannelID {
@@ -607,12 +606,17 @@ import CaperCore
         // Retain controls across model refreshes: detaching a pressed/focused
         // button cancels AppKit mouse tracking and keyboard focus.
         var next: [String: NativeButton] = [:]
+        var nextSpacePictures: [String: CaperPicture] = [:]
+        nextSpacePictures.reserveCapacity(model.spaces.count)
         railOrder = []
         railSpaceIDs = model.spaces.map(\.id)
         // The clicked tile lights at once while its space opens, as web's busy tile.
         let current = model.openingSpaceID ?? model.selectedSpaceID
         let voiceConnected = model.account != nil && model.voice.phase == .connected ? model.voice.context?.spaceID : nil
         for item in model.spaces {
+            if nextSpacePictures[item.id] == nil, let pic = item.iconPicture {
+                nextSpacePictures[item.id] = pic
+            }
             let key = "space-\(item.id)"
             let button = railButtons[key] ?? NativeRailFace.button(item.name, face: .space, hover: { [weak self, id = item.id] hovering in
                 // Hovering starts loading the space, as web's rail does, so a click has less to wait for.
@@ -861,6 +865,22 @@ import CaperCore
             nextDirects[conversation.id] = row
             directs.append(row, height: NativeDirectRow.height)
         }
+        cachedSpacePictures = nextSpacePictures
+        let viewerID = model.account?.id
+        var nextDirectIDs = Set<String>()
+        var nextSelfDirectIDs = Set<String>()
+        var nextDirectPictures: [String: CaperPicture] = [:]
+        for conversation in model.directMessages {
+            guard nextDirectIDs.insert(conversation.id).inserted else { continue }
+            if conversation.isSelf(accountID: viewerID) {
+                nextSelfDirectIDs.insert(conversation.id)
+            } else if let pic = conversation.peer?.avatarPicture ?? conversation.pictured(accountID: viewerID).first?.avatarPicture {
+                nextDirectPictures[conversation.id] = pic
+            }
+        }
+        cachedDirectIDs = nextDirectIDs
+        cachedSelfDirectIDs = nextSelfDirectIDs
+        cachedDirectPictures = nextDirectPictures
         directRows = nextDirects
         directs.append(newMessage, height: NativeDirectRow.height)
         if let failure = model.directMessagesError {

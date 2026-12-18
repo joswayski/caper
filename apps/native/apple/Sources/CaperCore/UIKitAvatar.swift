@@ -75,7 +75,7 @@ import UIKit
             showPicture(image, frames: frames); return
         }
         frames = nil
-        let mascot = CaperAvatar.image(for: avatarID)
+        let mascot = CaperAvatar.image(for: avatarID, side: side)
         imageView.contentMode = .scaleAspectFit; imageView.image = mascot
         backgroundColor = mascot == nil ? UIColor(CaperTheme.raised) : .clear
         initial.text = mascot == nil ? String(name.prefix(1)).uppercased() : nil

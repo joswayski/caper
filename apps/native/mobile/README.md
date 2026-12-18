@@ -17,6 +17,7 @@ workspace, so mobile builds never compile the desktop client's media stack.
 | Upload metadata | `shared/media/metadata.rs` | `data/MetadataStrip.kt` | C ABI `caper_mobile_clean_metadata` |
 | Name characters | `apps/native/client/src/names.rs` | `model/Names.kt` | `Names.swift` |
 | Space and channel names | `apps/native/client/src/names.rs` | `MainActivity.kt` (`spaceNameError`, `channelNameError`) | `Models.swift` (`WorkspaceValidation`) |
+| DPDFNet noise suppression | `apps/native/denoise` | `CaperDenoisePipeline.cpp` | `CaperRTCBridge` (`CaperDpdfnet.h`) |
 
 The host code keeps its own types and editing helpers and calls Rust for the
 parse. Text results are flat `i32` arrays of offsets into the caller's string
@@ -31,6 +32,12 @@ through a second encoding; `src/lib.rs` documents each layout.
   (feature `jni`). The app's Gradle build runs cargo-ndk for arm64-v8a,
   armeabi-v7a, x86 and x86_64 (16 KiB-aligned on 64-bit ABIs) and builds the
   library for the host so JVM unit tests run the same code.
+
+`src/denoise.rs` exports the denoiser as C functions matching both apps'
+`CaperDpdfnet.h`: `CaperDpdfnetCreate(modelPath)` compiles the model (once per
+path; later captures share it) and returns a fresh streaming state,
+`CaperDpdfnetProcess` denoises one 480-sample 48 kHz hop (0 on invalid output),
+and `CaperDpdfnetReset`/`CaperDpdfnetDestroy` restart or free it.
 
 Metadata cleaning accepts source path, destination path and content type as
 UTF-8. `caper_mobile_clean_metadata` takes pointer/length pairs; JNI exposes
