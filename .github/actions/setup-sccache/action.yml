@@ -77,7 +77,14 @@ runs:
       if: steps.probe.outputs.ready == 'true'
       shell: bash
       run: |
-        {
-          echo "RUSTC_WRAPPER=sccache"
-          echo "CARGO_INCREMENTAL=0"
-        } >> "$GITHUB_ENV"
+        if [[ "${{ steps.probe.outputs.backend }}" == "r2" ]]; then
+          unset AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
+        fi
+        if sccache --start-server; then
+          {
+            echo "RUSTC_WRAPPER=sccache"
+            echo "CARGO_INCREMENTAL=0"
+          } >> "$GITHUB_ENV"
+        else
+          echo "::warning::sccache failed to start; continuing without remote Rust build cache."
+        fi
