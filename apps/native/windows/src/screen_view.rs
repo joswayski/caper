@@ -893,7 +893,7 @@ unsafe fn render(hwnd: HWND) {
 
                 // Title.
                 let (t_layout, _, th) =
-                    measure_single_line(&view.dwrite, &view.fmt_title, &heading, d.title.2)?;
+                    measure_single_line(&view.dwrite, &view.fmt_title, heading, d.title.2)?;
                 crate::text::draw(
                     dc,
                     &t_layout,
