@@ -2937,6 +2937,7 @@ impl App {
         if (fresh || std::mem::take(&mut self.dirty.thread))
             && let Some(t) = &mut self.thread
         {
+            let gifs_watched = self.gifs_watched();
             let mut tex = crate::files::D2d(g.dc.clone());
             let mut media = self.live.as_mut().map(|l| crate::files::Ctx {
                 voice: self.playback.view(),
@@ -2953,7 +2954,7 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
                 if let Some(ctx) = media {
                     if let Some(next) = ctx.next
-                        && self.gifs_watched()
+                        && gifs_watched
                     {
                         crate::files::arm_frame_timer(self.hwnd, TIMER_MEDIA, next);
                     }

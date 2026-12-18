@@ -1951,7 +1951,7 @@ impl App {
         }
     }
 
-    fn set_empty_squishy_timer(&mut self, on: bool) {
+    pub(crate) fn set_empty_squishy_timer(&mut self, on: bool) {
         if self.empty_squishy_timer == on {
             return;
         }

@@ -2401,6 +2401,7 @@ pub fn draw_row_with_screen_y(
                 i,
                 i,
                 y + rise,
+                screen_y + f64::from(rise),
                 sel,
                 bitmap,
                 files,
@@ -2415,6 +2416,7 @@ pub fn draw_row_with_screen_y(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_content(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
@@ -2423,6 +2425,7 @@ fn draw_content(
     i: usize,
     media_row: usize,
     y: f32,
+    screen_y: f64,
     sel: Option<(u32, u32)>,
     bitmap: Option<ID2D1Bitmap1>,
     mut files: Option<&mut crate::files::Ctx>,
@@ -3115,6 +3118,7 @@ fn draw_content(
                     0,
                     media_row,
                     sy,
+                    f64::from(sy),
                     None,
                     None,
                     files.as_deref_mut(),

@@ -1604,9 +1604,8 @@ fn prepare_navigation(
             .as_ref()
             .is_none_or(|history| history.channel.id != *id)
     });
-    let prefetch_session = (space.is_some() || channel.is_some())
-        && token.is_some()
-        && !api.has_cached_chat_session(token);
+    let prefetch_session =
+        space.is_some() && token.is_some() && !api.has_cached_chat_session(token);
     let (detail, mut early, early_session) = thread::scope(|scope| {
         let early = guess.map(|id| (id, scope.spawn(move || api.history(token, id, None))));
         let session = prefetch_session.then(|| scope.spawn(move || api.chat_session(token, name)));

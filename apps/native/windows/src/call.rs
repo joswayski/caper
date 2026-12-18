@@ -163,7 +163,7 @@ pub struct People {
     /// Pop-out full-size local preview window is open.
     pub preview_popout: bool,
     /// Cached Direct2D bitmap for the live self-preview in the call card.
-    preview_bitmap: Option<(u64, u32, u32, ID2D1Bitmap1)>,
+    pub(crate) preview_bitmap: Option<(u64, u32, u32, ID2D1Bitmap1)>,
     /// What the last `TIMER_CALL` step showed.
     shown: Option<(Option<Card>, Vec<bool>)>,
     /// Currently armed `TIMER_CALL` period in ms, so `arm_call_timer` skips

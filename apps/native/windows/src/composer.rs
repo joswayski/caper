@@ -157,35 +157,33 @@ pub fn format_button(
     hovered: bool,
     enabled: bool,
 ) -> Result<()> {
-    unsafe {
-        let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
-        if enabled && pressed {
-            let wash = g.solid_alpha(
-                crate::theme::terracotta(),
-                if hovered { 0.38 } else { 0.28 },
-            )?;
-            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
-        } else if enabled && hovered {
-            fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
-        }
-        let inset = (w - 17.0) / 2.0;
-        icons::draw(
-            dc,
-            style.icon(),
-            rect(
-                x + inset,
-                y + (h - 17.0) / 2.0,
-                x + w - inset,
-                y + (h + 17.0) / 2.0,
-            ),
-            if enabled && (pressed || hovered) {
-                crate::theme::text()
-            } else {
-                crate::theme::text_muted()
-            },
-            if enabled { 1.0 } else { 0.35 },
-        );
+    let bounds = rect(x + 2.0, y + 2.0, x + w - 2.0, y + h - 2.0);
+    if enabled && pressed {
+        let wash = g.solid_alpha(
+            crate::theme::terracotta(),
+            if hovered { 0.38 } else { 0.28 },
+        )?;
+        fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &wash);
+    } else if enabled && hovered {
+        fill_round(dc, bounds, crate::theme::RADIUS_ITEM, &g.brushes.border);
     }
+    let inset = (w - 17.0) / 2.0;
+    icons::draw(
+        dc,
+        style.icon(),
+        rect(
+            x + inset,
+            y + (h - 17.0) / 2.0,
+            x + w - inset,
+            y + (h + 17.0) / 2.0,
+        ),
+        if enabled && (pressed || hovered) {
+            crate::theme::text()
+        } else {
+            crate::theme::text_muted()
+        },
+        if enabled { 1.0 } else { 0.35 },
+    );
     Ok(())
 }
 

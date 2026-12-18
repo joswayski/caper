@@ -823,6 +823,7 @@ impl App {
         } else {
             self.pins_p.offset(0.0, 0.0)?;
         }
+        let gifs_watched = self.gifs_watched();
         let mut tex = crate::files::D2d(g.dc.clone());
         let mut media = self.live.as_mut().map(|l| crate::files::Ctx {
             voice: self.playback.view(),
@@ -833,7 +834,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_PINS);
             if let Some(ctx) = media {
                 if let Some(next) = ctx.next
-                    && self.gifs_watched()
+                    && gifs_watched
                 {
                     SetTimer(
                         Some(self.hwnd),

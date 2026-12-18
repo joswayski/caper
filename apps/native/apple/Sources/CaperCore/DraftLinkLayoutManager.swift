@@ -52,7 +52,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             return
         }
         let visibleChars = NSIntersectionRange(
-            characterRange(forGlyphRange: glyphsToShow, actualCharacterRange: nil),
+            characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil),
             NSRange(location: 0, length: storage.length)
         )
         guard visibleChars.length > 0 else {
@@ -243,7 +243,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             return
         }
         let visibleChars = NSIntersectionRange(
-            characterRange(forGlyphRange: glyphsToShow, actualCharacterRange: nil),
+            characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil),
             NSRange(location: 0, length: storage.length)
         )
         guard visibleChars.length > 0 else {
