@@ -324,9 +324,9 @@ def capture(name: str, expected: str, seconds: int = 20) -> ET.Element:
     return root
 
 
-def reveal(text: str, *, anchor: str, up: bool = False) -> ET.Element:
-    """Scroll the scrollable container around `anchor` (a tall dialog) until `text` is on screen;
-    `up` scrolls back toward the top."""
+def reveal(text: str | None = None, *, anchor: str, up: bool = False, description: str | None = None) -> ET.Element:
+    """Scroll the scrollable container around `anchor` (a tall dialog) until `text` (or the node
+    named `description`) is on screen; `up` scrolls back toward the top."""
     root = hierarchy()
     marker = find(root, text=anchor)
     assert marker is not None, f"Missing {anchor!r}"
@@ -334,12 +334,12 @@ def reveal(text: str, *, anchor: str, up: bool = False) -> ET.Element:
     left, top, right, bottom = bounds(container)
     x = str((left + right) // 2)
     for _ in range(4):
-        if find(root, text=text) is not None:
+        if find(root, text=text, description=description) is not None:
             return root
         low, high = str(top + (bottom - top) * 3 // 4), str(top + (bottom - top) // 4)
         adb("shell", "input", "swipe", x, high if up else low, x, low if up else high, "400")
         root = hierarchy()
-    raise AssertionError(f"{text!r} never scrolled into view")
+    raise AssertionError(f"{text or description!r} never scrolled into view")
 
 
 def viewport(width_dp: int, height_dp: int) -> None:
@@ -619,12 +619,11 @@ def main() -> None:
     tap(text="Voice & audio")
     # Voice & audio is one page: device pickers, volumes and the microphone test, without a separate dialog.
     audio = capture("caper-android-audio-prejoin", "Only you can hear audio tests.")
-    for label in ("Input volume", "Output volume", "Voice processing"):
+    for label in ("Input volume", "Output volume"):
         assert find(audio, description=label) is not None, f"Missing labeled slider: {label}"
     for label in (
         "Microphone volume",
         "Speaker volume",
-        "Voice enhancement",
         "Test speakers",
         "Sound check",
     ):
@@ -644,7 +643,6 @@ def main() -> None:
     for label in ("Microphone", "Audio output", "Uses the same device as audio output."):
         assert find(audio, text=label) is not None, f"Missing compact device picker copy: {label}"
     assert find(audio, text="Connection details") is None, "Connection details are only offered while connected"
-    assert find(audio, text="25%") is not None
     output = find(audio, description="Output volume")
     left, top, right, bottom = map(int, re.findall(r"\d+", output.attrib["bounds"]))
     # Compose's accessibility bounds include padding outside the touch track, and
@@ -657,13 +655,17 @@ def main() -> None:
         text="0%",
     )
     # The microphone test sits below the fold of the tall page.
-    lower = reveal("Test microphone", anchor="Only you can hear audio tests.")
+    lower = reveal("Mic test", anchor="Only you can hear audio tests.")
     assert find(lower, description="Microphone level inactive") is not None, "Missing the microphone level meter"
+    # Voice enhancement ends the page, below the microphone test and playback mode.
+    enhancement = reveal(description="Voice processing", anchor="Mic test")
+    assert find(enhancement, text="Voice enhancement") is not None, "Missing audio test copy: Voice enhancement"
+    assert find(enhancement, text="25%") is not None, "Voice enhancement starts at 25%"
     # Leaving and reopening Voice & audio keeps the saved output volume.
     tap(description="Back to Settings")
     tap(text="Voice & audio")
     capture("caper-android-audio-prejoin-zero-output", "0%")
-    reveal("Test microphone", anchor="Only you can hear audio tests.")
+    reveal("Mic test", anchor="Only you can hear audio tests.")
     tap(description="Back to Settings")
     tap(description="Close Settings")
 
