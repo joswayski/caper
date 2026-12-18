@@ -163,8 +163,11 @@ class VoiceEngine(
                 processor.gain(audioPreferences.getInt("inputGain", 100))
                 processor.processingStrength(audioPreferences.getInt("strength", 25))
                 capture = processor
+                // Caper runs DPDFNet-8/RNNoise in AudioCapture; disable redundant
+                // hardware noise suppression in the audio module.
                 val audioModule = JavaAudioDeviceModule.builder(appContext)
                     .setInputSampleRate(48000)
+                    .setUseHardwareNoiseSuppressor(false)
                     .setAudioBufferCallback { buffer, format, channels, rate, read, time ->
                         // Runs on WebRTC's capture thread: a throw here aborts the app,
                         // so fail closed to silence instead.
@@ -223,7 +226,12 @@ class VoiceEngine(
                 val connection = factory!!.createPeerConnection(rtcConfiguration, observer)
                     ?: error("Couldn’t connect to the call. Try again.")
                 peer = connection
-                source = factory!!.createAudioSource(MediaConstraints())
+                // Disable redundant WebRTC software NS; DPDFNet-8/RNNoise already runs in AudioCapture.
+                val audioConstraints = MediaConstraints().apply {
+                    optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
+                    optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression2", "false"))
+                }
+                source = factory!!.createAudioSource(audioConstraints)
                 // Capture begins silent and stays disabled until connected.
                 microphone = factory!!.createAudioTrack("caper-microphone", source).apply { setEnabled(false) }
                 connection to connection.addTransceiver(

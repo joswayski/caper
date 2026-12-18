@@ -45,7 +45,7 @@ test("preparation shares one idle worker and only resolves after its warm-up ack
   });
   const second = preparation.prepare();
   assert.equal(workers.length, 1);
-  assert.equal(workers[0].url, "/audio/dpdfnet8-v2/worker.js");
+  assert.equal(workers[0].url, "/audio/dpdfnet8-v2/worker-v2.js");
   await Promise.resolve();
   assert.equal(ready, false);
   workers[0].emit("ready");
@@ -62,6 +62,25 @@ test("preparation shares one idle worker and only resolves after its warm-up ack
   owned.stop();
   owned.stop();
   assert.equal(workers[0].terminateCalls, 1);
+});
+
+test("detach and adopt transfer an existing worker across clients without recompiling", async (t) => {
+  const { preparation, workers } = setup(t);
+  const replacement = new DpdfnetPreparation();
+  t.onTestFinished(() => replacement.stop());
+  const ready = preparation.prepare();
+  assert.equal(workers.length, 1);
+  const detached = preparation.detach();
+  preparation.stop();
+  assert.equal(workers[0].terminateCalls, 0, "detached worker survives old client destroy");
+  replacement.adopt(detached);
+  workers[0].emit("ready");
+  await ready;
+  assert.equal(replacement.isReady(), true);
+  const owned = replacement.take();
+  assert.equal(owned.worker, workers[0]);
+  assert.equal(workers.length, 1, "no second worker was compiled");
+  owned.stop();
 });
 
 test("simultaneous captures and later joins never share recurrent or DSP state", async (t) => {

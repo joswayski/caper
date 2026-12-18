@@ -6,7 +6,10 @@ export const VOICE_ACTIVITY_THRESHOLD = 0.004;
 
 export function hasVoiceActivity(samples: Float32Array) {
   let sum = 0;
-  for (const sample of samples) sum += sample * sample;
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i];
+    sum += sample * sample;
+  }
   return Math.sqrt(sum / samples.length) >= VOICE_ACTIVITY_THRESHOLD;
 }
 

@@ -336,11 +336,15 @@ private final class NativeChannelPresenceRow: UIView {
     }
 
     private func syncTimer() {
-        if window != nil && startedAt != nil && !backgrounded {
+        // Your own call's row never displays a duration clock; only run a 1 Hz
+        // timer for other live rooms.
+        if window != nil && startedAt != nil && !backgrounded && !own {
             if timer == nil {
-                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                let next = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateSummary() }
                 }
+                next.tolerance = 0.2
+                timer = next
             }
         } else {
             timer?.invalidate(); timer = nil
@@ -676,9 +680,11 @@ final class NativeVoiceDrawer: UIView {
     private func syncTimer() {
         if window != nil && startedAt != nil && !backgrounded {
             if timer == nil {
-                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                let next = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated { self?.updateClock() }
                 }
+                next.tolerance = 0.2
+                timer = next
             }
         } else {
             timer?.invalidate(); timer = nil
@@ -774,7 +780,7 @@ final class NativeVoiceDrawer: UIView {
         }
 
         let controlFill = UIColor(VoicePresentation.callControlFill)
-        mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
+        mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic", size: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"
         mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
         mute.isEnabled = !model.voice.speakBlocked
@@ -782,7 +788,7 @@ final class NativeVoiceDrawer: UIView {
         mute.tintColor = model.voice.muted ? UIKitStyle.voiceOff : UIKitStyle.text
         mute.backgroundColor = model.voice.muted ? UIKitStyle.voiceOff.withAlphaComponent(0.15) : controlFill
 
-        deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
+        deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones", size: 18), for: .normal)
         deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"
         deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
         deafen.tintColor = model.voice.deafened ? UIKitStyle.voiceOff : UIKitStyle.text
@@ -790,7 +796,7 @@ final class NativeVoiceDrawer: UIView {
 
         speaker.isHidden = !model.voice.builtInOutput
         let loud = model.voice.speakerOutput
-        speaker.setImage(UIKitStyle.icon(loud ? "volume-2" : "smartphone")?.resized(to: 18), for: .normal)
+        speaker.setImage(UIKitStyle.icon(loud ? "volume-2" : "smartphone", size: 18), for: .normal)
         speaker.accessibilityValue = loud ? "On" : "Off, earpiece"
         speaker.accessibilityTraits = loud ? [.button, .selected] : .button
         speaker.tintColor = UIKitStyle.text
@@ -1138,7 +1144,9 @@ final class NativeVoiceStripController: UIViewController {
     private func syncTimer() {
         if visible && VoicePresentation.startedAt(model) != nil && !backgrounded {
             if timer == nil {
-                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
+                let next = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateClock() } }
+                next.tolerance = 0.2
+                timer = next
             }
         } else {
             timer?.invalidate(); timer = nil
@@ -1181,10 +1189,10 @@ final class NativeVoiceStripController: UIViewController {
         }
         let controlFill = UIColor(VoicePresentation.callControlFill)
         let controlBorder = UIColor(VoicePresentation.callTrayBorder).cgColor
-        mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic")?.resized(to: 18), for: .normal)
+        mute.setImage(UIKitStyle.icon(model.voice.muted ? "mic-off" : "mic", size: 18), for: .normal)
         mute.accessibilityLabel = model.voice.muted ? "Unmute microphone" : "Mute microphone"; mute.accessibilityValue = model.voice.muted ? "Muted" : "On"
         mute.isEnabled = !model.voice.speakBlocked; mute.accessibilityHint = model.voice.speakBlocked ? VoiceClient.speakBlockedHelp : nil
-        deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones")?.resized(to: 18), for: .normal)
+        deafen.setImage(UIKitStyle.icon(model.voice.deafened ? "headphone-off" : "headphones", size: 18), for: .normal)
         deafen.accessibilityLabel = model.voice.deafened ? "Undeafen audio" : "Deafen audio"; deafen.accessibilityValue = model.voice.deafened ? "Deafened" : "On"
         for (button, off) in [(mute, model.voice.muted), (deafen, model.voice.deafened)] {
             button.tintColor = off ? UIKitStyle.voiceOff : UIKitStyle.text

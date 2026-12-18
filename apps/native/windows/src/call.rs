@@ -153,6 +153,9 @@ pub struct People {
     preview_bitmap: Option<(u64, u32, u32, ID2D1Bitmap1)>,
     /// What the last `TIMER_CALL` step showed.
     shown: Option<(Option<Card>, Vec<bool>)>,
+    /// Currently armed `TIMER_CALL` period in ms, so `arm_call_timer` skips
+    /// redundant `SetTimer`/`KillTimer` syscalls when nothing changed.
+    timer_ms: std::cell::Cell<Option<u32>>,
 }
 
 /// What the card shows.
@@ -1956,8 +1959,10 @@ impl App {
             .filter(|l| l.in_voice())
             .map(|l| l.voice.state.generation);
         if generation != self.call_ui.generation {
+            let timer_ms = self.call_ui.timer_ms.get();
             self.call_ui = People {
                 generation,
+                timer_ms: std::cell::Cell::new(timer_ms),
                 ..Default::default()
             };
         }
@@ -2011,10 +2016,11 @@ impl App {
         self.relist_channels();
     }
 
-    /// The call's levels and clock tick only while a call is under way and
-    /// the window is visible and not minimized; restoring the window re-arms it.
-    /// While a live screen-share preview is visible, tick at ~30 fps so the
-    /// mini-preview stays smooth.
+    /// The call's clock and live share preview tick only while a call is under
+    /// way and the window is visible and not minimized; speaking rings update
+    /// immediately on `Update::VoiceSpeaking` so idle voice calls tick at 1 Hz
+    /// instead of 12.5 Hz. While a live screen-share preview is visible, tick at
+    /// ~30 fps so the mini-preview stays smooth.
     pub fn arm_call_timer(&self) {
         let calling = self.live.as_ref().is_some_and(|l| l.in_voice());
         let front = self.in_front();
@@ -2022,20 +2028,20 @@ impl App {
             && self.live.as_ref().is_some_and(|l| {
                 l.in_voice() && l.voice.share.is_some() && !self.call_ui.preview_hidden
             });
+        let visible = calling
+            && unsafe { !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() };
+        let desired = visible.then_some(if live_preview { 33 } else { 1_000 });
+        if self.call_ui.timer_ms.get() == desired {
+            return;
+        }
         unsafe {
-            if calling && !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() {
-                let interval = if live_preview {
-                    33
-                } else if front {
-                    80
-                } else {
-                    250
-                };
+            if let Some(interval) = desired {
                 SetTimer(Some(self.hwnd), TIMER_CALL, interval, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_CALL);
             }
         }
+        self.call_ui.timer_ms.set(desired);
     }
 
     /// The 80 ms step: the sidebar redraws only when the drawer's clock or

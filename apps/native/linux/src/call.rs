@@ -21,8 +21,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// How often the call card redraws speaking rings and its timer.
-const TICK: Duration = Duration::from_millis(250);
+/// How often the call card redraws its session timer (speaking rings already
+/// wake immediately via `Signal::Wake`).
+const TICK: Duration = Duration::from_secs(1);
 
 /// Voice rosters and availability for the open space.
 #[derive(Default)]
@@ -775,7 +776,6 @@ impl App {
                 .is_some_and(|top| top.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
             if app.ui.window.is_visible() && !minimized {
                 app.render_voice();
-                app.render_layout();
             }
             if matches!(app.voice.borrow().state.phase, Phase::Idle) {
                 app.voice_ticking.set(false);

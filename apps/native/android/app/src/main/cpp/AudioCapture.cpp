@@ -40,23 +40,23 @@ Java_chat_caper_android_voice_AudioCapture_process(JNIEnv *env, jobject, jlong h
                                                      jint frames, jint gain, jint strength, jint epoch) {
     auto *capture = reinterpret_cast<Capture *>(handle);
     auto *bytes = static_cast<int16_t *>(env->GetDirectBufferAddress(buffer));
-    auto *denoised = static_cast<int16_t *>(env->GetDirectBufferAddress(natural));
-    if (!capture || !bytes || !denoised || frames < 1 || frames > 4096 ||
+    auto *denoised = natural ? static_cast<int16_t *>(env->GetDirectBufferAddress(natural)) : nullptr;
+    if (!capture || !bytes || frames < 1 || frames > 4096 ||
         env->GetDirectBufferCapacity(buffer) < frames * 2 ||
-        env->GetDirectBufferCapacity(natural) < frames * 2) return 0;
+        (natural && (!denoised || env->GetDirectBufferCapacity(natural) < frames * 2))) return 0;
     std::array<uint32_t, 4096> epochs;
     int ok = CaperDenoisePipelineProcess(capture->pipeline, bytes, bytes, epochs.data(), frames, gain, epoch);
     // Gain zero overrides queued model/OLA samples and contour history, not
     // just future model input. Both local versions must be exactly silent.
     if (!ok || gain == 0) {
         std::memset(bytes, 0, frames * 2);
-        std::memset(denoised, 0, frames * 2);
+        if (denoised) std::memset(denoised, 0, frames * 2);
         capture->contour = {};
         capture->contourEpoch = 0;
         return ok ? CaperDenoisePipelineMode(capture->pipeline) : 0;
     }
     for (int i = 0; i < frames; ++i) if (epochs[i] != static_cast<uint32_t>(epoch)) bytes[i] = 0;
-    std::memcpy(denoised, bytes, frames * 2);
+    if (denoised) std::memcpy(denoised, bytes, frames * 2);
     CaperProcessVoiceEpochs(bytes, epochs.data(), frames, capture->rate, 100, strength,
                             &capture->contour, &capture->contourEpoch);
     // A stale hop may be queued from a muted/previous comparison generation.

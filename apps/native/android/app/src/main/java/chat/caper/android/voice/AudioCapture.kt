@@ -54,16 +54,31 @@ internal class AudioCapture private constructor(private val handle: Long) {
             silence(buffer, buffer.capacity())
             return
         }
-        val mode = process(handle, buffer, natural, bytesRead / 2, inputGain, strength, current)
+        val activeComparison = comparison
+        // Skip 100 Hz neural denoising and contour DSP while muted, deafened,
+        // joining, or at 0% gain unless a local mic comparison is recording.
+        if (activeComparison == null && (current == 0 || inputGain == 0)) {
+            silence(buffer, buffer.capacity())
+            return
+        }
+        val mode = process(
+            handle,
+            buffer,
+            if (activeComparison != null) natural else null,
+            bytesRead / 2,
+            inputGain,
+            strength,
+            current,
+        )
         if (mode == 0 || inputGain == 0) {
-            silence(natural, bytesRead)
+            if (activeComparison != null) silence(natural, bytesRead)
             silence(buffer, bytesRead)
         }
-        comparison?.appendNatural(natural, bytesRead / 2, 100)
-        comparison?.appendEnhanced(buffer, bytesRead / 2, mode != 0)
+        activeComparison?.appendNatural(natural, bytesRead / 2, 100)
+        activeComparison?.appendEnhanced(buffer, bytesRead / 2, mode != 0)
         if (!gate.mayPublish(current, inputGain, mode != 0)) silence(buffer, bytesRead)
         // Short reads must not expose stale AudioRecord bytes on subsequent callbacks.
-        if (bytesRead < buffer.capacity()) for (index in bytesRead until buffer.capacity()) buffer.put(index, 0)
+        if (bytesRead < buffer.capacity()) silenceRange(buffer, bytesRead, buffer.capacity() - bytesRead)
     }
 
     /**
@@ -90,15 +105,34 @@ internal class AudioCapture private constructor(private val handle: Long) {
         }
     }
 
-    private fun silence(buffer: ByteBuffer, length: Int) { for (index in 0 until length) buffer.put(index, 0) }
+    private fun silence(buffer: ByteBuffer, length: Int) { silenceRange(buffer, 0, length) }
 
-    private external fun process(handle: Long, buffer: ByteBuffer, natural: ByteBuffer, frames: Int, gain: Int, strength: Int, epoch: Int): Int
+    private fun silenceRange(buffer: ByteBuffer, offset: Int, length: Int) {
+        if (length <= 0) return
+        val savedPosition = buffer.position()
+        val savedLimit = buffer.limit()
+        buffer.limit(buffer.capacity())
+        var remaining = length
+        var pos = offset
+        while (remaining > 0) {
+            val chunk = minOf(remaining, ZERO_BYTES.size)
+            buffer.position(pos)
+            buffer.put(ZERO_BYTES, 0, chunk)
+            pos += chunk
+            remaining -= chunk
+        }
+        buffer.position(savedPosition)
+        buffer.limit(savedLimit)
+    }
+
+    private external fun process(handle: Long, buffer: ByteBuffer, natural: ByteBuffer?, frames: Int, gain: Int, strength: Int, epoch: Int): Int
     private external fun diagnostics(handle: Long): LongArray
     private external fun queueLocal(handle: Long, samples: ShortArray, frames: Int, gain: Int): Int
     private external fun takeLocal(handle: Long, samples: ShortArray, strength: Int): Int
 
     companion object {
         init { System.loadLibrary("caper_audio") }
+        private val ZERO_BYTES = ByteArray(8192)
         @Volatile private var verifiedModelPath: String? = null
         @JvmStatic private external fun create(path: String, rate: Int): Long
         @JvmStatic private external fun destroy(handle: Long)

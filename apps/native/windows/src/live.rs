@@ -228,6 +228,8 @@ pub enum Update {
     /// Voice changed: who is in a channel's voice, whether a channel can be
     /// joined, or your call's state.
     Voice,
+    /// Who is speaking in your call changed (lightweight speaking-ring update).
+    VoiceSpeaking,
     /// Something for the header's status line that leaves the sign-in
     /// screen alone (a toast that failed to show, say).
     Warning(String),
@@ -8326,11 +8328,12 @@ impl Live {
         })
     }
 
-    /// Reads the call's reports (egui's `receive`). Whether what voice
-    /// shows changed.
-    fn receive_voice(&mut self) -> bool {
+    /// Reads the call's reports (egui's `receive`). Returns `(voice_changed, speaking_changed)`.
+    fn receive_voice(&mut self) -> (bool, bool) {
         let input = self.voice.preferences.input.clone();
+        let prev_speaking_rev = self.voice.speaking_revision();
         self.voice.receive();
+        let speaking_changed = self.voice.speaking_revision() != prev_speaking_rev;
         if let Some(sound) = self.voice.take_sound() {
             sound.play(self.voice.preferences.master_percent);
         }
@@ -8348,10 +8351,10 @@ impl Live {
         // And what the Audio test shows.
         let seen = Some(VoiceSeen::of(self));
         if seen == self.voice_seen {
-            return false;
+            return (false, speaking_changed);
         }
         self.voice_seen = seen;
-        true
+        (true, speaking_changed)
     }
 
     /// What the inbox card shows (egui's `activity_dialog` rows).
@@ -8515,11 +8518,13 @@ impl Live {
         {
             self.refresh_membership();
         }
-        let voice = self.receive_voice();
+        let (voice, voice_speaking) = self.receive_voice();
         let events: Vec<Event> = self.worker.events.try_iter().collect();
         let mut out = std::mem::take(&mut self.queued);
         if voice {
             out.push(Update::Voice);
+        } else if voice_speaking {
+            out.push(Update::VoiceSpeaking);
         }
         for event in events {
             self.handle(event, &mut out);

@@ -17,6 +17,7 @@ add_library(caper_audio SHARED AudioCapture.cpp CaperDpdfnet.cpp CaperDenoisePip
     "${RN}/src/parse_lpcnet_weights.c" "${RN}/src/rnnoise_data.c" "${RN}/src/rnnoise_tables.c")
 target_include_directories(caper_audio PRIVATE "${ORT}/headers" "${RN}/include" "${RN}/src")
 target_compile_definitions(caper_audio PRIVATE RNNOISE_BUILD=1 DISABLE_DEBUG_FLOAT=1)
+target_compile_options(caper_audio PRIVATE -O2)
 target_link_options(caper_audio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 target_link_libraries(caper_audio PRIVATE onnxruntime log m)
 

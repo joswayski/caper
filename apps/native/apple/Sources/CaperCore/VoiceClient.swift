@@ -453,6 +453,7 @@ public final class VoiceClient {
     static func configuration(iceServers: [IceServer]) -> RTCConfiguration {
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
+        configuration.bundlePolicy = .maxBundle
         // Network recovery explicitly restarts ICE. Send pending SDP just as
         // the web client does; never wait for all STUN/TURN probes to finish.
         configuration.continualGatheringPolicy = .gatherOnce
@@ -578,7 +579,15 @@ public final class VoiceClient {
                     }
                 }
             }
-            let source = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            // Caper runs DPDFNet-8/RNNoise in the audio device before WebRTC;
+            // disable redundant software noise suppression inside WebRTC APM.
+            let source = factory.audioSource(with: RTCMediaConstraints(
+                mandatoryConstraints: nil,
+                optionalConstraints: [
+                    "googNoiseSuppression": "false",
+                    "googNoiseSuppression2": "false",
+                ]
+            ))
             let track = factory.audioTrack(with: source, trackId: "caper-microphone")
             // Capture remains locally silenced until the server answer is applied
             // and this exact join attempt is still current.

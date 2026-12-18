@@ -99,14 +99,17 @@ impl ProcessedVoice {
         input: &[i16],
         gain_percent: u16,
     ) -> Result<Vec<i16>, String> {
+        if input.len() != HOP || gain_percent > 200 {
+            return Err("invalid 48 kHz mono microphone frame or input settings".into());
+        }
+        if gain_percent == 0 {
+            return Ok(vec![0; HOP]);
+        }
         let settings = InputProcessing {
             gain_percent,
             strength: 0,
         };
         let denoised = self.denoise_hop(input, settings)?;
-        if gain_percent == 0 {
-            return Ok(vec![0; HOP]);
-        }
         Ok(denoised
             .iter()
             .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
@@ -191,27 +194,25 @@ impl ProcessedVoice {
         input: &[i16],
         settings: InputProcessing,
     ) -> Result<(Vec<i16>, Vec<i16>), String> {
-        let denoised = self.denoise_hop(input, settings)?;
-        let natural: Vec<i16> = if settings.gain_percent == 0 {
-            vec![0; HOP]
-        } else {
-            denoised
-                .iter()
-                .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
-                .collect()
-        };
-        let enhanced = if settings.gain_percent == 0 {
+        if input.len() != HOP || settings.gain_percent > 200 || settings.strength > 100 {
+            return Err("invalid 48 kHz mono microphone frame or input settings".into());
+        }
+        if settings.gain_percent == 0 {
             self.contour = VoiceProcessor::default();
-            vec![0; HOP]
-        } else {
-            self.contour.process(
-                &natural,
-                InputProcessing {
-                    gain_percent: 100,
-                    strength: settings.strength,
-                },
-            )
-        };
+            return Ok((vec![0; HOP], vec![0; HOP]));
+        }
+        let denoised = self.denoise_hop(input, settings)?;
+        let natural: Vec<i16> = denoised
+            .iter()
+            .map(|sample| sample.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16)
+            .collect();
+        let enhanced = self.contour.process(
+            &natural,
+            InputProcessing {
+                gain_percent: 100,
+                strength: settings.strength,
+            },
+        );
         Ok((natural, enhanced))
     }
 
@@ -235,15 +236,19 @@ impl ProcessedVoice {
         settings: InputProcessing,
         out: &mut [i16],
     ) -> Result<(), String> {
-        if out.len() != HOP {
+        if input.len() != HOP
+            || out.len() != HOP
+            || settings.gain_percent > 200
+            || settings.strength > 100
+        {
             return Err("invalid 48 kHz mono microphone frame or input settings".into());
         }
-        let denoised = self.denoise_hop(input, settings)?;
         if settings.gain_percent == 0 {
             self.contour = VoiceProcessor::default();
             out.fill(0);
             return Ok(());
         }
+        let denoised = self.denoise_hop(input, settings)?;
         let natural: [i16; HOP] = std::array::from_fn(|i| {
             denoised[i].clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
         });

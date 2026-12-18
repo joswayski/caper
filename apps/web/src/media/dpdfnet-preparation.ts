@@ -3,6 +3,7 @@ interface PreparedWorker {
   ready: Promise<void>;
   /** True once the model has finished initializing. */
   settled: boolean;
+  setOwner(owner: DpdfnetPreparation | undefined): void;
   stop(): void;
 }
 
@@ -75,15 +76,41 @@ export class DpdfnetPreparation {
     const prepared = this.get();
     clearTimeout(this.idle);
     this.prepared = undefined;
+    prepared.setOwner(undefined);
     // Transfer synchronously so the capture owns cleanup before awaiting readiness.
     // A used worker is never returned: its recurrent/DSP state belongs to that capture.
     return prepared;
+  }
+
+  /** Moves an existing prepared (or in-flight) worker out of this instance so
+   * another client (e.g. after switching voice channel before join) can take
+   * ownership without terminating and recompiling the 27 MB WASM+ONNX runtime. */
+  detach(): PreparedWorker | undefined {
+    const prepared = this.prepared;
+    clearTimeout(this.idle);
+    this.prepared = undefined;
+    prepared?.setOwner(undefined);
+    return prepared;
+  }
+
+  /** Adopts a previously detached prepared worker if this instance does not
+   * already hold one. Any unused extra worker is stopped. */
+  adopt(prepared: PreparedWorker | undefined) {
+    if (!prepared) return;
+    if (this.prepared) {
+      prepared.stop();
+      return;
+    }
+    this.prepared = prepared;
+    prepared.setOwner(this);
+    if (prepared.settled) this.keep();
   }
 
   stop() {
     const prepared = this.prepared;
     clearTimeout(this.idle);
     this.prepared = undefined;
+    prepared?.setOwner(undefined);
     prepared?.stop();
   }
 
@@ -95,10 +122,13 @@ export class DpdfnetPreparation {
 
   private get(): PreparedWorker {
     if (this.prepared) return this.prepared;
-    const worker = new Worker(this.profile === 8 ? "/audio/dpdfnet8-v2/worker.js" : "/audio/dpdfnet2-v1/worker.js", {
-      type: "module",
-      name: `caper-dpdfnet${this.profile}`,
-    });
+    const worker = new Worker(
+      this.profile === 8 ? "/audio/dpdfnet8-v2/worker-v2.js" : "/audio/dpdfnet2-v1/worker-v2.js",
+      {
+        type: "module",
+        name: `caper-dpdfnet${this.profile}`,
+      },
+    );
     let resolve!: () => void;
     let reject!: (error: Error) => void;
     const ready = new Promise<void>((yes, no) => {
@@ -106,10 +136,14 @@ export class DpdfnetPreparation {
       reject = no;
     });
     let stopped = false;
+    let owner: DpdfnetPreparation | undefined;
     const prepared: PreparedWorker = {
       worker,
       ready,
       settled: false,
+      setOwner(next) {
+        owner = next;
+      },
       stop() {
         if (stopped) return;
         stopped = true;
@@ -120,8 +154,9 @@ export class DpdfnetPreparation {
         reject(new Error("Noise suppression preparation stopped"));
       },
     };
+    prepared.setOwner(this);
     const fail = (error: Error) => {
-      if (this.prepared === prepared) this.prepared = undefined;
+      if (owner?.prepared === prepared) owner.prepared = undefined;
       reject(error);
       prepared.stop();
     };
@@ -130,7 +165,7 @@ export class DpdfnetPreparation {
       if (data?.type === "ready") {
         clearTimeout(timer);
         prepared.settled = true;
-        if (this.prepared === prepared) this.keep();
+        if (owner?.prepared === prepared) owner.keep();
         resolve();
       } else fail(new Error("Noise suppression failed"));
     };

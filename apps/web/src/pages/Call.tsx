@@ -1774,9 +1774,11 @@ export default function Call({
     setVoiceError(undefined);
     if (clientRoot.current !== root || !idle) {
       const previous = clientRef.current!;
+      const preparedNoise = previous.detachPreparedNoise();
       previous.destroy();
       const client = createClient(root);
       client.copyAudioPreferencesFrom(previous);
+      client.adoptPreparedNoise(preparedNoise);
     }
     setVoiceChannel(target);
     // Without Speak, join muted rather than opening and then muting the microphone.

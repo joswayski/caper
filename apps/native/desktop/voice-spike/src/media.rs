@@ -822,27 +822,36 @@ fn detached_leave(api: MediaApi, token: String) {
     });
 }
 
-/// A saved microphone or speaker that this computer no longer has. Checked
-/// before asking for a seat, so Join fails without listing you in the call.
-/// No device is opened; other device failures surface after joining and leave.
-fn missing_saved_device(input: Option<&str>, output: Option<&str>) -> Option<String> {
+/// Validates saved devices on a single `PeerConnectionFactory` that `join`
+/// reuses when the seat is granted, avoiding a throwaway factory + ADM init.
+fn prepare_saved_device_factory(
+    input: Option<&str>,
+    output: Option<&str>,
+) -> Result<Option<PeerConnectionFactory>, String> {
     if input.is_none() && output.is_none() {
-        return None;
+        return Ok(None);
     }
-    let devices = match enumerate_audio_devices() {
-        Ok(devices) => devices,
-        Err(error) => return Some(error),
-    };
-    let missing = |id: Option<&str>, list: &[AudioDevice]| {
-        id.is_some_and(|id| !list.iter().any(|device| device.id == id))
-    };
-    if missing(input, &devices.inputs) {
-        Some("selected microphone is unavailable".into())
-    } else if missing(output, &devices.outputs) {
-        Some("selected speaker is unavailable".into())
-    } else {
-        None
+    let factory = PeerConnectionFactory::default();
+    factory.set_adm_recording_enabled(false);
+    factory.set_adm_playout_enabled(false);
+    if !factory.acquire_platform_adm() {
+        return Err("native audio devices are unavailable".into());
     }
+    let missing_input = input.is_some_and(|id| !input_listed(&factory, id));
+    let missing_output = !missing_input
+        && output.is_some_and(|id| {
+            !(0..factory.playout_devices().max(0) as u16)
+                .any(|index| factory.playout_device_guid(index) == id)
+        });
+    if missing_input {
+        factory.release_platform_adm();
+        return Err("selected microphone is unavailable".into());
+    }
+    if missing_output {
+        factory.release_platform_adm();
+        return Err("selected speaker is unavailable".into());
+    }
+    Ok(Some(factory))
 }
 
 fn monotonic_ms() -> u64 {
@@ -946,6 +955,13 @@ struct PlaybackState {
     /// Each listed track's kind (`MICROPHONE`, `SCREEN`, …).
     track_kinds: BTreeMap<String, String>,
     tracks: BTreeMap<String, MediaStreamTrack>,
+    /// Per-track live flag so 100 Hz metering and 60 Hz video loops don't lock
+    /// `PlaybackState` on every frame just to check whether the track remains.
+    track_live: BTreeMap<String, Arc<AtomicBool>>,
+    /// Last applied audio volume bits per track so periodic reconciliation skips
+    /// redundant WebRTC signaling-thread calls when nothing changed.
+    applied_audio: BTreeMap<String, u64>,
+    applied_video: BTreeSet<String>,
     roster_reconciled: bool,
     silenced: bool,
 }
@@ -970,16 +986,32 @@ impl PlaybackState {
         }
     }
 
-    fn apply(&self, id: &str, track: &MediaStreamTrack) {
+    fn apply_track(&mut self, id: &str, track: &MediaStreamTrack) {
         let MediaStreamTrack::Audio(audio) = track else {
             // A screen plays muted in its viewer whatever its sound does.
-            track.set_enabled(true);
+            if self.applied_video.insert(id.to_owned()) {
+                track.set_enabled(true);
+            }
             return;
         };
         let volume = self.effective_volume(id);
+        let bits = volume.to_bits();
+        if self.applied_audio.get(id) == Some(&bits) {
+            return;
+        }
         // This is WebRTC's per-source software volume, not system volume.
         audio.set_volume(volume);
         track.set_enabled(volume > 0.0);
+        self.applied_audio.insert(id.to_owned(), bits);
+    }
+
+    fn apply_all(&mut self) {
+        let ids: Vec<String> = self.tracks.keys().cloned().collect();
+        for id in ids {
+            if let Some(track) = self.tracks.get(&id).cloned() {
+                self.apply_track(&id, &track);
+            }
+        }
     }
 }
 
@@ -1026,20 +1058,27 @@ async fn publish_processed_input(
         .map_err(|error| error.to_string())
 }
 
-type DenoiseReply = Result<(Vec<i16>, Vec<i16>, AudioProcessingDiagnostics), String>;
-
-struct DenoiseRequest {
-    pcm: Vec<i16>,
-    out: Vec<i16>,
-    settings: InputProcessing,
-    reply: tokio::sync::oneshot::Sender<DenoiseReply>,
+enum DenoiseReply {
+    Processed(Result<(Vec<i16>, Vec<i16>, AudioProcessingDiagnostics), String>),
+    Reset(AudioProcessingDiagnostics),
 }
 
-/// Persistent OS worker thread owning one epoch's `ProcessedVoice` so live
-/// capture avoids 100×/s `spawn_blocking` dispatches and measures wall time
-/// without thread-pool scheduling jitter.
+enum DenoiseCommand {
+    Process {
+        pcm: Vec<i16>,
+        out: Vec<i16>,
+        settings: InputProcessing,
+    },
+    Reset,
+}
+
+/// Persistent OS worker thread owning one `ProcessedVoice` session so live
+/// capture avoids 100×/s `spawn_blocking` dispatches, avoids per-hop oneshot
+/// allocations, and resets recurrent state in place across mute/unmute without
+/// recompiling the ONNX model.
 struct DenoiseWorker {
-    tx: std::sync::mpsc::SyncSender<DenoiseRequest>,
+    tx: std::sync::mpsc::SyncSender<DenoiseCommand>,
+    reply_rx: tokio::sync::mpsc::Receiver<DenoiseReply>,
     pcm_buf: Vec<i16>,
     out_buf: Vec<i16>,
     diagnostics: AudioProcessingDiagnostics,
@@ -1047,31 +1086,50 @@ struct DenoiseWorker {
 
 impl DenoiseWorker {
     async fn start() -> Result<Self, String> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<DenoiseRequest>(4);
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<DenoiseCommand>(4);
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<DenoiseReply>(1);
         std::thread::Builder::new()
             .name("caper-voice-dsp".into())
             .spawn(move || {
                 let mut processor = ProcessedVoice::new();
-                if ready_tx.send(processor.diagnostics()).is_err() {
+                if reply_tx
+                    .blocking_send(DenoiseReply::Reset(processor.diagnostics()))
+                    .is_err()
+                {
                     return;
                 }
-                while let Ok(req) = rx.recv() {
-                    let started = Instant::now();
-                    let mut out = req.out;
-                    out.resize(req.pcm.len(), 0);
-                    let result = processor.process_enhanced(&req.pcm, req.settings, &mut out);
-                    processor.observe_wall_time(started.elapsed());
-                    let diag = processor.diagnostics();
-                    let _ = req.reply.send(result.map(|()| (req.pcm, out, diag)));
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        DenoiseCommand::Reset => {
+                            processor.reset();
+                            let _ = reply_tx
+                                .blocking_send(DenoiseReply::Reset(processor.diagnostics()));
+                        }
+                        DenoiseCommand::Process {
+                            pcm,
+                            mut out,
+                            settings,
+                        } => {
+                            let started = Instant::now();
+                            out.resize(pcm.len(), 0);
+                            let result = processor.process_enhanced(&pcm, settings, &mut out);
+                            processor.observe_wall_time(started.elapsed());
+                            let diag = processor.diagnostics();
+                            let _ = reply_tx.blocking_send(DenoiseReply::Processed(
+                                result.map(|()| (pcm, out, diag)),
+                            ));
+                        }
+                    }
                 }
             })
             .map_err(|error| format!("microphone processing worker failed to start: {error}"))?;
-        let diagnostics = ready_rx
-            .await
-            .map_err(|_| "microphone processing worker stopped".to_owned())?;
+        let diagnostics = match reply_rx.recv().await {
+            Some(DenoiseReply::Reset(diag)) => diag,
+            _ => return Err("microphone processing worker stopped".to_owned()),
+        };
         Ok(Self {
             tx,
+            reply_rx,
             pcm_buf: Vec::with_capacity(480),
             out_buf: vec![0; 480],
             diagnostics,
@@ -1080,6 +1138,19 @@ impl DenoiseWorker {
 
     fn diagnostics(&self) -> AudioProcessingDiagnostics {
         self.diagnostics
+    }
+
+    async fn reset(&mut self) -> Result<(), String> {
+        self.tx
+            .send(DenoiseCommand::Reset)
+            .map_err(|_| "microphone processing worker stopped".to_owned())?;
+        match self.reply_rx.recv().await {
+            Some(DenoiseReply::Reset(diagnostics)) => {
+                self.diagnostics = diagnostics;
+                Ok(())
+            }
+            _ => Err("microphone processing worker stopped".to_owned()),
+        }
     }
 
     async fn process(
@@ -1091,18 +1162,13 @@ impl DenoiseWorker {
         self.pcm_buf.extend_from_slice(input);
         let pcm = std::mem::take(&mut self.pcm_buf);
         let out = std::mem::take(&mut self.out_buf);
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         self.tx
-            .send(DenoiseRequest {
-                pcm,
-                out,
-                settings,
-                reply: reply_tx,
-            })
+            .send(DenoiseCommand::Process { pcm, out, settings })
             .map_err(|_| "microphone processing worker stopped".to_owned())?;
-        let (pcm, out, diagnostics) = reply_rx
-            .await
-            .map_err(|_| "microphone processing worker stopped".to_owned())??;
+        let (pcm, out, diagnostics) = match self.reply_rx.recv().await {
+            Some(DenoiseReply::Processed(result)) => result?,
+            _ => return Err("microphone processing worker stopped".to_owned()),
+        };
         self.pcm_buf = pcm;
         self.out_buf = out;
         self.diagnostics = diagnostics;
@@ -1153,6 +1219,9 @@ impl JoinControl {
                 track_owners: BTreeMap::new(),
                 track_kinds: BTreeMap::new(),
                 tracks: BTreeMap::new(),
+                track_live: BTreeMap::new(),
+                applied_audio: BTreeMap::new(),
+                applied_video: BTreeSet::new(),
                 roster_reconciled: false,
                 silenced: true,
             })),
@@ -1201,7 +1270,7 @@ impl JoinControl {
     /// Converts a pulled screen's decoded frames for the viewer on a dedicated
     /// thread so I420→BGRA conversion never blocks the Tokio runtime. Ends with
     /// the call or once the track is no longer pulled.
-    async fn render_remote_video(self, id: String, track: RtcVideoTrack) {
+    async fn render_remote_video(self, id: String, track: RtcVideoTrack, live: Arc<AtomicBool>) {
         let mut stream = NativeVideoStream::new(track);
         let mut stopped = self.stop.subscribe();
         let (tx, rx) = std::sync::mpsc::sync_channel::<libwebrtc::video_frame::BoxVideoBuffer>(1);
@@ -1241,11 +1310,7 @@ impl JoinControl {
             let Some(frame) = frame else {
                 break;
             };
-            if !self
-                .playback
-                .lock()
-                .is_ok_and(|playback| playback.tracks.contains_key(&id))
-            {
+            if !live.load(Ordering::Acquire) {
                 break;
             }
             if converter.is_some() {
@@ -1330,7 +1395,12 @@ impl JoinControl {
 
     /// Measures decoded PCM from WebRTC's sink, before local volume, as the
     /// web client analyses the received stream. Ends with the call or track.
-    async fn meter_remote_track(self, id: String, track: libwebrtc::audio_track::RtcAudioTrack) {
+    async fn meter_remote_track(
+        self,
+        id: String,
+        track: libwebrtc::audio_track::RtcAudioTrack,
+        live: Arc<AtomicBool>,
+    ) {
         let mut stream = libwebrtc::audio_stream::native::NativeAudioStream::new(track, 48_000, 1);
         let mut stopped = self.stop.subscribe();
         let mut window = LoudnessWindow::default();
@@ -1343,11 +1413,7 @@ impl JoinControl {
             let Some(frame) = frame else {
                 break;
             };
-            if !self
-                .playback
-                .lock()
-                .is_ok_and(|playback| playback.tracks.contains_key(&id))
-            {
+            if !live.load(Ordering::Acquire) {
                 break;
             }
             if window.push(frame.data.as_ref()) == Some(true) {
@@ -1371,9 +1437,13 @@ impl JoinControl {
         }
         let tracks = if let Ok(mut playback) = self.playback.lock() {
             playback.silenced = true;
-            for (id, track) in &playback.tracks {
-                playback.apply(id, track);
+            playback.apply_all();
+            for live in playback.track_live.values() {
+                live.store(false, Ordering::Release);
             }
+            playback.track_live.clear();
+            playback.applied_audio.clear();
+            playback.applied_video.clear();
             std::mem::take(&mut playback.tracks)
         } else {
             BTreeMap::new()
@@ -1635,9 +1705,7 @@ impl JoinControl {
         let mut playback = self.playback.lock().map_err(|_| "playback unavailable")?;
         playback.silenced =
             self.is_cancelled() || !self.activated.load(Ordering::Acquire) || deafened;
-        for (id, track) in &playback.tracks {
-            playback.apply(id, track);
-        }
+        playback.apply_all();
         Ok(())
     }
 
@@ -1652,9 +1720,7 @@ impl JoinControl {
         let mut playback = self.playback.lock().map_err(|_| "playback unavailable")?;
         playback.master_percent = master_percent;
         playback.per_track = per_track.clone();
-        for (id, track) in &playback.tracks {
-            playback.apply(id, track);
-        }
+        playback.apply_all();
         Ok(())
     }
 
@@ -1673,9 +1739,7 @@ impl JoinControl {
         let mut playback = self.playback.lock().map_err(|_| "playback unavailable")?;
         playback.master_percent = master_percent;
         playback.per_participant = per_participant.clone();
-        for (id, track) in &playback.tracks {
-            playback.apply(id, track);
-        }
+        playback.apply_all();
         Ok(())
     }
 
@@ -1698,6 +1762,7 @@ impl JoinControl {
             .map(|track| (track.id.clone(), track.kind.clone()))
             .collect();
         let previous = std::mem::take(&mut playback.track_owners);
+        let mut removed = Vec::new();
         playback.tracks.retain(|id, track| {
             if owners.contains_key(id) && owners.get(id) == previous.get(id) {
                 return true;
@@ -1706,17 +1771,23 @@ impl JoinControl {
             if let MediaStreamTrack::Audio(audio) = track {
                 audio.set_volume(0.0);
             }
+            removed.push(id.clone());
             false
         });
+        for id in removed {
+            if let Some(live) = playback.track_live.remove(&id) {
+                live.store(false, Ordering::Release);
+            }
+            playback.applied_audio.remove(&id);
+            playback.applied_video.remove(&id);
+        }
         playback.track_owners = owners;
         playback.roster_reconciled = true;
-        for (id, track) in &playback.tracks {
-            playback.apply(id, track);
-        }
+        playback.apply_all();
         Ok(())
     }
 
-    fn add_remote_track(&self, id: String, track: MediaStreamTrack) -> bool {
+    fn add_remote_track(&self, id: String, track: MediaStreamTrack) -> Option<Arc<AtomicBool>> {
         if let Ok(mut playback) = self.playback.lock() {
             if self.is_cancelled()
                 || (playback.roster_reconciled && !playback.track_owners.contains_key(&id))
@@ -1725,24 +1796,35 @@ impl JoinControl {
                 if let MediaStreamTrack::Audio(audio) = &track {
                     audio.set_volume(0.0);
                 }
-                return false;
+                return None;
             }
-            playback.apply(&id, &track);
+            playback.applied_audio.remove(&id);
+            playback.applied_video.remove(&id);
+            playback.apply_track(&id, &track);
+            let live = Arc::new(AtomicBool::new(true));
+            if let Some(prev) = playback.track_live.insert(id.clone(), live.clone()) {
+                prev.store(false, Ordering::Release);
+            }
             playback.tracks.insert(id, track);
-            true
+            Some(live)
         } else {
             track.set_enabled(false);
-            false
+            None
         }
     }
 
     fn remove_remote_track(&self, id: &str) {
-        if let Ok(mut playback) = self.playback.lock()
-            && let Some(track) = playback.tracks.remove(id)
-        {
-            track.set_enabled(false);
-            if let MediaStreamTrack::Audio(audio) = track {
-                audio.set_volume(0.0);
+        if let Ok(mut playback) = self.playback.lock() {
+            if let Some(live) = playback.track_live.remove(id) {
+                live.store(false, Ordering::Release);
+            }
+            playback.applied_audio.remove(id);
+            playback.applied_video.remove(id);
+            if let Some(track) = playback.tracks.remove(id) {
+                track.set_enabled(false);
+                if let MediaStreamTrack::Audio(audio) = track {
+                    audio.set_volume(0.0);
+                }
             }
         }
         if let Ok(mut screens) = self.screens.lock() {
@@ -1763,8 +1845,8 @@ impl JoinControl {
                 muted: false,
             });
         preference.muted = muted;
-        if let Some(track) = playback.tracks.get(id) {
-            playback.apply(id, track);
+        if let Some(track) = playback.tracks.get(id).cloned() {
+            playback.apply_track(id, &track);
         }
         Ok(())
     }
@@ -1838,24 +1920,41 @@ impl NativeSession {
                 .unwrap_or(output_guid.map(str::to_owned));
             (input, output)
         };
-        if let Some(missing) = missing_saved_device(saved.0.as_deref(), saved.1.as_deref()) {
-            return Err(VoiceError::Local(missing));
-        }
-        let joined: JoinResponse = api
+        let prepared_factory = prepare_saved_device_factory(saved.0.as_deref(), saved.1.as_deref())
+            .map_err(VoiceError::Local)?;
+        let joined: JoinResponse = match api
             .post(
                 "join",
                 None,
                 json!({"name":name,"muted":intent.muted,"deafened":intent.deafened,"joinStartedAt":join_started_at}),
             )
             .await
-            .map_err(VoiceError::Media)?;
+        {
+            Ok(joined) => joined,
+            Err(error) => {
+                if let Some(factory) = prepared_factory {
+                    factory.release_platform_adm();
+                }
+                return Err(VoiceError::Media(error));
+            }
+        };
         control.issue(&joined.token);
-        Self::from_join(api, joined, intent, input_guid, output_guid, control).await
+        Self::from_join(
+            prepared_factory,
+            api,
+            joined,
+            intent,
+            input_guid,
+            output_guid,
+            control,
+        )
+        .await
     }
 
     // Keep the issued capability available to callers that must await cleanup
     // even if device/signaling setup fails. Normal joins retain SetupGuard.
     async fn from_join(
+        prepared_factory: Option<PeerConnectionFactory>,
         api: MediaApi,
         joined: JoinResponse,
         intent: AudioIntent,
@@ -1863,11 +1962,17 @@ impl NativeSession {
         output_guid: Option<&str>,
         control: &JoinControl,
     ) -> Result<Self, VoiceError> {
-        let factory = PeerConnectionFactory::default();
-        if !factory.acquire_platform_adm() {
-            detached_leave(api.clone(), joined.token);
-            return Err("native audio devices are unavailable".into());
-        }
+        let factory = match prepared_factory {
+            Some(factory) => factory,
+            None => {
+                let factory = PeerConnectionFactory::default();
+                if !factory.acquire_platform_adm() {
+                    detached_leave(api.clone(), joined.token);
+                    return Err("native audio devices are unavailable".into());
+                }
+                factory
+            }
+        };
         let mut guard = SetupGuard {
             api: api.clone(),
             factory: factory.clone(),
@@ -1959,19 +2064,27 @@ impl NativeSession {
         tokio::spawn(async move {
             while let Some((track_id, track)) = arrivals.recv().await {
                 let arrived = track.clone();
-                if !arrival_control.add_remote_track(track_id.clone(), track) {
+                let Some(live) = arrival_control.add_remote_track(track_id.clone(), track) else {
                     continue;
-                }
+                };
                 match arrived {
                     // Speaking rings follow microphones, never shared sound.
                     MediaStreamTrack::Audio(audio)
                         if arrival_control.track_kind(&track_id).as_deref()
                             != Some(SCREEN_AUDIO) =>
                     {
-                        tokio::spawn(arrival_control.clone().meter_remote_track(track_id, audio));
+                        tokio::spawn(
+                            arrival_control
+                                .clone()
+                                .meter_remote_track(track_id, audio, live),
+                        );
                     }
                     MediaStreamTrack::Video(video) => {
-                        tokio::spawn(arrival_control.clone().render_remote_video(track_id, video));
+                        tokio::spawn(
+                            arrival_control
+                                .clone()
+                                .render_remote_video(track_id, video, live),
+                        );
                     }
                     MediaStreamTrack::Audio(_) => {}
                 }
@@ -2121,7 +2234,13 @@ impl NativeSession {
                 let epoch = capture_gate.live_epoch();
                 if active_epoch != epoch {
                     live_microphone.reset_live_stream();
-                    worker = None; // old recurrent state/OLA must not reach a reopened mic
+                    // Old recurrent state/OLA must not reach a reopened mic;
+                    // reset in place so mute/unmute reuses the compiled ONNX session.
+                    if let Some(active_worker) = worker.as_mut()
+                        && active_worker.reset().await.is_err()
+                    {
+                        worker = None;
+                    }
                     active_epoch = epoch;
                 }
                 if epoch.is_none() {
@@ -3112,11 +3231,19 @@ async fn wait_for_ice(peer: &PeerConnection) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns when ICE itself connected, if a poll observed it before the transport.
+/// Returns when ICE itself connected, if observed before the transport.
 async fn wait_for_connection(peer: &PeerConnection) -> Result<Option<Instant>, String> {
     let deadline = Instant::now() + ICE_TIMEOUT;
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let conn_notify = notify.clone();
+    peer.on_connection_state_change(Some(Box::new(move |_| conn_notify.notify_one())));
+    let ice_notify = notify.clone();
+    peer.on_ice_connection_state_change(Some(Box::new(move |_| ice_notify.notify_one())));
     let mut ice_connected = None;
-    loop {
+    let result = loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if ice_connected.is_none()
             && matches!(
                 peer.ice_connection_state(),
@@ -3126,16 +3253,24 @@ async fn wait_for_connection(peer: &PeerConnection) -> Result<Option<Instant>, S
             ice_connected = Some(Instant::now());
         }
         match peer.connection_state() {
-            PeerConnectionState::Connected => return Ok(ice_connected),
+            PeerConnectionState::Connected => break Ok(ice_connected),
             PeerConnectionState::Failed | PeerConnectionState::Closed => {
-                return Err("Couldn\u{2019}t connect to the call. Check your connection.".into());
+                break Err("Couldn\u{2019}t connect to the call. Check your connection.".into());
             }
-            _ if Instant::now() >= deadline => {
-                return Err("Couldn\u{2019}t connect to the call. Check your connection.".into());
+            _ => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Err(
+                        "Couldn\u{2019}t connect to the call. Check your connection.".into(),
+                    );
+                }
+                let _ = tokio::time::timeout(remaining, notified).await;
             }
-            _ => tokio::time::sleep(Duration::from_millis(20)).await,
         }
-    }
+    };
+    peer.on_connection_state_change(None);
+    peer.on_ice_connection_state_change(None);
+    result
 }
 
 #[cfg(test)]
@@ -3288,7 +3423,7 @@ mod tests {
         };
         control.reconcile_participants(&snapshot).unwrap();
         control.activate().unwrap();
-        control.add_remote_track("old".into(), first.clone());
+        let _ = control.add_remote_track("old".into(), first.clone());
         assert!(!first.enabled());
         let mut next = snapshot;
         next.participants[0].tracks[0].id = "new".into();
@@ -3306,7 +3441,7 @@ mod tests {
             .set_participant_playback_preferences(180, &per_participant)
             .unwrap();
         let departed: MediaStreamTrack = factory.create_device_audio_track("departed").into();
-        control.add_remote_track("old".into(), departed.clone());
+        let _ = control.add_remote_track("old".into(), departed.clone());
         assert!(
             !departed.enabled(),
             "late departed callback must stay silent"
@@ -3316,7 +3451,7 @@ mod tests {
         control
             .set_participant_playback_preferences(180, &per_participant)
             .unwrap();
-        control.add_remote_track("new".into(), replacement.clone());
+        let _ = control.add_remote_track("new".into(), replacement.clone());
         assert!(
             !replacement.enabled(),
             "new track must inherit mute before UI roster update"
@@ -3339,7 +3474,7 @@ mod tests {
             "post-cancel intent cannot reopen playback"
         );
         let late: MediaStreamTrack = factory.create_device_audio_track("late").into();
-        control.add_remote_track("new".into(), late.clone());
+        let _ = control.add_remote_track("new".into(), late.clone());
         assert!(
             !late.enabled(),
             "late callback after cancel must remain silent"
@@ -4111,7 +4246,8 @@ mod tests {
         let (remote_tx, remote_rx) = std::sync::mpsc::channel();
         let callback_control = control.clone();
         client.on_track(Some(Box::new(move |event| {
-            callback_control.add_remote_track("remote-microphone".into(), event.track.clone());
+            let _ =
+                callback_control.add_remote_track("remote-microphone".into(), event.track.clone());
             remote_tx.send(event.track).unwrap();
         })));
         let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 0);
@@ -4806,7 +4942,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("departed".into(), "remote-mid".into());
-        session
+        let _ = session
             .local_control
             .add_remote_track("departed".into(), receiver.clone());
         assert!(session.unsubscribe("departed").await.is_err());

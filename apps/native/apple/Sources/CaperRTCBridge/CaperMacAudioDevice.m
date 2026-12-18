@@ -420,7 +420,17 @@ static OSStatus CaperDeliverCapture(CaperMacAudioDevice *device, AudioUnitRender
     unsigned offset = 0, count = 0;
     BOOL processed = YES;
     int gain = atomic_load_explicit(&device->_gain, memory_order_acquire);
-    if (!device->_syntheticTest) {
+    BOOL publishable = atomic_load_explicit(&device->_publicationEnabled, memory_order_acquire);
+    BOOL needProcessing = comparing || (publishable && gain != 0);
+    if (!needProcessing) {
+        // Skip 100 Hz neural denoising and contour DSP while muted, deafened,
+        // joining, or at 0% gain so idle capture costs ~0% CPU.
+        memset(device->_capture, 0, frames * sizeof(int16_t));
+        memset(device->_captureEpochs, 0, frames * sizeof(uint32_t));
+        device->_processing = (CaperVoiceDSP){0};
+        device->_processingEpoch = 0;
+        processed = NO;
+    } else if (!device->_syntheticTest) {
         // The bounded worker returns post-gain, post-DPDFNet PCM here. It never
         // runs inference on the AUHAL callback or exposes raw capture on lag.
         processed = CaperDenoisePipelineProcess(device->_denoiser, device->_capture,
@@ -615,7 +625,7 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
         BOOL active = input ? self->_recording : self->_playing;
         if (!active) {
             [self disposeInput:input];
-            if (input) { self->_denoiserRate = 0; }
+            if (input && self->_denoiser) { CaperDenoisePipelineReset(self->_denoiser); }
             @synchronized (self) { if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; } }
             switched = YES;
             return;
@@ -623,7 +633,9 @@ static OSStatus CaperOutputCallback(void *context, AudioUnitRenderActionFlags *f
         if (input) { [delegate notifyAudioInputInterrupted]; }
         else { [delegate notifyAudioOutputInterrupted]; }
         [self disposeInput:input];
-        if (input) { self->_denoiserRate = 0; } // A new microphone needs fresh recurrent/OLA state.
+        // A new microphone needs fresh recurrent/OLA state without recompiling
+        // the ONNX model when the hardware sample rate is unchanged.
+        if (input && self->_denoiser) { CaperDenoisePipelineReset(self->_denoiser); }
         @synchronized (self) { if (input) { self->_inputUID = [uid copy]; } else { self->_outputUID = [uid copy]; } }
         switched = [self createUnitForInput:input] && (!active || AudioOutputUnitStart(input ? self->_inputUnit : self->_outputUnit) == noErr);
         if (!switched) {

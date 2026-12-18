@@ -3,122 +3,216 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <complex>
 #include <cstdlib>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr int kHop = 480, kN = 960, kBins = 481, kState = 90228;
-using Complex = std::complex<double>;
+constexpr int kHop = 480, kN = 960, kM = kN / 2, kBins = 481, kState = 90228;
+constexpr float kInvM = 1.0f / static_cast<float>(kM);
+constexpr float kC5_1 = 0.30901699437494745f;
+constexpr float kS5_1 = 0.9510565162951535f;
+constexpr float kC5_2 = -0.8090169943749475f;
+constexpr float kS5_2 = 0.5877852522924731f;
+constexpr float kS3 = 0.8660254037844386f;
 
-// Flat iterative Stockham mixed-radix FFT for N = 960 (= 2^6 * 3 * 5).
-// Immutable twiddle tables are shared across instances; execution uses two
-// caller-owned scratch arrays with zero recursion and zero per-hop allocations.
-struct FlatFftPlan {
-    struct Stage {
-        int radix;
-        int m;
-        int q;
-        std::vector<Complex> stageTwiddles; // [radix * m]
-        std::vector<Complex> radixTwiddles; // [radix * radix]
-    };
-    int n;
-    std::vector<Stage> stages;
+struct Pair {
+    float re;
+    float im;
+};
 
-    FlatFftPlan(int length, bool inverse) : n(length) {
-        const double sign = inverse ? 1.0 : -1.0;
-        const double twoPi = 2.0 * std::acos(-1.0);
-        int remaining = length;
-        int m = 1;
-        while (remaining > 1) {
-            int radix = remaining % 2 == 0 ? 2 : remaining % 3 == 0 ? 3 : remaining % 5 == 0 ? 5 : remaining;
-            int q = remaining / radix;
-            Stage stage{radix, m, q, std::vector<Complex>(radix * m), std::vector<Complex>(radix * radix)};
-            for (int j = 0; j < radix; ++j) {
-                for (int p = 0; p < m; ++p) {
-                    double angle = sign * twoPi * j * p / (radix * m);
-                    stage.stageTwiddles[j * m + p] = {std::cos(angle), std::sin(angle)};
-                }
-                for (int s = 0; s < radix; ++s) {
-                    double angle = sign * twoPi * j * s / radix;
-                    stage.radixTwiddles[s * radix + j] = {std::cos(angle), std::sin(angle)};
-                }
+inline Pair cmul(float ar, float ai, float br, float bi) {
+    return {ar * br - ai * bi, ar * bi + ai * br};
+}
+
+// Single-precision 480-point real-to-complex Stockham FFT (N = 960 = 2 * 5 * 3 * 4 * 4 * 2).
+// Avoids std::complex<double> (__muldc3) and halves the transform size vs complex 960-pt FFT.
+struct RealFftTables {
+    std::array<std::array<float, 4>, 5> fwdR3{}, invR3{};
+    std::array<std::array<float, 6>, 15> fwdR4_15{}, invR4_15{};
+    std::array<std::array<float, 6>, 60> fwdR4_60{}, invR4_60{};
+    std::array<Pair, 240> fwdR2{}, invR2{};
+    std::array<Pair, kM / 2> realTw{};
+    std::array<float, kN> window{};
+    std::array<float, kN> invWindow{};
+
+    RealFftTables() {
+        const double pi = std::acos(-1.0);
+        const double tau = 2.0 * pi;
+        auto fillR3 = [&](auto &dst, double sign) {
+            for (int k = 0; k < 5; ++k) {
+                double base = sign * tau * k / 15.0;
+                dst[k] = {static_cast<float>(std::cos(base)), static_cast<float>(std::sin(base)),
+                          static_cast<float>(std::cos(base * 2.0)), static_cast<float>(std::sin(base * 2.0))};
             }
-            stages.push_back(std::move(stage));
-            m *= radix;
-            remaining = q;
-        }
-    }
-
-    // Transforms `bufA` using `bufB` as scratch and returns pointer to the buffer holding the result.
-    const Complex *execute(std::array<Complex, kN> &bufA, std::array<Complex, kN> &bufB) const {
-        Complex *src = bufA.data();
-        Complex *dst = bufB.data();
-        for (const auto &stage : stages) {
-            const int r = stage.radix;
-            const int m = stage.m;
-            const int q = stage.q;
-            const Complex *st = stage.stageTwiddles.data();
-            const Complex *rt = stage.radixTwiddles.data();
-            if (r == 2) {
-                for (int k = 0; k < q; ++k) {
-                    const Complex *in0 = src + k * m;
-                    const Complex *in1 = src + (q + k) * m;
-                    Complex *out0 = dst + (k * 2) * m;
-                    Complex *out1 = dst + (k * 2 + 1) * m;
-                    for (int p = 0; p < m; ++p) {
-                        Complex a = in0[p];
-                        Complex b = in1[p] * st[m + p];
-                        out0[p] = a + b;
-                        out1[p] = a - b;
-                    }
-                }
-            } else {
-                std::array<Complex, 8> v{};
-                for (int k = 0; k < q; ++k) {
-                    for (int p = 0; p < m; ++p) {
-                        v[0] = src[k * m + p];
-                        for (int j = 1; j < r; ++j) {
-                            v[j] = src[(j * q + k) * m + p] * st[j * m + p];
-                        }
-                        for (int s = 0; s < r; ++s) {
-                            Complex sum = v[0];
-                            const Complex *row = rt + s * r;
-                            for (int j = 1; j < r; ++j) {
-                                sum += v[j] * row[j];
-                            }
-                            dst[(k * r + s) * m + p] = sum;
-                        }
-                    }
-                }
+        };
+        auto fillR4 = [&](auto &dst, int l, double sign) {
+            double denom = static_cast<double>(l * 4);
+            for (int k = 0; k < l; ++k) {
+                double base = sign * tau * k / denom;
+                dst[k] = {static_cast<float>(std::cos(base)), static_cast<float>(std::sin(base)),
+                          static_cast<float>(std::cos(base * 2.0)), static_cast<float>(std::sin(base * 2.0)),
+                          static_cast<float>(std::cos(base * 3.0)), static_cast<float>(std::sin(base * 3.0))};
             }
-            std::swap(src, dst);
+        };
+        auto fillR2 = [&](auto &dst, double sign) {
+            for (int k = 0; k < 240; ++k) {
+                double angle = sign * tau * k / 480.0;
+                dst[k] = {static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
+            }
+        };
+        fillR3(fwdR3, -1.0);
+        fillR3(invR3, 1.0);
+        fillR4(fwdR4_15, 15, -1.0);
+        fillR4(invR4_15, 15, 1.0);
+        fillR4(fwdR4_60, 60, -1.0);
+        fillR4(invR4_60, 60, 1.0);
+        fillR2(fwdR2, -1.0);
+        fillR2(invR2, 1.0);
+        for (int k = 0; k < kM / 2; ++k) {
+            double angle = -tau * k / static_cast<double>(kN);
+            realTw[k] = {static_cast<float>(std::cos(angle)), static_cast<float>(std::sin(angle))};
         }
-        return src;
+        for (int i = 0; i < kN; ++i) {
+            double sine = std::sin(pi * (i + 0.5) / kN);
+            float w = static_cast<float>(std::sin((pi / 2.0) * sine * sine));
+            window[i] = w;
+            invWindow[i] = w * kInvM;
+        }
     }
 };
 
-const FlatFftPlan &sharedForwardPlan() {
-    static const FlatFftPlan plan(kN, false);
-    return plan;
+const RealFftTables &sharedTables() {
+    static const RealFftTables tables;
+    return tables;
 }
 
-const FlatFftPlan &sharedInversePlan() {
-    static const FlatFftPlan plan(kN, true);
-    return plan;
+inline void stageR5(const Pair *src, Pair *dst, bool inverse) {
+    const float s1 = inverse ? kS5_1 : -kS5_1;
+    const float s2 = inverse ? kS5_2 : -kS5_2;
+    for (int g = 0; g < 96; ++g) {
+        const Pair x0 = src[g];
+        const Pair x1 = src[g + 96];
+        const Pair x2 = src[g + 192];
+        const Pair x3 = src[g + 288];
+        const Pair x4 = src[g + 384];
+
+        const float t1r = x1.re + x4.re, t1i = x1.im + x4.im;
+        const float t2r = x2.re + x3.re, t2i = x2.im + x3.im;
+        const float t3r = x1.re - x4.re, t3i = x1.im - x4.im;
+        const float t4r = x2.re - x3.re, t4i = x2.im - x3.im;
+
+        const float m1r = x0.re + kC5_1 * t1r + kC5_2 * t2r;
+        const float m1i = x0.im + kC5_1 * t1i + kC5_2 * t2i;
+        const float m2r = x0.re + kC5_2 * t1r + kC5_1 * t2r;
+        const float m2i = x0.im + kC5_2 * t1i + kC5_1 * t2i;
+
+        const float n1r = s1 * t3r + s2 * t4r;
+        const float n1i = s1 * t3i + s2 * t4i;
+        const float n2r = s2 * t3r - s1 * t4r;
+        const float n2i = s2 * t3i - s1 * t4i;
+
+        const int o = g * 5;
+        dst[o] = {x0.re + t1r + t2r, x0.im + t1i + t2i};
+        dst[o + 1] = {m1r - n1i, m1i + n1r};
+        dst[o + 4] = {m1r + n1i, m1i - n1r};
+        dst[o + 2] = {m2r - n2i, m2i + n2r};
+        dst[o + 3] = {m2r + n2i, m2i - n2r};
+    }
 }
 
-std::vector<float> parseState(const std::string &csv) {
+inline void stageR3(const Pair *src, Pair *dst, const std::array<std::array<float, 4>, 5> &tw, bool inverse) {
+    const float s3 = inverse ? kS3 : -kS3;
+    for (int g = 0; g < 32; ++g) {
+        const int s0 = g * 5, s1 = (g + 32) * 5, s2 = (g + 64) * 5, d0 = g * 15;
+        for (int k = 0; k < 5; ++k) {
+            const Pair x0 = src[s0 + k];
+            const Pair x1 = cmul(src[s1 + k].re, src[s1 + k].im, tw[k][0], tw[k][1]);
+            const Pair x2 = cmul(src[s2 + k].re, src[s2 + k].im, tw[k][2], tw[k][3]);
+
+            const float t1r = x1.re + x2.re, t1i = x1.im + x2.im;
+            const float t2r = (x1.re - x2.re) * s3, t2i = (x1.im - x2.im) * s3;
+            const float mr = x0.re - 0.5f * t1r, mi = x0.im - 0.5f * t1i;
+
+            dst[d0 + k] = {x0.re + t1r, x0.im + t1i};
+            dst[d0 + k + 5] = {mr - t2i, mi + t2r};
+            dst[d0 + k + 10] = {mr + t2i, mi - t2r};
+        }
+    }
+}
+
+template <int L>
+inline void stageR4(const Pair *src, Pair *dst, const std::array<std::array<float, 6>, L> &tw, bool inverse) {
+    constexpr int kNextL = L * 4;
+    constexpr int kSCount = kM / kNextL;
+    for (int g = 0; g < kSCount; ++g) {
+        const int s0 = g * L, s1 = (g + kSCount) * L, s2 = (g + 2 * kSCount) * L, s3 = (g + 3 * kSCount) * L;
+        const int d0 = g * kNextL;
+        for (int k = 0; k < L; ++k) {
+            const Pair x0 = src[s0 + k];
+            const Pair x1 = cmul(src[s1 + k].re, src[s1 + k].im, tw[k][0], tw[k][1]);
+            const Pair x2 = cmul(src[s2 + k].re, src[s2 + k].im, tw[k][2], tw[k][3]);
+            const Pair x3 = cmul(src[s3 + k].re, src[s3 + k].im, tw[k][4], tw[k][5]);
+
+            const float a0r = x0.re + x2.re, a0i = x0.im + x2.im;
+            const float a1r = x0.re - x2.re, a1i = x0.im - x2.im;
+            const float a2r = x1.re + x3.re, a2i = x1.im + x3.im;
+            const float a3r = x1.re - x3.re, a3i = x1.im - x3.im;
+
+            dst[d0 + k] = {a0r + a2r, a0i + a2i};
+            dst[d0 + k + 2 * L] = {a0r - a2r, a0i - a2i};
+            if (inverse) {
+                dst[d0 + k + L] = {a1r - a3i, a1i + a3r};
+                dst[d0 + k + 3 * L] = {a1r + a3i, a1i - a3r};
+            } else {
+                dst[d0 + k + L] = {a1r + a3i, a1i - a3r};
+                dst[d0 + k + 3 * L] = {a1r - a3i, a1i + a3r};
+            }
+        }
+    }
+}
+
+inline void stageR2_240(const Pair *src, Pair *dst, const std::array<Pair, 240> &tw) {
+    for (int k = 0; k < 240; ++k) {
+        const Pair a = src[k];
+        const Pair t = cmul(src[k + 240].re, src[k + 240].im, tw[k].re, tw[k].im);
+        dst[k] = {a.re + t.re, a.im + t.im};
+        dst[k + 240] = {a.re - t.re, a.im - t.im};
+    }
+}
+
+inline void fft480(const RealFftTables &tables, Pair *bufA, Pair *bufB, bool inverse) {
+    stageR5(bufA, bufB, inverse);
+    if (inverse) {
+        stageR3(bufB, bufA, tables.invR3, true);
+        stageR4<15>(bufA, bufB, tables.invR4_15, true);
+        stageR4<60>(bufB, bufA, tables.invR4_60, true);
+        stageR2_240(bufA, bufB, tables.invR2);
+    } else {
+        stageR3(bufB, bufA, tables.fwdR3, false);
+        stageR4<15>(bufA, bufB, tables.fwdR4_15, false);
+        stageR4<60>(bufB, bufA, tables.fwdR4_60, false);
+        stageR2_240(bufA, bufB, tables.fwdR2);
+    }
+}
+
+std::vector<float> parseState(const char *csv) {
     std::vector<float> values;
-    std::istringstream input(csv);
-    std::string token;
-    while (std::getline(input, token, ',')) values.push_back(std::stof(token));
+    values.reserve(512);
+    const char *p = csv;
+    while (p && *p) {
+        char *end = nullptr;
+        float val = std::strtof(p, &end);
+        if (end == p) throw std::runtime_error("Invalid model state metadata");
+        values.push_back(val);
+        while (*end == ',' || *end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') ++end;
+        p = end;
+    }
     return values;
 }
+
 Ort::Env &sharedEnv() {
     static Ort::Env *env = new Ort::Env(ORT_LOGGING_LEVEL_WARNING, "Caper microphone");
     return *env;
@@ -129,10 +223,10 @@ struct CaperDpdfnet {
     Ort::SessionOptions options;
     Ort::Session session{nullptr};
     Ort::MemoryInfo memory{Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)};
-    const FlatFftPlan &forward{sharedForwardPlan()};
-    const FlatFftPlan &inverse{sharedInversePlan()};
-    std::array<float, kN> analysis{}, ola{}, window{};
-    std::array<Complex, kN> fftBufA{}, fftBufB{};
+    Ort::RunOptions runOptions{nullptr};
+    std::array<float, kN> analysis{};
+    std::array<float, kHop> ola{};
+    std::array<Pair, kM> fftA{}, fftB{};
     std::array<float, kBins * 2> spec{};
     std::array<float, kBins * 2> enhanced{};
     std::vector<float> stateA;
@@ -151,8 +245,14 @@ struct CaperDpdfnet {
     bool primed = false;
 
     explicit CaperDpdfnet(const char *modelPath) {
+        (void)sharedTables();
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
         options.SetIntraOpNumThreads(1);
+        options.SetInterOpNumThreads(1);
+        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        options.AddConfigEntry("session.inter_op.allow_spinning", "0");
+        options.AddConfigEntry("session.set_denormal_as_zero", "1");
         session = Ort::Session(sharedEnv(), modelPath, options);
         auto metadata = session.GetModelMetadata();
         auto allocator = Ort::AllocatorWithDefaultOptions();
@@ -170,10 +270,6 @@ struct CaperDpdfnet {
         stateA = initialState;
         stateB.assign(kState, 0.f);
 
-        for (int i = 0; i < kN; ++i) {
-            double sine = std::sin(std::acos(-1.) * (i + 0.5) / kN);
-            window[i] = std::sin(std::acos(-1.) / 2 * sine * sine);
-        }
         // First-run graph compilation must not delay a live capture hop. Warm
         // against a separate initial state so it cannot alter live recurrence,
         // and capture the exact output shapes for zero-allocation inference.
@@ -183,7 +279,7 @@ struct CaperDpdfnet {
             Ort::Value::CreateTensor<float>(memory, silence.data(), silence.size(), specShape.data(), specShape.size()),
             Ort::Value::CreateTensor<float>(memory, warmState.data(), warmState.size(), stateShape.data(), stateShape.size())};
         const char *inputNames[] = {"spec", "state_in"}, *outputNames[] = {"spec_e", "state_out"};
-        auto warmOutputs = session.Run(Ort::RunOptions{nullptr}, inputNames, warmInputs.data(), 2, outputNames, 2);
+        auto warmOutputs = session.Run(runOptions, inputNames, warmInputs.data(), 2, outputNames, 2);
         if (warmOutputs.size() != 2 ||
             warmOutputs[0].GetTensorTypeAndShapeInfo().GetElementCount() != kBins * 2 ||
             warmOutputs[1].GetTensorTypeAndShapeInfo().GetElementCount() != kState)
@@ -214,29 +310,73 @@ struct CaperDpdfnet {
         static constexpr const char *kOutputNames[] = {"spec_e", "state_out"};
         auto &inputs = statePhase == 0 ? inputs0 : inputs1;
         auto &outputs = statePhase == 0 ? outputs0 : outputs1;
-        session.Run(Ort::RunOptions{nullptr}, kInputNames, inputs.data(), 2, kOutputNames, outputs.data(), 2);
+        session.Run(runOptions, kInputNames, inputs.data(), 2, kOutputNames, outputs.data(), 2);
         statePhase ^= 1;
     }
 
     void process(const float input[kHop], float output[kHop]) {
+        const auto &tables = sharedTables();
         std::move(analysis.begin() + kHop, analysis.end(), analysis.begin());
         std::copy_n(input, kHop, analysis.begin() + kHop);
-        for (int i = 0; i < kN; ++i) fftBufA[i] = {analysis[i] * window[i], 0};
-        const Complex *fwd = forward.execute(fftBufA, fftBufB);
-        for (int i = 0; i < kBins; ++i) {
-            spec[i * 2] = static_cast<float>(fwd[i].real());
-            spec[i * 2 + 1] = static_cast<float>(fwd[i].imag());
+
+        for (int m = 0; m < kM; ++m) {
+            const int i0 = m * 2;
+            fftA[m] = {analysis[i0] * tables.window[i0], analysis[i0 + 1] * tables.window[i0 + 1]};
         }
+        fft480(tables, fftA.data(), fftB.data(), false);
+
+        spec[0] = fftB[0].re + fftB[0].im;
+        spec[1] = 0.0f;
+        spec[kM * 2] = fftB[0].re - fftB[0].im;
+        spec[kM * 2 + 1] = 0.0f;
+        spec[kM] = fftB[kM / 2].re;
+        spec[kM + 1] = -fftB[kM / 2].im;
+        for (int k = 1; k < kM / 2; ++k) {
+            const Pair z = fftB[k];
+            const Pair mr = fftB[kM - k];
+            const float er = 0.5f * (z.re + mr.re);
+            const float ei = 0.5f * (z.im - mr.im);
+            const float or_ = 0.5f * (z.im + mr.im);
+            const float oi = -0.5f * (z.re - mr.re);
+            const Pair t = cmul(or_, oi, tables.realTw[k].re, tables.realTw[k].im);
+            spec[k * 2] = er + t.re;
+            spec[k * 2 + 1] = ei + t.im;
+            const int mirror = kM - k;
+            spec[mirror * 2] = er - t.re;
+            spec[mirror * 2 + 1] = -(ei - t.im);
+        }
+
         infer();
-        fftBufA.fill(0);
-        for (int i = 0; i < kBins; ++i) fftBufA[i] = {enhanced[i * 2], enhanced[i * 2 + 1]};
-        for (int i = 1; i < kBins - 1; ++i) fftBufA[kN - i] = std::conj(fftBufA[i]);
-        const Complex *inv = inverse.execute(fftBufA, fftBufB);
-        for (int i = 0; i < kHop; ++i) {
-            output[i] = ola[i] + static_cast<float>(inv[i].real() / kN) * window[i];
-            ola[i] = static_cast<float>(inv[i + kHop].real() / kN) * window[i + kHop];
-            if (!std::isfinite(output[i])) throw std::runtime_error("Invalid denoised sample");
-            if (!primed) output[i] = 0;
+
+        fftA[0] = {0.5f * (enhanced[0] + enhanced[kM * 2]), 0.5f * (enhanced[0] - enhanced[kM * 2])};
+        fftA[kM / 2] = {enhanced[kM], -enhanced[kM + 1]};
+        for (int k = 1; k < kM / 2; ++k) {
+            const int mirror = kM - k;
+            const float xkr = enhanced[k * 2], xki = enhanced[k * 2 + 1];
+            const float xmr = enhanced[mirror * 2], xmi = enhanced[mirror * 2 + 1];
+            const float er = 0.5f * (xkr + xmr);
+            const float ei = 0.5f * (xki - xmi);
+            const float dr = 0.5f * (xkr - xmr);
+            const float di = 0.5f * (xki + xmi);
+            const Pair o = cmul(dr, di, tables.realTw[k].re, -tables.realTw[k].im);
+            fftA[k] = {er - o.im, ei + o.re};
+            fftA[mirror] = {er + o.im, o.re - ei};
+        }
+
+        fft480(tables, fftA.data(), fftB.data(), true);
+
+        constexpr int kHalfM = kHop / 2;
+        for (int m = 0; m < kHalfM; ++m) {
+            const int i0 = m * 2, i1 = i0 + 1;
+            const float out0 = ola[i0] + fftB[m].re * tables.invWindow[i0];
+            const float out1 = ola[i1] + fftB[m].im * tables.invWindow[i1];
+            ola[i0] = fftB[m + kHalfM].re * tables.invWindow[i0 + kHop];
+            ola[i1] = fftB[m + kHalfM].im * tables.invWindow[i1 + kHop];
+            if (!std::isfinite(out0) || !std::isfinite(out1)) {
+                throw std::runtime_error("Invalid denoised sample");
+            }
+            output[i0] = primed ? out0 : 0.0f;
+            output[i1] = primed ? out1 : 0.0f;
         }
         primed = true;
     }

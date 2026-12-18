@@ -48,24 +48,27 @@ namespace {
 // found"). Probe once so the SDP does not advertise decode support the
 // internal decoder cannot deliver.
 bool IsInternalH264DecoderAvailable() {
-  if (!webrtc::H264Decoder::IsSupported()) {
-    RTC_LOG(LS_WARNING) << "Internal H264 decoder not compiled in "
-                           "(WEBRTC_USE_H264 off)";
-    return false;
-  }
-  auto decoder = webrtc::H264Decoder::Create();
-  if (!decoder) {
-    RTC_LOG(LS_WARNING) << "H264Decoder::Create() returned null";
-    return false;
-  }
-  webrtc::VideoDecoder::Settings settings;
-  settings.set_codec_type(webrtc::kVideoCodecH264);
-  if (!decoder->Configure(settings)) {
-    RTC_LOG(LS_WARNING) << "Internal H264 decoder failed to configure; "
-                           "FFmpeg likely lacks the H.264 codec";
-    return false;
-  }
-  return true;
+  static const bool available = []() {
+    if (!webrtc::H264Decoder::IsSupported()) {
+      RTC_LOG(LS_WARNING) << "Internal H264 decoder not compiled in "
+                             "(WEBRTC_USE_H264 off)";
+      return false;
+    }
+    auto decoder = webrtc::H264Decoder::Create();
+    if (!decoder) {
+      RTC_LOG(LS_WARNING) << "H264Decoder::Create() returned null";
+      return false;
+    }
+    webrtc::VideoDecoder::Settings settings;
+    settings.set_codec_type(webrtc::kVideoCodecH264);
+    if (!decoder->Configure(settings)) {
+      RTC_LOG(LS_WARNING) << "Internal H264 decoder failed to configure; "
+                             "FFmpeg likely lacks the H.264 codec";
+      return false;
+    }
+    return true;
+  }();
+  return available;
 }
 }  // namespace
 

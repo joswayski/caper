@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { test } from "vitest";
 import * as ort from "onnxruntime-web";
-import { DpdfnetStream } from "../../public/audio/dpdfnet8-v2/dsp.js";
+import { DpdfnetStream } from "../../public/audio/dpdfnet8-v2/dsp-v2.js";
 
 const assets = new URL("../../public/audio/dpdfnet8-v2/", import.meta.url);
 
@@ -66,7 +66,7 @@ test("pinned DPDFNet-8 model performs stateful inference on real spectra", async
 });
 
 async function loadWorklet() {
-  const code = await readFile(new URL("worklet-v4.js", assets), "utf8");
+  const code = await readFile(new URL("worklet-v5.js", assets), "utf8");
   const messages: unknown[] = [];
   let Processor: any;
   new Function("AudioWorkletProcessor", "registerProcessor", code)(

@@ -360,6 +360,30 @@ export class PublicCallClient {
   }
 
   /** Carry user intent to a new channel without sharing session capabilities or media. */
+  /** Detaches any warmed or in-flight DPDFNet worker before destroy() so a
+   * replacement client (e.g. joining a different channel) can adopt it without
+   * compiling the WASM+ONNX runtime twice. */
+  detachPreparedNoise() {
+    return this.dpdfnet.detach();
+  }
+
+  adoptPreparedNoise(prepared: ReturnType<DpdfnetPreparation["detach"]>) {
+    this.dpdfnet.adopt(prepared);
+  }
+
+  /** Suspend the capture AudioContext + DPDFNet worker while muted or deafened
+   * (unless mic monitoring is active) so neural denoising burns 0% CPU when muted. */
+  private syncCapturePower() {
+    const microphone = this.senders.get("microphone")?.track;
+    const capture = microphone ? this.captures.get(microphone) : undefined;
+    if (!capture) return;
+    if (this.monitoring || (this.readyToTalk && !this.muted && !this.deafened)) {
+      void capture.resume();
+    } else {
+      void capture.pause();
+    }
+  }
+
   copyAudioPreferencesFrom(previous: PublicCallClient) {
     this.muted = previous.muted;
     this.deafened = previous.deafened;
@@ -771,6 +795,7 @@ export class PublicCallClient {
     this.phase = "connected";
     // Monitoring has already detached the public sender; only its private return uses audio.
     if (microphone) microphone.enabled = this.monitoring || !this.muted;
+    this.syncCapturePower();
     this.joinTiming = {
       join: `${label} in ${(performance.now() - started).toFixed(0)} ms${warm ? " · pre-connected" : ""}`,
       microphoneMs,
@@ -875,6 +900,9 @@ export class PublicCallClient {
     this.pushedSnapshotVersion++;
     this.pollAgain = true;
     // Roster presentation is independent of slow SDP work and our own writes.
+    const changed =
+      this.sessionStartedAt !== snapshot.sessionStartedAt ||
+      !participantsEqual(this.participants, snapshot.participants);
     this.sessionStartedAt = snapshot.sessionStartedAt;
     this.setParticipants(snapshot.participants);
     if (this.phase === "connected") {
@@ -884,7 +912,7 @@ export class PublicCallClient {
       if (self && (self.muted !== this.muted || self.deafened !== this.deafened)) {
         void this.setState().catch((error) => this.emit(message(error)));
       }
-      this.emit();
+      if (changed) this.emit();
     }
   }
 
@@ -1288,6 +1316,7 @@ export class PublicCallClient {
     this.muted = muted;
     const microphone = this.senders.get("microphone")?.track;
     if (microphone) microphone.enabled = this.readyToTalk && !muted;
+    this.syncCapturePower();
     this.emit();
     await this.serializeMedia(async () => {
       const current = this.senders.get("microphone");
@@ -1312,6 +1341,7 @@ export class PublicCallClient {
     this.deafened = deafened;
     const microphone = this.senders.get("microphone")?.track;
     if (microphone) microphone.enabled = this.readyToTalk && !this.muted;
+    this.syncCapturePower();
     this.emit();
     await this.serializeMedia(async () => {
       const current = this.senders.get("microphone");
@@ -1349,12 +1379,14 @@ export class PublicCallClient {
     const microphone = this.senders.get("microphone")?.track;
     // Silence immediately, before asynchronous sender detachment.
     if (microphone && monitoring) microphone.enabled = false;
+    this.syncCapturePower();
     this.emit();
     await this.serializeMedia(async () => {
       const current = this.senders.get("microphone");
       if (!current?.track) return;
       await current.sender.replaceTrack(this.muted || this.monitoring ? null : current.track);
       current.track.enabled = this.monitoring || !this.muted;
+      this.syncCapturePower();
     });
     // State synchronization is best-effort: local testing must work even when
     // the channel control plane is temporarily unavailable.
@@ -1716,6 +1748,7 @@ export class PublicCallClient {
         this.listeningReason = undefined;
         if (this.microphoneStatus === LISTENING_STATUS) this.microphoneStatus = undefined;
         if (old) this.stopMicrophone(old);
+        this.syncCapturePower();
         this.emit();
         // Others stop seeing this call as listening (the call itself stays muted).
         if (wasListening && this.token) void this.setState().catch((error) => this.emit(message(error)));
@@ -2147,6 +2180,9 @@ export class PublicCallClient {
         if (snapshot.revision !== undefined) this.latestRevision = snapshot.revision;
         if (pushedVersion !== this.pushedSnapshotVersion) continue;
         // ontrack uses the roster to associate arriving media with its owner.
+        const prevStartedAt = this.sessionStartedAt;
+        const prevParticipants = this.participants;
+        const prevScreenShare = this.screenShare;
         this.sessionStartedAt = snapshot.sessionStartedAt;
         this.setParticipants(snapshot.participants);
         this.reconcileScreenShare();
@@ -2180,7 +2216,13 @@ export class PublicCallClient {
         } else if (!batched) unavailable = true;
         if (pushedVersion !== this.pushedSnapshotVersion) continue;
         this.retryUnavailable(unavailable, generation);
-        if (generation === this.generation) {
+        const changed =
+          prevStartedAt !== this.sessionStartedAt ||
+          prevScreenShare !== this.screenShare ||
+          departed.length > 0 ||
+          missing.length > 0 ||
+          !participantsEqual(prevParticipants, snapshot.participants);
+        if (generation === this.generation && changed) {
           this.emit();
         }
       }
@@ -2395,4 +2437,34 @@ export class PublicCallClient {
     if (!this.pc) throw new Error("There is no active media session.");
     return this.pc;
   }
+}
+
+function participantsEqual(a: CallSnapshot["participants"], b: CallSnapshot["participants"]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.id !== right.id ||
+      left.name !== right.name ||
+      left.avatarId !== right.avatarId ||
+      left.avatarAsset !== right.avatarAsset ||
+      left.avatarUrl !== right.avatarUrl ||
+      left.muted !== right.muted ||
+      left.deafened !== right.deafened ||
+      left.listening !== right.listening ||
+      left.sharing !== right.sharing ||
+      left.own !== right.own ||
+      left.tracks.length !== right.tracks.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < left.tracks.length; j++) {
+      const lt = left.tracks[j];
+      const rt = right.tracks[j];
+      if (lt.id !== rt.id || lt.kind !== rt.kind) return false;
+    }
+  }
+  return true;
 }

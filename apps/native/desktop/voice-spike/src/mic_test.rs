@@ -77,13 +77,15 @@ struct TestDevices {
 impl TestDevices {
     fn ensure_factories(&mut self) -> (&PeerConnectionFactory, &PeerConnectionFactory) {
         if self.input.is_none() {
-            let input = PeerConnectionFactory::default();
+            // Local microphone loopback never leaves this host; restrict ICE to
+            // loopback instead of probing every NIC/VPN/virtual adapter.
+            let input = PeerConnectionFactory::loopback_only();
             input.set_adm_recording_enabled(false);
             input.set_adm_playout_enabled(false);
             self.input = Some(input);
         }
         if self.output.is_none() {
-            let output = PeerConnectionFactory::default();
+            let output = PeerConnectionFactory::loopback_only();
             output.set_adm_recording_enabled(false);
             output.set_adm_playout_enabled(false);
             self.output = Some(output);
@@ -494,7 +496,7 @@ impl MicTestControl {
             input.release_platform_adm();
             devices.input_acquired = false;
         }
-        let input = PeerConnectionFactory::default();
+        let input = PeerConnectionFactory::loopback_only();
         input.set_adm_recording_enabled(false);
         input.set_adm_playout_enabled(false);
         devices.input = Some(input);
@@ -504,7 +506,7 @@ impl MicTestControl {
             output.release_platform_adm();
             devices.output_acquired = false;
         }
-        let output = PeerConnectionFactory::default();
+        let output = PeerConnectionFactory::loopback_only();
         output.set_adm_recording_enabled(false);
         output.set_adm_playout_enabled(false);
         devices.output = Some(output);
@@ -956,8 +958,16 @@ impl MicTest {
             .set_remote_description(answer)
             .await
             .map_err(|error| error.to_string())?;
+        let state_notify = Arc::new(tokio::sync::Notify::new());
+        let sender_notify = state_notify.clone();
+        sender.on_connection_state_change(Some(Box::new(move |_| sender_notify.notify_one())));
+        let receiver_notify = state_notify.clone();
+        receiver.on_connection_state_change(Some(Box::new(move |_| receiver_notify.notify_one())));
         let connected = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
+                let state_changed = state_notify.notified();
+                tokio::pin!(state_changed);
+                state_changed.as_mut().enable();
                 control.ensure_active()?;
                 if sender.connection_state() == PeerConnectionState::Connected && receiver.connection_state() == PeerConnectionState::Connected {
                     return Ok::<_, String>(());
@@ -965,10 +975,13 @@ impl MicTest {
                 tokio::select! {
                     Some(candidate) = sender_candidates.recv() => sender.add_ice_candidate(candidate).await.map_err(|error| error.to_string())?,
                     Some(candidate) = receiver_candidates.recv() => receiver.add_ice_candidate(candidate).await.map_err(|error| error.to_string())?,
-                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                    () = &mut state_changed => {},
+                    () = control.gate_notify().notified() => {},
                 }
             }
         }).await.map_err(|_| "local microphone test connection timed out".to_owned())?;
+        sender.on_connection_state_change(None);
+        receiver.on_connection_state_change(None);
         connected?;
         let track = tokio::time::timeout(Duration::from_secs(2), tracks_rx.recv())
             .await

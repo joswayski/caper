@@ -1860,6 +1860,7 @@ impl App {
                     self.arm_typing();
                 }
                 live::Update::Voice => self.voice_changed(),
+                live::Update::VoiceSpeaking => self.call_tick(),
                 live::Update::Notified => {
                     self.close_attachment_editor();
                     self.close_viewer();

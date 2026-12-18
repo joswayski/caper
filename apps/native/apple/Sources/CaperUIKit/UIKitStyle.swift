@@ -87,9 +87,21 @@ enum UIKitStyle {
         return label
     }
 
+    @MainActor private static let resizedIcons = NSCache<NSString, UIImage>()
+
     /// A Lucide icon from the app's asset catalog, tinted like text.
     static func icon(_ name: String) -> UIImage? {
         UIImage(named: "caper-\(name)")?.withRenderingMode(.alwaysTemplate)
+    }
+
+    /// Cached resized Lucide icon so 10 Hz speaking renders never re-rasterize
+    /// icons via UIGraphicsImageRenderer on the main thread.
+    @MainActor static func icon(_ name: String, size: CGFloat) -> UIImage? {
+        let key = "\(name)@\(size)" as NSString
+        if let cached = resizedIcons.object(forKey: key) { return cached }
+        guard let rendered = icon(name)?.resized(to: size) else { return nil }
+        resizedIcons.setObject(rendered, forKey: key)
+        return rendered
     }
 
     /// A hovered or pressed row (macOS's hoverWash).
