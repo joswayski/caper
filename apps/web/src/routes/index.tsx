@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader, setResponseHeader } from "@tanstack/react-start/server";
 import { getInitialAccount } from "../account/server";
-import { detectDownloadPlatform } from "../downloads";
+import { detectDownloadPlatform, type DownloadSizes, fetchDownloadSizes } from "../downloads";
 import Home from "../pages/Home";
 import { fetchHighlights, type LatestChange } from "../release-highlights";
 
@@ -35,6 +35,32 @@ const getLatestChanges = createServerFn({ method: "GET" }).handler(async (): Pro
   return highlights?.changes.length ? highlights.changes : __LATEST_CHANGES__;
 });
 
+// Sizes change only when a native release publishes; GitHub allows 60
+// unauthenticated requests an hour, so each pod asks at most every 10 minutes.
+const SIZES_TTL_MS = 10 * 60_000;
+let sizes: { at: number; value: DownloadSizes } | undefined;
+let refreshingSizes: Promise<void> | undefined;
+
+function refreshSizes() {
+  refreshingSizes ??= fetchDownloadSizes(AbortSignal.timeout(HIGHLIGHTS_TIMEOUT_MS))
+    .then((value) => {
+      sizes = { at: Date.now(), value };
+    })
+    .catch(() => {
+      sizes = { at: Date.now(), value: sizes?.value ?? {} };
+    })
+    .finally(() => {
+      refreshingSizes = undefined;
+    });
+  return refreshingSizes;
+}
+
+const getDownloadSizes = createServerFn({ method: "GET" }).handler(async (): Promise<DownloadSizes> => {
+  if (!sizes) await refreshSizes();
+  else if (Date.now() - sizes.at > SIZES_TTL_MS) void refreshSizes();
+  return sizes?.value ?? {};
+});
+
 const getDownloadPlatform = createServerFn({ method: "GET" }).handler(() => {
   setResponseHeader("Vary", "User-Agent, Sec-CH-UA-Platform, Sec-CH-UA-Mobile");
   setResponseHeader("Accept-CH", "Sec-CH-UA-Platform, Sec-CH-UA-Mobile");
@@ -48,12 +74,13 @@ const getDownloadPlatform = createServerFn({ method: "GET" }).handler(() => {
 
 export const Route = createFileRoute("/")({
   loader: async () => {
-    const [account, downloadPlatform, latestChanges] = await Promise.all([
+    const [account, downloadPlatform, latestChanges, downloadSizes] = await Promise.all([
       getInitialAccount(),
       getDownloadPlatform(),
       getLatestChanges(),
+      getDownloadSizes(),
     ]);
-    return { account, downloadPlatform, initialNow: Date.now(), latestChanges };
+    return { account, downloadPlatform, downloadSizes, initialNow: Date.now(), latestChanges };
   },
   component: HomeRoute,
 });

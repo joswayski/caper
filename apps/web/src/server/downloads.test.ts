@@ -6,9 +6,11 @@ import { test } from "vitest";
 import {
   detectDownloadPlatform,
   downloads,
+  formatDownloadSize,
   intelMacDownload,
   linuxDownloads,
   mobileBetas,
+  parseDownloadSizes,
   playTestingUrl,
 } from "../downloads.ts";
 import Home from "../pages/Home";
@@ -95,6 +97,7 @@ test("each homepage offers only its own platform: direct links except for the Li
           initialNow: 0,
           latestChanges: [],
           downloadPlatform: platform,
+          downloadSizes: {},
         }),
       }),
     );
@@ -115,6 +118,34 @@ test("each homepage offers only its own platform: direct links except for the Li
     assert.doesNotMatch(actions, /<select|available for/i);
     assert.equal(actions.includes("Download for Linux"), platform === "linux" || platform === "linux-deb");
   }
+});
+
+test("the download button shows its file's size from the release", () => {
+  const sizes = parseDownloadSizes({
+    assets: [
+      { browser_download_url: downloads.macos.url, size: 46_729_039 },
+      { browser_download_url: downloads.windows.url, size: 4_949_957 },
+    ],
+  });
+  assert.equal(formatDownloadSize(sizes[downloads.windows.url]), "4.9 MB");
+  const router = createRouter({
+    routeTree: createRootRoute(),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    isServer: true,
+  });
+  const markup = renderToStaticMarkup(
+    createElement(RouterContextProvider, {
+      router,
+      children: createElement(Home, {
+        account: null,
+        initialNow: 0,
+        latestChanges: [],
+        downloadPlatform: "macos",
+        downloadSizes: sizes,
+      }),
+    }),
+  );
+  assert.match(markup, /Download for macOS<\/span><small class="download-size">47 MB<\/small><\/a>/);
 });
 
 test("the homepage join link skips the spaces loader until the visitor has a complete account", () => {
@@ -138,6 +169,7 @@ test("the homepage join link skips the spaces loader until the visitor has a com
           initialNow: 0,
           latestChanges: [],
           downloadPlatform: null,
+          downloadSizes: {},
         }),
       }),
     );

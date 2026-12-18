@@ -35,10 +35,12 @@ import {
   desktopRelease,
   detectDownloadPlatform,
   downloads,
+  formatDownloadSize,
   linuxDownloads,
   mobileBetas,
   playTestingUrl,
   type DownloadPlatform,
+  type DownloadSizes,
 } from "../downloads";
 
 const repositoryUrl = "https://github.com/joswayski/caper";
@@ -52,11 +54,12 @@ type HomeProps = {
   initialNow: number;
   latestChanges: readonly LatestChange[];
   downloadPlatform: DownloadPlatform | null;
+  downloadSizes: DownloadSizes;
 };
 
 const relativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "always" });
 
-export default function Home({ account, initialNow, latestChanges, downloadPlatform }: HomeProps) {
+export default function Home({ account, initialNow, latestChanges, downloadPlatform, downloadSizes }: HomeProps) {
   const [platform, setPlatform] = useState(downloadPlatform);
   const isLinux = platform === "linux" || platform === "linux-deb";
   const download =
@@ -72,6 +75,7 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
       ? "Open Caper"
       : "Finish setup";
   const hasPrimaryDownload = isLinux || (!!download && platform !== "android");
+  const downloadSize = download && downloadSizes[download.url];
 
   useEffect(() => {
     // iPadOS can send a Mac user agent; touch points distinguish it after hydration.
@@ -118,11 +122,12 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
           <div className="app-downloads">
             {download && platform === "android" && <AndroidBetaSteps groupUrl={download.url} />}
             <div className="download-actions">
-              {isLinux && <LinuxDownloadPicker />}
+              {isLinux && <LinuxDownloadPicker sizes={downloadSizes} />}
               {download && platform && platform !== "android" && (
                 <a className="download-button" href={download.url}>
                   <PlatformIcon platform={platform} />
                   <span>{download.label}</span>
+                  {downloadSize && <small className="download-size">{formatDownloadSize(downloadSize)}</small>}
                 </a>
               )}
               <a className={hasPrimaryDownload ? "source-button" : "download-button"} href={joinTo}>
@@ -248,7 +253,7 @@ function FeedbackList() {
   );
 }
 
-function LinuxDownloadPicker() {
+function LinuxDownloadPicker({ sizes }: { sizes: DownloadSizes }) {
   const [open, setOpen] = useState(false);
   const { refs, floatingStyles, context } = useFloating({
     open,
@@ -291,7 +296,12 @@ function LinuxDownloadPicker() {
                 <div className="download-platform">
                   {linuxDownloads.map((download) => (
                     <a key={download.url} href={download.url}>
-                      <span>{download.label}</span>
+                      <span>
+                        {download.label}
+                        {sizes[download.url] && (
+                          <small className="download-size">{formatDownloadSize(sizes[download.url])}</small>
+                        )}
+                      </span>
                       <small>{download.detail}</small>
                     </a>
                   ))}

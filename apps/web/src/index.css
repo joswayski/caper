@@ -382,6 +382,12 @@
   box-shadow: var(--btn-secondary-shadow-active);
   transform: translateY(1px) scale(0.985);
 }
+.download-size {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.6;
+}
 .download-actions svg {
   width: 18px;
   height: 18px;
@@ -537,6 +543,10 @@
   color: var(--text);
   font-size: 0.8125rem;
   text-decoration: none;
+}
+.download-platform .download-size {
+  margin-left: 8px;
+  color: inherit;
 }
 .download-platform small {
   color: var(--text-muted);

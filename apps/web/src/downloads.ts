@@ -27,6 +27,34 @@ export const linuxDownloads = [
   },
 ];
 
+/** Bytes of each `native-latest` asset, keyed by its download URL. */
+export type DownloadSizes = Record<string, number>;
+
+export function parseDownloadSizes(release: unknown): DownloadSizes {
+  const assets = (release as { assets?: unknown } | null)?.assets;
+  if (!Array.isArray(assets)) throw new Error("Release has no assets");
+  const sizes: DownloadSizes = {};
+  for (const { browser_download_url: url, size } of assets) {
+    if (typeof url === "string" && Number.isSafeInteger(size) && size > 0) sizes[url] = size;
+  }
+  return sizes;
+}
+
+export async function fetchDownloadSizes(signal: AbortSignal): Promise<DownloadSizes> {
+  const response = await fetch("https://api.github.com/repos/joswayski/caper/releases/tags/native-latest", {
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "caper-web" },
+    signal,
+  });
+  if (!response.ok) throw new Error(`Release request failed with ${response.status}`);
+  return parseDownloadSizes(await response.json());
+}
+
+/** Decimal megabytes, as macOS and browsers' download lists show them. */
+export function formatDownloadSize(bytes: number): string {
+  const megabytes = bytes / 1_000_000;
+  return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
+}
+
 // Public phone betas. A link stays null until it accepts testers: the TestFlight
 // public link once a build passes Beta App Review, and the Google Group once the
 // Play closed test has an approved release. Android needs two steps because a
