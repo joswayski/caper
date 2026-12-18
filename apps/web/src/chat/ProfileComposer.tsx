@@ -350,7 +350,6 @@ export default function ProfileComposer({
       const clientHeight = element.clientHeight;
       const scrollHeight = element.scrollHeight;
       const border = height - clientHeight;
-      if (element.value === "" && height > 0) baseHeightRef.current = height;
       if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return;
       if (scrollHeight > clientHeight) {
         element.style.height = `${scrollHeight + border}px`;

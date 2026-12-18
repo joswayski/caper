@@ -333,7 +333,6 @@ export default function ThreadPanel({
       const scrollHeight = input.scrollHeight;
       const border = height - clientHeight;
       if (!sameContext) baseHeightRef.current = 0;
-      if (input.value === "" && height > 0) baseHeightRef.current = height;
       // Single-line typing that does not overflow needs no style writes or reflow.
       if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
         return;

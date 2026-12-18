@@ -7496,17 +7496,17 @@ a.chat-draft-preview {
   outline: 2px solid var(--terracotta-bright);
   outline-offset: 2px;
 }
+/* One line, cut at the end: in a narrow card the name stays whole before the domain shortens. */
 .chat-embed-site {
-  display: flex;
-  gap: 6px;
   min-width: 0;
+  overflow: hidden;
   color: var(--text-muted) !important;
   font-size: 0.72rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .chat-embed-site span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  margin-left: 6px;
   opacity: 0.75;
 }
 .chat-embed-author {

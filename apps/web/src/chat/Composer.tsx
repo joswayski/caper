@@ -439,7 +439,8 @@ const Composer = memo(function Composer({
       const clientHeight = composer.clientHeight;
       const scrollHeight = composer.scrollHeight;
       const border = height - clientHeight;
-      if (value === "" && height > 0) baseHeightRef.current = height;
+      // The one-line height is recorded only after measuring below: a draft just sent
+      // still has its multi-line height here, and recording that would keep it tall.
       // Single-line typing that does not overflow needs no style writes or reflow.
       if (scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current) return false;
       // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
