@@ -1172,6 +1172,73 @@ impl JumpButton {
     }
 }
 
+/// "3 unread messages" (`caper_client::unread_banner`): a strip centered
+/// over the top of the message list, in the list's overlay while the visit's first unread message
+/// is above the viewport or not loaded yet, with a primary "Jump to unread"
+/// (or "Load unread") and "Mark as read".
+pub struct UnreadBanner {
+    pub strip: gtk::Box,
+    pub jump: gtk::Button,
+    pub dismiss: gtk::Button,
+    label: gtk::Label,
+    shown: RefCell<Option<caper_client::unread_banner::Banner>>,
+}
+
+impl UnreadBanner {
+    fn new() -> Self {
+        use caper_client::unread_banner as unread;
+        // Named "Unread messages" for AT-SPI, as web's region.
+        let strip: gtk::Box = crate::app::named("GtkBox", unread::NAME);
+        strip.set_spacing(12);
+        strip.add_css_class("unread-banner");
+        strip.set_valign(gtk::Align::Start);
+        strip.set_halign(gtk::Align::Center);
+        strip.set_margin_top(10);
+        strip.set_margin_start(12);
+        strip.set_margin_end(12);
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        strip.append(&label);
+        let jump = gtk::Button::with_label(unread::JUMP);
+        jump.add_css_class("primary");
+        jump.set_valign(gtk::Align::Center);
+        strip.append(&jump);
+        let dismiss = gtk::Button::with_label(unread::MARK_READ);
+        dismiss.add_css_class("unread-dismiss");
+        dismiss.set_valign(gtk::Align::Center);
+        strip.append(&dismiss);
+        strip.set_visible(false);
+        arrive(&strip);
+        Self {
+            strip,
+            jump,
+            dismiss,
+            label,
+            shown: RefCell::default(),
+        }
+    }
+
+    pub fn state(&self) -> Option<caper_client::unread_banner::Banner> {
+        self.shown.borrow().clone()
+    }
+
+    /// Shows `banner`, or hides the strip; only what changed is touched.
+    pub fn show(&self, banner: Option<caper_client::unread_banner::Banner>) {
+        if *self.shown.borrow() == banner {
+            return;
+        }
+        if let Some(banner) = &banner {
+            self.label.set_label(&banner.text());
+            self.jump.set_label(banner.button());
+            self.jump.set_sensitive(banner.enabled());
+        }
+        self.strip.set_visible(banner.is_some());
+        *self.shown.borrow_mut() = banner;
+    }
+}
+
 impl List {
     /// `spare` rows are built ahead for pages of history (`rows::factory`).
     fn new(name: &str, images: &Rc<Images>, handler: rows::Handler, spare: usize) -> Self {
@@ -1332,6 +1399,8 @@ pub struct Ui {
     /// The member list's scroller: its end loads a large space's next page.
     pub members_scroll: gtk::ScrolledWindow,
     pub list: List,
+    /// "3 unread messages" over the top of `list`.
+    pub unread: UnreadBanner,
     pub error: gtk::Label,
     /// The banner's way to try again: Retry, Try again or Reconnect.
     pub error_retry: gtk::Button,
@@ -2041,6 +2110,8 @@ impl Ui {
         list_overlay.set_child(Some(&list.scroller));
         crate::autoscroll::attach(&list.scroller, &list_overlay);
         list_overlay.add_overlay(&empty);
+        let unread = UnreadBanner::new();
+        list_overlay.add_overlay(&unread.strip);
         // The list runs on under the typing row and composer, which float
         // over its end (`float_composer`).
         let jump_overlay = gtk::Overlay::new();
@@ -2468,6 +2539,7 @@ impl Ui {
             members,
             members_scroll,
             list,
+            unread,
             error,
             error_retry,
             empty,

@@ -2281,10 +2281,14 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (next < channels.size) selectChannel(channels[next]) else selectDirect(directs[next - channels.size])
     }
 
-    /** Esc: the open conversation read up to its latest message, even while scrolled back. True when it was unread. */
-    fun markOpenConversationRead(): Boolean {
+    /**
+     * Esc, or the unread banner's Mark as read ([fromBanner], which applies with a thread open beside the channel):
+     * the open conversation read up to its latest message, even while scrolled back, and its divider gone. True when
+     * it was unread.
+     */
+    fun markOpenConversationRead(fromBanner: Boolean = false): Boolean {
         val state = mutable.value
-        if (state.account == null || state.visit != null || state.thread != null) return false
+        if (state.account == null || state.visit != null || (state.thread != null && !fromBanner)) return false
         val markedHere = state.markedUnread?.let { it.channelId == state.selectedChannel?.id && it.rootId == null } == true
         state.selectedDirectId?.let { id ->
             val direct = state.directConversations.firstOrNull { it.id == id }?.takeIf { markedHere || directUnread(it) } ?: return false

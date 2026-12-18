@@ -295,6 +295,7 @@ impl App {
             return;
         }
         if on {
+            self.unread_kb = None;
             self.set_composer_focus(false);
             self.set_thread_focus(false);
             self.set_kb(None);
@@ -339,6 +340,7 @@ impl App {
 
     pub fn jump_tick(&mut self) {
         self.thread_glide_tick();
+        self.unread_glide_tick();
         // Something else (a send, End) may already have reached the end.
         if let Some((from, start)) = self.jump_glide {
             let t = start.elapsed().as_secs_f64() / jump::GLIDE.as_secs_f64();
@@ -359,11 +361,14 @@ impl App {
     /// The reader scrolled (or the conversation changed) mid-glide.
     pub fn stop_glide(&mut self) {
         self.jump_glide = None;
+        self.unread_glide = None;
         self.stop_timer_when_idle();
     }
 
     fn stop_timer_when_idle(&self) {
-        if self.jump_glide.is_none() && self.thread.as_ref().is_none_or(|t| t.jump_glide.is_none())
+        if self.jump_glide.is_none()
+            && self.unread_glide.is_none()
+            && self.thread.as_ref().is_none_or(|t| t.jump_glide.is_none())
         {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_JUMP);

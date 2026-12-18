@@ -102,6 +102,8 @@ mod search;
 pub(crate) mod settings;
 #[path = "switcher.rs"]
 mod switcher;
+#[path = "unread_banner.rs"]
+mod unread_banner;
 #[path = "updates.rs"]
 mod updates;
 
@@ -429,11 +431,14 @@ struct State {
     reads: HashMap<String, (u64, u64)>,
     /// What was unread in the open channel when you arrived: "New messages"
     /// goes above the first such message from someone else.
-    unread_boundary: Option<(u64, u64)>,
+    unread_boundary: Option<(u64, u64, u64)>,
     /// Mark unread this visit: the channel, the thread root (for a reply)
     /// and the message "New messages" goes above. Reads there pause until
     /// you leave the conversation.
     marked: Option<(String, Option<String>, String)>,
+    /// The channel and the unread messages whose banner you dismissed
+    /// (`caper_client::unread_banner`): it stays away until another divider.
+    unread_dismissed: Option<(String, caper_client::unread_banner::Key)>,
     /// Cards for message links in shown messages (`caper_client::link_cards`).
     link_cards: caper_client::link_cards::LinkCards,
     /// The visit's read snapshot is on its way; marking read waits for it.
@@ -1719,6 +1724,14 @@ impl App {
                 .button
                 .connect_clicked(move |_| app.jump_to_latest(thread));
         }
+        let app = self.clone();
+        ui.unread
+            .jump
+            .connect_clicked(move |_| app.jump_to_unread());
+        let app = self.clone();
+        ui.unread
+            .dismiss
+            .connect_clicked(move |_| app.mark_unread_read());
         // Each list keeps the composer floating over its end clear
         // (`ui::float_composer`). Read at the newest message, it stays in
         // view as the composer grows; older history keeps its place.
@@ -1743,6 +1756,7 @@ impl App {
             if !app.settling.get() {
                 app.sync_jump(false, None);
             }
+            app.sync_unread_banner();
         });
         let app = self.clone();
         adjustment.connect_value_changed(move |adjustment| {
@@ -1752,6 +1766,7 @@ impl App {
             let bottom = adjustment.upper() - adjustment.page_size();
             app.follow.set(adjustment.value() >= bottom - 48.0);
             app.sync_jump(false, None);
+            app.sync_unread_banner();
             app.active();
             // Near the top: load earlier history, after this signal.
             if adjustment.upper() > adjustment.page_size()
@@ -8178,6 +8193,7 @@ impl App {
         }
         self.run_rail_action();
         self.render_rows();
+        self.sync_unread_banner();
         self.render_voice();
         self.render_layout();
         self.render_files();
@@ -8838,7 +8854,7 @@ impl App {
                 if let Some(above) = index.checked_sub(1) {
                     main[above].continued = false;
                 }
-            } else if let Some((read, last)) =
+            } else if let Some((read, last, _)) =
                 state.unread_boundary.filter(|_| state.direct.is_none())
                 && (!state.has_more
                     || state.timeline.messages().next().is_some_and(|message| {

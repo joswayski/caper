@@ -105,7 +105,7 @@ impl App {
             .live
             .as_ref()
             .is_some_and(|l| matches!(l.older(), Older::More | Older::Failed));
-        if !clickable || !self.in_history(x, y) {
+        if !clickable || !self.in_history(x, y) || self.unread_at(x, y) {
             return false;
         }
         let Some(top) = self.head_top() else {
@@ -223,6 +223,7 @@ impl App {
             || self.foot_h() == 0.0
             || self.rows.lo >= self.rows.len()
             || self.jump_at(x, y)
+            || self.unread_at(x, y)
         {
             return false;
         }

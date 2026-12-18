@@ -75,6 +75,7 @@ pub mod switcher;
 pub mod system_idle;
 pub mod themes;
 pub mod typing_status;
+pub mod unread_banner;
 pub mod updates;
 pub mod uploads;
 pub mod voice;

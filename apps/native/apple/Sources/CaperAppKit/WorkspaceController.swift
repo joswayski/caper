@@ -225,6 +225,16 @@ import QuartzCore
         if self.timeline.live { self.timeline.jumpToLatest() } else { self.returnToLatest() }
         self.focusComposer()
     }
+    /// Web's "3 unread messages" over the history's top (`UnreadBanner`),
+    /// in the channel's history only.
+    private lazy var unreadBanner = UnreadBannerStrip(
+        jump: { [weak self] in self?.jumpToUnread() },
+        read: { [weak self] in self?.markUnreadRead() })
+    /// The divider's index among the shown messages (nil while not loaded),
+    /// how many show, and the banner the reader dismissed in this conversation.
+    private var unreadDividerIndex: Int?
+    private var unreadRows = 0
+    private var unreadDismissed: (conversation: String, key: String)?
     private var uploadConversationID: String?
     private var voicePreviewChecked = false
     private lazy var browse = NativeButton.icon("Browse channels", symbol: "sidebar.left") { [weak self] in
@@ -302,7 +312,7 @@ import QuartzCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, header, headerMenuButton, browse, searchButton, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, unreadBanner, header, headerMenuButton, browse, searchButton, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
         stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
@@ -354,6 +364,7 @@ import QuartzCore
         jumpToLatest.setAccessibilityIdentifier(inThread ? "thread-jump-toast" : "jump-toast")
         jumpToLatest.button.setAccessibilityIdentifier(inThread ? "thread-jump-to-latest" : "jump-to-latest")
         timeline.jumpChanged = { [weak self] in self?.updateJumpToLatest() }
+        timeline.dividerChanged = { [weak self] in self?.updateUnreadBanner() }
         newer.setAccessibilityIdentifier(inThread ? "load-newer-replies" : "load-newer-messages")
         attachmentScroll.drawsBackground = false
         attachmentScroll.hasVerticalScroller = true
@@ -597,7 +608,10 @@ import QuartzCore
             let visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
                 + projected.filter { ids.contains($0.id) }
             let identity = [self.dialogs.conversationContext, root ?? "channel"].joined(separator: ":")
-            self.timeline.newMessagesID = self.inThread ? nil : self.model.channelNewMessagesDividerID()
+            let newMessagesID = self.inThread ? nil : self.model.channelNewMessagesDividerID()
+            self.timeline.newMessagesID = newMessagesID
+            self.unreadDividerIndex = newMessagesID.flatMap { id in visible.firstIndex { $0.id == id } }
+            self.unreadRows = visible.count
             // A window detached from the live end (after a jump) always shows
             // the toast, whose Jump to latest reloads the latest page.
             self.timeline.live = !(self.inThread ? chat.threadHasNewer : chat.hasNewer)
@@ -618,6 +632,7 @@ import QuartzCore
                 unreadThreads: chat.unreadThreadRoots,
                 canReact: chat.canAddReactions, canReply: chat.canSendMessages)
             self.timeline.setEditingMessageID(chat.composerEdit?.message.id)
+            self.updateUnreadBanner()
             self.updateEmptyState(visible: visible, pending: pending)
             if let id = chat.focusedMessageID, self.focusedRevision != chat.focusRevision || self.focusedConversation != identity,
                visible.contains(where: { $0.id == id }) {
@@ -1025,6 +1040,7 @@ import QuartzCore
         layoutFormatToolbar()
         retry.frame = NSRect(x: (previewJoin ? join.frame.minX - 12 : center - 20) - 64, y: previewJoin ? join.frame.midY - 12 : statusY, width: 64, height: 24)
         layoutJumpToLatest()
+        layoutUnreadBanner()
         editRejected.frame = NSRect(x: 20, y: quoteBottom - quoteHeight - recoveryHeight, width: min(200, center - 40), height: 30)
         if !inThread {
             // A ringing DM call, centred near the top of the window, over the workspace (a dialog covers it).
@@ -1390,6 +1406,56 @@ import QuartzCore
         let width = min(size.width, maxWidth)
         jumpToLatest.frame = NSRect(x: timeline.frame.midX - width / 2, y: timeline.frame.maxY - timeline.bottomReserve - 12 - size.height,
                                     width: width, height: size.height)
+    }
+
+    /// Shown while the divider is wholly above the viewport, or the unread
+    /// messages are still in older history; never in a thread or a window
+    /// detached from the live end.
+    private func updateUnreadBanner() {
+        let chat = model.chat
+        let conversation = model.selectedDirectMessageID ?? model.selectedChannelID ?? ""
+        guard !inThread, timeline.live, !chat.loading else { unreadBanner.update(nil); return }
+        let dismissed = unreadDismissed.flatMap { $0.conversation == conversation ? $0.key : nil }
+        unreadBanner.update(UnreadBanner.make(
+            dividerID: timeline.newMessagesID, dividerIndex: unreadDividerIndex, rows: unreadRows,
+            above: timeline.dividerAbove, snapshot: model.unreadBannerSnapshot, hasMore: chat.hasMore,
+            loadingOlder: chat.loadingOlder, dismissed: dismissed))
+        layoutUnreadBanner()
+    }
+
+    /// Centered 10 points below the history's top, at most its width less 24.
+    private func layoutUnreadBanner() {
+        guard !unreadBanner.isHidden else { return }
+        let size = unreadBanner.size(maxWidth: max(0, timeline.frame.width - 24))
+        unreadBanner.frame = NSRect(x: timeline.frame.midX - size.width / 2, y: timeline.frame.minY + 10,
+                                    width: size.width, height: size.height)
+    }
+
+    private func dismissUnreadBanner(_ key: String) {
+        unreadDismissed = (model.selectedDirectMessageID ?? model.selectedChannelID ?? "", key)
+    }
+
+    /// "Jump to unread": the divider to the top. "Load unread": the next
+    /// older page, after which the banner offers the jump.
+    private func jumpToUnread() {
+        guard let banner = unreadBanner.banner else { return }
+        guard banner.target != nil else {
+            if banner.enabled { Task { await model.chat.loadOlder() } }
+            return
+        }
+        dismissUnreadBanner(banner.key)
+        timeline.scrollToDivider()
+        updateUnreadBanner()
+        focusComposer()
+    }
+
+    /// "Mark as read": no divider, and the conversation read through its newest message.
+    private func markUnreadRead() {
+        guard let banner = unreadBanner.banner else { return }
+        dismissUnreadBanner(banner.key)
+        model.markOpenConversationRead()
+        updateUnreadBanner()
+        focusComposer()
     }
 
     /// The status row: an error, loading, or who is typing. Its own

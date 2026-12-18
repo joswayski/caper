@@ -59,6 +59,7 @@ mod tips;
 mod tray;
 mod typing;
 mod typing_settings;
+mod unread_banner;
 // The message grammar every client shares.
 #[allow(dead_code)]
 #[path = "../../../../shared/messages/formatting.rs"]
@@ -734,6 +735,16 @@ pub struct App {
     jump_hover: bool,
     pub jump_kb: bool,
     jump_glide: Option<(f64, Instant)>,
+    /// "3 unread messages" (`unread_banner`): its panel, what it last drew,
+    /// the button under the pointer or with the keyboard, its glide to the
+    /// divider (from, to, since), and the channel and divider whose banner
+    /// you dismissed.
+    unread_p: Panel,
+    unread_drawn: Option<unread_banner::Drawn>,
+    unread_hover: Option<unread_banner::Part>,
+    pub unread_kb: Option<unread_banner::Part>,
+    unread_glide: Option<(f64, f64, Instant)>,
+    unread_dismissed: Option<(String, caper_client::unread_banner::Key)>,
     /// The history's eased wheel scrolling.
     wheel: caper_client::wheel::Wheel,
     thread_jump_p: Panel,
@@ -862,6 +873,7 @@ impl App {
         self.drawn = None;
         self.empty_drawn = None;
         self.jump_drawn = None;
+        self.unread_drawn = None;
         self.ring_drawn = None;
         self.thread_jump_drawn = None;
         self.bar_drawn = None;
@@ -954,6 +966,7 @@ impl App {
             let backdrop_p = Panel::new(&g)?;
             let typing_back_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
             let jump_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
+            let unread_p = Panel::new(&g)?.entering(&g, motion::Kind::Fade);
             let ring_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let thread_jump_p = Panel::new(&g)?.entering(&g, motion::Kind::Menu);
             let thread_p = Panel::new(&g)?.entering(&g, motion::Kind::Thread);
@@ -1015,6 +1028,7 @@ impl App {
             // Over the history, unclipped so its shadow and focus ring
             // show, below the composer and everything else.
             conversation_layer.AddVisual(&jump_p.visual, true, &history_clip)?;
+            conversation_layer.AddVisual(&unread_p.visual, true, &history_clip)?;
             let mut prev: IDCompositionVisual = background.cast()?;
             for v in [
                 &navigation_layer,
@@ -1246,6 +1260,12 @@ impl App {
                 jump_hover: false,
                 jump_kb: false,
                 jump_glide: None,
+                unread_p,
+                unread_drawn: None,
+                unread_hover: None,
+                unread_kb: None,
+                unread_glide: None,
+                unread_dismissed: None,
                 wheel: Default::default(),
                 thread_jump_p,
                 thread_jump_drawn: None,
@@ -1321,6 +1341,7 @@ impl App {
         self.scroll_top = 0.0;
         self.at_end = true;
         self.reset_jump();
+        self.unread_kb = None;
         self.drawn = None;
         self.dirty = Dirty::all();
         self.events |= EV_ROWS;
@@ -2518,6 +2539,7 @@ impl App {
         // One text field has focus: the reply box in the thread gives it up.
         if focused {
             self.jump_kb = false;
+            self.unread_kb = None;
             self.narrow.focus = None;
             self.clear_pane_focus();
             self.set_thread_focus(false);
@@ -3059,6 +3081,11 @@ impl App {
     /// Escape in the conversation, once nothing else used it: marks it read
     /// through its newest message.
     pub fn mark_open_read(&mut self) -> bool {
+        // As web: Escape also clears the unread banner and its divider.
+        if self.unread_banner().is_some() {
+            self.unread_activate(unread_banner::Part::Read);
+            return true;
+        }
         let read = self.live.as_mut().is_some_and(|l| l.mark_open_read());
         if read {
             unsafe {
@@ -3398,6 +3425,7 @@ impl App {
         self.track_head_hover();
         self.track_foot_hover();
         self.track_jump_hover();
+        self.track_unread_hover();
         self.track_ring_hover();
         self.track_card();
         self.clear_thread_hover();
@@ -3426,6 +3454,7 @@ impl App {
         self.track_head_hover();
         self.track_foot_hover();
         self.track_jump_hover();
+        self.track_unread_hover();
         self.track_ring_hover();
         self.track_card();
     }
@@ -3650,6 +3679,7 @@ impl App {
             || self.attachment_editor.is_some()
             || self.share_picker.is_some()
             || self.jump_at(x, y)
+            || self.unread_at(x, y)
         {
             return None;
         }
@@ -4563,6 +4593,8 @@ impl App {
                 self.empty_squishy_leave();
                 self.update_hover();
                 self.track_jump_hover();
+                self.track_unread_hover();
+                self.track_unread_hover();
                 self.track_ring_hover();
                 self.track_tool_hover();
                 self.track_reply_hover();
@@ -4594,10 +4626,17 @@ impl App {
                 if !self.jump_button_at(x, y) {
                     self.set_jump_kb(false);
                 }
+                if self.unread_button_at(x, y).is_none() {
+                    self.set_unread_kb(None);
+                }
                 if let Some(part @ uploads::Part::Format(_)) = self.box_part_at(x, y) {
                     self.box_activate(part);
                 } else if self.jump_button_at(x, y) {
                     self.jump_activate();
+                } else if let Some(part) = self.unread_button_at(x, y) {
+                    self.unread_activate(part);
+                } else if self.unread_at(x, y) {
+                    // The rest of the strip keeps the click off the rows.
                 } else if self.jump_at(x, y) {
                     // The rest of the toast keeps the click off the rows.
                 } else if self.on_gear(x, y) {
@@ -4878,6 +4917,7 @@ impl App {
                             || self.thread_link_at(x, y).is_some()
                             || self.foot_at(x, y)
                             || self.jump_button_at(x, y)
+                            || self.unread_button_at(x, y).is_some()
                             || self.quote_link_at(x, y).is_some()
                             || self.forward_at(x, y).is_some()
                             || self.edited_at(x, y).is_some()
@@ -4900,7 +4940,10 @@ impl App {
                     && (list.is_some_and(schedule::is_list_field)
                         || (self.in_box(x, y) && !bar)
                         || (self.in_history(x, y)
-                            && (self.selecting || (!self.jump_at(x, y) && self.over_text(x, y)))));
+                            && (self.selecting
+                                || (!self.jump_at(x, y)
+                                    && !self.unread_at(x, y)
+                                    && self.over_text(x, y)))));
                 unsafe {
                     SetCursor(
                         LoadCursorW(
@@ -5291,6 +5334,7 @@ impl App {
         self.kb = to.map(|(i, a)| (self.c.messages[i].id.clone(), a));
         if let Some((i, action)) = to {
             self.jump_kb = false;
+            self.unread_kb = None;
             self.drop_scheduled_focus();
             self.set_composer_focus(false);
             self.set_thread_focus(false);
@@ -5376,6 +5420,29 @@ impl App {
     /// Shift+Tab from the composer reaches the last one on screen, Tab past
     /// the newest returns to the composer.
     fn history_key(&mut self, vk: VIRTUAL_KEY, shift: bool) -> bool {
+        // The unread banner's buttons come before the history's controls.
+        if let Some(part) = self.unread_kb.filter(|_| self.unread_rect().is_some()) {
+            use unread_banner::Part;
+            match (vk, part) {
+                (VK_TAB, Part::Jump) if !shift => self.set_unread_kb(Some(Part::Read)),
+                (VK_TAB, Part::Read) if shift => self.set_unread_kb(Some(Part::Jump)),
+                (VK_TAB, Part::Jump) => return false,
+                (VK_TAB, Part::Read) => match self.next_control(None, false) {
+                    Some(next) => self.set_kb(Some(next)),
+                    None if self.jump_rect().is_some() => self.set_jump_kb(true),
+                    None => self.set_composer_focus(true),
+                },
+                (VK_RETURN | VK_SPACE, _) => self.unread_activate(part),
+                (VK_ESCAPE, _) => {
+                    self.unread_kb = None;
+                    self.set_composer_focus(true);
+                }
+                _ => return false,
+            }
+            self.events |= EV_FOCUS;
+            self.need = true;
+            return true;
+        }
         // The toast's Jump to latest sits between the history's controls
         // and the composer in the Tab order.
         if self.jump_kb && self.jump_rect().is_some() {
@@ -5399,6 +5466,9 @@ impl App {
                     None if !shift && self.jump_rect().is_some() => self.set_jump_kb(true),
                     None if !shift && self.focus_scheduled_first() => {}
                     None if !shift => self.set_composer_focus(true),
+                    None if self.unread_rect().is_some() => {
+                        self.set_unread_kb(Some(unread_banner::Part::Read));
+                    }
                     None => {}
                 },
                 VK_RETURN | VK_SPACE => self.row_action(i, action),
@@ -7980,6 +8050,7 @@ impl App {
         self.draw_drop()?;
         self.draw_autoscroll()?;
         self.draw_jump()?;
+        self.draw_unread()?;
         self.draw_ring()?;
         unsafe { self.g.dcomp.Commit()? };
         self.arm_icon_motion();

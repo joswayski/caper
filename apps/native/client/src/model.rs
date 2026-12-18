@@ -336,9 +336,10 @@ pub struct UnreadSpaces {
 }
 
 impl UnreadSpaces {
-    /// `channel`'s read and last sequences while it has unread messages:
-    /// where a visit's "New messages" divider goes.
-    pub fn boundary(&self, channel: &str) -> Option<(u64, u64)> {
+    /// `channel`'s read and last sequences while it has unread messages,
+    /// and how many: where a visit's "New messages" divider goes, and its
+    /// unread banner's count.
+    pub fn boundary(&self, channel: &str) -> Option<(u64, u64, u64)> {
         self.spaces
             .iter()
             .flat_map(|space| &space.channels)
@@ -346,7 +347,7 @@ impl UnreadSpaces {
             .and_then(|entry| {
                 let read = sequence(entry.read_seq.as_deref()?).ok()?;
                 let last = sequence(&entry.last_seq).ok()?;
-                (read < last).then_some((read, last))
+                (read < last).then_some((read, last, entry.unread_count.unwrap_or(0)))
             })
     }
 }
