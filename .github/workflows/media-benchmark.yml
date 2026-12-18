@@ -118,7 +118,7 @@ jobs:
           Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$release/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile "$env:RUNNER_TEMP\codecs.zip"
           Expand-Archive "$env:RUNNER_TEMP\codecs.zip" "$env:RUNNER_TEMP\codecs"
           # Both, so a base that already loads it compares like with like.
-          Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\old\", "$env:RUNNER_TEMP\new\"
+          foreach ($side in 'old', 'new') { Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\$side\" }
           Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
           Get-ChildItem "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 300 | Write-Host
       - name: Measure
