@@ -373,12 +373,16 @@ class MacDiskImageTests(unittest.TestCase):
                 },
                 info,
             )
-        (self.app / "Contents/MacOS/Caper").write_bytes(b"fixture-executable")
+        # Fixture binaries hold the architectures the fake lipo reports.
+        (self.app / "Contents/MacOS/Caper").write_bytes(b"x86_64")
+        (self.app / "Contents/Frameworks/WebRTC.framework/Versions/A").mkdir(parents=True)
+        for library in ("WebRTC.framework/Versions/A/WebRTC", "libonnxruntime.1.23.2.dylib"):
+            (self.app / "Contents/Frameworks" / library).write_bytes(b"x86_64 arm64")
         self.updater = self.root / "fixture-updater"
         self.updater.write_bytes(b"updater")
         binary = self.root / "bin"
         binary.mkdir()
-        for name in ("codesign", "ditto", "xcrun", "spctl", "dmgbuild", "sleep", "plutil"):
+        for name in ("codesign", "ditto", "xcrun", "spctl", "dmgbuild", "sleep", "plutil", "lipo"):
             tool = binary / name
             tool.write_text("""#!/usr/bin/env python3
 import json
@@ -399,6 +403,10 @@ app = Path(os.environ["TEST_APP"])
 if tool == "plutil" and args[0] == "-extract":
     with open(target, "rb") as source:
         print(plistlib.load(source)[args[1]])
+elif tool == "lipo" and args[0] == "-archs":
+    print(Path(args[1]).read_text())
+elif tool == "lipo":
+    Path(args[args.index("-output") + 1]).write_text(args[args.index("-thin") + 1])
 elif tool == "codesign" and "-d" in args:
     print("<key>com.apple.security.device.audio-input</key><true/><string>ABCDE12345.chat.caper.fixture</string>")
 elif tool == "ditto":
@@ -475,6 +483,16 @@ elif tool == "spctl":
         )
         self.assertIn(str(dmg), result.stdout)
 
+    def test_universal_libraries_ship_only_the_app_architecture_before_signing(self):
+        result, commands = self.sign()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_signature = next(i for i, c in enumerate(commands) if c[0] == "codesign")
+        for library in ("WebRTC.framework/Versions/A/WebRTC", "libonnxruntime.1.23.2.dylib"):
+            path = self.app / "Contents/Frameworks" / library
+            self.assertEqual(path.read_text(), "x86_64")
+            thin = ["lipo", str(path), "-thin", "x86_64", "-output", str(path)]
+            self.assertLess(commands.index(thin), first_signature)
+
     def test_share_extension_and_app_share_the_team_prefixed_app_group(self):
         result, commands = self.sign()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -547,7 +565,7 @@ elif tool == "spctl":
         entities = plistlib.loads(result.stdout)["system-entities"]
         mount = Path(next(entity["mount-point"] for entity in entities if "mount-point" in entity))
         try:
-            self.assertEqual((mount / "Caper.app/Contents/MacOS/Caper").read_bytes(), b"fixture-executable")
+            self.assertEqual((mount / "Caper.app/Contents/MacOS/Caper").read_bytes(), b"x86_64")
             self.assertEqual(os.readlink(mount / "Applications"), "/Applications")
             self.assertTrue((mount / ".DS_Store").is_file())
         finally:
