@@ -293,6 +293,23 @@ private enum NativeEmbedSource {
     init() { super.init(frame: .zero); isBordered = false; title = ""; target = self; action = #selector(press) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func press() { handler?() }
+    /// The owner repaints its card when the pointer enters or leaves.
+    var hoverChanged: ((Bool) -> Void)?
+    private(set) var isHovered = false
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+        addTrackingArea(area); hoverArea = area
+    }
+    override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); setHovered(true) }
+    override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); setHovered(false) }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { setHovered(false) } }
+    private func setHovered(_ hovered: Bool) {
+        guard hovered != isHovered else { return }
+        isHovered = hovered; hoverChanged?(hovered)
+    }
     override func rightMouseDown(with event: NSEvent) {
         if contextMenu?(event) != true { super.rightMouseDown(with: event) }
     }
@@ -364,12 +381,13 @@ private enum NativeEmbedSource {
         setAccessibilityElement(false); setAccessibilityLabel("\(embed.site.name): \(embed.heading)")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    /// Web's card links keep their text's colour, with no underline.
+    /// Web's card links keep their text's colour, underlined only under the pointer.
     private func link(_ text: String, url: String?, size: CGFloat, bold: Bool = false, color: NSColor? = nil) -> NSView {
         let tint = color ?? AppKitKit.text
         let view = AppKitMessageBody(), value = NSMutableAttributedString(string: text, attributes: [.font: AppKitKit.font(size, weight: bold ? .bold : .regular), .foregroundColor: tint])
         if let url = LinkEmbeds.openableURL(url) { value.addAttribute(.link, value: url, range: NSRange(location: 0, length: value.length)) }
         view.linkTextAttributes = [.foregroundColor: tint, .cursor: NSCursor.pointingHand]
+        view.underlinesHoveredLink = true
         view.update(value); return view
     }
     private func gallery(_ items: [EmbedImage]) -> NSView {

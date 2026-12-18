@@ -141,7 +141,64 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         }
     }
 
+    #if os(macOS)
+    /// The link run under the pointer (a character range) and the colour its
+    /// text takes, as web's `.chat-link:hover`. Text views set both while the
+    /// pointer moves; a range no longer covering a link draws nothing special.
+    public var hoveredLink: NSRange?
+    public var hoveredLinkColor: NSColor?
+    private var drawingHoveredLink = false
+
+    /// New text (a reused row, an edit) may put other characters under the
+    /// old range; the next pointer move finds the link again.
+    public override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions, range newCharRange: NSRange,
+                                        changeInLength delta: Int, invalidatedRange invalidatedCharRange: NSRange) {
+        hoveredLink = nil
+        super.processEditing(for: textStorage, edited: editMask, range: newCharRange, changeInLength: delta, invalidatedRange: invalidatedCharRange)
+    }
+
+    private var hoveredGlyphs: NSRange? {
+        guard let range = hoveredLink, hoveredLinkColor != nil, let storage = textStorage,
+              range.length > 0, NSMaxRange(range) <= storage.length,
+              storage.attribute(.link, at: range.location, effectiveRange: nil) != nil else { return nil }
+        return glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+    }
+
+    /// The text view applies `linkTextAttributes` as temporary attributes, so
+    /// a second temporary colour has no defined winner. The hovered run is
+    /// drawn in its own pass instead, and recoloured at the final primitive.
+    public override func showCGGlyphs(_ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count glyphCount: Int,
+                                      font: NSFont, textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any] = [:],
+                                      in context: CGContext) {
+        guard drawingHoveredLink, let color = hoveredLinkColor else {
+            super.showCGGlyphs(glyphs, positions: positions, count: glyphCount, font: font, textMatrix: textMatrix, attributes: attributes, in: context)
+            return
+        }
+        var hovered = attributes; hovered[.foregroundColor] = color
+        context.setFillColor(color.cgColor)
+        super.showCGGlyphs(glyphs, positions: positions, count: glyphCount, font: font, textMatrix: textMatrix, attributes: hovered, in: context)
+    }
+    #endif
+
     public override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        #if os(macOS)
+        if let hovered = hoveredGlyphs, case let shown = NSIntersectionRange(hovered, glyphsToShow), shown.length > 0 {
+            if shown.location > glyphsToShow.location {
+                drawDecoratedGlyphs(NSRange(location: glyphsToShow.location, length: shown.location - glyphsToShow.location), at: origin)
+            }
+            drawingHoveredLink = true
+            drawDecoratedGlyphs(shown, at: origin)
+            drawingHoveredLink = false
+            if NSMaxRange(shown) < NSMaxRange(glyphsToShow) {
+                drawDecoratedGlyphs(NSRange(location: NSMaxRange(shown), length: NSMaxRange(glyphsToShow) - NSMaxRange(shown)), at: origin)
+            }
+            return
+        }
+        #endif
+        drawDecoratedGlyphs(glyphsToShow, at: origin)
+    }
+
+    private func drawDecoratedGlyphs(_ glyphsToShow: NSRange, at origin: CGPoint) {
         guard let storage = textStorage else {
             super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
             return
@@ -201,4 +258,32 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         #endif
     }
 }
+
+#if os(macOS)
+extension NSTextView {
+    /// The whole link run under `point` (in view coordinates), with its value,
+    /// or nil off a link's glyphs or inside a hidden spoiler.
+    public func caperLink(at point: NSPoint) -> (range: NSRange, value: Any)? {
+        guard let layoutManager, let textContainer, let storage = textStorage, storage.length > 0 else { return nil }
+        let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layoutManager.glyphIndex(for: local, in: textContainer)
+        guard glyph < layoutManager.numberOfGlyphs,
+              layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).contains(local) else { return nil }
+        let index = layoutManager.characterIndexForGlyph(at: glyph)
+        guard index < storage.length,
+              storage.attribute(NativePresentation.hiddenSpoilerAttribute, at: index, effectiveRange: nil) == nil else { return nil }
+        var range = NSRange(location: NSNotFound, length: 0)
+        guard let value = storage.attribute(.link, at: index, longestEffectiveRange: &range,
+                                            in: NSRange(location: 0, length: storage.length)) else { return nil }
+        return (range, value)
+    }
+
+    /// Draws the link run `range` (nil: none) in the theme's link-hover colour.
+    public func setHoveredLink(_ range: NSRange?) {
+        guard let layout = layoutManager as? DraftLinkLayoutManager, layout.hoveredLink != range else { return }
+        layout.hoveredLink = range; layout.hoveredLinkColor = CaperThemeStore.linkHoverColor
+        needsDisplay = true
+    }
+}
+#endif
 #endif
