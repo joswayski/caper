@@ -89,6 +89,7 @@ jobs:
           $features = if (Get-Command nasm -ErrorAction SilentlyContinue) { @('--features', 'asm') } else { @() }
           Write-Host "features: $features"
           git fetch --depth 1 origin $env:BASE
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           # The PC keeps its checkout between runs; forget the last run's worktree.
           git worktree prune
           git worktree add --detach "$env:RUNNER_TEMP\oldsrc" FETCH_HEAD
