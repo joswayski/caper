@@ -191,6 +191,7 @@ public struct MessageLinkTarget: Equatable, Sendable {
             left.formUnion(entry.ids)
             viewers[entryKey] = nil
         }
+        if ids.isEmpty && viewers[key] == nil && left.isEmpty { return }
         left.formUnion((viewers[key]?.ids ?? []).subtracting(ids))
         viewers[key] = ids.isEmpty ? nil : Viewer(view: viewer, ids: ids)
         for id in left where !viewers.values.contains(where: { $0.ids.contains(id) }) {
