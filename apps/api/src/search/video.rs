@@ -55,7 +55,17 @@ impl TempWorkDir {
 
 impl Drop for TempWorkDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&path);
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -168,13 +178,13 @@ pub(crate) async fn extract_animated_gif_frames(path: &Path) -> Vec<Vec<u8>> {
         .map(|p| p.duration_secs)
         .unwrap_or(0.0);
     let timestamps = compute_gif_timestamps(duration);
-    let mut frames = Vec::with_capacity(timestamps.len());
-    for t in timestamps {
-        if let Some(jpeg) = extract_frame_jpeg_at(path, t).await {
-            frames.push(jpeg);
-        }
-    }
-    frames
+    let results = futures_util::future::join_all(
+        timestamps
+            .into_iter()
+            .map(|t| extract_frame_jpeg_at(path, t)),
+    )
+    .await;
+    results.into_iter().flatten().collect()
 }
 
 /// Extracts a single resized JPEG frame at `second` using fast input seeking.

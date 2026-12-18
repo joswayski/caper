@@ -65,12 +65,14 @@ pub(super) async fn list(
               -- Mentions and replies to the reader drive the rail's count badge.
               SELECT max(m.channel_seq) AS seq,count(*) AS unread_count,
                      count(*) FILTER (WHERE m.forward_source_id IS NULL AND (
-                       m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
-                       OR EXISTS(SELECT 1 FROM my_roles mr
-                                 WHERE mr.space_id=v.space_id
-                                   AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
-                       OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','everyone'))
-                       OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','here'))
+                       (m.payload->'content'->'mentions' IS NOT NULL AND (
+                         m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+                         OR EXISTS(SELECT 1 FROM my_roles mr
+                                   WHERE mr.space_id=v.space_id
+                                     AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
+                         OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','everyone'))
+                         OR m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','here'))
+                       ))
                        OR m.payload->'replyTo'->'author'->>'id'=$2::text)) AS mention_count
               FROM public.messages m
               JOIN public.users author ON author.id=m.user_id AND author.deleted_at IS NULL
@@ -97,9 +99,11 @@ pub(super) async fn list(
             .await
             .map_err(database_error)
     };
-    let rows = unread_fut.await?;
-    let feedback_waiting = crate::feedback::waiting_count(pool, principal.user.id).await?;
-    let badge_count = badge_fut.await?;
+    let (rows, feedback_waiting, badge_count) = tokio::try_join!(
+        unread_fut,
+        crate::feedback::waiting_count(pool, principal.user.id),
+        badge_fut,
+    )?;
     let mut spaces: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for (space, channel, seq, read_seq, unread_count, mention_count) in rows {
         spaces

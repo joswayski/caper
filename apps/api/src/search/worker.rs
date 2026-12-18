@@ -196,19 +196,26 @@ async fn enqueue_backfill_batch(pool: &PgPool) -> Result<Enqueued, String> {
         .begin()
         .await
         .map_err(|e| format!("backfill tx begin failed: {e}"))?;
+    let mut message_ids = Vec::with_capacity(rows.len());
+    let mut channel_ids = Vec::with_capacity(rows.len());
+    let mut space_ids = Vec::with_capacity(rows.len());
     for &(message_id, channel_id, space_id) in &rows {
-        sqlx::query(
-            "INSERT INTO public.search_jobs (message_id, channel_id, space_id, kind)
-             VALUES ($1, $2, $3, 'upsert')
-             ON CONFLICT (message_id) DO NOTHING",
-        )
-        .bind(message_id)
-        .bind(channel_id)
-        .bind(space_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("backfill enqueue failed: {e}"))?;
+        message_ids.push(message_id);
+        channel_ids.push(channel_id);
+        space_ids.push(space_id);
     }
+    sqlx::query(
+        "INSERT INTO public.search_jobs (message_id, channel_id, space_id, kind)
+         SELECT m, c, s, 'upsert'
+         FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS t(m, c, s)
+         ON CONFLICT (message_id) DO NOTHING",
+    )
+    .bind(&message_ids)
+    .bind(&channel_ids)
+    .bind(&space_ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("backfill enqueue failed: {e}"))?;
     sqlx::query(
         "UPDATE public.search_backfill_state
          SET last_message_id = GREATEST(last_message_id, $1), updated_at = now()

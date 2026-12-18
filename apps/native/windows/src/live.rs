@@ -371,6 +371,8 @@ pub struct Paging {
 pub struct Ids {
     /// Account id of each `Conversation::members` entry.
     pub members: Vec<String>,
+    /// O(1) lookup from account id to index in `members`.
+    member_index: HashMap<String, usize>,
     /// Id of each `Conversation::spaces` and `Conversation::channels` entry.
     pub spaces: Vec<String>,
     pub channels: Vec<String>,
@@ -494,14 +496,15 @@ impl Ids {
             return None;
         }
         self.rows.insert(m.id.clone(), self.rows.len());
-        let author = self
-            .members
-            .iter()
-            .position(|id| *id == m.author.id)
-            .unwrap_or_else(|| {
+        let author = match self.member_index.get(&m.author.id).copied() {
+            Some(index) => index,
+            None => {
+                let index = self.members.len();
                 self.members.push(m.author.id.clone());
-                self.members.len() - 1
-            });
+                self.member_index.insert(m.author.id.clone(), index);
+                index
+            }
+        };
         // Replies and thread broadcasts keep their header, as in egui's history.
         let row = grouping::Row::new(
             &m.author.id,
@@ -10790,16 +10793,44 @@ pub fn conversation(
         let mut listed: HashSet<&str> = order.iter().map(|&m| m.id.as_str()).collect();
         order.extend(extra.iter().filter(|m| listed.insert(m.id.as_str())));
     }
+    let member_ids: Vec<String> = order.iter().map(|m| m.id.clone()).collect();
+    let member_index: HashMap<String, usize> = member_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), i))
+        .collect();
     let mut ids = Ids {
-        members: order.iter().map(|m| m.id.clone()).collect(),
+        members: member_ids,
+        member_index,
         spaces: spaces.spaces.iter().map(|s| s.id.clone()).collect(),
         ..Ids::default()
     };
+    let role_colors: HashMap<&str, (i64, u32)> = detail
+        .map(|d| {
+            d.roles
+                .iter()
+                .filter_map(|r| {
+                    (!r.everyone)
+                        .then_some(r.color)
+                        .flatten()
+                        .map(|color| (r.id.as_str(), (r.position, color)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut members: Vec<Person> = order
         .iter()
         .map(|m| {
             let mut p = person(&m.id, &m.display_name, m.avatar());
-            p.role_color = detail.and_then(|d| d.member_color(m));
+            p.role_color = if role_colors.is_empty() {
+                None
+            } else {
+                m.role_ids
+                    .iter()
+                    .filter_map(|id| role_colors.get(id.as_str()).copied())
+                    .max_by_key(|&(position, _)| position)
+                    .map(|(_, color)| color)
+            };
             p
         })
         .collect();

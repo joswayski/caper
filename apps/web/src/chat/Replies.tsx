@@ -1,12 +1,12 @@
 import { ExternalLink, EyeOff, FileText, FileWarning, Mic, Paperclip, Play, X } from "lucide-react";
 import { Reply } from "../../../../shared/message-icons.ts";
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import socketArtwork from "../../../../shared/reply-socket.svg";
 import Avatar from "../components/Avatar";
+import { LazyBoundary } from "../components/LazyBoundary.tsx";
 import { embedsFrom, type ChatEmbed, type EmbedBlock } from "./embeds.ts";
 import GifImage from "./GifImage.tsx";
 import { gifOf, type ChatGif } from "./klipy.ts";
-import MediaViewer from "./MediaViewer.tsx";
 import { mentionSegments } from "./mentions.ts";
 import { createRope, ropeAngle, ropeFeel, ropePath, settleRope, stepRope, type Point } from "./rope.ts";
 import {
@@ -20,6 +20,7 @@ import { formatBytes } from "./uploads.ts";
 import { attachmentLabel, attachmentsExcerpt, formatVoiceDuration, isVoiceAttachment } from "./voice.ts";
 import { VoicePlayer } from "./VoiceMessage.tsx";
 
+const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 const EMBED_LINK = { target: "_blank", rel: "noopener noreferrer nofollow ugc" } as const;
 
 export function isJoinReference(reference: ChatReplyReference): boolean {
@@ -358,13 +359,15 @@ function ReplyMediaShelf({ reference, hidden }: { reference: ChatReplyReference;
         </div>
       )}
       {viewer && viewerAttachments.length > 0 && (
-        <MediaViewer
-          attachments={viewerAttachments}
-          attachmentId={viewer.attachmentId}
-          anchor={viewer.anchor}
-          author={reference.author.name}
-          onClose={closeViewer}
-        />
+        <LazyBoundary resetKey={`${reference.id}:${viewer.attachmentId}`}>
+          <MediaViewer
+            attachments={viewerAttachments}
+            attachmentId={viewer.attachmentId}
+            anchor={viewer.anchor}
+            author={reference.author.name}
+            onClose={closeViewer}
+          />
+        </LazyBoundary>
       )}
     </div>
   );

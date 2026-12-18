@@ -1,11 +1,30 @@
 import { useSyncExternalStore } from "react";
 
+const PARSED_DATES = new Map<string, { date: Date; dayKey: string; midnight: number }>();
+
+function parseTimestamp(value: string) {
+  const cached = PARSED_DATES.get(value);
+  if (cached) return cached;
+  const date = new Date(value);
+  const valid = !Number.isNaN(date.valueOf());
+  const entry = valid
+    ? {
+        date,
+        dayKey: `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`,
+        midnight: new Date(date.getFullYear(), date.getMonth(), date.getDate()).valueOf(),
+      }
+    : { date, dayKey: "", midnight: NaN };
+  if (PARSED_DATES.size >= 1024) PARSED_DATES.clear();
+  PARSED_DATES.set(value, entry);
+  return entry;
+}
+
 // Compare calendar days, not elapsed 24-hour periods (DST days vary in length).
 export function dateDivider(value: string, previous?: string, formatter?: Formatter): string | undefined {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return undefined;
-  if (previous && date.toDateString() === new Date(previous).toDateString()) return undefined;
-  return (formatter ?? dayFormatter()).format(date);
+  const parsed = parseTimestamp(value);
+  if (Number.isNaN(parsed.midnight)) return undefined;
+  if (previous && parsed.dayKey === parseTimestamp(previous).dayKey) return undefined;
+  return (formatter ?? dayFormatter()).format(parsed.date);
 }
 
 /** A timeline shares one across its rows: constructing a formatter costs far more than using it. */
@@ -16,20 +35,20 @@ export const dayFormatter = (order?: DateFormat) => dateFormatter({ dateStyle: "
  * "11/28/26, 1:43 PM", so a row still says its day once its divider scrolls away.
  */
 export function messageTime(value: string, time: Formatter, dateTime: Formatter, now = new Date()): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return "";
-  const midnight = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).valueOf();
+  const parsed = parseTimestamp(value);
+  if (Number.isNaN(parsed.midnight)) return "";
+  const nowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
   // Round: a day across a DST change is 23 or 25 hours long.
-  const days = Math.round((midnight(now) - midnight(date)) / 86_400_000);
-  if (days <= 0) return time.format(date);
-  if (days === 1) return `Yesterday at ${time.format(date)}`;
-  return dateTime.format(date);
+  const days = Math.round((nowMidnight - parsed.midnight) / 86_400_000);
+  if (days <= 0) return time.format(parsed.date);
+  if (days === 1) return `Yesterday at ${time.format(parsed.date)}`;
+  return dateTime.format(parsed.date);
 }
 
 /** A message time's hover label: "Monday, November 30, 2026 at 12:04 AM", from the timeline's shared formatters. */
 export function messageFullTime(value: string, day: Formatter, time: Formatter): string {
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "" : `${day.format(date)} at ${time.format(date)}`;
+  const parsed = parseTimestamp(value);
+  return Number.isNaN(parsed.midnight) ? "" : `${day.format(parsed.date)} at ${time.format(parsed.date)}`;
 }
 
 export const messageDateTimeFormatter = (order?: DateFormat, clock?: TimeFormat) =>

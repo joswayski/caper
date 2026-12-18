@@ -590,8 +590,9 @@ import QuartzCore
                 self.picker.close(restoringFocus: false)
                 self.uploadConversationID = conversationID
                 if !self.inThread { Task {
-                    await self.model.chat.checkUploadAvailability()
-                    await self.model.chat.checkKlipyAvailability()
+                    async let uploads: Void = self.model.chat.checkUploadAvailability()
+                    async let klipy: Void = self.model.chat.checkKlipyAvailability()
+                    _ = await (uploads, klipy)
                 } }
             }
             self.view.needsLayout = true

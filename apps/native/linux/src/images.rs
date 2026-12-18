@@ -330,10 +330,10 @@ pub struct Images {
     mascots: RefCell<HashMap<u16, gdk::Texture>>,
     mascot_order: RefCell<VecDeque<u16>>,
     pictures: RefCell<Pictures>,
-    /// The Twemoji sheet decoded last (`caper_client::emoji::sheet`), by its
-    /// index. A decoded sheet is 16 MiB, so only one stays and is evicted
-    /// after [`EMOJI_SHEET_IDLE`] without emoji lookups.
-    emoji_sheet: Rc<RefCell<Option<DecodedSheet>>>,
+    /// Recently decoded Twemoji sheets (`caper_client::emoji::sheet`), LRU-ordered
+    /// (up to 3 sheets kept warm so interleaved emoji don't re-decode 16 MiB PNGs),
+    /// evicted after [`EMOJI_SHEET_IDLE`] without emoji lookups.
+    emoji_sheet: Rc<RefCell<Vec<DecodedSheet>>>,
     emoji_sheet_timer: Rc<RefCell<Option<glib::SourceId>>>,
     /// Each emoji's 128px cell by catalog id, and the count past which cells
     /// nothing shows are dropped (`EMOJI_KEPT` at first).
@@ -380,7 +380,7 @@ impl Images {
                 *timer_slot.borrow_mut() = None;
             }
             if let Some(sheet) = sheet.upgrade() {
-                *sheet.borrow_mut() = None;
+                sheet.borrow_mut().clear();
             }
         });
         *self.emoji_sheet_timer.borrow_mut() = Some(id);
@@ -437,22 +437,29 @@ impl Images {
         if x + EMOJI_EDGE > SHEET_EDGE || y + EMOJI_EDGE > SHEET_EDGE {
             return None;
         }
+        const MAX_DECODED_SHEETS: usize = 3;
         let mut decoded = self.emoji_sheet.borrow_mut();
-        if decoded
-            .as_ref()
-            .is_none_or(|(index, _)| *index != entry.sheet)
-        {
-            // Free the last sheet before decoding the next.
-            *decoded = None;
-            let sheet = gdk::Texture::from_bytes(&glib::Bytes::from_static(
-                caper_client::emoji::sheet(entry.sheet),
-            ))
-            .ok()?;
-            let mut pixels = vec![0; SHEET_EDGE * SHEET_EDGE * 4];
-            sheet.download(&mut pixels, SHEET_EDGE * 4);
-            *decoded = Some((entry.sheet, pixels));
-        }
-        let (_, sheet) = decoded.as_ref()?;
+        let sheet_idx =
+            if let Some(pos) = decoded.iter().position(|(index, _)| *index == entry.sheet) {
+                if pos + 1 < decoded.len() {
+                    let hit = decoded.remove(pos);
+                    decoded.push(hit);
+                }
+                decoded.len() - 1
+            } else {
+                if decoded.len() >= MAX_DECODED_SHEETS {
+                    decoded.remove(0);
+                }
+                let sheet = gdk::Texture::from_bytes(&glib::Bytes::from_static(
+                    caper_client::emoji::sheet(entry.sheet),
+                ))
+                .ok()?;
+                let mut pixels = vec![0; SHEET_EDGE * SHEET_EDGE * 4];
+                sheet.download(&mut pixels, SHEET_EDGE * 4);
+                decoded.push((entry.sheet, pixels));
+                decoded.len() - 1
+            };
+        let (_, sheet) = &decoded[sheet_idx];
         let mut cell = Vec::with_capacity(EMOJI_EDGE * EMOJI_EDGE * 4);
         for row in y..y + EMOJI_EDGE {
             let start = (row * SHEET_EDGE + x) * 4;
@@ -486,7 +493,7 @@ impl Images {
     /// when the window is minimized to background.
     pub fn release_hidden(&self) {
         self.trim_emoji();
-        *self.emoji_sheet.borrow_mut() = None;
+        self.emoji_sheet.borrow_mut().clear();
         self.media.trim_idle();
         let mut guard = self.pictures.borrow_mut();
         let pictures = &mut *guard;
@@ -867,7 +874,7 @@ impl Images {
         if let Some(timer) = self.emoji_sheet_timer.borrow_mut().take() {
             timer.remove();
         }
-        *self.emoji_sheet.borrow_mut() = None;
+        self.emoji_sheet.borrow_mut().clear();
         let mut pictures = self.pictures.borrow_mut();
         pictures.generation = pictures.generation.wrapping_add(1);
         pictures.loading.clear();

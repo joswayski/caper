@@ -30,7 +30,8 @@ export default function HoverTips() {
     let anchor: HTMLElement | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let targetObserver: ResizeObserver | undefined;
-    let mutationObserver: MutationObserver | undefined;
+    let tipObserver: MutationObserver | undefined;
+    let disconnectObserver: MutationObserver | undefined;
     let hiddenAt = -Infinity;
     const open = () => tooltip.matches(":popover-open");
 
@@ -55,8 +56,10 @@ export default function HoverTips() {
     const stopWatching = () => {
       targetObserver?.disconnect();
       targetObserver = undefined;
-      mutationObserver?.disconnect();
-      mutationObserver = undefined;
+      tipObserver?.disconnect();
+      tipObserver = undefined;
+      disconnectObserver?.disconnect();
+      disconnectObserver = undefined;
     };
     const hide = () => {
       clearTimeout(timer);
@@ -77,22 +80,27 @@ export default function HoverTips() {
       position(target);
       // Leave with the control: rows re-render and toolbars hide under a moving pointer.
       stopWatching();
-      const checkAlive = () => {
-        if (anchor !== target) return;
-        if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) hide();
-      };
       if (typeof ResizeObserver !== "undefined") {
-        targetObserver = new ResizeObserver(checkAlive);
+        targetObserver = new ResizeObserver((entries) => {
+          if (anchor !== target) return;
+          const box = entries[entries.length - 1]?.contentRect;
+          if (!target.isConnected || !target.dataset.tip || (box && box.width === 0 && box.height === 0)) hide();
+        });
         targetObserver.observe(target);
       }
-      if (typeof MutationObserver !== "undefined" && document.body) {
-        mutationObserver = new MutationObserver(checkAlive);
-        mutationObserver.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["data-tip", "hidden", "style", "class"],
+      if (typeof MutationObserver !== "undefined") {
+        tipObserver = new MutationObserver(() => {
+          if (anchor !== target) return;
+          if (!target.isConnected || !target.dataset.tip) hide();
+          else tooltip.textContent = target.dataset.tip;
         });
+        tipObserver.observe(target, { attributes: true, attributeFilter: ["data-tip"] });
+        if (document.body) {
+          disconnectObserver = new MutationObserver(() => {
+            if (anchor === target && !target.isConnected) hide();
+          });
+          disconnectObserver.observe(document.body, { childList: true, subtree: true });
+        }
       }
     };
     const showSoon = (target: HTMLElement) => {

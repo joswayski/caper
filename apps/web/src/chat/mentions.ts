@@ -196,8 +196,11 @@ const MAX_CHANNEL_NAME = 64;
 
 /** Splits message text into plain runs and mentions the server resolved. */
 export function mentionSegments(text: string, mentions: ChatMention[] | undefined): MentionSegment[] {
+  if (!Array.isArray(mentions) || !mentions.length) {
+    return [{ text, mention: false }];
+  }
   if (!text.includes("@") && !text.includes("#")) {
-    return text || !Array.isArray(mentions) || !mentions.length ? [{ text, mention: false }] : [];
+    return text ? [{ text, mention: false }] : [];
   }
   const resolved = new Map<string, { user?: MentionedUser; role?: MentionedRole }>();
   const resolvedChannels = new Map<string, MentionedChannel>();

@@ -120,8 +120,7 @@ import {
   type SpaceLanding,
 } from "./navigation";
 import { transitionBrowse } from "./browseTransition";
-import { QuickSwitcher, ShortcutHelp, type SwitcherItem } from "./QuickSwitcher";
-import { SearchDialog } from "./SearchDialog";
+import type { SwitcherItem } from "./QuickSwitcher";
 import type { SearchHit } from "./search";
 import { adjacentConversation, primaryModifier } from "./shortcuts";
 import {
@@ -238,6 +237,9 @@ const ChannelPermissions = lazy(() =>
   import("./ChannelPermissions").then((module) => ({ default: module.ChannelPermissions })),
 );
 const AuditLog = lazy(() => import("./AuditLog").then((module) => ({ default: module.AuditLog })));
+const LazyQuickSwitcher = lazy(() => import("./QuickSwitcher").then((module) => ({ default: module.QuickSwitcher })));
+const LazyShortcutHelp = lazy(() => import("./QuickSwitcher").then((module) => ({ default: module.ShortcutHelp })));
+const LazySearchDialog = lazy(() => import("./SearchDialog").then((module) => ({ default: module.SearchDialog })));
 
 function AddEmojiDialogGate() {
   const request = useAddEmojiRequest();
@@ -2903,6 +2905,8 @@ const SpaceRail = memo(function SpaceRail({
   }>(undefined);
   const latest = useRef({ spaces, onReorder, onDragStart });
   latest.current = { spaces, onReorder, onDragStart };
+  const unreadBySpace = useMemo(() => new Map(unreadSpaces.map((item) => [item.id, item])), [unreadSpaces]);
+  const voiceActivitySet = useMemo(() => new Set(voiceActivity), [voiceActivity]);
 
   useEffect(() => {
     const rail = nav.current;
@@ -3063,11 +3067,11 @@ const SpaceRail = memo(function SpaceRail({
       <div ref={list} className="space-rail-list">
         {spaces.map((space, index) => {
           const muted = isMuted(overrideFor(notifications, { spaceId: space.id })?.mutedUntil);
-          const unread = unreadSpaces.find((item) => item.id === space.id);
+          const unread = unreadBySpace.get(space.id);
           // The dot means anything new; the count is only mentions and replies to you.
           const mentionCount = unread?.channels.reduce((total, channel) => total + (channel.mentionCount ?? 0), 0) ?? 0;
           const connected = connectedSpaceId === space.id;
-          const voiceActive = connected || voiceActivity.includes(space.id);
+          const voiceActive = connected || voiceActivitySet.has(space.id);
           return (
             <SpaceRailItem
               key={space.id}
@@ -4555,6 +4559,12 @@ export default function Spaces({
 
   useEffect(() => {
     let current = true;
+    const spacesPromise = !stale && initialSpaceList ? Promise.resolve(initialSpaceList) : listSpaces();
+    const directsPromise =
+      !stale && initialDirects ? Promise.resolve({ conversations: initialDirects }) : listDirectConversations();
+    // Avoid unhandled rejections if account validation redirects or reloads before these settle.
+    spacesPromise.catch(() => undefined);
+    directsPromise.catch(() => undefined);
     void (initialAccount && !stale ? Promise.resolve(initialAccount) : getAccount())
       .then(async (nextAccount) => {
         if (!current) return;
@@ -4563,7 +4573,7 @@ export default function Spaces({
         if (!nextAccount) return void window.location.replace(beforeSpaces("/login", window.location.search));
         // A saved screen from another account is never refreshed into this one.
         if (stale && nextAccount.id !== initialAccount?.id) return void window.location.reload();
-        const result = (!stale && initialSpaceList) || (await listSpaces());
+        const result = await spacesPromise;
         if (!current) return;
         setVerified(true);
         setAccount(nextAccount);
@@ -4581,7 +4591,7 @@ export default function Spaces({
         if (![...result.spaces, ...(result.invitations ?? [])].some((space) => space.id === selected.spaceId))
           choose(result.spaces[0]?.id, undefined, true, selected.dmId, selected.visit);
         try {
-          const conversations = (!stale && initialDirects) || (await listDirectConversations()).conversations;
+          const conversations = (await directsPromise).conversations;
           if (current) setDirects(conversations);
         } catch (reason) {
           if (current) setDirectError(errorMessage(reason));
@@ -5550,6 +5560,80 @@ export default function Spaces({
     ],
   );
 
+  // Stable handlers and memoized values passed into Call -> memo(Chat) so sidebar/unread/voice renders stay isolated.
+  const chatBridgeRef = useRef({
+    readDirect,
+    readSpaceChannel,
+    markDirectUnread,
+    markChannelUnread,
+    openForward: async (_message: GeneralChatHistory["messages"][number]): Promise<boolean> => false,
+    historyChange: (_history: GeneralChatHistory) => undefined as void,
+    openGroupSettings: () => undefined as void,
+    onVisitSent: () => undefined as void,
+  });
+  chatBridgeRef.current.readDirect = readDirect;
+  chatBridgeRef.current.readSpaceChannel = readSpaceChannel;
+  chatBridgeRef.current.markDirectUnread = markDirectUnread;
+  chatBridgeRef.current.markChannelUnread = markChannelUnread;
+  chatBridgeRef.current.openForward = async (message) => {
+    const revision = navigationRevision.current;
+    const { source } = await forwardedConversation(message, AbortSignal.timeout(10_000));
+    if (revision !== navigationRevision.current) return true;
+    if (!source) return false;
+    if (source.spaceId) choose(source.spaceId, source.message.channelId);
+    else choose(view?.detail.space.id || undefined, undefined, false, source.message.channelId);
+    setFocusMessage(source.message);
+    setNavigationOpen(false);
+    return true;
+  };
+  chatBridgeRef.current.historyChange = (history) => {
+    navigation.current.rememberHistory(history);
+    directCache.current.rememberHistory(history);
+    const shown = startupState.current;
+    if (shown.view?.channelId === history.channel.id) persistStartup({ ...shown.view, history });
+  };
+  chatBridgeRef.current.openGroupSettings = () => {
+    if (currentGroup) setGroupSettings(currentGroup);
+  };
+  chatBridgeRef.current.onVisitSent = () => {
+    void refreshFeedback();
+    void refreshUnread();
+  };
+  const readDirectStable = useCallback((seq: string) => chatBridgeRef.current.readDirect(seq), []);
+  const readSpaceChannelStable = useCallback((seq: string) => chatBridgeRef.current.readSpaceChannel(seq), []);
+  const markDirectUnreadStable = useCallback((seq: string) => chatBridgeRef.current.markDirectUnread(seq), []);
+  const markChannelUnreadStable = useCallback((seq: string) => chatBridgeRef.current.markChannelUnread(seq), []);
+  const openForwardStable = useCallback(
+    (message: GeneralChatHistory["messages"][number]) => chatBridgeRef.current.openForward(message),
+    [],
+  );
+  const historyChangeStable = useCallback(
+    (history: GeneralChatHistory) => chatBridgeRef.current.historyChange(history),
+    [],
+  );
+  const openSearchStable = useCallback(() => setSearchOpen(true), []);
+  const openGroupSettingsStable = useCallback(() => chatBridgeRef.current.openGroupSettings(), []);
+  const toggleNavigationStable = useCallback(() => setNavigationOpen((open) => !open), []);
+  const onVisitSentStable = useCallback(() => chatBridgeRef.current.onVisitSent(), []);
+  const directReadSeq = directView && !visitView ? directView.conversation.readSeq : undefined;
+  const directLastSeq = directView && !visitView ? directView.conversation.lastSeq : undefined;
+  const initialDirectUnread = useMemo(
+    () =>
+      directReadSeq !== undefined && directLastSeq !== undefined
+        ? { readSeq: directReadSeq, lastSeq: directLastSeq }
+        : undefined,
+    [directReadSeq, directLastSeq],
+  );
+  const chatMentionMembers = useMemo(() => {
+    if (visitView) return visitView.target.reporter ? [visitView.target.reporter] : [];
+    if (directView) {
+      if (currentGroup) return currentGroup.group.members.filter((member) => member.id !== account?.id);
+      if (people) return people;
+      return currentPair ? [currentPair.peer] : [];
+    }
+    return view?.detail ? view.detail.members : undefined;
+  }, [visitView, directView, currentGroup, account?.id, people, currentPair, view?.detail]);
+
   shortcutKeys.current = () => undefined;
   if (loading) return <SpacesLoading />;
   if (invitation)
@@ -6036,6 +6120,13 @@ export default function Spaces({
       item.id === channel?.id ||
       !hidesMutedChannel(notifications, detail.space.id, item.id) ||
       voiceFor(item.id)?.card === "call";
+    const visibleUncategorized = uncategorized.filter(listed);
+    const visibleByCategory = (detail.categories ?? []).map((category) => {
+      const categoryChannels = channelsByCategory.get(category.id);
+      return { category, items: categoryChannels ? categoryChannels.filter(listed) : [] };
+    });
+    const visibleChannelCount =
+      visibleUncategorized.length + visibleByCategory.reduce((total, entry) => total + entry.items.length, 0);
     const channelRow = (item: Channel) => {
       const voice = voiceFor(item.id);
       const itemNotifications = overrideFor(notifications, { spaceId: detail.space.id, channelId: item.id });
@@ -6217,7 +6308,7 @@ export default function Spaces({
                 onClick={() => setChannelsExpanded(!channelsExpanded)}
               >
                 <ChevronDown aria-hidden="true" />
-                Channels<span className="section-count">{joinedChannels.filter(listed).length}</span>
+                Channels<span className="section-count">{visibleChannelCount}</span>
               </button>
               {manageChannels && (
                 <div className="channel-section-actions">
@@ -6294,11 +6385,9 @@ export default function Spaces({
             </div>
           )}
           <ul id="space-channel-list" data-collapsed={detail.space.demo || channelsExpanded ? undefined : ""}>
-            {uncategorized.filter(listed).map(channelRow)}
+            {visibleUncategorized.map(channelRow)}
           </ul>
-          {(detail.categories ?? []).map((category) => {
-            const categoryChannels = channelsByCategory.get(category.id);
-            const items = categoryChannels ? categoryChannels.filter(listed) : [];
+          {visibleByCategory.map(({ category, items }) => {
             // Members see the categories that hold their channels; channel managers also see empty ones to fill.
             if (!items.length && !manageChannels) return null;
             const open = channelsExpanded && !collapsedCategorySet.has(category.id);
@@ -6548,9 +6637,9 @@ export default function Spaces({
           else choose(spaceId ?? detail.space.id, channelId);
         }}
         headerMenuItems={visitView ? undefined : directMenuItems}
-        onOpenSearch={account && !embedded && !visitView ? () => setSearchOpen(true) : undefined}
+        onOpenSearch={account && !embedded && !visitView ? openSearchStable : undefined}
         searchOpen={searchOpen}
-        onGroupSettings={!visitView && currentGroup ? () => setGroupSettings(currentGroup) : undefined}
+        onGroupSettings={!visitView && currentGroup ? openGroupSettingsStable : undefined}
         channelActions={
           visitView ? undefined : currentDirect ? (
             directActions
@@ -6606,59 +6695,21 @@ export default function Spaces({
                 : undefined
         }
         // Visitors keep no read state in conversations they haven't joined.
-        initialDirectUnread={
-          directView && !visitView
-            ? { readSeq: directView.conversation.readSeq, lastSeq: directView.conversation.lastSeq }
-            : undefined
-        }
-        onReadCursor={visitView ? undefined : directView ? readDirect : readSpaceChannel}
-        onMarkUnread={visitView ? undefined : directView ? markDirectUnread : markChannelUnread}
-        mentionMembers={
-          visitView
-            ? visitView.target.reporter
-              ? [visitView.target.reporter]
-              : []
-            : directView
-              ? (currentGroup?.group.members.filter((member) => member.id !== account?.id) ??
-                people ??
-                (currentPair ? [currentPair.peer] : []))
-              : view?.detail
-                ? detail.members
-                : undefined
-        }
+        initialDirectUnread={initialDirectUnread}
+        onReadCursor={visitView ? undefined : directView ? readDirectStable : readSpaceChannelStable}
+        onMarkUnread={visitView ? undefined : directView ? markDirectUnreadStable : markChannelUnreadStable}
+        mentionMembers={chatMentionMembers}
         mentionDirectory={mentionDirectory}
         onMessagePerson={messagePerson}
         profileSpaces={profileSpaces}
-        onOpenForward={async (message) => {
-          const revision = navigationRevision.current;
-          const { source } = await forwardedConversation(message, AbortSignal.timeout(10_000));
-          if (revision !== navigationRevision.current) return true;
-          if (!source) return false;
-          if (source.spaceId) choose(source.spaceId, source.message.channelId);
-          else choose(detail.space.id || undefined, undefined, false, source.message.channelId);
-          setFocusMessage(source.message);
-          setNavigationOpen(false);
-          return true;
-        }}
+        onOpenForward={openForwardStable}
         focusMessage={focusMessage}
         // Reports focus the conversation; actual replies still reveal their thread.
         // Forwarded conversations retain their explicit source-thread behavior.
         focusThread={!visit && focusMessage !== inboxFocus.current}
         // A reply from the team answers the report in the inbox.
-        onSent={
-          visitView
-            ? () => {
-                void refreshFeedback();
-                void refreshUnread();
-              }
-            : undefined
-        }
-        onHistoryChange={(history) => {
-          navigation.current.rememberHistory(history);
-          directCache.current.rememberHistory(history);
-          const shown = startupState.current;
-          if (shown.view?.channelId === history.channel.id) persistStartup({ ...shown.view, history });
-        }}
+        onSent={visitView ? onVisitSentStable : undefined}
+        onHistoryChange={historyChangeStable}
         spaceRail={rail}
         channelNavigation={channelNavigation}
         membersPanel={
@@ -6684,7 +6735,7 @@ export default function Spaces({
               )
         }
         navigationOpen={navigationOpen}
-        onNavigationToggle={() => setNavigationOpen((open) => !open)}
+        onNavigationToggle={toggleNavigationStable}
         onNavigationChange={changeNavigation}
       />
       {dialog === "space" && (
@@ -6803,43 +6854,53 @@ export default function Spaces({
       )}
       {channelDialogs}
       {directDialogs}
-      {switcherOpen && <QuickSwitcher items={switcherItems} onClose={() => setSwitcherOpen(false)} />}
-      {searchOpen && account && (
-        <SearchDialog
-          currentSpace={!directView && detail ? { id: detail.space.id, name: detail.space.name } : undefined}
-          currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
-          currentDirect={
-            currentDirect
-              ? currentDirect.group
-                ? { id: currentDirect.id, label: currentDirect.group.title, isGroup: true }
-                : {
-                    id: currentDirect.id,
-                    label: currentDirect.peer.displayName,
-                    username: currentDirect.peer.username,
-                    isGroup: false,
-                  }
-              : undefined
-          }
-          inDirect={!!directView}
-          channels={detail?.channels ?? []}
-          directs={directs.map((conversation) =>
-            conversation.group
-              ? { id: conversation.id, label: conversation.group.title, isGroup: true }
-              : {
-                  id: conversation.id,
-                  label: conversation.peer.displayName,
-                  username: conversation.peer.username,
-                  isGroup: false,
-                },
-          )}
-          members={detail?.members ?? []}
-          onClose={() => setSearchOpen(false)}
-          onOpenHit={(hit: SearchHit) => {
-            void openMessageLink({ channel: hit.channelId, message: hit.message.id });
-          }}
-        />
+      {switcherOpen && (
+        <LazyBoundary resetKey="quick-switcher">
+          <LazyQuickSwitcher items={switcherItems} onClose={() => setSwitcherOpen(false)} />
+        </LazyBoundary>
       )}
-      {shortcutHelp && <ShortcutHelp onClose={() => setShortcutHelp(false)} />}
+      {searchOpen && account && (
+        <LazyBoundary resetKey="search-dialog">
+          <LazySearchDialog
+            currentSpace={!directView && detail ? { id: detail.space.id, name: detail.space.name } : undefined}
+            currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
+            currentDirect={
+              currentDirect
+                ? currentDirect.group
+                  ? { id: currentDirect.id, label: currentDirect.group.title, isGroup: true }
+                  : {
+                      id: currentDirect.id,
+                      label: currentDirect.peer.displayName,
+                      username: currentDirect.peer.username,
+                      isGroup: false,
+                    }
+                : undefined
+            }
+            inDirect={!!directView}
+            channels={detail?.channels ?? []}
+            directs={directs.map((conversation) =>
+              conversation.group
+                ? { id: conversation.id, label: conversation.group.title, isGroup: true }
+                : {
+                    id: conversation.id,
+                    label: conversation.peer.displayName,
+                    username: conversation.peer.username,
+                    isGroup: false,
+                  },
+            )}
+            members={detail?.members ?? []}
+            onClose={() => setSearchOpen(false)}
+            onOpenHit={(hit: SearchHit) => {
+              void openMessageLink({ channel: hit.channelId, message: hit.message.id });
+            }}
+          />
+        </LazyBoundary>
+      )}
+      {shortcutHelp && (
+        <LazyBoundary resetKey="shortcut-help">
+          <LazyShortcutHelp onClose={() => setShortcutHelp(false)} />
+        </LazyBoundary>
+      )}
       {accessNotice}
       {railSpaceMenu}
       {railInvitation && (

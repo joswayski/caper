@@ -1764,18 +1764,33 @@ fn prepare_navigation_read(
     space: Option<&str>,
     channel: Option<&str>,
 ) -> Result<(Option<SpaceDetail>, Option<History>), LoadError> {
-    let detail = space
-        .map(|space| api.space(token.unwrap_or_default(), space))
-        .transpose()
-        .map_err(|error| {
-            let missing = error.status == Some(reqwest::StatusCode::NOT_FOUND);
-            let mut error = LoadError::from(error);
-            error.space_access_denied = error.access_denied;
-            if missing {
-                error.message = "This space is no longer available.".into();
-            }
-            error
-        })?;
+    let map_space_error = |error: crate::api::ApiError| {
+        let missing = error.status == Some(reqwest::StatusCode::NOT_FOUND);
+        let mut error = LoadError::from(error);
+        error.space_access_denied = error.access_denied;
+        if missing {
+            error.message = "This space is no longer available.".into();
+        }
+        error
+    };
+    let (detail, prefetched_history) = match (space, channel) {
+        (Some(space), Some(channel_id)) => {
+            let (space_res, hist_res) = std::thread::scope(|scope| {
+                let hist = scope.spawn(|| api.history(token, channel_id, None));
+                let detail = api.space(token.unwrap_or_default(), space);
+                (detail, hist.join().expect("navigation history request"))
+            });
+            (Some(space_res.map_err(map_space_error)?), Some(hist_res))
+        }
+        (Some(space), None) => (
+            Some(
+                api.space(token.unwrap_or_default(), space)
+                    .map_err(map_space_error)?,
+            ),
+            None,
+        ),
+        (None, _) => (None, None),
+    };
     let selected = detail.as_ref().and_then(|detail| match channel {
         Some(id) => detail.channels.iter().find(|entry| entry.id == id),
         None => detail.channels.iter().find(|entry| entry.joined),
@@ -1788,7 +1803,10 @@ fn prepare_navigation_read(
         });
     }
     let history = if let Some(selected) = selected {
-        Some(api.history(token, &selected.id, None)?)
+        match prefetched_history {
+            Some(result) => Some(result?),
+            None => Some(api.history(token, &selected.id, None)?),
+        }
     } else if let Some(id) = channel.filter(|_| space.is_none()) {
         let history = api.history(token, id, None)?;
         if !history.space.id.is_empty() || history.channel.id != id {
@@ -2662,18 +2680,45 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             token,
             spaces,
         } => {
-            for detail in spaces
-                .iter()
-                .filter_map(|space| api.space(&token, space).ok())
-            {
-                send(
-                    events,
-                    host,
-                    Event::SwitcherSpace {
-                        epoch,
-                        detail: Box::new(detail),
-                    },
-                );
+            if spaces.len() <= 1 {
+                for detail in spaces
+                    .iter()
+                    .filter_map(|space| api.space(&token, space).ok())
+                {
+                    send(
+                        events,
+                        host,
+                        Event::SwitcherSpace {
+                            epoch,
+                            detail: Box::new(detail),
+                        },
+                    );
+                }
+            } else {
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let workers = spaces.len().min(4);
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        scope.spawn(|| {
+                            loop {
+                                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(space) = spaces.get(idx) else {
+                                    break;
+                                };
+                                if let Ok(detail) = api.space(&token, space) {
+                                    send(
+                                        events,
+                                        host,
+                                        Event::SwitcherSpace {
+                                            epoch,
+                                            detail: Box::new(detail),
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                    }
+                });
             }
             return;
         }
@@ -2783,18 +2828,29 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             space,
             channel,
         } => {
-            let result = api
-                .spaces(&token)
-                .and_then(|spaces| {
-                    let detail =
-                        if channel.is_some() && spaces.spaces.iter().any(|item| item.id == space) {
-                            Some(api.space(&token, &space)?)
+            let result = if channel.is_some() {
+                let (spaces_res, detail_res) = std::thread::scope(|scope| {
+                    let detail = scope.spawn(|| api.space(&token, &space));
+                    (
+                        api.spaces(&token),
+                        detail.join().expect("invitation space detail"),
+                    )
+                });
+                spaces_res
+                    .and_then(|spaces| {
+                        let detail = if spaces.spaces.iter().any(|item| item.id == space) {
+                            Some(detail_res?)
                         } else {
                             None
                         };
-                    Ok((spaces, detail))
-                })
-                .map_err(|error| error.to_string());
+                        Ok((spaces, detail))
+                    })
+                    .map_err(|error| error.to_string())
+            } else {
+                api.spaces(&token)
+                    .map(|spaces| (spaces, None))
+                    .map_err(|error| error.to_string())
+            };
             Event::InvitationLoaded {
                 epoch,
                 navigation,
@@ -2815,15 +2871,31 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             request,
             revision,
             navigation,
-            result: api
-                .spaces(&token)
-                .map(|spaces| {
-                    let detail = space
-                        .filter(|id| spaces.spaces.iter().any(|item| item.id == *id))
-                        .and_then(|id| api.space(&token, &id).ok());
-                    (spaces, detail)
-                })
-                .map_err(|error| error.to_string()),
+            result: match space.as_deref() {
+                Some(space_id) => {
+                    let (spaces_res, detail_res) = std::thread::scope(|scope| {
+                        let detail = scope.spawn(|| api.space(&token, space_id).ok());
+                        (
+                            api.spaces(&token),
+                            detail.join().expect("membership space detail"),
+                        )
+                    });
+                    spaces_res
+                        .map(|spaces| {
+                            let detail = if spaces.spaces.iter().any(|item| item.id == space_id) {
+                                detail_res
+                            } else {
+                                None
+                            };
+                            (spaces, detail)
+                        })
+                        .map_err(|error| error.to_string())
+                }
+                None => api
+                    .spaces(&token)
+                    .map(|spaces| (spaces, None))
+                    .map_err(|error| error.to_string()),
+            },
         },
         Command::LoadDirects { generation, token } => Event::DirectsLoaded {
             generation,
@@ -3281,77 +3353,80 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                     return;
                 }
             };
-            // The account, spaces, DMs, capabilities, synced drafts and
-            // scheduled messages at once so the room opens in its final layout.
-            let (account, (spaces, directs), usage, klipy, drafts, scheduled) =
-                std::thread::scope(|scope| {
-                    let after = scope.spawn(|| launch_lists(api, &token));
-                    let usage = scope.spawn(|| api.asset_usage(&token).ok());
-                    let klipy = scope.spawn(|| {
-                        api.klipy(&token)
-                            .ok()
-                            .flatten()
-                            .filter(crate::klipy::Config::valid)
-                    });
-                    let drafts =
-                        scope.spawn(|| api.drafts(&token).map_err(|error| error.to_string()));
-                    let scheduled = scope.spawn(|| {
-                        api.scheduled_messages(&token)
-                            .map_err(|error| error.to_string())
-                    });
-                    (
-                        api.me(&token),
-                        after.join().expect("launch requests"),
-                        usage.join().expect("asset usage request"),
-                        klipy.join().expect("klipy request"),
-                        drafts.join().expect("drafts request"),
-                        scheduled.join().expect("scheduled request"),
-                    )
+            // Launch every startup request in parallel, but emit `Event::Restored`
+            // as soon as `me` and `spaces` finish so the UI opens the landing
+            // conversation without blocking on secondary endpoints.
+            std::thread::scope(|scope| {
+                let spaces = scope.spawn(|| api.spaces(&token).map_err(|error| error.to_string()));
+                let directs = scope.spawn(|| {
+                    api.direct_conversations(&token)
+                        .map(|value| value.conversations)
+                        .map_err(|error| error.to_string())
                 });
-            let result = account
-                .map_err(|error| error.to_string())
-                .and_then(|account| Ok(Some((token.clone(), account, spaces?))));
-            let signed_in = result.is_ok();
-            send(events, host, Event::Restored { generation, result });
-            if !signed_in {
-                return;
-            }
-            send(
-                events,
-                host,
-                Event::SignedInDirects {
-                    token: token.clone(),
-                    result: directs,
-                },
-            );
-            send(
-                events,
-                host,
-                Event::AssetUsage {
-                    settings: usage,
-                    token: token.clone(),
-                },
-            );
-            send(
-                events,
-                host,
-                Event::Klipy {
-                    config: klipy,
-                    token: token.clone(),
-                },
-            );
-            send(
-                events,
-                host,
-                Event::SignedInDrafts {
-                    token: token.clone(),
-                    result: drafts,
-                },
-            );
-            Event::SignedInScheduled {
-                token,
-                result: scheduled,
-            }
+                let usage = scope.spawn(|| api.asset_usage(&token).ok());
+                let klipy = scope.spawn(|| {
+                    api.klipy(&token)
+                        .ok()
+                        .flatten()
+                        .filter(crate::klipy::Config::valid)
+                });
+                let drafts = scope.spawn(|| api.drafts(&token).map_err(|error| error.to_string()));
+                let scheduled = scope.spawn(|| {
+                    api.scheduled_messages(&token)
+                        .map_err(|error| error.to_string())
+                });
+                let account = api.me(&token);
+                let spaces = spaces.join().expect("spaces request");
+                let result = account
+                    .map_err(|error| error.to_string())
+                    .and_then(|account| Ok(Some((token.clone(), account, spaces?))));
+                let signed_in = result.is_ok();
+                send(events, host, Event::Restored { generation, result });
+                if !signed_in {
+                    return;
+                }
+                send(
+                    events,
+                    host,
+                    Event::SignedInDirects {
+                        token: token.clone(),
+                        result: directs.join().expect("directs request"),
+                    },
+                );
+                send(
+                    events,
+                    host,
+                    Event::AssetUsage {
+                        settings: usage.join().expect("asset usage request"),
+                        token: token.clone(),
+                    },
+                );
+                send(
+                    events,
+                    host,
+                    Event::Klipy {
+                        config: klipy.join().expect("klipy request"),
+                        token: token.clone(),
+                    },
+                );
+                send(
+                    events,
+                    host,
+                    Event::SignedInDrafts {
+                        token: token.clone(),
+                        result: drafts.join().expect("drafts request"),
+                    },
+                );
+                send(
+                    events,
+                    host,
+                    Event::SignedInScheduled {
+                        token,
+                        result: scheduled.join().expect("scheduled request"),
+                    },
+                );
+            });
+            return;
         }
         Command::RequestCode { generation, email } => Event::CodeRequested {
             generation,

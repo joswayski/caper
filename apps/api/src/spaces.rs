@@ -263,27 +263,48 @@ pub(crate) async fn subscribers_channel_access_info(
     channel: &str,
     subscribers: &[(Option<Vec<u8>>, Option<i64>)],
 ) -> Result<Vec<(bool, Option<ChannelAccess>)>, ApiError> {
-    // The same session check and shared predicate, evaluated per pair
-    // ($2 in the predicate becomes the pair's user).
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "SELECT t.token IS NULL OR EXISTS (
-                 SELECT 1 FROM public.account_sessions a JOIN public.users u ON u.id = a.user_id
-                 WHERE a.token_hash = t.token AND a.user_id = t.user_id AND a.revoked_at IS NULL AND a.expires_at > now()
-                   AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL),
-             access.id, access.last_seq, access.space_id
-             FROM unnest($2::bytea[], $4::bigint[]) WITH ORDINALITY AS t(token, user_id, i)
-             LEFT JOIN LATERAL ({}) AS access(id, last_seq, space_id) ON true
-             ORDER BY t.i",
-            channel_access_sql!().replace("$2", "t.user_id")
-        )
-    });
+    // Look up the single target channel once in a materialized CTE, then evaluate
+    // the shared access predicate per subscriber pair without re-probing channels/spaces.
+    const SQL: &str = "WITH ch AS MATERIALIZED (
+             SELECT c.id, c.last_seq, c.space_id,
+                    (s.id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo) AS live_space
+             FROM public.channels c
+             LEFT JOIN public.spaces s ON s.id = c.space_id
+             WHERE c.external_id = $1 AND c.deleted_at IS NULL
+             LIMIT 1
+         )
+         SELECT t.token IS NULL OR EXISTS (
+              SELECT 1 FROM public.account_sessions a JOIN public.users u ON u.id = a.user_id
+              WHERE a.token_hash = t.token AND a.user_id = t.user_id AND a.revoked_at IS NULL AND a.expires_at > now()
+                AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL),
+          access.id, access.last_seq, access.space_id
+          FROM unnest($2::bytea[], $4::bigint[]) WITH ORDINALITY AS t(token, user_id, i)
+          LEFT JOIN LATERAL (
+              SELECT ch.id, ch.last_seq, ch.space_id
+              FROM ch
+              WHERE (
+                  (ch.space_id IS NOT NULL AND ch.live_space AND t.user_id IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM public.space_members sm WHERE sm.space_id = ch.space_id AND sm.user_id = t.user_id AND sm.deleted_at IS NULL)
+                      AND public.can_view_channel(ch.id, t.user_id)
+                      AND (NOT $3 OR EXISTS (SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id = ch.id AND cj.user_id = t.user_id AND cj.deleted_at IS NULL)))
+                  OR (ch.space_id IS NULL AND EXISTS (
+                      SELECT 1 FROM public.direct_conversations d
+                      JOIN public.users lo ON lo.id = d.low_user_id
+                      JOIN public.users hi ON hi.id = d.high_user_id
+                      WHERE d.channel_id = ch.id AND t.user_id IN (d.low_user_id, d.high_user_id)
+                        AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                  OR (ch.space_id IS NULL AND public.direct_group_member(ch.id, t.user_id))
+                  OR ((ch.space_id IS NULL OR ch.live_space) AND public.feedback_access(ch.id, t.user_id))
+              )
+              LIMIT 1
+          ) AS access(id, last_seq, space_id) ON true
+          ORDER BY t.i";
     let (sessions, users): (Vec<Option<&[u8]>>, Vec<Option<i64>>) = subscribers
         .iter()
         .map(|(session, user)| (session.as_deref(), *user))
         .unzip();
     Ok(
-        sqlx::query_as::<_, (bool, Option<i64>, Option<i64>, Option<i64>)>(&SQL)
+        sqlx::query_as::<_, (bool, Option<i64>, Option<i64>, Option<i64>)>(SQL)
             .bind(channel)
             .bind(sessions)
             .bind(false)
@@ -323,22 +344,38 @@ pub(crate) async fn media_participants(
     channel: &str,
     sessions: &[Vec<u8>],
 ) -> Result<std::collections::HashSet<Vec<u8>>, ApiError> {
-    // The shared predicate, evaluated per session's account instead of for
-    // one bound user ($2 becomes the session list).
-    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!(
-            "SELECT t.token FROM unnest($2::bytea[]) AS t(token)
-             JOIN public.account_sessions a ON a.token_hash = t.token
-             JOIN public.users u ON u.id = a.user_id
-             WHERE a.revoked_at IS NULL AND a.expires_at > now()
-               AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL
-               AND EXISTS (SELECT 1 FROM ({}) AS access(id, last_seq, space_id)
-                           WHERE access.space_id IS NOT NULL
-                              OR public.direct_call_member(access.id, u.id))",
-            channel_access_sql!().replace("$2", "u.id")
-        )
-    });
-    Ok(sqlx::query_scalar::<_, Vec<u8>>(&SQL)
+    // Look up the single target channel once, then verify each session's account.
+    const SQL: &str = "WITH ch AS MATERIALIZED (
+             SELECT c.id, c.space_id,
+                    (s.id IS NOT NULL AND s.deleted_at IS NULL AND NOT s.demo) AS live_space
+             FROM public.channels c
+             LEFT JOIN public.spaces s ON s.id = c.space_id
+             WHERE c.external_id = $1 AND c.deleted_at IS NULL
+             LIMIT 1
+         )
+         SELECT t.token FROM unnest($2::bytea[]) AS t(token)
+         JOIN public.account_sessions a ON a.token_hash = t.token
+         JOIN public.users u ON u.id = a.user_id
+         JOIN ch ON true
+         WHERE a.revoked_at IS NULL AND a.expires_at > now()
+           AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL
+           AND (
+               (ch.space_id IS NOT NULL AND ch.live_space
+                   AND EXISTS (SELECT 1 FROM public.space_members sm WHERE sm.space_id = ch.space_id AND sm.user_id = u.id AND sm.deleted_at IS NULL)
+                   AND public.can_view_channel(ch.id, u.id)
+                   AND (NOT $3 OR EXISTS (SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id = ch.id AND cj.user_id = u.id AND cj.deleted_at IS NULL)))
+               OR (ch.space_id IS NULL AND public.direct_call_member(ch.id, u.id) AND (
+                   EXISTS (
+                       SELECT 1 FROM public.direct_conversations d
+                       JOIN public.users lo ON lo.id = d.low_user_id
+                       JOIN public.users hi ON hi.id = d.high_user_id
+                       WHERE d.channel_id = ch.id AND u.id IN (d.low_user_id, d.high_user_id)
+                         AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL)
+                   OR public.direct_group_member(ch.id, u.id)
+                   OR public.feedback_access(ch.id, u.id)))
+               OR (ch.space_id IS NOT NULL AND ch.live_space AND public.feedback_access(ch.id, u.id))
+           )";
+    Ok(sqlx::query_scalar::<_, Vec<u8>>(SQL)
         .bind(channel)
         .bind(sessions)
         .bind(true)
@@ -574,7 +611,7 @@ async fn set_join_channel(
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/spaces", get(list_spaces).post(create_space))
+        .route("/api/spaces", get(list_spaces_signed).post(create_space))
         .route("/api/spaces/order", put(order_spaces))
         .route("/api/spaces/unread", get(unread::list))
         .route("/api/spaces/voice-activity", get(voice_activity::list))
@@ -617,7 +654,7 @@ pub(crate) fn routes() -> Router<AppState> {
         )
         .route(
             "/api/spaces/{space}/members",
-            get(list_members).post(add_space_member),
+            get(list_members_signed).post(add_space_member),
         )
         .route(
             "/api/spaces/{space}/members/{user}",
@@ -745,6 +782,15 @@ fn channel_name(value: &str) -> Result<&str, ApiError> {
         ));
     }
     Ok(value)
+}
+
+async fn list_spaces_signed(
+    State(state): State<AppState>,
+    principal: Extension<Principal>,
+) -> Result<axum::response::Response, ApiError> {
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.clone());
+    let Json(value) = list_spaces(State(state), principal).await?;
+    Ok(crate::pictures::signed_json(value, signer.as_deref()))
 }
 
 async fn list_spaces(
@@ -1677,6 +1723,17 @@ fn next_member_cursor(page: &[Member], has_more: bool) -> Option<String> {
 }
 
 /// A page of members: `next` is the cursor for the following page, null at the end.
+async fn list_members_signed(
+    State(state): State<AppState>,
+    principal: Extension<Principal>,
+    space: Path<String>,
+    query: axum::extract::Query<MembersQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    let signer = state.chat.as_ref().and_then(|chat| chat.cdn.clone());
+    let Json(value) = list_members(State(state), principal, space, query).await?;
+    Ok(crate::pictures::signed_json(value, signer.as_deref()))
+}
+
 async fn list_members(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,

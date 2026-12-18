@@ -474,6 +474,7 @@ impl App {
     /// Whether (`x`, `y`) is on Show more members while it can load.
     pub fn on_member_more(&self, x: f32, y: f32) -> bool {
         self.paging.as_ref().is_some_and(|p| p.more == Some(false))
+            && x >= self.members_x()
             && y >= self.members_list_top()
             && self.member_more_rect().is_some_and(|r| contains(r, x, y))
     }

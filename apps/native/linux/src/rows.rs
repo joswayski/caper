@@ -781,7 +781,7 @@ impl Cache {
                     && blocked == viewer.blocked
             });
         let order = (dates::current(), dates::current_clock());
-        let theme = crate::settings::active_theme().id;
+        let theme = crate::settings::active_theme_id();
         if !same || self.dates != Some(order) || self.theme.as_deref() != Some(theme.as_str()) {
             self.dates = Some(order);
             self.theme = Some(theme);

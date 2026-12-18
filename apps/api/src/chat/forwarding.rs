@@ -464,37 +464,66 @@ async fn thread(
 /// The publisher commits this before publishing the source events, which stay
 /// pending until then, so a crash cannot permanently lose an update; repeating
 /// it is a no-op. Forward events never recurse: every reference is flattened.
-pub(super) async fn project_events(
-    tx: &mut Transaction<'_, Postgres>,
-    events: &[super::PendingEvent],
-) -> Result<bool, ApiError> {
+pub(super) type PreviewEvent = (
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Extracts source message IDs whose forwarded copies need projection from a
+/// lightweight outbox preview batch `(channel_id, seq, type, message_id, thread_root_id, event_message_id)`.
+pub(super) fn preview_targets(events: &[PreviewEvent]) -> Vec<String> {
     let mut targets = Vec::new();
-    for (_, _, event, _, _) in events {
-        match event["type"].as_str() {
+    for (_, _, event_type, message_id, thread_root_id, event_message_id) in events {
+        match event_type.as_deref() {
             Some("message.created") => {
                 // Newly created messages cannot have pre-existing forwards,
                 // but a thread reply updates a forwarded parent's thread count.
-                if let Some(id) = event["message"]["threadRootId"].as_str() {
+                if let Some(id) = thread_root_id.as_deref() {
                     targets.push(id.to_owned());
                 }
             }
             Some("message.edited") => {
-                if let Some(id) = event["message"]["id"].as_str() {
+                if let Some(id) = message_id.as_deref() {
                     targets.push(id.to_owned());
                 }
-                if let Some(id) = event["message"]["threadRootId"].as_str() {
+                if let Some(id) = thread_root_id.as_deref() {
                     targets.push(id.to_owned());
                 }
             }
             Some("message.reactions") | Some("message.attachments") => {
-                if let Some(id) = event["messageId"].as_str() {
+                if let Some(id) = event_message_id.as_deref() {
                     targets.push(id.to_owned());
                 }
             }
             _ => {}
         }
     }
-    project_sources(tx, &targets).await
+    targets
+}
+
+#[cfg(test)]
+pub(super) async fn project_events(
+    tx: &mut Transaction<'_, Postgres>,
+    events: &[super::PendingEvent],
+) -> Result<bool, ApiError> {
+    let preview: Vec<_> = events
+        .iter()
+        .map(|(channel_id, seq, event, _, _)| {
+            (
+                *channel_id,
+                *seq,
+                event["type"].as_str().map(str::to_owned),
+                event["message"]["id"].as_str().map(str::to_owned),
+                event["message"]["threadRootId"].as_str().map(str::to_owned),
+                event["messageId"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    project_sources(tx, &preview_targets(&preview)).await
 }
 
 /// Projects current snapshots (including embeds, transcripts, and deleted-channel

@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
+#[derive(Clone)]
 struct ThemeSpans {
     mention: String,
     quiet_mention: String,
@@ -23,30 +24,46 @@ struct ThemeSpans {
     is_light: bool,
 }
 
+thread_local! {
+    static CACHED_THEME_SPANS: RefCell<Option<(String, ThemeSpans)>> = const { RefCell::new(None) };
+    static CACHED_SPOILER_WASH: RefCell<Option<(String, (u16, u16, u16))>> = const { RefCell::new(None) };
+}
+
 fn theme_spans() -> ThemeSpans {
-    let theme = crate::settings::active_theme();
-    let is_light = theme.is_light();
-    let accent = &theme.accent.primary;
-    let primary = &theme.text.primary;
-    let border = &theme.borders.default;
-    let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
-    let code_bg = if is_light {
-        theme.surfaces.composer.as_str()
-    } else {
-        "#232329"
-    };
-    ThemeSpans {
-        mention: format!(
-            "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
-        ),
-        quiet_mention: format!("background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""),
-        hidden: format!(
-            "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
-        ),
-        revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
-        inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
-        is_light,
-    }
+    crate::settings::with_active_theme(|theme| {
+        CACHED_THEME_SPANS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some((id, spans)) = slot.as_ref()
+                && *id == theme.id
+            {
+                return spans.clone();
+            }
+            let is_light = theme.is_light();
+            let accent = &theme.accent.primary;
+            let primary = &theme.text.primary;
+            let border = &theme.borders.default;
+            let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
+            let code_bg = if is_light {
+                theme.surfaces.composer.as_str()
+            } else {
+                "#232329"
+            };
+            let spans = ThemeSpans {
+                mention: format!(
+                    "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
+                ),
+                quiet_mention: format!("background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""),
+                hidden: format!(
+                    "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
+                ),
+                revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
+                inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
+                is_light,
+            };
+            *slot = Some((theme.id.clone(), spans.clone()));
+            spans
+        })
+    })
 }
 
 /// Clean understated link underline, matching web's `.chat-link`.
@@ -530,6 +547,8 @@ struct Shown {
     link: RefCell<Option<LinkHandler>>,
     /// The hidden spoiler under the pointer.
     hovered: Cell<Option<usize>>,
+    /// Whether any label currently carries hover Pango attributes.
+    hover_painted: Cell<bool>,
 }
 
 impl Shown {
@@ -567,18 +586,22 @@ impl Shown {
     /// markup, which CSS can't recolour, so the label's own attributes
     /// (drawn over its markup) carry it; its links stay as they are.
     fn paint_hover(&self) {
+        let hovered = self.hovered.get();
+        if hovered.is_none() && !self.hover_painted.get() {
+            return;
+        }
         let body = self.body.borrow();
-        let wash = spoiler_hover_wash();
+        let wash = hovered.map(|_| spoiler_hover_wash());
+        let mut any_painted = false;
         for (block, label) in self.labels.borrow().iter().enumerate() {
-            let range = self
-                .hovered
-                .get()
+            let range = hovered
                 .filter(|index| !self.revealed.borrow().contains(index))
                 .and_then(|index| body.spoiler_range(block, index));
-            let Some(range) = range else {
+            let Some((range, wash)) = range.zip(wash) else {
                 label.set_attributes(None);
                 continue;
             };
+            any_painted = true;
             let attrs = pango::AttrList::new();
             let mut background = pango::AttrColor::new_background(wash.0, wash.1, wash.2);
             background.set_start_index(range.start as u32);
@@ -591,20 +614,32 @@ impl Shown {
             attrs.insert(foreground);
             label.set_attributes(Some(&attrs));
         }
+        self.hover_painted.set(any_painted);
     }
 }
 
 /// A hovered hidden spoiler's wash: web's
 /// `color-mix(in srgb, var(--border-solid) 82%, var(--text))`.
 fn spoiler_hover_wash() -> (u16, u16, u16) {
-    let theme = crate::settings::active_theme();
-    let rgb = |hex: &str| {
-        let rgba = gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLACK);
-        [rgba.red(), rgba.green(), rgba.blue()]
-    };
-    let (border, text) = (rgb(&theme.borders.default), rgb(&theme.text.primary));
-    let mix = |i: usize| ((border[i] * 0.82 + text[i] * 0.18) * 65535.0).round() as u16;
-    (mix(0), mix(1), mix(2))
+    crate::settings::with_active_theme(|theme| {
+        CACHED_SPOILER_WASH.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if let Some((id, wash)) = slot.as_ref()
+                && *id == theme.id
+            {
+                return *wash;
+            }
+            let rgb = |hex: &str| {
+                let rgba = gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLACK);
+                [rgba.red(), rgba.green(), rgba.blue()]
+            };
+            let (border, text) = (rgb(&theme.borders.default), rgb(&theme.text.primary));
+            let mix = |i: usize| ((border[i] * 0.82 + text[i] * 0.18) * 65535.0).round() as u16;
+            let wash = (mix(0), mix(1), mix(2));
+            *slot = Some((theme.id.clone(), wash));
+            wash
+        })
+    })
 }
 
 /// A message body's labels: one per block, quote blocks with a bar, and fenced
@@ -630,7 +665,7 @@ impl View {
     }
 
     pub fn set(&self, body: &Body) {
-        let theme_id = crate::settings::active_theme().id;
+        let theme_id = crate::settings::active_theme_id();
         if *self.shown.body.borrow() == *body && !self.shown.labels.borrow().is_empty() {
             if *self.shown.theme_id.borrow() != theme_id {
                 self.shown.theme_id.replace(theme_id);
@@ -638,9 +673,36 @@ impl View {
             }
             return;
         }
+        // Fast path for recycling the common single prose/quote block during
+        // ListView scrolling: reuse the existing gtk::Label and its controllers
+        // instead of tearing down and recreating GTK widgets and closures.
+        if let [block] = body.0.as_slice()
+            && !matches!(block, Block::Code { .. })
+            && self.shown.labels.borrow().len() == 1
+            && self
+                .root
+                .first_child()
+                .is_some_and(|c| c.is::<gtk::Label>())
+        {
+            let quote = matches!(block, Block::Text { quote: true, .. });
+            if let Some(label) = self.shown.labels.borrow().first() {
+                if quote {
+                    label.add_css_class("message-quote");
+                } else {
+                    label.remove_css_class("message-quote");
+                }
+            }
+            self.shown.body.replace(body.clone());
+            self.shown.theme_id.replace(theme_id);
+            self.shown.revealed.borrow_mut().clear();
+            self.shown.hovered.set(None);
+            self.shown.render();
+            return;
+        }
         self.shown.body.replace(body.clone());
         self.shown.theme_id.replace(theme_id);
         self.shown.revealed.borrow_mut().clear();
+        self.shown.hover_painted.set(false);
         while let Some(child) = self.root.first_child() {
             self.root.remove(&child);
         }

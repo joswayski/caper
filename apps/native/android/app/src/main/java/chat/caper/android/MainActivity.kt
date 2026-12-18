@@ -2234,11 +2234,24 @@ internal fun headerSubtitle(members: Int?, inVoice: Int): String = listOfNotNull
                 }
             }
             fun androidx.compose.foundation.lazy.LazyListScope.presenceSections(visible: List<Member>, quiet: Boolean, ring: Color) {
+                val online = mutableListOf<Member>()
+                val offline = mutableListOf<Member>()
+                val unavailable = mutableListOf<Member>()
+                val more = mutableListOf<Member>()
+                for (member in visible) {
+                    val isUnwatched = unwatched(member)
+                    when (statusOf(member)) {
+                        "online", "idle", "dnd" -> online.add(member)
+                        "offline" -> offline.add(member)
+                        else -> if (!isUnwatched) unavailable.add(member)
+                    }
+                    if (isUnwatched) more.add(member)
+                }
                 val sections = listOf(
-                    "Online" to visible.filter { statusOf(it) in listOf("online", "idle", "dnd") },
-                    "Offline" to visible.filter { statusOf(it) == "offline" },
-                    "Status unavailable" to visible.filter { statusOf(it) !in listOf("online", "idle", "dnd", "offline") && !unwatched(it) },
-                    "More members" to visible.filter(::unwatched),
+                    "Online" to online,
+                    "Offline" to offline,
+                    "Status unavailable" to unavailable,
+                    "More members" to more,
                 )
                 sections.forEach { (title, rows) ->
                     if (rows.isNotEmpty()) {
@@ -2719,7 +2732,10 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     thread.error?.let { Text(it, Modifier.padding(12.dp), color = ErrorText); TextButton({ viewModel.loadThread(older = thread.failedOlder, newer = thread.failedNewer) }, shape = MaterialTheme.shapes.small) { Text("Retry") } }
                     if (thread.hasMore) HistoryRow { HistoryButton("Load older replies", !thread.loading) { viewModel.loadThread(older = true) } }
                     val queued = remember(state.queuedMessages, thread.rootId) { state.queuedMessages.filter { it.threadRootId == thread.rootId } }
-                    MessageTimeline(state.copy(messages = rows, pendingMessage = pending, queuedMessages = queued, messagesLoading = false, messagesError = null), viewModel, Modifier.weight(1f), inThread = true, overlap = composerHeight) {
+                    val threadTimelineState = remember(state, rows, pending, queued) {
+                        state.copy(messages = rows, pendingMessage = pending, queuedMessages = queued, messagesLoading = false, messagesError = null)
+                    }
+                    MessageTimeline(threadTimelineState, viewModel, Modifier.weight(1f), inThread = true, overlap = composerHeight) {
                         pending?.error?.let { error ->
                             Text(error, color = ErrorText)
                             if (pending.rejected) Row {
@@ -3239,7 +3255,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                                 if (edited) viewModel.setTyping(value.text.isNotBlank())
                             }
                         }
-                        TypingLine(state.typingAuthors, bleed = 18.dp)
+                        TypingIndicatorSlot(viewModel, bleed = 18.dp)
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
                         // This conversation's pending and failed scheduled messages, above the composer, listed under their bar.
                         val scheduled by viewModel.scheduledMessages.collectAsStateWithLifecycle()
@@ -6018,6 +6034,11 @@ internal fun openExternalLink(uriHandler: UriHandler, href: String) {
  * through it. It fades in briefly and goes at once, and stops short of the newest message, which the list keeps 16dp
  * above the composer. Drawn behind the label and only over the row and the fade above it, never the field below.
  */
+@Composable private fun TypingIndicatorSlot(viewModel: CaperViewModel, bleed: Dp) {
+    val authors by viewModel.typingAuthors.collectAsStateWithLifecycle()
+    TypingLine(authors, bleed = bleed)
+}
+
 @Composable private fun TypingLine(authors: List<ChatAuthor>, bleed: Dp) {
     // One typist's status (their word, and their emoji in place of the dots); two or more read plainly.
     val indicator = typingIndicator(authors)

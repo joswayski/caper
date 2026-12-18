@@ -7,7 +7,7 @@ use crate::{
     assets::{self, CdnSigner},
     auth::random_id,
     mentions::{self, Mention},
-    spaces::{channel_participation, permissions, session_user},
+    spaces::{permissions, session_user},
 };
 use axum::{
     Json, Router,
@@ -475,41 +475,65 @@ async fn signed_conversation_window(
     lock_channel_space(&mut tx, channel).await?;
     // Members read as usual. The feedback team may also read a conversation
     // where someone asked for it, as a visitor who has not joined.
-    let access: Option<(i64, i64, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,c.space_id,a.member FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
-         CROSS JOIN LATERAL (SELECT (s.deleted_at IS NULL AND NOT s.demo
-                 AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
-                 AND public.can_view_channel(c.id,$2))
-                OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
-                    JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
-                    WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
-                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2)) AS member) a
-         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
-           AND (a.member OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
-         FOR SHARE OF c")
-        .bind(channel).bind(user).fetch_optional(&mut *tx).await.map_err(database_error)?;
-    let (channel_id, head, space_id, member) =
+    type WindowAccess = (
+        i64,
+        i64,
+        Option<i64>,
+        bool,
+        Option<String>,
+        Option<String>,
+        String,
+    );
+    let access: Option<WindowAccess> =
+        sqlx::query_as(
+            "SELECT c.id,c.last_seq,c.space_id,a.member,s.external_id,s.name,lower(c.name)
+             FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+             CROSS JOIN LATERAL (SELECT (s.deleted_at IS NULL AND NOT s.demo
+                     AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
+                     AND public.can_view_channel(c.id,$2))
+                    OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
+                        JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
+                        WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                    OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2)) AS member) a
+             WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
+               AND (a.member OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
+             FOR SHARE OF c",
+        )
+        .bind(channel)
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    let (channel_id, head, space_id, member, space_ext, space_title, channel_lower) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    // A visited DM is named after both people in it (one for personal notes);
-    // a group by its name or its other members.
-    let (space, space_name, channel_name, group): (String, String, String, bool) = sqlx::query_as(
-        "SELECT s.external_id,s.name,lower(c.name),false FROM public.channels c JOIN public.spaces s ON s.id=c.space_id WHERE c.id=$1 AND s.id=$2 AND NOT s.demo AND c.deleted_at IS NULL AND s.deleted_at IS NULL
-         UNION ALL SELECT '', 'Direct messages',u.display_name,false FROM public.direct_conversations d JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END WHERE d.channel_id=$1 AND $3 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL
-         UNION ALL SELECT '', 'Direct messages',CASE WHEN d.low_user_id=d.high_user_id THEN lo.display_name
-             WHEN lo.team_account THEN hi.display_name || ' → ' || lo.display_name
-             WHEN hi.team_account THEN lo.display_name || ' → ' || hi.display_name
-             ELSE lo.display_name || ' & ' || hi.display_name END,false
-           FROM public.direct_conversations d JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
-           WHERE d.channel_id=$1 AND NOT $3 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
-         UNION ALL SELECT '', 'Direct messages',public.direct_group_title(g.channel_id,$3),true FROM public.direct_groups g WHERE g.channel_id=$1",
-    )
-    .bind(channel_id)
-    .bind(space_id)
-    .bind(user)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(database_error)?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
+    // Space channels already have their metadata from the access query above.
+    // DMs resolve their peer or group title in one lightweight query.
+    let (space, space_name, channel_name, group): (String, String, String, bool) = if let (
+        Some(_),
+        Some(space_ext),
+        Some(space_title),
+    ) =
+        (space_id, space_ext, space_title)
+    {
+        (space_ext, space_title, channel_lower, false)
+    } else {
+        sqlx::query_as(
+                "SELECT '', 'Direct messages',u.display_name,false FROM public.direct_conversations d JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$2 THEN d.high_user_id ELSE d.low_user_id END WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL
+                 UNION ALL SELECT '', 'Direct messages',CASE WHEN d.low_user_id=d.high_user_id THEN lo.display_name
+                     WHEN lo.team_account THEN hi.display_name || ' → ' || lo.display_name
+                     WHEN hi.team_account THEN lo.display_name || ' → ' || hi.display_name
+                     ELSE lo.display_name || ' & ' || hi.display_name END,false
+                   FROM public.direct_conversations d JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
+                   WHERE d.channel_id=$1 AND NOT $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL
+                 UNION ALL SELECT '', 'Direct messages',public.direct_group_title(g.channel_id,$2),true FROM public.direct_groups g WHERE g.channel_id=$1",
+            )
+            .bind(channel_id)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(database_error)?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?
+    };
     let thread_root: Option<(i64, Value, Option<i16>, Option<String>)> = if let Some(root) = root {
         Some(sqlx::query_as("SELECT m.id,m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND m.external_id=$2 AND m.thread_root_id IS NULL")
             .bind(channel_id).bind(root).fetch_optional(&mut *tx).await.map_err(database_error)?
@@ -779,11 +803,12 @@ async fn reactors(
     State(state): State<AppState>,
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let user = request_user(&chat.pool, &headers).await?;
-    Ok(Json(
+    Ok(crate::pictures::signed_json(
         reactor_list(&chat.pool, &channel, &message, user).await?,
+        chat.cdn.as_deref(),
     ))
 }
 
@@ -1068,15 +1093,43 @@ async fn publish_typing(
             avatar_asset: Option<String>,
             typing_emojis: Option<Vec<String>>,
             typing_verb: Option<String>,
+            channel_id: Option<i64>,
+            space_id: Option<i64>,
+            bits: Option<i64>,
         }
         let row: TypingSenderRow = sqlx::query_as(
-            "SELECT COALESCE(u.external_id, s.external_id) AS author_id, COALESCE(u.display_name, s.name) AS name, s.user_id, u.avatar_id, u.avatar_asset, u.typing_emojis, u.typing_verb
+            "SELECT COALESCE(u.external_id, s.external_id) AS author_id,
+                    COALESCE(u.display_name, s.name) AS name,
+                    s.user_id, u.avatar_id, u.avatar_asset, u.typing_emojis, u.typing_verb,
+                    acc.id AS channel_id, acc.space_id, acc.bits
              FROM public.chat_sessions s
              LEFT JOIN public.users u ON u.id = s.user_id
+             LEFT JOIN LATERAL (
+                 SELECT c.id, c.space_id, NULLIF(p.bits, 0) AS bits
+                 FROM public.channels c
+                 LEFT JOIN public.spaces sp ON sp.id = c.space_id
+                 CROSS JOIN LATERAL (
+                     SELECT CASE WHEN c.space_id IS NULL OR s.user_id IS NULL THEN NULL
+                                 ELSE public.channel_permissions(c.id, s.user_id) END AS bits
+                     OFFSET 0
+                 ) p
+                 WHERE c.external_id = $2 AND c.deleted_at IS NULL AND s.user_id IS NOT NULL
+                   AND ((sp.deleted_at IS NULL AND NOT sp.demo
+                         AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id = sp.id AND sm.user_id = s.user_id AND sm.deleted_at IS NULL)
+                         AND p.bits & 1 <> 0
+                         AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id = c.id AND cj.user_id = s.user_id AND cj.deleted_at IS NULL))
+                        OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
+                            JOIN public.users lo ON lo.id = d.low_user_id JOIN public.users hi ON hi.id = d.high_user_id
+                            WHERE d.channel_id = c.id AND s.user_id IN (d.low_user_id, d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                        OR (c.space_id IS NULL AND public.direct_group_member(c.id, s.user_id))
+                        OR ((sp.id IS NULL OR (sp.deleted_at IS NULL AND NOT sp.demo)) AND public.feedback_access(c.id, s.user_id)))
+                 LIMIT 1
+             ) acc ON true
              WHERE s.token_hash = $1 AND s.expires_at > now()
                AND (s.user_id IS NULL OR (u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL AND EXISTS (SELECT 1 FROM public.account_sessions a WHERE a.token_hash = s.account_session_hash AND a.user_id = s.user_id AND a.revoked_at IS NULL AND a.expires_at > now())))",
         )
         .bind(Sha256::digest(token.as_bytes()).as_slice())
+        .bind(channel)
         .fetch_optional(&mut *connection)
         .await
         .map_err(database_error)?
@@ -1089,26 +1142,23 @@ async fn publish_typing(
             avatar_asset,
             typing_emojis,
             typing_verb,
+            channel_id,
+            space_id,
+            bits,
         } = row;
+        let channel_id =
+            channel_id.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
+        if let (Some(_), Some(_)) = (space_id, user_id) {
+            permissions::require(bits, permissions::SEND_MESSAGES)?;
+        }
+        if let (None, Some(user_id)) = (space_id, user_id) {
+            crate::direct::authorize_interaction(&mut connection, channel_id, user_id).await?;
+        }
         let status = typing_emojis
             .as_deref()
             .and_then(|emojis| crate::typing_status::from_row(emojis, typing_verb.as_deref()));
         (author_id, name, user_id, avatar_id, avatar_asset, status)
     };
-    let access = channel_participation(&mut *connection, channel, user_id).await?;
-    if let (Some(_), Some(user_id)) = (access.space_id, user_id) {
-        let bits: Option<i64> =
-            sqlx::query_scalar("SELECT NULLIF(public.channel_permissions($1, $2), 0)")
-                .bind(access.id)
-                .bind(user_id)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(database_error)?;
-        permissions::require(bits, permissions::SEND_MESSAGES)?;
-    }
-    if let (None, Some(user_id)) = (access.space_id, user_id) {
-        crate::direct::authorize_interaction(&mut connection, access.id, user_id).await?;
-    }
     drop(connection);
     let mut event = json!({"type":"typing.updated","channelId":channel,"author":{"id":author_id,"name":name,"isGuest":user_id.is_none(),"avatarId":avatar_id},"typing":typing});
     if let Some(asset) = avatar_asset {
@@ -2279,12 +2329,11 @@ async fn prune_published_events(pool: &PgPool) {
 async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
     // Project forwards first WITHOUT holding `FOR UPDATE` on `channel_events`,
     // preserving the global `spaces -> channels -> channel_events` lock order
-    // so deletions and forward projections can never deadlock.
-    let preview: Vec<PendingEvent> = sqlx::query_as(
-        "SELECT e.channel_id,e.seq,e.payload,u.avatar_id,u.display_name
+    // so deletions and forward projections can never deadlock. Fetch only the
+    // fields needed to identify forward targets (no joins, no full JSONB).
+    let preview: Vec<forwarding::PreviewEvent> = sqlx::query_as(
+        "SELECT e.channel_id,e.seq,e.payload->>'type',e.payload->'message'->>'id',e.payload->'message'->>'threadRootId',e.payload->>'messageId'
          FROM public.channel_events e
-         LEFT JOIN public.messages m ON m.channel_id=e.channel_id AND m.external_id=e.payload->'message'->>'id'
-         LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
          WHERE e.published_at IS NULL
          ORDER BY e.channel_id,e.seq
          LIMIT 64",
@@ -2295,9 +2344,10 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
     if preview.is_empty() {
         return Ok(false);
     }
-    {
+    let targets = forwarding::preview_targets(&preview);
+    if !targets.is_empty() {
         let mut project_tx = chat.pool.begin().await.map_err(|_| ())?;
-        if forwarding::project_events(&mut project_tx, &preview)
+        if forwarding::project_sources(&mut project_tx, &targets)
             .await
             .map_err(|_| ())?
         {

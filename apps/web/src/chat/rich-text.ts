@@ -6,6 +6,7 @@ import {
   formatStyles,
   formattedMessage,
   formattedRuns,
+  hasFormatTrigger,
   singleLineFence,
   splitsLink,
   styleBits,
@@ -55,6 +56,8 @@ export function composerDocument(source: string) {
 
 /** Serialize only our existing message subset, never HTML or a new wire format. */
 export function composerSource(doc: Node): string {
+  if (doc.childCount === 0) return "";
+  if (doc.childCount === 1 && doc.firstChild!.marks.length === 0) return doc.firstChild!.text ?? "";
   return composerEncoding(doc).source;
 }
 
@@ -206,6 +209,7 @@ function composerEncoding(doc: Node) {
 }
 
 export function displayedOffset(source: string, offset: number) {
+  if (!hasFormatTrigger(source)) return Math.max(0, Math.min(offset, source.length));
   const indices = formattedMessage(source).sourceIndices;
   let lo = 0;
   let hi = indices.length;
@@ -218,6 +222,7 @@ export function displayedOffset(source: string, offset: number) {
 }
 
 export function sourceOffset(source: string, offset: number, end = false) {
+  if (!hasFormatTrigger(source) && offset >= 0 && offset <= source.length) return offset;
   const indices = formattedMessage(source).sourceIndices;
   return end && offset > 0 ? indices[offset - 1] + 1 : (indices[offset] ?? (indices.at(-1) ?? -1) + 1);
 }

@@ -85,6 +85,7 @@ export function fencedBlockEnd(text: string, lines: [number, number][], index: n
 }
 
 const FORMAT_TRIGGER_RE = /[*_~|`>\\]/;
+export const hasFormatTrigger = (text: string) => FORMAT_TRIGGER_RE.test(text);
 const PLAIN_RUN_FLAGS = {
   bold: false,
   italic: false,

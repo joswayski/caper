@@ -1428,6 +1428,14 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         )
         .merge(dictation::routes(state.clone()))
         .layer(
+            tower_http::compression::CompressionLayer::new().compress_when(
+                tower_http::compression::predicate::Predicate::and(
+                    tower_http::compression::predicate::SizeAbove::new(1024),
+                    tower_http::compression::predicate::NotForContentType::new("text/event-stream"),
+                ),
+            ),
+        )
+        .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|request: &axum::http::Request<axum::body::Body>| {
                     // Only router-owned paths: never log query strings, headers,

@@ -476,8 +476,18 @@ extension SpaceDetail {
     /// The color of `member`'s highest colored role, if any.
     public func roleColor(of member: Member) -> Int? {
         guard let ids = member.roleIds, !ids.isEmpty else { return nil }
-        let held = Set(ids)
-        return orderedRoles.first { !$0.everyone && held.contains($0.id) && $0.color != nil }?.color
+        let held = ids.count > 4 ? Set(ids) : nil
+        var bestPosition = Int.min
+        var bestColor: Int?
+        for role in roles where !role.everyone {
+            guard let color = role.color else { continue }
+            let matches = held?.contains(role.id) ?? ids.contains(role.id)
+            if matches, bestColor == nil || role.position > bestPosition {
+                bestPosition = role.position
+                bestColor = color
+            }
+        }
+        return bestColor
     }
 
     /// The highest position among `roleIds` (0, `@everyone`'s, without any).

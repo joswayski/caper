@@ -115,10 +115,15 @@ export function useComposerSuggestions({
     };
   }, [emojiOpen, emojiChoices]);
   const track = (element: ComposerInput) => {
+    const value = element.value;
+    if (!value.includes(":") && !value.includes("@")) {
+      setDismissed((current) => (current === undefined ? current : undefined));
+      return;
+    }
     const start = element.selectionStart;
     const end = element.selectionEnd;
     setSelection((cur) => (cur.start === start && cur.end === end ? cur : { start, end }));
-    const nextKey = `${element.value}:${start}:${end}`;
+    const nextKey = `${value}:${start}:${end}`;
     setDismissed((current) => (current === nextKey ? current : undefined));
   };
   const apply = (token: EmojiToken, text: string) => {

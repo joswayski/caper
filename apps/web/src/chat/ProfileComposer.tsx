@@ -17,7 +17,7 @@ import { useKlipy } from "./GifButton.tsx";
 import { shareKlipy, type ChatGif } from "./klipy.ts";
 import MentionTextarea, { type ComposerInput } from "./MentionTextarea.tsx";
 import type { AttachmentEdit } from "./edit.ts";
-import { editableKind, type CompressionSettings } from "./prepare.ts";
+import { loadEditableKind, type CompressionSettings } from "./upload-settings.ts";
 import { isChatMessage, type ChatAttachment } from "./types.ts";
 import { AttachmentUpload, MAX_ATTACHMENTS, UploadError, uploadSettings, type UploadState } from "./uploads.ts";
 import {
@@ -442,7 +442,7 @@ export default function ProfileComposer({
     save({ ...draft, files: [...draft.files, ...added] });
     for (const item of added) {
       void ensureFile(item.key).catch(() => {});
-      void editableKind(item.file).then((editable) => {
+      void loadEditableKind(item.file).then((editable) => {
         const latest = drafts.get(draftKey);
         if (!editable || !latest?.files.some((file) => file.key === item.key)) return;
         save({ ...latest, files: latest.files.map((file) => (file.key === item.key ? { ...file, editable } : file)) });

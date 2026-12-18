@@ -2043,7 +2043,9 @@ enum PendingAction { case retry, edit, dismiss }
         let controlsWidth = min(controls.preferredWidth, max(30, bounds.width - 30))
         controls.frame = NSRect(x: max(0, bounds.width - controlsWidth - 15), y: messageTop + (grouped ? -2 : 2),
             width: controlsWidth, height: controls.height(for: controlsWidth))
-        let footer = attachmentHeight + reactionHeight + failureHeight + threadHeight
+        let rFrames = reactionFrames
+        let rHeight = rFrames.last.map { $0.maxY + 4 } ?? 0
+        let footer = attachmentHeight + rHeight + failureHeight + threadHeight
         let top = textTop
         if isJoin {
             let lineWidth = max(40, bounds.width - joinTextX - 20)
@@ -2062,8 +2064,9 @@ enum PendingAction { case retry, edit, dismiss }
         }
         layoutCodeCopyButtons()
         attachments?.frame = NSRect(x: textInset, y: body.frame.maxY, width: textWidth, height: attachmentHeight)
-        for (reaction, frame) in zip(reactions, reactionFrames) {
-            reaction.frame = frame.offsetBy(dx: textInset, dy: bounds.height - failureHeight - threadHeight - reactionHeight - bottomPadding + 4)
+        let reactionsY = bounds.height - failureHeight - threadHeight - rHeight - bottomPadding + 4
+        for (reaction, frame) in zip(reactions, rFrames) {
+            reaction.frame = frame.offsetBy(dx: textInset, dy: reactionsY)
             // Web's reaction chip is a pill.
             reaction.layer?.cornerRadius = frame.height / 2
         }

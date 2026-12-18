@@ -309,6 +309,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     /** Isolated from root [AppUiState] so member online/idle churn does not recompose the whole screen. */
     private val mutablePresence = MutableStateFlow<Map<String, String>>(emptyMap())
     val presence: StateFlow<Map<String, String>> = mutablePresence
+    /** Isolated from root [AppUiState] so typing indicators only recompose their leaf slot. */
+    private val mutableTypingAuthors = MutableStateFlow<List<ChatAuthor>>(emptyList())
+    val typingAuthors: StateFlow<List<ChatAuthor>> = mutableTypingAuthors
+    /** Live in-progress edit text kept off root [AppUiState] so keystrokes don't recompose the app. */
+    private var liveComposerEditText: String? = null
     private var presenceTimeout: Job? = null
     /** The account-wide profiles feed: open while signed in, home and in the foreground. */
     private var profileFeed: ProfileFeedClient? = null
@@ -632,15 +637,15 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 refreshBlocks()
                 refreshNotificationSettings()
                 checkOfficialSpace(requestAccountGeneration)
-                createChatSession(requestAccountGeneration)
                 if (requestAccountGeneration != accountGeneration) return@launch
+                val sessionJob = viewModelScope.launch { createChatSession(requestAccountGeneration) }
                 val uploadsJob = checkUploads(requestAccountGeneration)
                 val klipyJob = checkKlipy(requestAccountGeneration)
                 val draftsJob = reloadDrafts()
                 val scheduledJob = reloadScheduled()
                 startupPrereqs?.cancel()
                 startupPrereqs = viewModelScope.launch {
-                    listOfNotNull(uploadsJob, klipyJob, draftsJob, scheduledJob).joinAll()
+                    listOfNotNull(sessionJob, uploadsJob, klipyJob, draftsJob, scheduledJob).joinAll()
                 }
                 reportTimeZone()
                 shortcutsRefreshedAt = 0L
@@ -1914,6 +1919,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         if (request != accountGeneration) return@accountRequest
         val current = mutable.value
         val declined = current.directConversations.filter { it.peer?.id == account.id && it.incoming }.map { it.id }
+        mutableTypingAuthors.value = mutableTypingAuthors.value.filter { it.id != account.id }
         mutable.value = current.copy(
             blocks = listOf(account) + current.blocks.filter { it.id != account.id },
             directConversations = current.directConversations.map { if (it.peer?.id == account.id) it.copy(blocked = true) else it },
@@ -5017,7 +5023,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         typers.entries.removeAll { it.value.expiresAt <= now }
         val blocked = mutable.value.blockedIds
-        mutable.value = mutable.value.copy(typingAuthors = typers.values.filter { it.typing && it.author.id != chatAuthor?.id && it.author.id !in blocked }.map { it.author })
+        mutableTypingAuthors.value = typers.values.filter { it.typing && it.author.id != chatAuthor?.id && it.author.id !in blocked }.map { it.author }
         typingExpiry?.cancel()
         val next = typers.values.minOfOrNull { it.expiresAt } ?: return
         typingExpiry = viewModelScope.launch { delay((next - now).coerceAtLeast(1)); refreshTypers() }
@@ -5194,6 +5200,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val nextErrors = state.attachmentErrors - target
         val nextReplies = state.replyTargets - replyKey
         val focus = ComposerFocusRequest(latest.channelId, root, UUID.randomUUID().toString())
+        liveComposerEditText = latest.content.text
         mutable.value = state.copy(
             attachmentDrafts = nextDrafts,
             attachmentErrors = nextErrors,
@@ -5206,9 +5213,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateComposerEditText(text: String) {
-        val current = mutable.value.composerEdit ?: return
-        if (current.text == text) return
-        mutable.value = mutable.value.copy(composerEdit = current.copy(text = text))
+        if (mutable.value.composerEdit == null) return
+        liveComposerEditText = text
     }
 
     fun setComposerEditGif(gif: KlipyGif, kind: KlipyKind, query: String): Boolean {
@@ -5232,6 +5238,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         stashedEditTarget = null
         stashedEditFiles = emptyList()
         stashedEditReply = null
+        liveComposerEditText = null
         val state = mutable.value
         val nextDrafts = if (target != null) {
             state.attachmentDrafts[target].orEmpty().forEach { abandonDraft(it) }
@@ -5259,8 +5266,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             mutable.value = mutable.value.copy(composerEdit = edit.copy(error = "Retry or remove the files that failed to upload."))
             return
         }
+        val editText = liveComposerEditText ?: edit.text
         val pending = currentFiles.filter { !it.synced && (it.compressing || it.attachment == null) }
-        mutable.value = mutable.value.copy(composerEdit = edit.copy(saving = true, waitingUploads = pending.isNotEmpty(), error = null))
+        mutable.value = mutable.value.copy(composerEdit = edit.copy(text = editText, saving = true, waitingUploads = pending.isNotEmpty(), error = null))
         viewModelScope.launch {
             try {
                 if (pending.isNotEmpty()) {
@@ -5336,6 +5344,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 val active = mutable.value.composerEdit?.takeIf { it.message.id == edit.message.id } ?: return@launch
                 mutable.value.attachmentDrafts[target].orEmpty().forEach { abandonDraft(it) }
                 val seeded = latest.content.attachments.map { syncedDraftTile("edit:${it.id}", it) }
+                liveComposerEditText = latest.content.text
                 mutable.value = mutable.value.copy(
                     attachmentDrafts = mutable.value.attachmentDrafts + (target to seeded),
                     attachmentErrors = mutable.value.attachmentErrors - target,
@@ -6510,6 +6519,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pinSnapshotCursor = null
         presenceTimeout?.cancel(); presenceTimeout = null
         if (!keepGateway) mutablePresence.value = emptyMap()
+        mutableTypingAuthors.value = emptyList()
+        liveComposerEditText = null
         mutable.value = mutable.value.copy(
             selectedChannel = nextChannel, selectedDirectId = nextDirectId, messages = emptyList(), typingAuthors = emptyList(),
             presenceLoading = if (keepGateway) mutable.value.presenceLoading else false,

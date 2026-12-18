@@ -7,15 +7,8 @@
 // byte-identical output. Pixels and media samples are never re-encoded. Large
 // files are read in slices; only edited byte ranges are held in memory.
 
-export type Refusal = "unsupported" | "malformed";
-
-/** A file whose hidden details can't be removed, so it must not be uploaded. */
-export class MetadataRefused extends Error {
-  constructor(readonly reason: Refusal) {
-    super(`metadata ${reason}`);
-    this.name = "MetadataRefused";
-  }
-}
+import { MetadataRefused, type Refusal } from "./upload-settings.ts";
+export { MetadataRefused, type Refusal };
 
 /** Replace `len` source bytes at `offset` with `bytes`, or with zeros. */
 export interface Edit {

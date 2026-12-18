@@ -506,15 +506,26 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             // Reaching it loads the next page too; the button serves keyboards and VoiceOver.
             if presence.canLoadMore { items.append(.loadMore(loading: presence.loadingMore)) }
         }
-        let changed = shown != members || shownStatuses != statuses || quietIDs != quiet || unwatchedIDs != unwatched
+        let previousMembers = members
+        let previousStatuses = statuses
+        let previousQuiet = quiet
+        let previousUnwatched = unwatched
         members = shown
         statuses = shownStatuses
         quiet = quietIDs
         unwatched = unwatchedIDs
+        let existingItems = Set(dataSource.snapshot().itemIdentifiers)
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0])
         snapshot.appendItems(items)
-        if changed { snapshot.reconfigureItems(items.filter { if case .member = $0 { true } else { false } }) }
+        let changedMembers = items.filter { item in
+            guard existingItems.contains(item), case let .member(id, _) = item else { return false }
+            return previousMembers[id] != shown[id]
+                || previousStatuses[id] != shownStatuses[id]
+                || previousQuiet.contains(id) != quietIDs.contains(id)
+                || previousUnwatched.contains(id) != unwatchedIDs.contains(id)
+        }
+        if !changedMembers.isEmpty { snapshot.reconfigureItems(changedMembers) }
         dataSource.apply(snapshot, animatingDifferences: false)
     }
 

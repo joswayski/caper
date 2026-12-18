@@ -44,10 +44,12 @@ enum EmojiArtwork {
                 : entry.name.contains("face") || entry.keywords.split(separator: " ").contains("face") ? 1 : 2
             return (category, face)
         }
-        return choices.enumerated().sorted { left, right in
-            let (a, b) = (rank(left.element), rank(right.element))
-            return (a.0, a.1, left.offset) < (b.0, b.1, right.offset)
-        }.map(\.element)
+        return choices.enumerated().map { offset, entry in
+            let r = rank(entry)
+            return (r.0, r.1, offset, entry)
+        }.sorted { left, right in
+            (left.0, left.1, left.2) < (right.0, right.1, right.2)
+        }.map(\.3)
     }()
     private static let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
 
@@ -103,9 +105,8 @@ enum EmojiArtwork {
     /// reaction chip that shows them doesn't decode their sheets (16 MiB
     /// each, tens of milliseconds) on it.
     static func prewarm(_ emoji: [String]) {
-        let wanted = emoji.compactMap(entry(for:))
         DispatchQueue.global(qos: .utility).async {
-            for entry in wanted { _ = image(for: entry) }
+            for entry in emoji.compactMap(entry(for:)) { _ = image(for: entry) }
         }
     }
 

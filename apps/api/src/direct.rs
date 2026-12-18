@@ -158,9 +158,10 @@ pub(crate) async fn people(pool: &PgPool, user: i64) -> Result<Vec<Value>, ApiEr
 async fn list_people(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
+) -> Result<axum::response::Response, ApiError> {
+    Ok(crate::pictures::signed_json(
         json!({"people":people(pool(&state)?,principal.user.id).await?}),
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
     ))
 }
 
@@ -186,10 +187,11 @@ async fn list(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Query(query): Query<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let groups = matches!(query.groups.as_deref(), Some("1" | "true"));
-    Ok(Json(
+    Ok(crate::pictures::signed_json(
         json!({"conversations":conversations(pool(&state)?,principal.user.id,groups).await?}),
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
     ))
 }
 

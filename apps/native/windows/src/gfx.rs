@@ -177,6 +177,7 @@ pub struct Gfx {
     pub brushes: Brushes,
     pub formats: Formats,
     solids: std::cell::RefCell<std::collections::HashMap<u32, ID2D1SolidColorBrush>>,
+    solids_alpha: std::cell::RefCell<std::collections::HashMap<(u32, u8), ID2D1SolidColorBrush>>,
 }
 
 /// Figtree (UI/chat) and Nunito (display), the app fonts (see shared/fonts/README.md).
@@ -451,6 +452,7 @@ impl Gfx {
                 brushes,
                 formats,
                 solids: Default::default(),
+                solids_alpha: Default::default(),
             })
         }
     }
@@ -533,6 +535,7 @@ impl Gfx {
             set(&self.brushes.hidden, p.text, 1.0);
         }
         self.solids.borrow_mut().clear();
+        self.solids_alpha.borrow_mut().clear();
     }
 
     /// An opaque brush of colour c, created once (bounded at 256 colours).
@@ -554,7 +557,22 @@ impl Gfx {
 
     /// A translucent brush of colour `c` at opacity `alpha`.
     pub fn solid_alpha(&self, c: u32, alpha: f32) -> Result<ID2D1SolidColorBrush> {
-        unsafe { self.dc.CreateSolidColorBrush(&color(c, alpha), None) }
+        const MAX_ALPHA_SOLIDS: usize = 256;
+        let quantized = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let key = (c, quantized);
+        if let Some(brush) = self.solids_alpha.borrow().get(&key) {
+            return Ok(brush.clone());
+        }
+        let brush = unsafe {
+            self.dc
+                .CreateSolidColorBrush(&color(c, f32::from(quantized) / 255.0), None)?
+        };
+        let mut cache = self.solids_alpha.borrow_mut();
+        if cache.len() >= MAX_ALPHA_SOLIDS {
+            cache.clear();
+        }
+        cache.insert(key, brush.clone());
+        Ok(brush)
     }
 
     pub fn layout(

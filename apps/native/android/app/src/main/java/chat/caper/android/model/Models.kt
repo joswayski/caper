@@ -332,7 +332,13 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
     fun rolesOf(member: Member): List<SpaceRole> = roles.filter { !it.everyone && it.id in member.roleIds }
 
     /** The color of [member]'s highest role that has one, for their name in member lists. */
-    fun nameColor(member: Member): Int? = rolesOf(member).firstOrNull { it.color != null }?.color
+    fun nameColor(member: Member): Int? {
+        if (member.roleIds.isEmpty()) return null
+        for (role in roles) {
+            if (!role.everyone && role.color != null && role.id in member.roleIds) return role.color
+        }
+        return null
+    }
 
     /**
      * The highest position [accountId] can manage below: every role for the owner, otherwise their highest role's

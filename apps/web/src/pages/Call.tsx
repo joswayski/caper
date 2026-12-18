@@ -2843,11 +2843,12 @@ export default function Call({
       ),
     [onNavigationToggle],
   );
+  const hasMembersPanel = !!membersPanel;
   const chatHeaderMenu = useMemo(
     () =>
-      (membersPanel || headerMenuItems) && (
+      (hasMembersPanel || headerMenuItems) && (
         <>
-          {membersPanel && (
+          {hasMembersPanel && (
             <button
               type="button"
               aria-expanded={membersVisible}
@@ -2862,7 +2863,7 @@ export default function Call({
           {headerMenuItems}
         </>
       ),
-    [membersPanel, headerMenuItems, membersVisible, memberCount],
+    [hasMembersPanel, headerMenuItems, membersVisible, memberCount],
   );
   const chatHeaderSearch = useMemo(() => {
     if (!onOpenSearch) return undefined;
@@ -2909,7 +2910,7 @@ export default function Call({
             </button>
           </Tooltip>
         )}
-        {membersPanel && (
+        {hasMembersPanel && (
           <Tooltip content={membersVisible ? "Hide member list" : "Show member list"}>
             <button
               type="button"
@@ -2925,7 +2926,16 @@ export default function Call({
         )}
       </div>
     ),
-    [audioPanel, actionError, channelJoined, channelActions, callButton, onGroupSettings, membersPanel, membersVisible],
+    [
+      audioPanel,
+      actionError,
+      channelJoined,
+      channelActions,
+      callButton,
+      onGroupSettings,
+      hasMembersPanel,
+      membersVisible,
+    ],
   );
   let navigation: ReactNode;
   if (typeof channelNavigation === "function") navigation = channelNavigation(voiceFor, liveNow);

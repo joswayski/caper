@@ -110,7 +110,7 @@ import {
   type VoiceRecording,
 } from "./voice.ts";
 import type { VoiceComposer } from "./VoiceRecorder.tsx";
-import { editableKind, type CompressionSettings } from "./prepare.ts";
+import { loadEditableKind, type CompressionSettings } from "./upload-settings.ts";
 import { appGateway, type PresenceStatus } from "../gateway/client.ts";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import GroupAvatar from "../components/GroupAvatar";
@@ -618,7 +618,8 @@ function Chat({
   // Mark unread, this visit: the New messages divider sits at that message and
   // the conversation (or thread) stops acknowledging until the reader leaves it.
   const [markedUnread, setMarkedUnread] = useState<{ channelId: string; rootId?: string; messageId: string }>();
-  const [firstVisibleRow, setFirstVisibleRow] = useState(0);
+  const firstVisibleRowRef = useRef(0);
+  const [unreadAboveViewport, setUnreadAboveViewport] = useState(false);
   const [dismissedUnreadKey, setDismissedUnreadKey] = useState<string>();
   const [scrollTarget, setScrollTarget] = useState<string>();
   const [listWindow, setListWindow] = useState(0);
@@ -669,7 +670,8 @@ function Chat({
     setJumpError(undefined);
     setJumpMessage(undefined);
     setDismissedUnreadKey(undefined);
-    setFirstVisibleRow(0);
+    firstVisibleRowRef.current = 0;
+    setUnreadAboveViewport(false);
     setScrollTarget(undefined);
     setPinning(new Set());
     setPinError(undefined);
@@ -1687,7 +1689,7 @@ function Chat({
         },
       ]);
       void upload.ensure().catch(() => {});
-      void editableKind(file).then((editable) => {
+      void loadEditableKind(file).then((editable) => {
         if (editable) stagedFileChanged(key, { editable });
       });
     }
@@ -1783,7 +1785,7 @@ function Chat({
         return false;
       }
       if (uploads.current.get(key) !== upload) return false;
-      const editable = await editableKind(file);
+      const editable = await loadEditableKind(file);
       if (uploads.current.get(key) !== upload) return false;
       if (!editable) {
         updateDraft(key, { editable: undefined });
@@ -2231,6 +2233,16 @@ function Chat({
     [trackChannelVisit, visitReady, direct, channelHistory, visitEntry, state.hasMore, viewerId, blockedIds],
   );
   const newMessagesId = markedHere && !markedHere.rootId ? markedHere.messageId : visitNewMessagesId;
+  const unreadIndex = useMemo(
+    () => (newMessagesId ? messages.findIndex((message) => "id" in message && message.id === newMessagesId) : -1),
+    [messages, newMessagesId],
+  );
+  const unreadIndexRef = useRef(unreadIndex);
+  unreadIndexRef.current = unreadIndex;
+  useEffect(() => {
+    const above = unreadIndex >= 0 && firstVisibleRowRef.current > unreadIndex;
+    setUnreadAboveViewport((prev) => (prev === above ? prev : above));
+  }, [unreadIndex]);
   const threadNewMessagesId =
     markedHere?.rootId && markedHere.rootId === state.thread?.rootId ? markedHere.messageId : undefined;
   const messageIds = useMemo(() => messages.map((message) => message.clientMessageId), [messages]);
@@ -3159,10 +3171,84 @@ function Chat({
   const virtuosoRangeChanged = useCallback(
     ({ startIndex }: { startIndex: number }) => {
       const localStart = Math.max(0, startIndex - firstItemIndex);
-      setFirstVisibleRow((prev) => (prev === localStart ? prev : localStart));
+      firstVisibleRowRef.current = localStart;
+      const idx = unreadIndexRef.current;
+      const above = idx >= 0 && localStart > idx;
+      setUnreadAboveViewport((prev) => (prev === above ? prev : above));
       if (readerScrolled.current && localStart < OLDER_PREFETCH_ROWS && !state.olderError) loadOlder();
     },
     [firstItemIndex, state.olderError, loadOlder],
+  );
+  const virtuosoAtBottomStateChange = useCallback((atBottom: boolean) => {
+    atBottomRef.current = atBottom;
+    if (atBottom) readNowRef.current();
+  }, []);
+  const markReaderScrolled = useCallback(() => {
+    followUpdatedRows.current = false;
+    readerScrolled.current = true;
+  }, []);
+  const virtuosoKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    followUpdatedRows.current = false;
+    readerScrolled.current = true;
+    if (event.target === event.currentTarget && event.key === "End") {
+      event.preventDefault();
+      listRef.current?.scrollToIndex({
+        index: "LAST",
+        align: "end",
+      });
+      return;
+    }
+    if (event.target === event.currentTarget && event.key === "Home") {
+      event.preventDefault();
+      listRef.current?.scrollToIndex({
+        index: 0,
+        align: "start",
+      });
+      return;
+    }
+    if (
+      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !(event.target as HTMLElement).closest("input, textarea, [contenteditable='true']")
+    ) {
+      const scrollerEl = scrollerRef.current;
+      if (!scrollerEl) return;
+      const articles = Array.from(scrollerEl.querySelectorAll<HTMLElement>("article[tabindex='-1']"));
+      if (!articles.length) return;
+      const activeArticle = (event.target as HTMLElement).closest<HTMLElement>("article[tabindex='-1']");
+      const currentIdx = activeArticle ? articles.indexOf(activeArticle) : -1;
+      const nextIdx =
+        currentIdx === -1
+          ? event.key === "ArrowUp"
+            ? articles.length - 1
+            : 0
+          : event.key === "ArrowUp"
+            ? Math.max(0, currentIdx - 1)
+            : Math.min(articles.length - 1, currentIdx + 1);
+      if (articles[nextIdx] && articles[nextIdx] !== activeArticle) {
+        event.preventDefault();
+        articles[nextIdx].focus();
+      }
+    }
+  }, []);
+  const jumpToLatest = useCallback(
+    (smooth: boolean) => {
+      if (state.hasNewer) {
+        setJumpMessage(undefined);
+        setScrollTarget("latest");
+        clientRef.current?.retryLoad();
+        return;
+      }
+      followUpdatedRows.current = false;
+      listRef.current?.scrollToIndex({
+        index: "LAST",
+        align: "end",
+        behavior: smooth ? "smooth" : "auto",
+      });
+    },
+    [state.hasNewer],
   );
   const virtuosoItemContent = useCallback(
     (index: number, message: (typeof messages)[number]) => renderMessage(index - firstItemIndex, message),
@@ -3415,9 +3501,6 @@ function Chat({
           <div className="chat-messages" aria-busy={state.phase === "loading"}>
             {(() => {
               if (state.phase !== "ready" || pinsOpen) return null;
-              const unreadIndex = newMessagesId
-                ? messages.findIndex((message) => "id" in message && message.id === newMessagesId)
-                : -1;
               const unreadOlder =
                 unreadIndex === -1 &&
                 !!visitEntry &&
@@ -3426,7 +3509,7 @@ function Chat({
                   BigInt(visitEntry.lastSeq || "0") > BigInt(visitEntry.readSeq || "0"));
               const unreadKey = newMessagesId ?? (unreadOlder ? `older:${visitEntry.readSeq}` : undefined);
               if (!unreadKey || dismissedUnreadKey === unreadKey) return null;
-              const aboveViewport = unreadIndex >= 0 && firstVisibleRow > unreadIndex;
+              const aboveViewport = unreadIndex >= 0 && unreadAboveViewport;
               if (!aboveViewport && !unreadOlder) return null;
               const count = unreadIndex >= 0 ? messages.length - unreadIndex : (visitEntry?.unreadCount ?? 0);
               const label = count > 0 ? `${count} unread ${count === 1 ? "message" : "messages"}` : "Unread messages";
@@ -3661,10 +3744,7 @@ function Chat({
                   increaseViewportBy={INCREASE_VIEWPORT_BY}
                   followOutput={allowFollow.current ? "auto" : false}
                   atBottomThreshold={80}
-                  atBottomStateChange={(atBottom) => {
-                    atBottomRef.current = atBottom;
-                    if (atBottom) readNowRef.current();
-                  }}
+                  atBottomStateChange={virtuosoAtBottomStateChange}
                   totalListHeightChanged={virtuosoTotalListHeightChanged}
                   startReached={virtuosoStartReached}
                   // Fetch the next page while the reader still has rows above them,
@@ -3680,67 +3760,11 @@ function Chat({
                   tabIndex={listReady ? 0 : -1}
                   role="region"
                   aria-label={`Messages in ${channelName}`}
-                  onWheel={() => {
-                    followUpdatedRows.current = false;
-                    readerScrolled.current = true;
-                  }}
-                  onTouchMove={() => {
-                    followUpdatedRows.current = false;
-                    readerScrolled.current = true;
-                  }}
+                  onWheel={markReaderScrolled}
+                  onTouchMove={markReaderScrolled}
                   // Covers scrollbar drags, which send no wheel or touch events.
-                  onPointerDown={() => {
-                    followUpdatedRows.current = false;
-                    readerScrolled.current = true;
-                  }}
-                  onKeyDown={(event) => {
-                    followUpdatedRows.current = false;
-                    readerScrolled.current = true;
-                    if (event.target === event.currentTarget && event.key === "End") {
-                      event.preventDefault();
-                      listRef.current?.scrollToIndex({
-                        index: "LAST",
-                        align: "end",
-                      });
-                      return;
-                    }
-                    if (event.target === event.currentTarget && event.key === "Home") {
-                      event.preventDefault();
-                      listRef.current?.scrollToIndex({
-                        index: 0,
-                        align: "start",
-                      });
-                      return;
-                    }
-                    if (
-                      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-                      !event.altKey &&
-                      !event.ctrlKey &&
-                      !event.metaKey &&
-                      !(event.target as HTMLElement).closest("input, textarea, [contenteditable='true']")
-                    ) {
-                      const scrollerEl = scrollerRef.current;
-                      if (!scrollerEl) return;
-                      const articles = Array.from(scrollerEl.querySelectorAll<HTMLElement>("article[tabindex='-1']"));
-                      if (!articles.length) return;
-                      const activeArticle = (event.target as HTMLElement).closest<HTMLElement>(
-                        "article[tabindex='-1']",
-                      );
-                      const currentIdx = activeArticle ? articles.indexOf(activeArticle) : -1;
-                      const nextIdx =
-                        currentIdx === -1
-                          ? event.key === "ArrowUp"
-                            ? articles.length - 1
-                            : 0
-                          : event.key === "ArrowUp"
-                            ? Math.max(0, currentIdx - 1)
-                            : Math.min(articles.length - 1, currentIdx + 1);
-                      if (articles[nextIdx] && articles[nextIdx] !== activeArticle) {
-                        event.preventDefault();
-                        articles[nextIdx].focus();
-                      }
-                    }
-                  }}
+                  onPointerDown={markReaderScrolled}
+                  onKeyDown={virtuosoKeyDown}
                   itemContent={virtuosoItemContent}
                 />
               )}
@@ -3783,20 +3807,7 @@ function Chat({
                   viewerId={viewerId}
                   blockedIds={blockedIds}
                   detached={state.hasNewer}
-                  onJump={(smooth) => {
-                    if (state.hasNewer) {
-                      setJumpMessage(undefined);
-                      setScrollTarget("latest");
-                      clientRef.current?.retryLoad();
-                      return;
-                    }
-                    followUpdatedRows.current = false;
-                    listRef.current?.scrollToIndex({
-                      index: "LAST",
-                      align: "end",
-                      behavior: smooth ? "smooth" : "auto",
-                    });
-                  }}
+                  onJump={jumpToLatest}
                 />
               )}
             </div>
@@ -4019,7 +4030,7 @@ function Chat({
                 channelName={channelName}
                 draftKey={draftKey}
                 replyDraft={channelReplyDraft}
-                onCancelReply={replyTargets.channel ? () => setReplyTarget("channel", undefined) : undefined}
+                onCancelReply={replyTargets.channel ? composerCallbacks.onCancelReply : undefined}
                 direct={direct}
                 disabled={state.phase !== "ready"}
                 identityReady={identityReady}

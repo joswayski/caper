@@ -241,7 +241,7 @@ async fn search_space(
     Extension(principal): Extension<Principal>,
     Path(space): Path<String>,
     Query(mut params): Query<SearchParams>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     params.scope = Some("space".into());
     params.space_id = Some(space);
     execute_search(&state, &principal, params).await
@@ -251,7 +251,7 @@ async fn search_direct(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Query(mut params): Query<SearchParams>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     params.scope = Some("direct".into());
     execute_search(&state, &principal, params).await
 }
@@ -260,7 +260,7 @@ async fn search_global(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Query(params): Query<SearchParams>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     execute_search(&state, &principal, params).await
 }
 
@@ -268,7 +268,7 @@ async fn execute_search(
     state: &AppState,
     principal: &Principal,
     params: SearchParams,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let search = state
         .search
         .as_ref()
@@ -320,13 +320,16 @@ async fn execute_search(
     merge_explicit_params(&mut parsed, &params)?;
 
     if parsed.is_empty() {
-        return Ok(Json(json!({
-            "results": [],
-            "hasMore": false,
-            "nextOffset": Value::Null,
-            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
-            "sort": "newest",
-        })));
+        return Ok(crate::pictures::signed_json(
+            json!({
+                "results": [],
+                "hasMore": false,
+                "nextOffset": Value::Null,
+                "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+                "sort": "newest",
+            }),
+            search.cdn.as_deref(),
+        ));
     }
 
     let sort = match params
@@ -363,13 +366,30 @@ async fn execute_search(
             scope
         };
 
-    let mut channels = resolve_allowed_channels(
+    let channels_fut = resolve_allowed_channels(
         &search.pool,
         principal.user.id,
         effective_scope,
         params.space_id.as_deref(),
-    )
-    .await?;
+    );
+    let from_fut = async {
+        if parsed.from.is_empty() {
+            Ok(None)
+        } else {
+            resolve_users(&search.pool, &parsed.from).await.map(Some)
+        }
+    };
+    let mentions_fut = async {
+        if parsed.mentions.is_empty() {
+            Ok(None)
+        } else {
+            resolve_users(&search.pool, &parsed.mentions)
+                .await
+                .map(Some)
+        }
+    };
+    let (mut channels, resolved_from, resolved_mentions) =
+        tokio::try_join!(channels_fut, from_fut, mentions_fut)?;
 
     if !parsed.in_channels.is_empty() {
         channels.retain(|ch| {
@@ -381,37 +401,27 @@ async fn execute_search(
     }
 
     if channels.is_empty() {
-        return Ok(Json(json!({
-            "results": [],
-            "hasMore": false,
-            "nextOffset": Value::Null,
-            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
-            "sort": sort_name(sort),
-        })));
+        return Ok(empty_response(search, sort, search.cdn.as_deref()));
     }
 
     let channel_map: HashMap<i64, AllowedChannel> =
         channels.iter().map(|c| (c.id, c.clone())).collect();
 
-    // 2. Resolve `from:` and `mentions:` user tokens to account IDs / external IDs.
-    let from_user_ids = if parsed.from.is_empty() {
-        None
-    } else {
-        let resolved = resolve_users(&search.pool, &parsed.from).await?;
-        if resolved.is_empty() {
-            return Ok(empty_response(search, sort));
+    // 2. Map `from:` and `mentions:` user tokens to account IDs / external IDs.
+    let from_user_ids = match resolved_from {
+        None => None,
+        Some(resolved) if resolved.is_empty() => {
+            return Ok(empty_response(search, sort, search.cdn.as_deref()));
         }
-        Some(resolved.into_iter().map(|(id, _)| id).collect::<Vec<_>>())
+        Some(resolved) => Some(resolved.into_iter().map(|(id, _)| id).collect::<Vec<_>>()),
     };
 
-    let mention_user_ext_ids = if parsed.mentions.is_empty() {
-        None
-    } else {
-        let resolved = resolve_users(&search.pool, &parsed.mentions).await?;
-        if resolved.is_empty() {
-            return Ok(empty_response(search, sort));
+    let mention_user_ext_ids = match resolved_mentions {
+        None => None,
+        Some(resolved) if resolved.is_empty() => {
+            return Ok(empty_response(search, sort, search.cdn.as_deref()));
         }
-        Some(resolved.into_iter().map(|(_, ext)| ext).collect::<Vec<_>>())
+        Some(resolved) => Some(resolved.into_iter().map(|(_, ext)| ext).collect::<Vec<_>>()),
     };
 
     // 3. Execute retrieval (Turbopuffer hybrid when configured, else Postgres fallback).
@@ -475,23 +485,33 @@ async fn execute_search(
     )
     .await?;
 
-    Ok(Json(json!({
-        "results": results,
-        "hasMore": has_more,
-        "nextOffset": if has_more { json!(offset + limit) } else { Value::Null },
-        "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
-        "sort": sort_name(sort),
-    })))
+    Ok(crate::pictures::signed_json(
+        json!({
+            "results": results,
+            "hasMore": has_more,
+            "nextOffset": if has_more { json!(offset + limit) } else { Value::Null },
+            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+            "sort": sort_name(sort),
+        }),
+        search.cdn.as_deref(),
+    ))
 }
 
-fn empty_response(search: &Search, sort: SortMode) -> Json<Value> {
-    Json(json!({
-        "results": [],
-        "hasMore": false,
-        "nextOffset": Value::Null,
-        "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
-        "sort": sort_name(sort),
-    }))
+fn empty_response(
+    search: &Search,
+    sort: SortMode,
+    cdn: Option<&crate::assets::CdnSigner>,
+) -> axum::response::Response {
+    crate::pictures::signed_json(
+        json!({
+            "results": [],
+            "hasMore": false,
+            "nextOffset": Value::Null,
+            "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
+            "sort": sort_name(sort),
+        }),
+        cdn,
+    )
 }
 
 fn sort_name(sort: SortMode) -> &'static str {
@@ -573,9 +593,10 @@ async fn resolve_allowed_channels(
     scope: Scope,
     space_external_id: Option<&str>,
 ) -> Result<Vec<AllowedChannel>, ApiError> {
-    let mut out = Vec::new();
-
-    if matches!(scope, Scope::Space | Scope::All) {
+    let space_fut = async {
+        if !matches!(scope, Scope::Space | Scope::All) {
+            return Ok(Vec::new());
+        }
         let rows: Vec<(i64, String, String, i64, String, String)> = if scope == Scope::Space {
             let space_ext = space_external_id
                 .map(str::trim)
@@ -610,23 +631,28 @@ async fn resolve_allowed_channels(
             .await
             .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?
         };
+        Ok::<Vec<AllowedChannel>, ApiError>(
+            rows.into_iter()
+                .map(
+                    |(id, external_id, name, space_id, space_ext, space_name)| AllowedChannel {
+                        id,
+                        external_id,
+                        name,
+                        peer_username: None,
+                        space_id: Some(space_id),
+                        space_external_id: Some(space_ext),
+                        space_name: Some(space_name),
+                        kind: "space",
+                    },
+                )
+                .collect(),
+        )
+    };
 
-        for (id, external_id, name, space_id, space_ext, space_name) in rows {
-            out.push(AllowedChannel {
-                id,
-                external_id,
-                name,
-                peer_username: None,
-                space_id: Some(space_id),
-                space_external_id: Some(space_ext),
-                space_name: Some(space_name),
-                kind: "space",
-            });
+    let dm_fut = async {
+        if !matches!(scope, Scope::Direct | Scope::All) {
+            return Ok(Vec::new());
         }
-    }
-
-    if matches!(scope, Scope::Direct | Scope::All) {
-        // 1:1 DMs
         let dm_rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
             "SELECT c.id, c.external_id, COALESCE(other.display_name, other.username, 'Direct message'), other.username
              FROM public.direct_conversations dc
@@ -641,21 +667,27 @@ async fn resolve_allowed_channels(
         .fetch_all(pool)
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+        Ok::<Vec<AllowedChannel>, ApiError>(
+            dm_rows
+                .into_iter()
+                .map(|(id, external_id, title, peer_username)| AllowedChannel {
+                    id,
+                    external_id,
+                    name: title,
+                    peer_username,
+                    space_id: None,
+                    space_external_id: None,
+                    space_name: None,
+                    kind: "dm",
+                })
+                .collect(),
+        )
+    };
 
-        for (id, external_id, title, peer_username) in dm_rows {
-            out.push(AllowedChannel {
-                id,
-                external_id,
-                name: title,
-                peer_username,
-                space_id: None,
-                space_external_id: None,
-                space_name: None,
-                kind: "dm",
-            });
+    let group_fut = async {
+        if !matches!(scope, Scope::Direct | Scope::All) {
+            return Ok(Vec::new());
         }
-
-        // Group DMs
         let group_rows: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT c.id, c.external_id, COALESCE(public.direct_group_title(c.id, $1), 'Group DM')
              FROM public.direct_group_members m
@@ -666,21 +698,26 @@ async fn resolve_allowed_channels(
         .fetch_all(pool)
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+        Ok::<Vec<AllowedChannel>, ApiError>(
+            group_rows
+                .into_iter()
+                .map(|(id, external_id, title)| AllowedChannel {
+                    id,
+                    external_id,
+                    name: title,
+                    peer_username: None,
+                    space_id: None,
+                    space_external_id: None,
+                    space_name: None,
+                    kind: "group_dm",
+                })
+                .collect(),
+        )
+    };
 
-        for (id, external_id, title) in group_rows {
-            out.push(AllowedChannel {
-                id,
-                external_id,
-                name: title,
-                peer_username: None,
-                space_id: None,
-                space_external_id: None,
-                space_name: None,
-                kind: "group_dm",
-            });
-        }
-    }
-
+    let (mut out, dms, groups) = tokio::try_join!(space_fut, dm_fut, group_fut)?;
+    out.extend(dms);
+    out.extend(groups);
     Ok(out)
 }
 
@@ -729,50 +766,57 @@ async fn query_turbopuffer(
             .push(ch.id);
     }
 
-    // For global fanout across many spaces, skip spaces that have zero indexed docs.
-    if by_namespace.len() > 1 {
-        let space_ids: Vec<i64> = by_namespace.values().filter_map(|(sid, _)| *sid).collect();
-        if !space_ids.is_empty() {
-            let active: Vec<i64> = sqlx::query_scalar(
-                "SELECT space_id FROM public.search_space_state
-                 WHERE space_id = ANY($1) AND doc_count > 0",
-            )
-            .bind(&space_ids)
-            .fetch_all(&search.pool)
-            .await
-            .unwrap_or_default();
-            if !active.is_empty() {
-                let active_set: HashSet<i64> = active.into_iter().collect();
-                by_namespace.retain(|_, (sid, _)| match sid {
-                    Some(id) => active_set.contains(id),
-                    None => true,
+    // Check active indexed spaces concurrently with embedding the query text.
+    let space_ids: Vec<i64> = if by_namespace.len() > 1 {
+        by_namespace.values().filter_map(|(sid, _)| *sid).collect()
+    } else {
+        Vec::new()
+    };
+    let active_fut = async {
+        if space_ids.is_empty() {
+            return Vec::new();
+        }
+        sqlx::query_scalar::<_, i64>(
+            "SELECT space_id FROM public.search_space_state
+             WHERE space_id = ANY($1) AND doc_count > 0",
+        )
+        .bind(&space_ids)
+        .fetch_all(&search.pool)
+        .await
+        .unwrap_or_default()
+    };
+    let namespace_count = by_namespace.len();
+    let embed_fut = async {
+        if !parsed.text.trim().is_empty()
+            && let Some(embedder) = &search.embedder
+        {
+            let (vec, calls) = embedder
+                .embed_text(&parsed.text, true, json!({"namespaces": namespace_count}))
+                .await;
+            if !calls.is_empty() {
+                let pool = search.pool.clone();
+                tokio::spawn(async move {
+                    assets::record_calls(&pool, None, "embed_query", &calls).await;
                 });
             }
+            vec
+        } else {
+            None
         }
+    };
+    let (active, query_vector) = tokio::join!(active_fut, embed_fut);
+
+    if !active.is_empty() {
+        let active_set: HashSet<i64> = active.into_iter().collect();
+        by_namespace.retain(|_, (sid, _)| match sid {
+            Some(id) => active_set.contains(id),
+            None => true,
+        });
     }
 
     if by_namespace.is_empty() {
         return Ok(Vec::new());
     }
-
-    // Embed the text query once (shared across every fanned-out namespace).
-    let query_vector = if !parsed.text.trim().is_empty() {
-        if let Some(embedder) = &search.embedder {
-            let (vec, calls) = embedder
-                .embed_text(
-                    &parsed.text,
-                    true,
-                    json!({"namespaces": by_namespace.len()}),
-                )
-                .await;
-            assets::record_calls(&search.pool, None, "embed_query", &calls).await;
-            vec
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     let text_opt = (!parsed.text.trim().is_empty()).then_some(parsed.text.as_str());
     let vec_slice = query_vector.as_deref();

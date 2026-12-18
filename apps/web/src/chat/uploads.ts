@@ -1,13 +1,13 @@
 import type { ChatAttachment } from "./types.ts";
-import { EditFailed, type AttachmentEdit } from "./edit.ts";
+import type { AttachmentEdit } from "./edit.ts";
 import {
   compressionSettings,
   DEFAULT_COMPRESSION,
-  prepareFile,
+  EditFailed,
+  MetadataRefused,
   type CompressionSettings,
   type PreparedFile,
-} from "./prepare.ts";
-import { MetadataRefused } from "./metadata.ts";
+} from "./upload-settings.ts";
 import { voiceFilename, type VoiceRecording } from "./voice.ts";
 
 export const MAX_ATTACHMENTS = 10;
@@ -228,7 +228,9 @@ export class AttachmentUpload {
     try {
       const prepared =
         this.prepared ??
-        (await prepareFile(
+        (await (
+          await import("./prepare.ts")
+        ).prepareFile(
           this.file!,
           this.settings,
           (compressing) => {

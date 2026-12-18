@@ -143,7 +143,32 @@ export class ChatTimeline {
     this.sortedPinnedMessages = undefined;
     this.pinSnapshotCursor = 0n;
     this.pinnedById = new Map();
-    for (const message of messages) this.merge(message);
+    let inOrder = true;
+    let prevSeq = -1n;
+    let prevId = "";
+    const orderedSeqs: bigint[] = [];
+    for (const message of messages) {
+      const existed = this.byId.has(message.id);
+      this.merge(message);
+      if (inOrder) {
+        if (existed) {
+          inOrder = false;
+        } else {
+          const seq = sequence(message.seq);
+          if (seq < prevSeq || (seq === prevSeq && message.id.localeCompare(prevId) <= 0)) {
+            inOrder = false;
+          } else {
+            orderedSeqs.push(seq);
+            prevSeq = seq;
+            prevId = message.id;
+          }
+        }
+      }
+    }
+    if (inOrder && orderedSeqs.length === this.byId.size) {
+      this.sortedMessages = [...this.byId.values()];
+      this.sortedSeqs = orderedSeqs;
+    }
     for (const message of pinnedMessages) {
       this.mergePinMessage(message);
       this.mergeForwardMessage(message);

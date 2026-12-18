@@ -69,13 +69,8 @@ export const EDIT_FONT_WEIGHT = 700;
 
 const EPSILON = 1e-6;
 
-/** Edits that could not be applied. Uploads fail rather than send the unedited
- * original: people crop to hide things. */
-export class EditFailed extends Error {
-  constructor() {
-    super("Couldn’t apply your edits.");
-  }
-}
+import { EditFailed } from "./upload-settings.ts";
+export { EditFailed };
 
 export function isEdited(edit: AttachmentEdit | undefined): edit is AttachmentEdit {
   if (!edit) return false;

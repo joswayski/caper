@@ -21,21 +21,31 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 thread_local! {
-    static ACTIVE_THEME: RefCell<caper_client::themes::ThemeDocument> =
-        RefCell::new(caper_client::themes::obsidian());
+    static ACTIVE_THEME: RefCell<Rc<caper_client::themes::ThemeDocument>> =
+        RefCell::new(Rc::new(caper_client::themes::obsidian()));
 }
 
 /// The active theme (`obsidian`, `paper`, or custom `.capertheme.json`) for
 /// Pango markup, GTK TextTags, icons, and Cairo drawing outside CSS.
 pub(crate) fn active_theme() -> caper_client::themes::ThemeDocument {
-    ACTIVE_THEME.with(|theme| theme.borrow().clone())
+    ACTIVE_THEME.with(|theme| (**theme.borrow()).clone())
+}
+
+/// Borrows the active theme without cloning the full `ThemeDocument`.
+pub(crate) fn with_active_theme<R>(f: impl FnOnce(&caper_client::themes::ThemeDocument) -> R) -> R {
+    ACTIVE_THEME.with(|theme| f(&theme.borrow()))
+}
+
+/// Active theme identifier, without cloning the full `ThemeDocument`.
+pub(crate) fn active_theme_id() -> String {
+    with_active_theme(|theme| theme.id.clone())
 }
 
 /// A theme's colours and rules. Its provider outranks style.css, so a light
 /// theme's `.composer` border and focus ring would come back on the floating
 /// composers: they keep web's soft light shadow, focused or not.
 pub(super) fn theme_css(doc: &caper_client::themes::ThemeDocument) -> String {
-    ACTIVE_THEME.with(|theme| *theme.borrow_mut() = doc.clone());
+    ACTIVE_THEME.with(|theme| *theme.borrow_mut() = Rc::new(doc.clone()));
     let mut css = doc.to_gtk_css();
     if doc.is_light() {
         css.push_str(

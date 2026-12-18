@@ -901,6 +901,20 @@ pub(crate) fn mentioned(bytes: &[u8]) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Signed;
 
+/// Zero-allocation equivalent of `mentioned(&serde_json::to_vec(value))`:
+/// true when any object key or string value is a picture asset key.
+fn mentioned_in_value(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, val)| {
+            matches!(key.as_str(), "avatarAsset" | "iconAsset" | "emojiAsset")
+                || mentioned_in_value(val)
+        }),
+        Value::Array(items) => items.iter().any(mentioned_in_value),
+        Value::String(s) => matches!(s.as_str(), "avatarAsset" | "iconAsset" | "emojiAsset"),
+        _ => false,
+    }
+}
+
 /// Exactly what `sign_picture_urls` makes of `Json(value)`, without buffering
 /// and reparsing the body: for handlers that send large pages.
 pub(crate) fn signed_json(
@@ -908,13 +922,12 @@ pub(crate) fn signed_json(
     signer: Option<&CdnSigner>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let mut bytes = serde_json::to_vec(&value).expect("JSON values serialize");
     if let Some(signer) = signer
-        && mentioned(&bytes)
-        && sign(&mut value, signer, chrono::Utc::now().timestamp())
+        && mentioned_in_value(&value)
     {
-        bytes = serde_json::to_vec(&value).expect("JSON values serialize");
+        sign(&mut value, signer, chrono::Utc::now().timestamp());
     }
+    let bytes = serde_json::to_vec(&value).expect("JSON values serialize");
     (
         Extension(Signed),
         [(

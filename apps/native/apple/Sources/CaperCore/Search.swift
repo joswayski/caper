@@ -155,32 +155,56 @@ public func isoDateDaysAgo(_ days: Int) -> String {
     searchDayString(Date().addingTimeInterval(TimeInterval(-days * 86_400)))
 }
 
+private final class SearchDateFormatters: @unchecked Sendable {
+    static let shared = SearchDateFormatters()
+    private let lock = NSLock()
+    private let day: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private let isoBasic = ISO8601DateFormatter()
+    private let sameYear: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        return f
+    }()
+    private let otherYear: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, yyyy"
+        return f
+    }()
+
+    func dayString(_ date: Date) -> String { lock.withLock { day.string(from: date) } }
+    func parseDay(_ text: String) -> Date? { lock.withLock { day.date(from: text) } }
+    func formatHitDate(_ iso: String) -> String {
+        lock.withLock {
+            guard let date = isoFractional.date(from: iso) ?? isoBasic.date(from: iso) else { return "" }
+            let cal = Calendar.current
+            let isSameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+            return (isSameYear ? sameYear : otherYear).string(from: date)
+        }
+    }
+}
+
 /// A search filter's `YYYY-MM-DD` day, in UTC as the date presets: pickers
 /// that show it set their time zone to UTC so the day they show is the day sent.
-public func searchDayString(_ date: Date) -> String { searchDayFormatter().string(from: date) }
-public func searchDay(_ day: String) -> Date? { searchDayFormatter().date(from: day) }
-
-private func searchDayFormatter() -> DateFormatter {
-    let f = DateFormatter()
-    f.calendar = Calendar(identifier: .gregorian)
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = TimeZone(secondsFromGMT: 0)
-    f.dateFormat = "yyyy-MM-dd"
-    return f
-}
+public func searchDayString(_ date: Date) -> String { SearchDateFormatters.shared.dayString(date) }
+public func searchDay(_ day: String) -> Date? { SearchDateFormatters.shared.parseDay(day) }
 
 /// "After" or "Before" with its chosen day, as the Date filter's buttons.
 public func searchDateLabel(_ label: String, _ day: String) -> String { day.isEmpty ? label : "\(label) \(day)" }
 
 public func formatSearchHitDate(_ iso: String) -> String {
-    let parser = ISO8601DateFormatter()
-    parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let fallback = ISO8601DateFormatter()
-    guard let date = parser.date(from: iso) ?? fallback.date(from: iso) else { return "" }
-    let sameYear = Calendar.current.component(.year, from: date) == Calendar.current.component(.year, from: Date())
-    let fmt = DateFormatter()
-    fmt.dateFormat = sameYear ? "MMM d" : "MMM d, yyyy"
-    return fmt.string(from: date)
+    SearchDateFormatters.shared.formatHitDate(iso)
 }
 
 public struct SearchSuggestion: Equatable, Sendable {

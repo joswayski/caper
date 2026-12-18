@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, Bell, BellOff, Check, Send, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import AttachmentPicker from "./AttachmentPicker.tsx";
@@ -16,6 +16,7 @@ import {
 } from "./client.ts";
 import { DraftAttachments } from "./Attachments.tsx";
 import {
+  countCodePoints,
   EditDraftBanner,
   editLastKey,
   UploadWaitNotice,
@@ -60,7 +61,10 @@ const NARROW_WIDTH = 440;
 /** Phones and tablets: opening a thread to read it must not raise the keyboard (Reply focuses on purpose). */
 const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 
-export default function ThreadPanel({
+const THREAD_VIEWPORT_BY = { top: 400, bottom: 400 };
+const computeThreadItemKey = (_: number, message: ChatMessage | PendingChatMessage) => message.clientMessageId;
+
+function ThreadPanel({
   accountId,
   state,
   client,
@@ -678,10 +682,15 @@ export default function ThreadPanel({
       renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1]),
     );
   }, [virtualizeReplies, replyRows, renderMessage]);
+  const renderThreadItem = useCallback(
+    (index: number, message: ChatMessage | PendingChatMessage) =>
+      renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1]),
+    [renderMessage, replyRows],
+  );
   const threadVoice = attachments?.voice;
   const sending = !!state.pendingSend && !state.sendError;
   const queued = useQueuedSubmit(sending, !!state.pendingSend && !sending);
-  const count = Array.from(inputText).length;
+  const count = inputText.length < COUNTER_START ? inputText.length : countCodePoints(inputText);
   const blocked = !!state.pendingSend && !pending;
   /** Send shows only with something to send: text, files, a voice message or a reply to retry. */
   const sendable = editing ? !!activeEdit.canSave : !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
@@ -1056,12 +1065,10 @@ export default function ThreadPanel({
               ref={virtuosoRef}
               customScrollParent={scroller!}
               data={replyRows}
-              computeItemKey={(_, message) => message.clientMessageId}
+              computeItemKey={computeThreadItemKey}
               defaultItemHeight={68}
-              increaseViewportBy={{ top: 400, bottom: 400 }}
-              itemContent={(index, message) =>
-                renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1])
-              }
+              increaseViewportBy={THREAD_VIEWPORT_BY}
+              itemContent={renderThreadItem}
             />
           ) : (
             renderedReplies
@@ -1389,3 +1396,5 @@ export default function ThreadPanel({
     </aside>
   );
 }
+
+export default memo(ThreadPanel);

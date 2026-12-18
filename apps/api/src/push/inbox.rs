@@ -372,7 +372,7 @@ async fn list(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
     Query(query): Query<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let cursor: Option<(DateTime<Utc>, String)> = query
         .cursor
         .as_deref()
@@ -407,11 +407,14 @@ async fn list(
     } else {
         None
     };
-    Ok(Json(json!({
-        "unreadCount": unread_count,
-        "items": items_value,
-        "nextCursor": next,
-    })))
+    Ok(crate::pictures::signed_json(
+        json!({
+            "unreadCount": unread_count,
+            "items": items_value,
+            "nextCursor": next,
+        }),
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
+    ))
 }
 
 #[derive(Deserialize)]

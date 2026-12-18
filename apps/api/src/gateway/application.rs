@@ -1686,40 +1686,48 @@ async fn presence_statuses(
     pool: &sqlx::PgPool,
     users: &[String],
 ) -> Result<Vec<Value>, ApiError> {
-    let mut statuses = presence.statuses(users).await?;
-    let chosen: Vec<(String, String, bool)> = sqlx::query_as(
-        "SELECT u.external_id, ns.presence, COALESCE(ns.paused_until>now(), false)
-         FROM public.users u JOIN public.notification_settings ns ON ns.user_id=u.id
-         WHERE u.external_id=ANY($1) AND (ns.paused_until>now() OR ns.presence<>'online')",
-    )
-    .bind(users)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        tracing::warn!(event_name = "presence_pauses_failed", %error, "presence pause check failed");
-        chat::unavailable()
-    })?;
+    let pauses_fut = async {
+        sqlx::query_as::<_, (String, String, bool)>(
+            "SELECT u.external_id, ns.presence, COALESCE(ns.paused_until>now(), false)
+             FROM public.users u JOIN public.notification_settings ns ON ns.user_id=u.id
+             WHERE u.external_id=ANY($1) AND (ns.paused_until>now() OR ns.presence<>'online')",
+        )
+        .bind(users)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| {
+            tracing::warn!(event_name = "presence_pauses_failed", %error, "presence pause check failed");
+            chat::unavailable()
+        })
+    };
+    let (mut statuses, chosen) = tokio::try_join!(presence.statuses(users), pauses_fut)?;
+    if chosen.is_empty() {
+        return Ok(statuses);
+    }
+    let chosen_map: HashMap<&str, (&str, bool)> = chosen
+        .iter()
+        .map(|(id, shown, paused)| (id.as_str(), (shown.as_str(), *paused)))
+        .collect();
     for status in &mut statuses {
-        let Some((_, shown, paused)) = chosen
-            .iter()
-            .find(|(id, _, _)| status["userId"].as_str() == Some(id))
+        let Some(&(shown, paused)) = status["userId"].as_str().and_then(|id| chosen_map.get(id))
         else {
             continue;
         };
         if status["status"] == "offline" {
             continue;
         }
-        match shown.as_str() {
+        match shown {
             "invisible" => status["status"] = "offline".into(),
             "idle" => status["status"] = "idle".into(),
             _ => {}
         }
-        if *paused && shown != "invisible" {
+        if paused && shown != "invisible" {
             status["doNotDisturb"] = true.into();
         }
     }
     Ok(statuses)
 }
+#[cfg(test)]
 /// `{"type":"snapshot","members":…}`, moving `members` in.
 fn presence_snapshot(members: Value) -> Value {
     let mut snapshot = serde_json::Map::new();
@@ -1727,6 +1735,7 @@ fn presence_snapshot(members: Value) -> Value {
     snapshot.insert("members".into(), members);
     Value::Object(snapshot)
 }
+
 async fn pre_signed_event(
     out: &mpsc::Sender<OutFrame>,
     id: &str,
@@ -2362,10 +2371,15 @@ async fn presence_subscription(
                     return Err(chat::unavailable());
                 }
                 // Keys serialize sorted, so equal snapshots serialize equally.
-                let members = Value::Array(values);
-                let digest: [u8; 32] = Sha256::digest(members.to_string().as_bytes()).into();
+                // Serialize once for both the digest check and the outbound frame.
+                let members_json = serde_json::to_string(&values).expect("presence values serialize");
+                let digest: [u8; 32] = Sha256::digest(members_json.as_bytes()).into();
                 if last != Some(digest) {
-                    raw_event(out, &sub.id, presence_snapshot(members)).await?;
+                    let mut snapshot = String::with_capacity(members_json.len() + 30);
+                    snapshot.push_str("{\"members\":");
+                    snapshot.push_str(&members_json);
+                    snapshot.push_str(",\"type\":\"snapshot\"}");
+                    pre_signed_event(out, &sub.id, Arc::from(snapshot)).await?;
                     if last.is_none() {
                         subscribed(out, &sub.id).await?;
                     }

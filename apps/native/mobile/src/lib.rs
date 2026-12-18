@@ -113,9 +113,10 @@ pub fn format_spans(text: &str, utf8: bool) -> Vec<i32> {
 /// `lang_flags` carries `Language as i32` in bits 0..8 and bit 256 when
 /// automatically detected.
 pub fn code_blocks(text: &str, utf8: bool) -> Vec<i32> {
-    let mut out = Vec::new();
+    let blocks = code::parse_blocks(text);
+    let mut out = Vec::with_capacity(blocks.len() * if utf8 { 6 } else { 4 });
     let mut cursor = Utf16Cursor::new(text);
-    for block in code::parse_blocks(text) {
+    for block in blocks {
         match block {
             code::MessageBlock::Prose { range, .. } => {
                 out.push(0);
@@ -146,9 +147,10 @@ pub fn code_blocks(text: &str, utf8: bool) -> Vec<i32> {
 /// inserted before `kind` when `utf8` is true).
 pub fn highlight_code(source: &str, language: i32, utf8: bool) -> Vec<i32> {
     let lang = code::Language::from_code(language);
-    let mut out = Vec::new();
+    let spans = code::highlight(source, lang);
+    let mut out = Vec::with_capacity(spans.len() * if utf8 { 5 } else { 3 });
     let mut cursor = Utf16Cursor::new(source);
-    for span in code::highlight(source, lang) {
+    for span in spans {
         out.push(offset(cursor.at(span.start)));
         out.push(offset(cursor.at(span.end)));
         if utf8 {
@@ -279,11 +281,10 @@ pub fn composer_edit(
         scalar(next, unit(end)),
         continuing,
     );
-    let mut out = vec![
-        offset(utf16(&edited.text, edited.start)),
-        offset(utf16(&edited.text, edited.end)),
-        edited.pending,
-    ];
+    let mut out = Vec::with_capacity(3 + edited.text.len());
+    out.push(offset(utf16(&edited.text, edited.start)));
+    out.push(offset(utf16(&edited.text, edited.end)));
+    out.push(edited.pending);
     out.extend(edited.text.encode_utf16().map(i32::from));
     out
 }
@@ -296,7 +297,9 @@ pub fn composer_toggle(text: &str, start: i32, end: i32, style: i32) -> Vec<i32>
     composer::toggle(text, unit(start), unit(end), style).map_or_else(
         Vec::new,
         |(next, start, end)| {
-            let mut out = vec![offset(utf16(&next, start)), offset(utf16(&next, end))];
+            let mut out = Vec::with_capacity(2 + next.len());
+            out.push(offset(utf16(&next, start)));
+            out.push(offset(utf16(&next, end)));
             out.extend(next.encode_utf16().map(i32::from));
             out
         },

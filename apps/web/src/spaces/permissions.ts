@@ -129,8 +129,12 @@ export interface ChannelAccess {
   stream: boolean;
 }
 
+const channelAccessCache = new Map<bigint, ChannelAccess>();
+
 export function channelAccess(bits: bigint): ChannelAccess {
-  return {
+  const cached = channelAccessCache.get(bits);
+  if (cached) return cached;
+  const access: ChannelAccess = {
     send: has(bits, "SEND_MESSAGES"),
     attach: has(bits, "SEND_MESSAGES") && has(bits, "ATTACH_FILES"),
     react: has(bits, "ADD_REACTIONS"),
@@ -140,6 +144,8 @@ export function channelAccess(bits: bigint): ChannelAccess {
     speak: has(bits, "SPEAK"),
     stream: has(bits, "STREAM"),
   };
+  if (channelAccessCache.size < 256) channelAccessCache.set(bits, access);
+  return access;
 }
 
 interface WithPermissions {

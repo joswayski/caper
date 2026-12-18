@@ -1077,7 +1077,11 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         if live, key != capabilitiesKey {
             capabilitiesKey = key
             let chat = model.chat
-            Task { await chat.checkUploadAvailability(); await chat.checkKlipyAvailability() }
+            Task {
+                async let uploads: Void = chat.checkUploadAvailability()
+                async let klipy: Void = chat.checkKlipyAvailability()
+                _ = await (uploads, klipy)
+            }
         }
         let oldItems = dataSource.snapshot().itemIdentifiers
         let oldFirstRow = oldItems.first(where: \.isRow)
