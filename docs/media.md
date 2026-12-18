@@ -483,11 +483,12 @@ Native clients join calls on libwebrtc. The Linux and Windows desktop clients
 also carry Caper's own engine, `caper-rtc`, behind Settings → Voice & audio →
 "Use Caper’s own voice engine" (off by default; system default audio devices).
 It uses the same join, signaling and TURN contract, and shares screens the same
-way: VP8 video (libvpx) at the call's cap, following its bandwidth estimate,
+way: VP8 video (libvpx, built VP8-only) at the call's cap, following its bandwidth estimate,
 with computer sound as 128 kbps stereo Opus. It watches VP8 and H.264 shares.
 Capture still uses libwebrtc's desktop and loopback capturers. Building it
-needs nasm, libclang and rustup's `llvm-tools` (in `rust-toolchain.toml`);
-Windows links the libvpx crate's checksum-verified prebuilt library instead.
+downloads a checksum-pinned libvpx release and needs nasm, libclang and
+rustup's `llvm-tools` (in `rust-toolchain.toml`); Windows links the libvpx
+crate's checksum-verified prebuilt library instead.
 `apps/native/rtc/README.md` lists its parts and benches.
 
 ### Channel navigation

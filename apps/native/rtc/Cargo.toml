@@ -33,13 +33,14 @@ tracing = "0.1"
 yuv = "0.8"
 
 # libvpx v1.17.0 for VP8 screen shares, with its symbols renamed so it links
-# beside libwebrtc's own libvpx. Built from source (needs nasm, libclang and
-# rustup's llvm-tools); Windows takes the crate's checksum-verified prebuilt
-# library, since the source build there needs MSYS make and msbuild together.
+# beside libwebrtc's own libvpx (vendor/shiguredo_libvpx says what Caper
+# changed). Built from source, VP8 only (needs nasm, libclang and rustup's
+# llvm-tools); Windows takes the crate's checksum-verified prebuilt library,
+# since the source build there needs MSYS make and msbuild together.
 [target.'cfg(not(windows))'.dependencies]
-shiguredo_libvpx = { version = "=2026.2.0-canary.3", features = ["source-build"] }
+shiguredo_libvpx = { path = "vendor/shiguredo_libvpx", features = ["source-build"] }
 [target.'cfg(windows)'.dependencies]
-shiguredo_libvpx = "=2026.2.0-canary.3"
+shiguredo_libvpx = { path = "vendor/shiguredo_libvpx" }
 
 [dev-dependencies]
 tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }

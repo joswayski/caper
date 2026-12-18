@@ -1,0 +1,31 @@
+# Vendored from shiguredo_libvpx 2026.2.0-canary.3 (Apache-2.0,
+# https://github.com/shiguredo/libvpx-rs). Caper's changes, marked "Caper" in
+# build.rs and src/lib.rs: libvpx comes from a checksum-pinned release
+# tarball and every download retries, the source build makes VP8 only
+# without libvpx's tests and tools, in parallel, and VP9 returns an error.
+# The version stays the upstream one: Windows downloads the upstream
+# prebuilt library for it.
+[package]
+name = "shiguredo_libvpx"
+version = "2026.2.0-canary.3"
+edition = "2024"
+rust-version = "1.93"
+description = "Rust bindings for libvpx, vendored for caper-rtc"
+license = "Apache-2.0"
+build = "build.rs"
+publish = false
+workspace = "../../../desktop"
+
+[dependencies]
+
+[build-dependencies]
+bindgen = "0.72"
+# Detects Visual Studio for the Windows source build.
+cc = "1.8"
+
+[features]
+source-build = []
+
+[lints.rust]
+# Upstream's FFI and build code; leave it as upstream wrote it.
+unsafe_code = "allow"

@@ -5191,19 +5191,10 @@ dependencies = [
 [[package]]
 name = "shiguredo_libvpx"
 version = "2026.2.0-canary.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a7d1b627925b5e40ec559343d72b6b65198c287a124b22fe9e8a00c101fb19f"
 dependencies = [
  "bindgen",
  "cc",
- "shiguredo_toml",
 ]
-
-[[package]]
-name = "shiguredo_toml"
-version = "2026.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06de7eef73eab5b076a669c0eda71e8bc37838fec7591a7ad329c88c2d35d513"
 
 [[package]]
 name = "shlex"
