@@ -30,13 +30,14 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib  # noqa: E402
 
 SENT = "Smoke check from caper-linux"
-SECTIONS = [
-    "Profile",
+# The Settings sidebar's pages, in web's order (System is the desktop's own).
+PAGES = [
+    "Account",
     "Appearance",
     "Notifications",
     "Voice & audio",
-    "Startup",
-    "Privacy & blocked accounts",
+    "Privacy",
+    "System",
     "About",
 ]
 
@@ -246,10 +247,10 @@ def main():
         headings = [
             node.get_name()
             for node in ordered(settings)
-            if node.get_role_name() == "label" and node.get_name() in SECTIONS
+            if node.get_role_name() == "label" and node.get_name() in PAGES
         ]
-        print("settings sections:", headings)
-        assert headings == SECTIONS, headings
+        print("settings pages:", headings)
+        assert headings == PAGES, headings
         profile = wait(
             lambda: (
                 find(app, name="Profile and status", role="button")
