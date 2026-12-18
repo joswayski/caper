@@ -247,6 +247,8 @@ fn section(root: &gtk::Box, title: &str, first: bool) {
     root.append(&heading);
 }
 
+use caper_client::voice::{OWN_ENGINE_DETAIL, OWN_ENGINE_TITLE};
+
 /// A switch with its title and a quieter description, like the desktop's.
 fn switch_row(root: &gtk::Box, title: &str, detail: &str) -> gtk::Switch {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -638,6 +640,15 @@ impl App {
         section(&voice_page, "Voice & audio", true);
         let audio_panel = self.build_audio_panel(&window);
         voice_page.append(&audio_panel);
+        let own_engine = switch_row(&voice_page, OWN_ENGINE_TITLE, OWN_ENGINE_DETAIL);
+        own_engine.set_active(self.voice.borrow().preferences.own_media_engine);
+        let weak = Rc::downgrade(self);
+        own_engine.connect_active_notify(move |switch| {
+            if let Some(app) = weak.upgrade() {
+                app.voice.borrow_mut().preferences.own_media_engine = switch.is_active();
+                app.save_voice();
+            }
+        });
         let voice_rule = gtk::Separator::new(gtk::Orientation::Horizontal);
         voice_rule.add_css_class("settings-rule");
         voice_page.append(&voice_rule);

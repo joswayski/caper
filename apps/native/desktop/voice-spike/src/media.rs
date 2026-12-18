@@ -10,6 +10,11 @@ mod input_processing;
 pub mod mic_test;
 #[path = "screen_share.rs"]
 pub mod screen_share;
+// The caper-rtc engine, in the desktop client only; the standalone
+// libwebrtc probe builds without it.
+#[cfg(feature = "own-media")]
+#[path = "rtc_session.rs"]
+pub mod rtc_session;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "sfu_smoke.rs"]

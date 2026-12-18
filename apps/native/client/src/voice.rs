@@ -4,6 +4,7 @@
 
 use crate::{media_gateway, state, voice_media as media};
 use media::mic_test::{self, MicTest, MicTestControl, PlaybackToken, SpeakerTestControl};
+use media::rtc_session::CallSession;
 use media::screen_share::{ShareChoice, ShareSource};
 use media::{
     JoinControl, MediaApi, NativeSession, Participant, ScreenFrame, ShareSettings, Snapshot,
@@ -156,6 +157,11 @@ pub struct JoinTimes {
     pub roster_ms: f64,
 }
 
+/// The Settings switch for [`Preferences::own_media_engine`], shared by the
+/// desktop clients.
+pub const OWN_ENGINE_TITLE: &str = "Use Caper\u{2019}s own voice engine";
+pub const OWN_ENGINE_DETAIL: &str = "Joins calls without the standard WebRTC library. Screen sharing and choosing devices aren\u{2019}t available with it yet, and it takes effect from your next call.";
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Preferences {
@@ -164,6 +170,9 @@ pub struct Preferences {
     pub master_percent: u16,
     pub input_percent: u16,
     pub processing_strength: u8,
+    /// Join calls on Caper's own media stack (caper-rtc) instead of
+    /// libwebrtc. Off until the two have been compared on real calls.
+    pub own_media_engine: bool,
 }
 
 impl Default for Preferences {
@@ -174,6 +183,7 @@ impl Default for Preferences {
             master_percent: 100,
             input_percent: 100,
             processing_strength: 25,
+            own_media_engine: false,
         }
     }
 }
@@ -758,6 +768,7 @@ impl Voice {
         let audio_intent = self.state.audio;
         let input = self.preferences.input.clone();
         let output = self.preferences.output.clone();
+        let own_media_engine = self.preferences.own_media_engine;
         let channel_id = scoped.then(|| self.state.active_channel().unwrap().to_owned());
         let watch_diagnostics = self.watch_diagnostics.clone();
         std::thread::spawn(move || {
@@ -803,7 +814,8 @@ impl Voice {
                 });
             }
             let opened = move || opened.lock().ok().and_then(|mut opened| opened.take());
-            let session = runtime.block_on(NativeSession::join(
+            let session = runtime.block_on(CallSession::join(
+                own_media_engine,
                 api,
                 &name,
                 audio_intent,

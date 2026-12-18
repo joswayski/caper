@@ -32,6 +32,12 @@ keyring = { version = "3.6.3", default-features = false }
 # library); pinned here as webpx only asks for 0.14.
 libwebp-sys = { version = "=0.14.4", default-features = false, features = ["std"] }
 libwebrtc = { path = "../desktop/voice-spike/vendor/libwebrtc" }
+# Caper's own media stack, the voice engine behind the "Use Caper’s own voice engine"
+# setting (../rtc), with str0m's media types and the system audio devices
+# (the cpal version rodio already uses).
+caper-rtc = { path = "../rtc" }
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+cpal = "0.16"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 ort = { version = "=2.0.0-rc.11", default-features = false, features = ["load-dynamic"] }
 png = "0.18"
@@ -55,6 +61,9 @@ uuid = { version = "1.18", features = ["v4"] }
 webpx = { version = "=0.4.0", default-features = false, features = ["encode", "icc", "std"] }
 
 [features]
+default = ["own-media"]
+# The caper-rtc voice engine (voice-spike/src/rtc_session.rs).
+own-media = []
 # rav1e's x86-64 assembly: about twice as fast AVIF photo encoding, identical
 # output. It needs NASM at build time.
 avif-asm = ["rav1e/asm"]

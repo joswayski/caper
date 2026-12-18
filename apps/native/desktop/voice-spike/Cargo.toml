@@ -40,6 +40,10 @@ tungstenite = { version = "0.27", default-features = false, features = ["handsha
 url = "2.5"
 uuid = { version = "1.18", features = ["v4"] }
 
+[features]
+# The caper-rtc engine (rtc_session.rs); only the desktop client enables it.
+own-media = []
+
 [lints.rust]
 unsafe_code = "forbid"
 

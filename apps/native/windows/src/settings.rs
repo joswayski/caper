@@ -219,6 +219,9 @@ pub enum SPart {
     /// Quit Caper completely from Settings → System.
     Quit,
     VoiceSend,
+    /// Join calls on caper-rtc instead of libwebrtc
+    /// (`voice::Preferences::own_media_engine`).
+    OwnEngine,
     /// Voice & audio's Input volume and Output volume: the same volumes
     /// as the Audio test's `MicVolume` and `SpeakerVolume`.
     InputVolume,
@@ -310,6 +313,10 @@ pub enum SPart {
 impl SPart {
     fn switch_text(self) -> (&'static str, &'static str) {
         match self {
+            Self::OwnEngine => (
+                caper_client::voice::OWN_ENGINE_TITLE,
+                caper_client::voice::OWN_ENGINE_DETAIL,
+            ),
             Self::VoiceSend => (
                 "Send voice messages immediately",
                 "Send as soon as you stop recording. When off, recordings stay in the composer so you can review them first.",
@@ -358,6 +365,7 @@ impl SPart {
             Self::SamplePlay => 42,
             Self::Tab(k) => 94 + k,
             Self::VoiceSend => 43,
+            Self::OwnEngine => 5202,
             Self::CheckUpdates => 44,
             Self::WhatsNew => 45,
             Self::RetryHighlights => 46,
@@ -439,6 +447,7 @@ impl SPart {
             Self::Launch
                 | Self::KeepRunning
                 | Self::VoiceSend
+                | Self::OwnEngine
                 | Self::VoiceStarted
                 | Self::DndToggle
                 | Self::UnreadOnly
@@ -545,6 +554,8 @@ pub struct Snapshot {
     /// connection, when closing always quits.
     pub keep_running: Option<bool>,
     pub voice_send: bool,
+    /// Voice & audio's "Caper's own voice engine" switch.
+    pub own_engine: bool,
     pub updates: crate::updates::Check,
     pub highlights: Option<crate::updates::History>,
     /// Signed in: the account sections show.
@@ -804,6 +815,7 @@ impl Settings {
             SPart::Launch => s.launch.is_some(),
             SPart::KeepRunning => s.keep_running.is_some(),
             SPart::VoiceSend | SPart::WhatsNew => s.highlights.is_some(),
+            SPart::OwnEngine => s.volumes.is_some(),
             SPart::CheckUpdates => {
                 s.updates.can_check && s.updates.status != caper_client::updates::Status::Checking
             }
@@ -857,6 +869,7 @@ impl Settings {
             SPart::Launch => s.launch.unwrap_or(false),
             SPart::KeepRunning => s.keep_running.unwrap_or(false),
             SPart::VoiceSend => s.voice_send,
+            SPart::OwnEngine => s.own_engine,
             SPart::VoiceStarted => s.voice_started,
             SPart::DndToggle => s.pause.is_some(),
             SPart::Level(k) => s.level == Some(LEVELS[k]),
@@ -1439,6 +1452,8 @@ impl Builder<'_> {
                 if let Some(a) = &snap.audio {
                     b.audio(a, sample_mode)?;
                 }
+                b.y += 12.0;
+                b.switch_row(SPart::OwnEngine)?;
                 b.separator();
                 b.text("Voice messages", Style::Section)?;
                 b.y += 8.0;
@@ -2128,7 +2143,11 @@ impl Settings {
                 };
                 text::draw(dc, &l, tx, ty, brush);
             }
-            SPart::Launch | SPart::KeepRunning | SPart::VoiceSend | SPart::VoiceStarted => {
+            SPart::Launch
+            | SPart::KeepRunning
+            | SPart::VoiceSend
+            | SPart::OwnEngine
+            | SPart::VoiceStarted => {
                 let (title, note) = item.part.switch_text();
                 let tw = w - 56.0;
                 let t = g.layout(&gfx::wide(title), &g.formats.dialog_note, tw)?;
@@ -3223,6 +3242,7 @@ impl App {
                 snap.connection = live.voice.connection_details_available();
                 let p = &live.voice.preferences;
                 snap.volumes = Some((p.input_percent, p.master_percent));
+                snap.own_engine = p.own_media_engine;
             }
             if s.is_some_and(|s| {
                 s.page == Page::AudioTest || (s.page == Page::Settings && s.tab == Tab::Voice)
@@ -3420,6 +3440,12 @@ impl App {
                 if let Some(live) = &mut self.live {
                     live.preferences
                         .set("voice-send-on-stop-v1", (!s.snap.voice_send).to_string());
+                }
+            }
+            SPart::OwnEngine => {
+                if let Some(live) = &mut self.live {
+                    live.voice.preferences.own_media_engine = !s.snap.own_engine;
+                    audio::save_preferences(&live.voice.preferences);
                 }
             }
             SPart::KeepRunning => {

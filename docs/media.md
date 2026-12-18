@@ -453,6 +453,12 @@ tab receives an unguessable short-lived call capability. Clients use Caper track
 IDs, not arbitrary SFU session IDs. Cloudflare terminates transport encryption;
 this is **not E2EE**.
 
+Native clients join calls on libwebrtc. The Linux and Windows desktop clients
+also carry Caper's own engine, `caper-rtc`, behind Settings → Voice & audio →
+"Use Caper’s own voice engine" (off by default; voice only, default devices,
+no screen sharing). It uses the same join, signaling and TURN contract.
+`apps/native/rtc/README.md` lists its parts and benches.
+
 ### Channel navigation
 
 Clicking the displayed channel is a no-op; clicking it while another channel
