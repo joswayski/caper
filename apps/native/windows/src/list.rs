@@ -166,6 +166,32 @@ pub enum Action {
     Dismiss,
 }
 
+/// What `Rows::hover_at` found: a clickable part of a row's content that
+/// lights under the pointer, as web.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hover {
+    /// The `k`th of `Row::links`.
+    Link(usize),
+    /// A mention pill's range in the row's plain text (UTF-16), as `Who`.
+    Mention(usize, usize),
+    /// The `k`th of `Row::spoilers`, still hidden.
+    Spoiler(usize),
+    /// The `k`th fenced code block's Copy pill.
+    Copy(usize),
+    /// The "(edited)" marker, after the text or in the header's time.
+    Edited,
+    /// Attachment `k`: a file card, or a spoiler's cover.
+    File(usize),
+    /// Attachment `k`'s Hide spoiler.
+    Hide(usize),
+    /// Voice message `k`'s play button.
+    Play(usize),
+    /// Link preview part `k` of `embeds::targets`.
+    Embed(usize),
+    /// The forward's View conversation, or a link card's Jump to message.
+    Forward(ForwardPart),
+}
+
 /// What `Rows::who_at` found: a person to open a profile card for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Who {
@@ -660,6 +686,9 @@ pub struct Rows {
     pub thread_hover: Option<usize>,
     /// The row whose author name is under the pointer: underlined, as web.
     pub name_hover: Option<usize>,
+    /// The row whose link, file, button or pill is under the pointer, and
+    /// which: drawn lit, as web.
+    pub part_hover: Option<(usize, Hover)>,
     /// Each drawn reply's hanging string, by message id, and when it last
     /// stepped.
     dangles: HashMap<String, (Dangle, std::time::Instant)>,
@@ -691,6 +720,7 @@ impl Rows {
             control_hover: None,
             thread_hover: None,
             name_hover: None,
+            part_hover: None,
             dangles: HashMap::new(),
         }
     }
@@ -1665,6 +1695,39 @@ fn controls(row: &Row, top: f32) -> Vec<(Action, Common::D2D_RECT_F)> {
     out
 }
 
+/// Each fenced code block's index in `Row::code_blocks`, its card and its
+/// Copy pill (when the card is wide enough), with `ty` the text's top.
+fn code_cards(
+    row: &Row,
+    ty: f32,
+) -> Vec<(usize, Common::D2D_RECT_F, Option<Common::D2D_RECT_F>)> {
+    row.code_blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &(s, l))| {
+            let (t, b) = gfx::range_extent(&row.text, s, l)?;
+            let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
+            let btn = (card.right - card.left > 72.0).then(|| {
+                rect(
+                    card.right - 52.0,
+                    card.top + 3.0,
+                    card.right - 4.0,
+                    card.top + 21.0,
+                )
+            });
+            Some((k, card, btn))
+        })
+        .collect()
+}
+
+/// The code block whose Copy pill is under (x, y), with `ty` the text's top.
+fn copy_at(row: &Row, ty: f32, x: f32, y: f32) -> Option<usize> {
+    code_cards(row, ty).into_iter().find_map(|(k, _, btn)| {
+        btn.filter(|b| x >= b.left && x < b.right && y >= b.top && y < b.bottom)
+            .map(|_| k)
+    })
+}
+
 impl Rows {
     /// Row `i`'s controls and their rectangles in list coordinates from the
     /// row's top.
@@ -1916,32 +1979,79 @@ impl Rows {
     /// body (without its language header line) to copy to the clipboard.
     pub fn code_copy_at(&self, i: usize, grouped: bool, x: f32, y: f32) -> Option<String> {
         let row = self.row(i)?;
-        if row.code_blocks.is_empty() {
-            return None;
-        }
+        let k = copy_at(row, content_top(grouped) + row.text_y, x, y)?;
+        let (s, l) = row.code_blocks[k];
+        let slice = row.plain16.get(s as usize..(s + l) as usize)?;
+        let full = String::from_utf16_lossy(slice);
+        let body = full
+            .split_once('\n')
+            .map_or(full.as_str(), |(_, rest)| rest);
+        Some(body.to_owned())
+    }
+
+    /// The part of row `i` (message `m`) under (x, y), in row-local DIPs as
+    /// `who_at`, that lights under the pointer.
+    pub fn hover_at(
+        &self,
+        i: usize,
+        m: &crate::model::Message,
+        x: f32,
+        y: f32,
+    ) -> Option<Hover> {
+        let row = self.row(i)?;
+        let grouped = m.grouped;
+        let inside = |r: &Common::D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         let ty = content_top(grouped) + row.text_y;
-        for &(s, l) in &row.code_blocks {
-            if let Some((t, b)) = gfx::range_extent(&row.text, s, l) {
-                let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
-                if card.right - card.left > 72.0 {
-                    let btn = rect(
-                        card.right - 52.0,
-                        card.top + 3.0,
-                        card.right - 4.0,
-                        card.top + 21.0,
-                    );
-                    if x >= btn.left && x < btn.right && y >= btn.top && y < btn.bottom {
-                        let slice = row.plain16.get(s as usize..(s + l) as usize)?;
-                        let full = String::from_utf16_lossy(slice);
-                        let body = full
-                            .split_once('\n')
-                            .map_or(full.as_str(), |(_, rest)| rest);
-                        return Some(body.to_owned());
-                    }
-                }
+        if let Some(k) = self.spoiler_at(i, grouped, x, y) {
+            return Some(Hover::Spoiler(k));
+        }
+        if let Some(k) = copy_at(row, ty, x, y) {
+            return Some(Hover::Copy(k));
+        }
+        if let Some(Who::Mention(s, e)) = self.who_at(i, grouped, x, y) {
+            return Some(Hover::Mention(s, e));
+        }
+        let tx = x - row.text_x();
+        if !row.links.is_empty() && gfx::on_text(&row.text, tx, y - ty) {
+            let p = gfx::hit_point(&row.text, tx, y - ty);
+            if let Some(k) = row.links.iter().position(|(s, l, _)| p >= *s && p < s + l) {
+                return Some(Hover::Link(k));
             }
         }
-        None
+        if self
+            .edited_marker(i, m.time.ends_with("(edited)"))
+            .is_some_and(|r| inside(&r))
+        {
+            return Some(Hover::Edited);
+        }
+        if let Some((k, hide)) = self.file_at(i, grouped, x, y) {
+            let a = m.attachments.get(k)?;
+            let hidden = crate::files::hidden(a, &m.revealed);
+            if hide && a.spoiler && !hidden {
+                return Some(Hover::Hide(k));
+            }
+            if !hidden && crate::playback::is_voice(a) {
+                let f = row.files.list.iter().find(|f| f.index == k)?;
+                let r = self.file_rect(i, grouped, k)?;
+                return matches!(
+                    crate::playback::part_at(f, r, x, y),
+                    Some(crate::playback::Part::Play)
+                )
+                .then_some(Hover::Play(k));
+            }
+            return Some(Hover::File(k));
+        }
+        if let Some(k) = self
+            .embed_targets(i, grouped)
+            .iter()
+            .position(|(r, _, _)| inside(r))
+        {
+            return Some(Hover::Embed(k));
+        }
+        row.forward_parts(grouped).into_iter().find_map(|(p, r, _)| {
+            (matches!(p, ForwardPart::Conversation | ForwardPart::Jump(_)) && inside(&r))
+                .then_some(Hover::Forward(p))
+        })
     }
 
     /// Row `i`'s hidden spoiler under (x, y), in row-local DIPs as
@@ -2234,6 +2344,9 @@ pub fn draw_row(
         .and_then(|(row, action)| (row == i).then_some(action));
     let thread_lit = rows.thread_hover == Some(i);
     let name_lit = rows.name_hover == Some(i);
+    let part = rows
+        .part_hover
+        .and_then(|(row, part)| (row == i).then_some(part));
     let dangles = &mut rows.dangles;
     crate::motion::row(
         dc,
@@ -2255,6 +2368,7 @@ pub fn draw_row(
                 lit,
                 thread_lit,
                 name_lit,
+                part,
                 Some(dangles),
             )
         },
@@ -2277,6 +2391,8 @@ fn draw_content(
     lit: Option<Action>,
     thread_lit: bool,
     name_lit: bool,
+    // The link, file, button or pill under the pointer.
+    part: Option<Hover>,
     // The reply strings by message id; none for a forwarded original, which has no quote.
     dangles: Option<&mut HashMap<String, (Dangle, std::time::Instant)>>,
 ) -> Result<()> {
@@ -2541,7 +2657,19 @@ fn draw_content(
                 let th = gfx::metrics(l).height;
                 crate::text::draw(dc, l, bx + 5.0, by + (BADGE_H - th) / 2.0, &g.solid(gold)?);
             }
+            // An ungrouped row's "(edited)" rides in its time and
+            // underlines under the pointer, as web.
+            let edited = (part == Some(Hover::Edited) && row.edited.is_none())
+                .then(|| m.time.rfind("(edited)"))
+                .flatten()
+                .map(|at| text_range(m.time[..at].encode_utf16().count(), 8));
+            if let Some(r) = edited {
+                h.time.SetUnderline(true, r)?;
+            }
             crate::text::draw(dc, &h.time, h.time_x(), hy + 4.0, &g.brushes.muted);
+            if let Some(r) = edited {
+                h.time.SetUnderline(false, r)?;
+            }
         }
         // A call record's phone, as the DM header's Call button draws it,
         // centred in the avatar's column on the text's first line.
@@ -2673,31 +2801,31 @@ fn draw_content(
                 );
             }
         }
-        // Fenced code blocks: recessed surface card with hairline border and Copy pill.
-        for &(s, l) in &row.code_blocks {
-            if let Some((t, b)) = gfx::range_extent(&row.text, s, l) {
-                let card = rect(BODY_X - 4.0, ty + t - 3.0, BODY_X + row.width, ty + b + 3.0);
-                fill_round(dc, card, RADIUS_ITEM, &g.brushes.surface);
-                stroke_round(dc, card, RADIUS_ITEM, &g.brushes.border);
-                if card.right - card.left > 72.0 {
-                    let btn = rect(
-                        card.right - 52.0,
-                        card.top + 3.0,
-                        card.right - 4.0,
-                        card.top + 21.0,
+        // Fenced code blocks: recessed surface card with hairline border and
+        // Copy pill, which lights under the pointer as web's.
+        for (k, card, btn) in code_cards(row, ty) {
+            fill_round(dc, card, RADIUS_ITEM, &g.brushes.surface);
+            stroke_round(dc, card, RADIUS_ITEM, &g.brushes.border);
+            if let Some(btn) = btn {
+                let copy_lit = part == Some(Hover::Copy(k));
+                fill_round(dc, btn, RADIUS_SMALL, &g.brushes.raised);
+                if copy_lit {
+                    fill_round(dc, btn, RADIUS_SMALL, &g.brushes.hover);
+                }
+                stroke_round(dc, btn, RADIUS_SMALL, &g.brushes.border);
+                if let Ok(lbl) = g.layout(&gfx::wide("Copy"), &g.formats.file_detail, 44.0) {
+                    let m = gfx::metrics(&lbl);
+                    crate::text::draw(
+                        dc,
+                        &lbl,
+                        btn.left + (48.0 - m.widthIncludingTrailingWhitespace) / 2.0,
+                        btn.top + (18.0 - m.height) / 2.0,
+                        if copy_lit {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
                     );
-                    fill_round(dc, btn, RADIUS_SMALL, &g.brushes.raised);
-                    stroke_round(dc, btn, RADIUS_SMALL, &g.brushes.border);
-                    if let Ok(lbl) = g.layout(&gfx::wide("Copy"), &g.formats.file_detail, 44.0) {
-                        let m = gfx::metrics(&lbl);
-                        crate::text::draw(
-                            dc,
-                            &lbl,
-                            btn.left + (48.0 - m.widthIncludingTrailingWhitespace) / 2.0,
-                            btn.top + (18.0 - m.height) / 2.0,
-                            &g.brushes.muted,
-                        );
-                    }
                 }
             }
         }
@@ -2707,18 +2835,28 @@ fn draw_content(
         }
         // A hidden spoiler is a border-coloured block (its text is drawn
         // invisible); a revealed one keeps a faint background.
-        for &(s, l, hidden) in &row.spoilers {
+        for (k, &(s, l, hidden)) in row.spoilers.iter().enumerate() {
             let brush = if hidden {
                 &g.brushes.border
             } else {
                 &g.brushes.hover
             };
             fill(s, l, brush, 1.0, RADIUS_SMALL);
+            // Web mixes 18% of the text into a hidden spoiler under the pointer.
+            if hidden && part == Some(Hover::Spoiler(k)) {
+                fill(s, l, &g.brushes.quote_edge, 1.0, RADIUS_SMALL);
+            }
         }
         for &(s, l, color) in &row.mentions {
+            // The pill under the pointer darkens to 32%, as web's.
+            let lit = matches!(part, Some(Hover::Mention(a, b))
+                if (s as usize) >= a && ((s + l) as usize) <= b);
             if let Some(rgb) = color
-                && let Ok(brush) = g.solid_alpha(rgb, 0.16)
+                && let Ok(brush) = g.solid_alpha(rgb, if lit { 0.32 } else { 0.16 })
             {
+                fill(s, l, &brush, 2.0, RADIUS_SMALL);
+            } else if lit {
+                let brush = g.solid_alpha(crate::theme::terracotta(), 0.32)?;
                 fill(s, l, &brush, 2.0, RADIUS_SMALL);
             } else {
                 fill(s, l, &g.brushes.mention, 2.0, RADIUS_SMALL);
@@ -2741,7 +2879,22 @@ fn draw_content(
         {
             fill(s, e - s, &g.brushes.selection, 0.0, 0.0);
         }
+        // The link under the pointer brightens, as web's; the shared layout
+        // is put back after drawing.
+        let link = match part {
+            Some(Hover::Link(k)) => row.links.get(k).map(|(s, l, _)| DWRITE_TEXT_RANGE {
+                startPosition: *s,
+                length: *l,
+            }),
+            _ => None,
+        };
+        if let Some(r) = link {
+            row.text.SetDrawingEffect(&g.brushes.link_hover, r)?;
+        }
         crate::text::draw(dc, &row.text, tx, ty, &g.brushes.text);
+        if let Some(r) = link {
+            row.text.SetDrawingEffect(&g.brushes.link, r)?;
+        }
         if let (Some(p), Some(bmp)) = (&m.picture, bitmap) {
             let r = rect(
                 BODY_X,
@@ -2768,7 +2921,14 @@ fn draw_content(
             );
         }
         if let Some((l, _, ex, ey)) = &row.edited {
+            let lit = part == Some(Hover::Edited);
+            if lit {
+                l.SetUnderline(true, text_range(0, 8))?;
+            }
             crate::text::draw(dc, l, BODY_X + ex, ty + ey, &g.brushes.muted);
+            if lit {
+                l.SetUnderline(false, text_range(0, 8))?;
+            }
         }
         // A join line: the user-plus under the avatars, its people's
         // pictures stacked where message text starts (each later one over
@@ -2821,6 +2981,7 @@ fn draw_content(
                 &m.revealed,
                 files.as_deref_mut(),
                 media_row,
+                part,
                 BODY_X,
                 top + row.files_y,
             )?;
@@ -2832,6 +2993,10 @@ fn draw_content(
                 &row.embeds,
                 files.as_deref_mut(),
                 media_row,
+                match part {
+                    Some(Hover::Embed(k)) => Some(k),
+                    _ => None,
+                },
                 BODY_X,
                 top + row.embeds_y,
             )?;
@@ -2840,10 +3005,15 @@ fn draw_content(
         let cards = row
             .forward
             .as_deref()
-            .map(|card| (card, row.forward_y))
+            .map(|card| (card, row.forward_y, ForwardPart::Conversation))
             .into_iter()
-            .chain(row.link_cards.iter().map(|card| (card, card.y)));
-        for (card, card_y) in cards {
+            .chain(
+                row.link_cards
+                    .iter()
+                    .enumerate()
+                    .map(|(k, card)| (card, card.y, ForwardPart::Jump(k))),
+            );
+        for (card, card_y, button_part) in cards {
             let fy = top + card_y;
             let bounds = rect(BODY_X, fy, BODY_X + row.width, fy + card.height);
             fill_round(dc, bounds, RADIUS_CARD, &g.brushes.surface);
@@ -2880,6 +3050,7 @@ fn draw_content(
                     false,
                     false,
                     None,
+                    None,
                 );
                 dc.SetTransform(&transform);
                 dc.PopAxisAlignedClip();
@@ -2902,7 +3073,14 @@ fn draw_content(
                     BODY_X + row.width - FORWARD_PAD,
                     vy + 32.0,
                 );
-                stroke_round(dc, button, RADIUS_CARD - FORWARD_PAD, &g.brushes.border);
+                // Lit under the pointer as web's buttons: a border fill and
+                // a muted edge.
+                if part == Some(Hover::Forward(button_part)) {
+                    fill_round(dc, button, RADIUS_CARD - FORWARD_PAD, &g.brushes.border);
+                    stroke_round(dc, button, RADIUS_CARD - FORWARD_PAD, &g.brushes.muted);
+                } else {
+                    stroke_round(dc, button, RADIUS_CARD - FORWARD_PAD, &g.brushes.border);
+                }
                 crate::text::draw(
                     dc,
                     &card.view,
@@ -2952,7 +3130,12 @@ fn draw_content(
                         continue;
                     };
                     let (l, _) = &buttons[usize::from(action == Action::Dismiss)];
-                    (l, &g.brushes.raised, &g.brushes.border, &g.brushes.text)
+                    // Lit under the pointer as web's buttons.
+                    if lit == Some(action) {
+                        (l, &g.brushes.border, &g.brushes.muted, &g.brushes.text)
+                    } else {
+                        (l, &g.brushes.raised, &g.brushes.border, &g.brushes.text)
+                    }
                 }
             };
             // Chips pad by 8, the small buttons by 6.

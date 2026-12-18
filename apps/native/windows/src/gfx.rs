@@ -56,6 +56,7 @@ pub struct Brushes {
     pub caper: ID2D1SolidColorBrush,
     pub link: ID2D1SolidColorBrush,
     pub link_bg: ID2D1SolidColorBrush,
+    pub link_hover: ID2D1SolidColorBrush,
     pub selection: ID2D1SolidColorBrush,
     pub eggshell: ID2D1SolidColorBrush,
     pub blackout: ID2D1SolidColorBrush,
@@ -255,6 +256,7 @@ impl Gfx {
                 caper: brush(p.caper, 1.0)?,
                 link: brush(p.link, 1.0)?,
                 link_bg: brush(p.link, 0.1)?,
+                link_hover: brush(p.link_hover, 1.0)?,
                 selection: brush(theme::SELECTION.0, theme::SELECTION.1)?,
                 eggshell: brush(p.action, 1.0)?,
                 blackout: brush(p.blackout, 1.0)?,
@@ -510,6 +512,7 @@ impl Gfx {
             set(&self.brushes.caper, p.caper, 1.0);
             set(&self.brushes.link, p.link, 1.0);
             set(&self.brushes.link_bg, p.link, 0.1);
+            set(&self.brushes.link_hover, p.link_hover, 1.0);
             set(
                 &self.brushes.selection,
                 theme::SELECTION.0,

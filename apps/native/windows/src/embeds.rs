@@ -560,17 +560,23 @@ fn picture(
     Ok(())
 }
 
-/// Draws history row `row`'s cards with their top-left at (x, y).
+/// Draws history row `row`'s cards with their top-left at (x, y); `hover`
+/// is the part of [`targets`] under the pointer.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
     embeds: &Embeds,
     mut ctx: Option<&mut Ctx>,
     row: usize,
+    hover: Option<usize>,
     x: f32,
     y: f32,
 ) -> Result<()> {
     let player = ctx.as_ref().and_then(|c| c.web_player);
+    // Counts parts in `targets` order: each card's linked lines, then its
+    // linked pictures.
+    let mut k = 0;
     for (ci, c) in embeds.cards.iter().enumerate() {
         let r = shift(c.rect, x, y);
         fill_round(dc, r, RADIUS_CARD, &g.brushes.surface);
@@ -580,8 +586,22 @@ pub fn draw(
                 Style::Meta | Style::Handle => &g.brushes.muted,
                 _ => &g.brushes.text,
             };
+            // A linked line underlines under the pointer, as web's.
+            let lit = l.target.is_some() && hover == Some(k);
+            k += usize::from(l.target.is_some());
+            let whole = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: u32::MAX,
+            };
+            if lit {
+                unsafe { l.layout.SetUnderline(true, whole)? };
+            }
             crate::text::draw(dc, &l.layout, r.left + l.x, r.top + l.y, brush);
+            if lit {
+                unsafe { l.layout.SetUnderline(false, whole)? };
+            }
         }
+        k += c.pictures.iter().filter(|p| p.target.is_some()).count();
         for (pi, p) in c.pictures.iter().enumerate() {
             let playing = player == Some((row, ci, pi));
             let at = shift(p.rect, r.left, r.top);

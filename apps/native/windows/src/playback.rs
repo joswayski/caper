@@ -234,7 +234,9 @@ impl Default for View {
     }
 }
 
-/// Draws a voice card (and its transcript) in `r`.
+/// Draws a voice card (and its transcript) in `r`; `play_lit` while its
+/// play button is under the pointer.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     g: &Gfx,
     dc: &ID2D1DeviceContext,
@@ -243,6 +245,7 @@ pub fn draw(
     view: Option<&View>,
     revealed: &HashSet<String>,
     r: D2D_RECT_F,
+    play_lit: bool,
 ) -> Result<()> {
     let speed = view.map_or(1.0, |v| v.speed);
     let view = view.filter(|v| v.id == a.id);
@@ -261,7 +264,12 @@ pub fn draw(
         radiusX: 16.0,
         radiusY: 16.0,
     };
-    unsafe { dc.FillEllipse(&disc, &g.solid(crate::theme::action())?) };
+    let fill = if play_lit {
+        crate::theme::action_hover()
+    } else {
+        crate::theme::action()
+    };
+    unsafe { dc.FillEllipse(&disc, &g.solid(fill)?) };
     let nudge = if playing { 0.0 } else { 1.0 };
     icons::draw(
         dc,
