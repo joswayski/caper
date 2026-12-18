@@ -9,8 +9,10 @@ names the retained archives that fall out of the retained window.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -49,9 +51,12 @@ def retained(bases, asset, build, keep=RETAINED_BASES):
 def generate(platform, archive, build, bases, updater, output, keep=RETAINED_BASES):
     output.mkdir(parents=True, exist_ok=True)
     asset = archive.name
-    limit = archive.stat().st_size * MAX_PATCH_SHARE
-    patches = []
-    for from_build, base in retained(bases, asset, build, keep):
+    archive_size = archive.stat().st_size
+    limit = archive_size * MAX_PATCH_SHARE
+    candidates = retained(bases, asset, build, keep)
+
+    def build_patch(item):
+        from_build, base = item
         target = output / patch_name(asset, from_build, build)
         target.unlink(missing_ok=True)
         # The updater proves each patch by rebuilding this release from the base.
@@ -78,16 +83,18 @@ def generate(platform, archive, build, bases, updater, output, keep=RETAINED_BAS
         if result.returncode != 0:
             print(f"::warning::No patch from build {from_build}: {result.stderr.strip()}")
             target.unlink(missing_ok=True)
-            continue
+            return None
         summary = json.loads(result.stdout)
         if summary["size"] > limit:
             print(f"Skipped the patch from build {from_build}: {summary['size']} bytes is not small enough.")
             target.unlink()
-            continue
-        print(f"Patch from build {from_build}: {summary['size']} of {archive.stat().st_size} bytes.")
-        patches.append(
-            {"from_build": from_build, "file": target.name, "size": summary["size"], "sha256": summary["sha256"]}
-        )
+            return None
+        print(f"Patch from build {from_build}: {summary['size']} of {archive_size} bytes.")
+        return {"from_build": from_build, "file": target.name, "size": summary["size"], "sha256": summary["sha256"]}
+
+    workers = max(1, min(len(candidates), os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        patches = [patch for patch in pool.map(build_patch, candidates) if patch is not None]
     (output / f"patches-{platform}.json").write_text(json.dumps(patches, indent=2) + "\n")
     return patches
 

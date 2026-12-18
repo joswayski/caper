@@ -684,6 +684,7 @@ jobs:
       CAPER_VERSION: ${{ needs.resolve.outputs.version }}
       # build.sh and build.ps1 run only this half.
       CAPER_DESKTOP_STAGE: ${{ matrix.stage }}
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.stage == 'checks' && '0' || '' }}
     permissions:
       contents: read
     steps:
@@ -816,6 +817,10 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/target
+      - uses: actions/download-artifact@v4
+        with:
+          name: caper-updater-linux-x64
+          path: ${{ runner.temp }}/updater
       - uses: ./.github/actions/update-patches
         with:
           platform: ${{ matrix.platform }}
@@ -823,6 +828,7 @@ jobs:
           build: ${{ needs.resolve.outputs.build }}
           output: ${{ runner.temp }}/patches
           github-token: ${{ github.token }}
+          updater: ${{ runner.temp }}/updater/caper-updater
       - uses: actions/upload-artifact@v4
         with:
           name: release-patches-${{ matrix.platform }}

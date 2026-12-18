@@ -4,7 +4,10 @@ if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
 }
 $Native = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Resolve-Path (Join-Path $Native "..\..\..")
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
+if (-not $env:CARGO_BUILD_JOBS) {
+  $cpus = [int]($env:NUMBER_OF_PROCESSORS ?? 4)
+  $env:CARGO_BUILD_JOBS = [string]([Math]::Max(1, [Math]::Min($cpus, 8)))
+}
 $env:CARGO_TARGET_DIR = Join-Path $Native "target"
 $Target = "x86_64-pc-windows-msvc"
 # A portable download must not require a separately installed VC++ runtime.

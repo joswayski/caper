@@ -8,10 +8,15 @@ fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 native="$root/apps/native/desktop"
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+default_jobs="$(nproc 2>/dev/null || echo 4)"
+if (( default_jobs > 8 )); then default_jobs=8; fi
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$default_jobs}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$native/target}"
 export CC="${CC:-clang-21}"
 export CXX="${CXX:-clang++-21}"
+if command -v clang-21 >/dev/null 2>&1 && command -v lld-21 >/dev/null 2>&1; then
+  export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C linker=clang-21 -C link-arg=-fuse-ld=lld-21"
+fi
 export LK_CUSTOM_WEBRTC="${LK_CUSTOM_WEBRTC:-$(python3 "$native/voice-spike/fetch_libwebrtc.py" --platform linux)}"
 
 # Official ONNX Runtime 1.23.2 from Microsoft's NuGet package, pinned
