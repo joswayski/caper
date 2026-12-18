@@ -2,14 +2,7 @@ import { Link, createFileRoute, notFound } from "@tanstack/react-router";
 import { Loader2, Play } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { CopyButton, DocsArticle, DocsSectionHeading, type TocItem } from "../docs/DocsShell";
-import {
-  OPENAPI_BASE_URL,
-  buildCurlExample,
-  buildEndpointPath,
-  getApiEndpointBySlug,
-  getApiEndpointNeighbors,
-  type ApiEndpointDoc,
-} from "../docs/api";
+import { buildCurlExample, buildEndpointPath, getApiEndpointNeighbors, type ApiEndpointDoc } from "../docs/api";
 
 interface LiveResult {
   status: number;
@@ -43,7 +36,9 @@ function initialParamValues(endpoint: ApiEndpointDoc): Record<string, string> {
 }
 
 export const Route = createFileRoute("/docs/api/$endpoint")({
-  loader: ({ params }) => {
+  // The loader stays in the app's entry chunk, so it loads the API spec on demand instead of on every page.
+  loader: async ({ params }) => {
+    const { getApiEndpointBySlug } = await import("../docs/api");
     const endpoint = getApiEndpointBySlug(params.endpoint);
     if (!endpoint) throw notFound();
     return endpoint;
@@ -52,7 +47,7 @@ export const Route = createFileRoute("/docs/api/$endpoint")({
     if (!loaderData) {
       return { meta: [{ title: "API — Caper Docs" }] };
     }
-    const url = `${OPENAPI_BASE_URL}/docs/api/${loaderData.slug}`;
+    const url = `https://caper.chat/docs/api/${loaderData.slug}`;
     const title = `${loaderData.label} (${loaderData.method} ${loaderData.path}) — Caper API`;
     const description = loaderData.description || loaderData.summary;
     return {
