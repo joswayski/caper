@@ -153,6 +153,15 @@ public final class PushNotifications: NSObject, UIApplicationDelegate, UNUserNot
     /// Reply and Mark as read run without opening the app: iOS launches it in
     /// the background, before any model exists, so they use the saved session.
     public func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        // "Still sharing your screen?": the call keeps Caper running in the background.
+        if [ShareCheckNotice.keep, ShareCheckNotice.stop].contains(response.actionIdentifier) {
+            guard let voice = model?.voice else { return }
+            let background = UIApplication.shared.beginBackgroundTask(withName: "Screen share check")
+            defer { UIApplication.shared.endBackgroundTask(background) }
+            if response.actionIdentifier == ShareCheckNotice.keep { await voice.confirmScreenShare() }
+            else { await voice.stopScreenShare() }
+            return
+        }
         if [NotificationActions.reply, NotificationActions.read].contains(response.actionIdentifier) {
             let background = UIApplication.shared.beginBackgroundTask(withName: "Notification action")
             defer { UIApplication.shared.endBackgroundTask(background) }
@@ -171,6 +180,8 @@ public final class PushNotifications: NSObject, UIApplicationDelegate, UNUserNot
     /// A deleted message's retraction removes its original and shows nothing
     /// (no banner, sound or list entry) while the app is open.
     public func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        // Caper is in front: the in-app card asks instead.
+        if notification.request.identifier == ShareCheckNotice.identifier { return [] }
         // A badge sync only carries the badge, which iOS has already set.
         if NotificationRoute.isBadgeSync(notification.request.content.userInfo) {
             model?.scheduleUnreadRefresh()

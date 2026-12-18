@@ -83,6 +83,8 @@ case "$MODE" in
     cp -R "$product/Caper.app" "$ROOT/dist/Caper.app"
     test "$(plutil -extract CaperSourceRevision raw -o - "$ROOT/dist/Caper.app/Info.plist")" = "$source_revision"
     test -x "$ROOT/dist/Caper.app/Caper"
+    # The screen-sharing extension (prepare.sh includes it when CAPER_IOS_BROADCAST_EXTENSION=true).
+    [[ "${CAPER_IOS_BROADCAST_EXTENSION:-false}" != true ]] || test -x "$ROOT/dist/Caper.app/PlugIns/CaperBroadcast.appex/CaperBroadcast"
     test -f "$ROOT/dist/Caper.app/Frameworks/WebRTC.framework/WebRTC"
     test -f "$ROOT/dist/Caper.app/Frameworks/CaperRTCBridgeIOS.framework/CaperRTCBridgeIOS"
     test -f "$ROOT/dist/Caper.app/Frameworks/CaperRTCBridgeIOS.framework/dpdfnet8_48khz_hr.onnx"

@@ -515,6 +515,8 @@ final class NativeVoiceDrawer: UIView {
     private lazy var speaker = IconButton(icon: "volume-2", label: "Speaker", side: 44) { [model] in
         CaperHaptics.tap(); model.voice.setSpeakerOutput(!model.voice.speakerOutput)
     }
+    /// Share your screen through the system's broadcast picker.
+    private lazy var share = ScreenShareButton(model: model)
     private lazy var leave: IconButton = {
         let button = IconButton(icon: "phone-off", label: "Disconnect", size: 18, side: 44) { [model] in VoicePresentation.leave(model) }
         button.tintColor = UIKitStyle.voiceOff
@@ -615,7 +617,7 @@ final class NativeVoiceDrawer: UIView {
         let deckSpacer = UIView()
         deckSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         deckSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        [mute, deafen, speaker, deckSpacer, leave].forEach(deck.addArrangedSubview)
+        [mute, deafen, speaker, share.view, deckSpacer, leave].forEach(deck.addArrangedSubview)
 
         stack.axis = .vertical
         stack.spacing = 0
@@ -793,6 +795,8 @@ final class NativeVoiceDrawer: UIView {
         speaker.accessibilityTraits = loud ? [.button, .selected] : .button
         speaker.tintColor = UIKitStyle.text
         speaker.backgroundColor = controlFill
+
+        share.render(joining: isJoining, controlFill: controlFill)
 
         updateClock()
         if wasActive != active || wasPending != pending { onStateChange?(active, pending) }

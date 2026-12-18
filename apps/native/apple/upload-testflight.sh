@@ -87,11 +87,17 @@ if app.get("CaperSourceRevision") != sys.argv[2]:
     sys.exit("CaperSourceRevision does not match the release source SHA.")
 if app.get("CaperVersion") != sys.argv[3]:
     sys.exit("CaperVersion does not match the release version.")
-with (bundle / "PlugIns/CaperNotificationService.appex/Info.plist").open("rb") as source:
-    extension = plistlib.load(source)
-for key in ("CFBundleVersion", "CFBundleShortVersionString"):
-    if extension[key] != app[key]:
-        sys.exit(f"CaperNotificationService: {key} {extension[key]!r} does not match app {app[key]!r}.")
+# Every embedded extension (notifications, and Share and screen sharing when switched on).
+for plugin in sorted((bundle / "PlugIns").glob("*.appex")):
+    with (plugin / "Info.plist").open("rb") as source:
+        extension = plistlib.load(source)
+    for key in ("CFBundleVersion", "CFBundleShortVersionString"):
+        if extension[key] != app[key]:
+            sys.exit(f"{plugin.stem}: {key} {extension[key]!r} does not match app {app[key]!r}.")
+if not (bundle / "PlugIns/CaperNotificationService.appex").is_dir():
+    sys.exit("CaperNotificationService.appex is missing.")
+if app.get("CaperBroadcastExtension") and not (bundle / "PlugIns/CaperBroadcast.appex").is_dir():
+    sys.exit("CaperBroadcastExtension is set but CaperBroadcast.appex is missing.")
 print(f"Verified iOS app/extension versions: {app['CFBundleShortVersionString']} ({app['CFBundleVersion']}).")
 PY
 

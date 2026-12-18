@@ -219,7 +219,7 @@ public struct ScreenSharer: Identifiable, Equatable {
     }
 
     /// This device can share now: connected, sharing on, the channel's Stream
-    /// bit (DMs always), and the Mac.
+    /// bit (DMs always), and a device that can (`VoiceClient.canShareScreen`).
     public static func canShare(_ voice: VoiceClient) -> Bool {
         VoiceClient.canShareScreen && voice.phase == .connected && voice.streamAllowed && (voice.screenShareSettings?.maxShares ?? 0) > 0
     }

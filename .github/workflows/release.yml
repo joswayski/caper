@@ -343,6 +343,10 @@ jobs:
       # Unique and increasing across runs and re-runs, e.g. 2026111903.1 then
       # 2026111903.2: TestFlight never takes the same build twice.
       BUILD_NUMBER: ${{ needs.resolve.outputs.build }}.${{ github.run_attempt }}
+      # iPhone and iPad screen sharing, once its App ID and App Group are
+      # registered (docs/media.md, "Screen sharing"): repository variable
+      # CAPER_IOS_BROADCAST_EXTENSION=true.
+      CAPER_IOS_BROADCAST_EXTENSION: ${{ vars.CAPER_IOS_BROADCAST_EXTENSION == 'true' && 'true' || 'false' }}
     permissions:
       actions: read
       # Write: latest-ios.json on native-latest.

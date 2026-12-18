@@ -124,7 +124,9 @@ git -C "$XCODEGEN" checkout --quiet --detach "$XCODEGEN_COMMIT"
 test "$(git -C "$XCODEGEN" rev-parse HEAD)" = "$XCODEGEN_COMMIT"
 # Share extensions (docs/media.md, "Sharing into Caper"). The Mac one needs no
 # registration (Developer ID, team-prefixed App Group). The iPhone one stays off
-# until its App ID and App Group are registered for the team.
+# until its App ID and App Group are registered for the team, and so does the
+# iPhone screen-sharing extension (docs/media.md, "Screen sharing").
 export CAPER_MAC_SHARE_EXTENSION="${CAPER_MAC_SHARE_EXTENSION:-true}"
 export CAPER_IOS_SHARE_EXTENSION="${CAPER_IOS_SHARE_EXTENSION:-false}"
+export CAPER_IOS_BROADCAST_EXTENSION="${CAPER_IOS_BROADCAST_EXTENSION:-false}"
 swift run --package-path "$XCODEGEN" xcodegen --spec "$ROOT/project.yml" --project "$ROOT"
