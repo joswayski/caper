@@ -539,7 +539,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // The system took the keyboard while the scene was away, or just as it
         // came back: focus returns with the scene, or now.
         if away { editingWhenAway = true }
-        else if editingEnded < refocusUntil { DispatchQueue.main.async { [weak self] in self?.refocus() } }
+        else if editingEnded < restoreUntil { DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() } }
         // Swiped away with the timeline. A camera or picker the drawer opened
         // only covers it; the drawer comes back when that closes.
         // Leaving the foreground (a screenshot, too) only takes it away for now.
@@ -754,11 +754,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var away = false
     /// The field had focus when the scene left the foreground.
     private var editingWhenAway = false
-    /// Until when, after the scene returns with the field focused, a resign
-    /// still counts as the system's. The screenshot editor takes keyboard
-    /// focus from another process (`_UIRemoteKeyboards` resigns the field),
-    /// and that resign can land after the scene is active again.
-    private var refocusUntil: CFTimeInterval = -.infinity
+    /// Until when, after the scene returns with the field focused, a lost
+    /// keyboard counts as the system's and comes back. The screenshot editor
+    /// takes keyboard focus from another process (`_UIRemoteKeyboards`), which
+    /// can resign the field after the scene is active again, or leave the
+    /// field focused with no keyboard at all.
+    private var restoreUntil: CFTimeInterval = -.infinity
+    /// When the field last resigned and focused again to get its keyboard back.
+    private var reclaimed: CFTimeInterval = -.infinity
     /// When editing last ended, and when a screenshot found the field focused.
     /// The screenshot editor can take the keyboard before the scene reports
     /// leaving, so focus that ended just before still counts as editing.
@@ -780,16 +783,33 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let editing = editingWhenAway; editingWhenAway = false
         if drawer != nil { restoreDrawer() }
         else if editing {
-            refocusUntil = CACurrentMediaTime() + 1.5
-            DispatchQueue.main.async { [weak self] in self?.refocus() }
+            restoreUntil = CACurrentMediaTime() + 2.5
+            DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() }
         }
     }
-    /// Back from the screenshot editor, the window may not be key yet: retry
-    /// briefly until the field takes the keyboard again.
-    private func refocus(left: Int = 5) {
-        guard !away, window != nil, !isHidden, textView.isEditable, presentedByNothing, drawer == nil,
-              !textView.isFirstResponder, !textView.becomeFirstResponder(), left > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.refocus(left: left - 1) }
+    /// Back from the screenshot editor, until `restoreUntil`: focus the field
+    /// again, retrying while the window isn't ready for it. A field that kept
+    /// focus with no keyboard on screen resigns and focuses again, since only
+    /// a new focus asks the system for the keyboard back.
+    private func restoreKeyboard() {
+        let now = CACurrentMediaTime()
+        guard !away, now < restoreUntil, window != nil, !isHidden, textView.isEditable, presentedByNothing, drawer == nil else { return }
+        if textView.isFirstResponder {
+            guard !SoftwareKeyboard.onScreen else { return }
+            // The editor's keyboard may still be leaving, with ours about to come
+            // back by itself: wait until the keyboard has stayed away a moment.
+            let settled = max(SoftwareKeyboard.changed, reclaimed) + 0.4
+            guard now >= settled else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (settled - now)) { [weak self] in self?.restoreKeyboard() }
+                return
+            }
+            reclaimed = now
+            textView.resignFirstResponder()
+        }
+        if window?.isKeyWindow == false { window?.makeKey() }
+        if !textView.becomeFirstResponder() || !SoftwareKeyboard.onScreen {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.restoreKeyboard() }
+        }
     }
 
     /// The field returns while the cover is still closing, so wait for its
@@ -854,6 +874,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     @objc private func keyboardWillChange(_ notification: Notification) {
+        // Just back from the screenshot editor, its keyboard leaving can leave none of ours.
+        if CACurrentMediaTime() < restoreUntil { DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() } }
         // The drawer takes the software keyboard's height; a hardware keyboard's bar is far shorter.
         guard drawer == nil, textView.isFirstResponder,
               let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, frame.height > 200 else { return }
@@ -1456,6 +1478,10 @@ private final class SuggestionRow: UIControl {
 /// any keyboard shows, it counts as no software keyboard.
 @MainActor enum SoftwareKeyboard {
     private(set) static var lastShownWasFull = false
+    /// Whether any keyboard (another process's too, such as the screenshot
+    /// editor's) last ended on screen, and when that last changed.
+    private(set) static var onScreen = false
+    private(set) static var changed: CFTimeInterval = -.infinity
     static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
     ) { notification in
@@ -1467,6 +1493,7 @@ private final class SuggestionRow: UIControl {
                 .compactMap({ ($0 as? UIWindowScene)?.screen.bounds }).first else { return }
             let shown = end.intersection(screen).height
             if shown > 0 { lastShownWasFull = shown > 100 }
+            if (shown > 0) != onScreen { onScreen = shown > 0; changed = CACurrentMediaTime() }
         }
     }
 }
