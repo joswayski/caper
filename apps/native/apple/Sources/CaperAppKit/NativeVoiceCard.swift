@@ -28,7 +28,7 @@ import CaperCore
     private let timerSepLabel = NativeStyle.label("·", size: 11)
     private let spaceSepLabel = NativeStyle.label("·", size: 11)
     private let spaceLabel = NativeStyle.label("", size: 11)
-    private lazy var share = NativeButton.icon("Share your screen", symbol: "display") { [weak self] in
+    private lazy var share: NativeButton = NativeButton.icon("Share your screen", symbol: "display") { [weak self] in
         guard let self else { return }
         // Starting asks about sound first, as the desktop pickers do.
         let voice = self.model.voice
