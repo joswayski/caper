@@ -9,6 +9,7 @@
 //! straight away, so sending never waits for the driver.
 
 use crate::turn::{StreamFramer, Transport, TurnClient, TurnEvent};
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -45,9 +46,6 @@ pub struct PeerConfig {
     /// The host candidate's address; `None` uses the default route's.
     /// Tests pin loopback here.
     pub host_ip: Option<IpAddr>,
-    /// Benchmarks only: drop this percentage of media packets (SRTP and
-    /// SRTCP, never STUN or DTLS) in each direction, from a fixed seed.
-    pub simulated_loss_percent: u8,
 }
 
 #[derive(Debug)]
@@ -92,6 +90,8 @@ pub struct PeerStats {
     pub bytes_tx: u64,
     pub bytes_rx: u64,
     pub ingress_loss: Option<f32>,
+    /// Loss the remote reports for what we send (RTCP receiver reports,
+    /// over the last report interval, the worst of our streams).
     pub egress_loss: Option<f32>,
     pub bwe: Option<Bitrate>,
 }
@@ -170,10 +170,12 @@ struct Inner {
     pending: Option<SdpPendingOffer>,
     events: Sender<PeerEvent>,
     stats: PeerStats,
+    /// Per sending stream: the remote's last cumulative loss and highest
+    /// sequence number, and the loss fraction since the report before.
+    reports: HashMap<Mid, (u64, u64, f32)>,
     closed: bool,
     generation: u64,
     next_relay: u64,
-    loss: Option<(fastrand::Rng, u8)>,
 }
 
 pub struct Peer {
@@ -259,15 +261,10 @@ impl Peer {
                 pending: None,
                 events,
                 stats: PeerStats::default(),
+                reports: HashMap::new(),
                 closed: false,
                 generation: 0,
                 next_relay,
-                loss: (config.simulated_loss_percent > 0).then(|| {
-                    (
-                        fastrand::Rng::with_seed(7),
-                        config.simulated_loss_percent.min(100),
-                    )
-                }),
             }),
             Condvar::new(),
         ));
@@ -447,6 +444,11 @@ impl Peer {
         guard.drive(Instant::now());
     }
 
+    /// The host candidate's address, when there is one.
+    pub fn local_host(&self) -> Option<SocketAddr> {
+        self.lock().host
+    }
+
     pub fn stats(&self) -> PeerStats {
         self.lock().stats.clone()
     }
@@ -512,19 +514,7 @@ impl Inner {
         next
     }
 
-    /// Whether the simulated loss eats this datagram.
-    fn dropped(&mut self, data: &[u8]) -> bool {
-        let media = data.first().is_some_and(|b| (128..192).contains(b));
-        match &mut self.loss {
-            Some((rng, percent)) if media => rng.u8(..100) < *percent,
-            _ => false,
-        }
-    }
-
     fn transmit(&mut self, source: SocketAddr, destination: SocketAddr, data: &[u8], now: Instant) {
-        if self.dropped(data) {
-            return;
-        }
         if let Some(relay) = self
             .relays
             .iter_mut()
@@ -583,9 +573,6 @@ impl Inner {
     }
 
     fn receive(&mut self, source: SocketAddr, destination: SocketAddr, data: &[u8], now: Instant) {
-        if self.dropped(data) {
-            return;
-        }
         let Ok(receive) = Receive::new(Protocol::Udp, source, destination, data) else {
             return;
         };
@@ -640,12 +627,25 @@ impl Inner {
                 self.stats.bwe = Some(estimate);
                 send(PeerEvent::Bitrate(estimate));
             }
+            Event::MediaEgressStats(stats) => {
+                // str0m's own egress loss comes from TWCC over one second and
+                // reads far below the real loss; the receiver reports count it.
+                if let Some(remote) = stats.remote {
+                    let (lost, seq) = (remote.packets_lost, *remote.maximum_sequence_number);
+                    let entry = self.reports.entry(stats.mid).or_insert((lost, seq, 0.0));
+                    let expected = seq.saturating_sub(entry.1);
+                    if expected > 0 {
+                        let missing = lost.saturating_sub(entry.0);
+                        *entry = (lost, seq, (missing as f32 / expected as f32).min(1.0));
+                    }
+                    self.stats.egress_loss = self.reports.values().map(|r| r.2).reduce(f32::max);
+                }
+            }
             Event::PeerStats(stats) => {
                 self.stats.rtt = stats.rtt;
                 self.stats.bytes_rx = stats.peer_bytes_rx;
                 self.stats.bytes_tx = stats.peer_bytes_tx;
                 self.stats.ingress_loss = stats.ingress_loss_fraction;
-                self.stats.egress_loss = stats.egress_loss_fraction;
                 if let Some(pair) = stats.selected_candidate_pair {
                     let local = pair.local.addr;
                     self.stats.relayed = self

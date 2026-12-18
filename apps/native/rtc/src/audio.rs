@@ -16,61 +16,169 @@ pub const FRAME: usize = 480;
 /// One 20 ms Opus packet.
 pub const PACKET: usize = 960;
 
-/// Opus for speech: 20 ms packets, in-band FEC, optional DTX.
+/// Opus decoding for the jitter buffer, with libopus's deep packet loss
+/// concealment and OSCE speech enhancement on (decoder complexity 6: the
+/// LACE model), which libwebrtc's NetEq does not use. Both run in the
+/// decoder only, so any Opus sender's packets benefit. Against complexity 0
+/// it scored +0.1–0.2 PESQ-WB across loss rates for about 0.16% of a core
+/// per stream; complexity 7 (NoLACE) cost ViSQOL and twice the CPU.
+pub struct OpusDecoder {
+    decoder: opusic_c::Decoder,
+    channels: usize,
+    /// libopus works in `u16` here; samples are bit-for-bit `i16`.
+    buffer: Vec<u16>,
+}
+
+impl OpusDecoder {
+    pub fn new(channels: usize) -> Result<Self, String> {
+        let layout = if channels == 2 {
+            opusic_c::Channels::Stereo
+        } else {
+            opusic_c::Channels::Mono
+        };
+        let mut decoder = opusic_c::Decoder::new(layout, opusic_c::SampleRate::Hz48000)
+            .map_err(|e| format!("{e:?}"))?;
+        decoder.set_complexity(6).map_err(|e| format!("{e:?}"))?;
+        Ok(Self {
+            decoder,
+            channels: channels.clamp(1, 2),
+            buffer: vec![0; 5_760 * 2],
+        })
+    }
+
+    /// Decodes `packet` (its in-band FEC when `fec`; concealment when
+    /// empty) into `out`, which sets how many samples per channel to make.
+    /// Returns samples per channel, 0 on error.
+    pub fn decode(&mut self, packet: &[u8], out: &mut [i16], fec: bool) -> usize {
+        let buffer = &mut self.buffer[..out.len()];
+        let n = self
+            .decoder
+            .decode_to_slice(packet, buffer, fec)
+            .unwrap_or(0);
+        for (o, b) in out.iter_mut().zip(&buffer[..n * self.channels]) {
+            *o = *b as i16;
+        }
+        n
+    }
+
+    pub fn reset(&mut self) {
+        let _ = self.decoder.reset();
+    }
+}
+
+/// Samples per channel at 48 kHz in an Opus packet.
+pub fn packet_samples(packet: &[u8]) -> Option<usize> {
+    opusic_c::utils::get_nb_samples(packet, opusic_c::SampleRate::Hz48000).ok()
+}
+
+/// Header bytes per packet: IP and UDP (28), RTP with its extensions
+/// (about 32) and the SRTP tag (10).
+const PACKET_OVERHEAD_BYTES: u64 = 70;
+/// Share of the bandwidth estimate Opus and its headers may use; the rest
+/// absorbs the estimate's error so the bottleneck queue drains.
+const ESTIMATE_SHARE_PERCENT: u64 = 70;
+/// Below this much Opus bitrate in 20 ms packets, 60 ms packets go out
+/// instead (a third of the header cost), as libwebrtc's audio network
+/// adaptor lengthens frames on thin links; above `SHORT_PACKETS_ABOVE_BPS`
+/// with 20 ms packets, they come back.
+const LONG_PACKETS_BELOW_BPS: i64 = 12_000;
+const SHORT_PACKETS_ABOVE_BPS: i64 = 20_000;
+/// A 60 ms packet.
+const LONG_PACKET: usize = 3 * PACKET;
+
+/// Opus for speech: 20 ms packets (60 ms on thin links), in-band FEC,
+/// optional DTX.
 pub struct VoiceEncoder {
-    encoder: opus::Encoder,
-    pending: Vec<i16>,
+    encoder: opusic_c::Encoder,
+    /// Smoothed reported loss, 0–1.
+    loss: f32,
+    /// The bitrate asked for at creation: the most `link_bitrate` gives.
+    max_bps: i32,
+    /// Samples per packet: `PACKET`, or `LONG_PACKET` on a thin link.
+    packet: usize,
+    pending: Vec<u16>,
     out: Vec<u8>,
 }
 
 impl VoiceEncoder {
     pub fn new(bitrate_bps: i32, dtx: bool) -> Result<Self, String> {
-        let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
-            .map_err(|e| e.to_string())?;
-        let mut setup = || -> Result<(), opus::Error> {
-            encoder.set_bitrate(opus::Bitrate::Bits(bitrate_bps))?;
-            encoder.set_inband_fec(true)?;
+        use opusic_c::{Application, Bitrate, Channels, InbandFec, SampleRate, Signal};
+        let mut encoder =
+            opusic_c::Encoder::new(Channels::Mono, SampleRate::Hz48000, Application::Voip)
+                .map_err(|e| format!("{e:?}"))?;
+        let mut setup = || -> Result<(), opusic_c::ErrorCode> {
+            encoder.set_bitrate(Bitrate::Value(bitrate_bps as u32))?;
+            encoder.set_inband_fec(InbandFec::Mode1)?;
             // FEC only pays off when the encoder expects loss; libwebrtc
-            // feeds this from RTCP, `set_expected_loss` does the same.
-            encoder.set_packet_loss_perc(10)?;
+            // feeds this from RTCP, `report_loss` does the same.
+            encoder.set_packet_loss(10)?;
             encoder.set_dtx(dtx)?;
             encoder.set_complexity(9)?;
-            encoder.set_signal(opus::Signal::Voice)?;
+            encoder.set_signal(Signal::Voice)?;
             Ok(())
         };
-        setup().map_err(|e| e.to_string())?;
+        setup().map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             encoder,
-            pending: Vec::with_capacity(PACKET),
+            loss: 0.10,
+            max_bps: bitrate_bps,
+            packet: PACKET,
+            pending: Vec::with_capacity(LONG_PACKET),
             out: vec![0; 1500],
         })
     }
 
-    /// Feeds 10 ms; returns a packet every other call. DTX packets of one or
-    /// two bytes are returned too: sending them keeps the stream's timing,
-    /// as libwebrtc does.
+    /// Feeds 10 ms; returns a packet every other call (every sixth on a
+    /// thin link). Advance the RTP time by `packet_samples` of it. DTX
+    /// packets of one or two bytes are returned too: sending them keeps the
+    /// stream's timing, as libwebrtc does.
     pub fn push(&mut self, frame: &[i16]) -> Result<Option<Vec<u8>>, String> {
-        self.pending.extend_from_slice(frame);
-        if self.pending.len() < PACKET {
+        self.pending.extend(frame.iter().map(|&s| s as u16));
+        if self.pending.len() < self.packet {
             return Ok(None);
         }
         let n = self
             .encoder
-            .encode(&self.pending[..PACKET], &mut self.out)
-            .map_err(|e| e.to_string())?;
-        self.pending.drain(..PACKET);
+            .encode_to_slice(&self.pending[..self.packet], &mut self.out)
+            .map_err(|e| format!("{e:?}"))?;
+        self.pending.drain(..self.packet);
         Ok(Some(self.out[..n].to_vec()))
     }
 
-    /// Loss the receivers report (0–100); tunes how much FEC Opus spends.
-    pub fn set_expected_loss(&mut self, percent: i32) {
-        let _ = self.encoder.set_packet_loss_perc(percent.clamp(0, 30));
+    /// A receiver's loss report (0–1, about once a second); tunes how much
+    /// FEC Opus spends. One report covers a few dozen packets, so a clean
+    /// second on a lossy link is common: rise at once, fall slowly.
+    pub fn report_loss(&mut self, fraction: f32) {
+        let weight = if fraction > self.loss { 0.5 } else { 0.1 };
+        self.loss += (fraction.clamp(0.0, 1.0) - self.loss) * weight;
+        let percent = (self.loss * 100.0).ceil() as i32;
+        let _ = self.encoder.set_packet_loss(percent.clamp(0, 30) as u8);
+    }
+
+    /// The bandwidth estimate for everything this connection sends, as
+    /// libwebrtc's bitrate allocator lowers Opus when the estimate drops:
+    /// Opus gets its share less the packets' headers, and switches to 60 ms
+    /// packets when 20 ms ones would leave it too little.
+    pub fn link_bitrate(&mut self, bps: u64) {
+        let budget = (bps * ESTIMATE_SHARE_PERCENT / 100) as i64;
+        let opus_bps = |samples: usize| {
+            let packets_per_second = (RATE as usize / samples) as i64;
+            budget - (PACKET_OVERHEAD_BYTES * 8) as i64 * packets_per_second
+        };
+        let short = opus_bps(PACKET);
+        if self.packet == PACKET && short < LONG_PACKETS_BELOW_BPS {
+            self.packet = LONG_PACKET;
+        } else if self.packet == LONG_PACKET && short > SHORT_PACKETS_ABOVE_BPS {
+            self.packet = PACKET;
+        }
+        let bps = opus_bps(self.packet).clamp(0, i64::from(self.max_bps));
+        self.set_bitrate(bps as i32);
     }
 
     pub fn set_bitrate(&mut self, bps: i32) {
         let _ = self
             .encoder
-            .set_bitrate(opus::Bitrate::Bits(bps.clamp(6_000, 128_000)));
+            .set_bitrate(opusic_c::Bitrate::Value(bps.clamp(6_000, 128_000) as u32));
     }
 }
 
@@ -233,7 +341,7 @@ mod tests {
         assert!(encoder.push(&frame).unwrap().is_none());
         let packet = encoder.push(&frame).unwrap().unwrap();
         assert!(packet.len() > 20, "a voiced packet, not DTX");
-        assert_eq!(opus::packet::get_nb_samples(&packet, RATE).unwrap(), PACKET);
+        assert_eq!(packet_samples(&packet), Some(PACKET));
     }
 
     #[test]

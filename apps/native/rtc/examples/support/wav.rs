@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! 16-bit mono 48 kHz WAV files for the examples.
 
 use caper_rtc::audio::RATE;

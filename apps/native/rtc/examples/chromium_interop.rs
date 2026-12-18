@@ -2,11 +2,14 @@
 //! track to headless Chromium, as a native client offers to the Cloudflare
 //! SFU. Both sides send the same WAV; each records what it plays, so the
 //! two receive paths (caper-rtc's jitter buffer, libwebrtc's NetEq) can be
-//! scored against it under the same simulated loss in both directions.
+//! scored against it under the same emulated network in both directions.
 //!
-//! cargo run -p caper-rtc --example chromium_interop -- <chrome> <in.wav> <out-prefix> [seconds] [loss%]
+//! cargo run -p caper-rtc --example chromium_interop -- <chrome> <in.wav> <out-prefix> [seconds] [condition]
 //!
-//! Writes <out-prefix>-caper.wav and <out-prefix>-chromium.wav.
+//! Writes <out-prefix>-caper.wav and <out-prefix>-chromium.wav. With
+//! `CAPER_PACKETS=<trace>` caper-rtc sends the exact packets a `speech_bench`
+//! trace recorded instead of encoding, so NetEq decodes the same bytes, lost
+//! the same way, as caper-rtc's jitter buffer did in that run.
 //! A local mock: no Cloudflare, no TURN, no network between the peers.
 
 use caper_rtc::audio::{FRAME, VoiceEncoder};
@@ -20,6 +23,8 @@ use std::time::{Duration, Instant};
 use str0m::format::Codec;
 use str0m::media::{Direction, Frequency, MediaKind, MediaTime};
 
+#[path = "support/netem.rs"]
+mod netem;
 #[path = "support/wav.rs"]
 mod wav;
 
@@ -109,7 +114,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (chrome, input, prefix) = (&args[1], &args[2], &args[3]);
     let seconds: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(12);
-    let loss: u8 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let condition_name = args.get(5).map_or("clean", String::as_str);
+    let condition = netem::Condition::named(condition_name).expect("unknown condition");
+    let net = netem::Netem::start(condition, condition);
     let speech = wav::read_wav(input);
     str0m::crypto::from_feature_flags().install_process_default();
 
@@ -134,7 +141,8 @@ fn main() {
 
     let peer = Peer::new(PeerConfig {
         host_ip: Some(Ipv4Addr::LOCALHOST.into()),
-        simulated_loss_percent: loss,
+        // Send-side estimation, so Opus follows the link as libwebrtc's does.
+        bwe_start: Some(str0m::bwe::Bitrate::kbps(300)),
         ..PeerConfig::default()
     })
     .unwrap();
@@ -142,6 +150,8 @@ fn main() {
     let (offer, mids) = peer
         .create_offer(&[(MediaKind::Audio, Direction::SendRecv)])
         .unwrap();
+    let offer = netem::via(&offer, net.to_b);
+    let to_a = net.to_a;
     let mid = mids[0];
 
     let (report_tx, report_rx) = channel();
@@ -156,7 +166,7 @@ fn main() {
                 "/" => respond(&mut stream, "text/html", PAGE),
                 "/offer" => respond(&mut stream, "application/sdp", &offer),
                 "/answer" => {
-                    let answer = String::from_utf8(body).unwrap();
+                    let answer = netem::via(&String::from_utf8(body).unwrap(), to_a);
                     server_peer
                         .accept_answer(&answer)
                         .expect("Chromium's answer");
@@ -189,10 +199,24 @@ fn main() {
         .payload_type(mid, Codec::Opus)
         .expect("Opus negotiated");
     let mut encoder = VoiceEncoder::new(32_000, false).unwrap();
-    encoder.set_expected_loss(i32::from(loss));
     let mut jitter = JitterBuffer::new(1).unwrap();
     let mut played: Vec<i16> = Vec::new();
     let mut rtp = 0u64;
+    let mut recorded = std::env::var("CAPER_PACKETS").ok().map(|path| {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("sent "))
+            .map(|l| {
+                let (ts, hex) = l.split_once(' ').unwrap();
+                let bytes = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                    .collect::<Vec<u8>>();
+                (ts.parse::<u64>().unwrap(), bytes)
+            })
+            .collect::<std::collections::VecDeque<_>>()
+    });
     let start = Instant::now();
     let steps = seconds * 100;
     for step in 0..steps {
@@ -200,12 +224,34 @@ fn main() {
         let frame: Vec<i16> = (at..at + FRAME)
             .map(|i| speech.get(i).copied().unwrap_or(0))
             .collect();
-        if let Some(packet) = encoder.push(&frame).unwrap() {
+        let mut packet = encoder.push(&frame).unwrap();
+        if let Some(recorded) = &mut recorded {
+            // Recorded packets go out when their audio is complete, at the
+            // RTP time they were sent with.
+            packet = recorded
+                .pop_front_if(|(ts, p)| {
+                    *ts + caper_rtc::audio::packet_samples(p).unwrap_or(960) as u64
+                        <= (step + 1) * FRAME as u64
+                })
+                .map(|(ts, p)| {
+                    rtp = ts;
+                    p
+                });
+        }
+        if let Some(packet) = packet {
             let time = MediaTime::new(rtp, Frequency::FORTY_EIGHT_KHZ);
             peer.write(mid, pt, time, &packet, None).unwrap();
-            rtp += 960;
+            rtp += caper_rtc::audio::packet_samples(&packet).unwrap_or(960) as u64;
+        }
+        if step % 100 == 0
+            && let Some(loss) = peer.stats().egress_loss
+        {
+            encoder.report_loss(loss);
         }
         while let Ok(event) = events.try_recv() {
+            if let PeerEvent::Bitrate(estimate) = &event {
+                encoder.link_bitrate(estimate.as_u64());
+            }
             if let PeerEvent::Media(media) = event {
                 jitter.push(media.rtp_time, media.arrived, &media.data);
             }

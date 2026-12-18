@@ -1,0 +1,46 @@
+# caper-rtc
+
+Caper's own real-time media stack, written to replace libwebrtc in the native
+clients. It speaks the same Cloudflare Realtime SFU/TURN contract as the
+libwebrtc engine (see `docs/media.md`).
+
+The Linux and Windows desktop clients can join calls on it through Settings →
+Voice & audio → "Use Caper’s own voice engine". The switch is off by default,
+and libwebrtc stays the default until the two engines have been compared on
+real calls. The engine handles voice only. It does not share or watch screens
+and uses the system default audio devices. macOS, iOS and Android do not use
+it yet.
+
+## What it is made of
+
+| Piece | Module | Source |
+|---|---|---|
+| ICE, DTLS-SRTP, RTP/RTCP, NACK, TWCC bandwidth estimate, packetizers | `peer` | [str0m](https://crates.io/crates/str0m) (sans-IO) with aws-lc-rs crypto; the socket loop, per-MID loss from receiver reports, and offer/answer around Caper's contract are ours |
+| STUN binding, TURN allocation over UDP and TCP | `stun`, `turn` | ours |
+| Opus encode and decode, deep PLC, OSCE (LACE) | `audio` | libopus 1.6 through [opusic-c](https://crates.io/crates/opusic-c); bitrate, packet time and in-band FEC follow the link (`link_bitrate`, `report_loss`), ours |
+| Jitter buffer, loss concealment, time stretching | `jitter`, `stretch` | ours; Opus PLC/FEC/DRED decode the missing audio |
+| Echo cancellation (AEC3), noise suppression, gain control (AGC2) | `audio::VoiceProcessing` | [sonora](https://crates.io/crates/sonora), a Rust port of libwebrtc's audio processing |
+| Screen-share codec (H.264) | `video` | Cisco OpenH264 through [openh264](https://crates.io/crates/openh264), in its screen-content mode |
+
+The desktop session that drives it (`desktop/voice-spike/src/rtc_session.rs`)
+runs echo cancellation first, then DPDFNet noise suppression, then gain control.
+
+## Tests and benches
+
+`cargo test -p caper-rtc` runs the unit tests and a two-peer loopback call.
+`tests/turn_relay.rs` needs a TURN server and is ignored by default; its header
+says how to run it.
+
+The examples measure the stack on one machine. They are mocks: they do not
+prove Cloudflare interop, other networks or real devices.
+
+- `speech_bench` sends a WAV through Opus and the jitter buffer under an
+  emulated network (`clean`, `loss5`–`loss30`, `burst`, `jitter`, `squeeze`;
+  `NETEM_SEED` picks the loss pattern) and prints CPU per call second.
+  `CAPER_TRACE` records the packets for replay.
+- `jitter_replay` plays a recorded trace through the jitter buffer alone.
+- `chromium_interop` calls headless Chromium (libwebrtc) under the same
+  emulator; with `CAPER_PACKETS` NetEq receives the identical packets.
+- `transport_bench` sends recorded Opus packets between two peers without
+  codec or jitter buffer, for comparing transports.
+- `screen_bench` encodes and decodes raw I420 video for SSIM scoring.

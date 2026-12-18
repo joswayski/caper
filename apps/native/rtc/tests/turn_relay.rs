@@ -82,7 +82,7 @@ fn relay_call(transport: &str) {
         if let Some(packet) = encoder.push(&frame).unwrap() {
             let time = MediaTime::new(rtp, Frequency::FORTY_EIGHT_KHZ);
             sender.write(mid, pt, time, &packet, None).unwrap();
-            rtp += 960;
+            rtp += caper_rtc::audio::packet_samples(&packet).unwrap_or(960) as u64;
         }
         while let Ok(event) = receiver_events.try_recv() {
             if let PeerEvent::Media(media) = event {

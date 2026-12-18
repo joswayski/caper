@@ -74,7 +74,7 @@ fn two_peers_carry_opus_through_the_jitter_buffer() {
                     None,
                 )
                 .unwrap();
-            rtp += 960;
+            rtp += caper_rtc::audio::packet_samples(&packet).unwrap_or(960) as u64;
         }
         while let Ok(event) = receiver_events.try_recv() {
             if let PeerEvent::Media(media) = event {
