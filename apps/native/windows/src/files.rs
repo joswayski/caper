@@ -734,7 +734,15 @@ fn tile(
 ) -> Result<()> {
     fill_round(dc, r, radius, &g.brushes.surface);
     if hidden(a, revealed) {
-        return covered(g, dc, a, ctx, r, radius, matches!(hover, Some(Hover::File(_))));
+        return covered(
+            g,
+            dc,
+            a,
+            ctx,
+            r,
+            radius,
+            matches!(hover, Some(Hover::File(_))),
+        );
     }
     let processing = a.status == AttachmentStatus::Processing;
     let removed = a.unavailable;
@@ -922,7 +930,15 @@ fn card(
     hover: Option<Hover>,
 ) -> Result<()> {
     if hidden(a, revealed) {
-        return covered(g, dc, a, ctx, r, RADIUS_CARD, matches!(hover, Some(Hover::File(_))));
+        return covered(
+            g,
+            dc,
+            a,
+            ctx,
+            r,
+            RADIUS_CARD,
+            matches!(hover, Some(Hover::File(_))),
+        );
     }
     if f.voice {
         let view = ctx.as_deref().and_then(|c| c.voice.as_ref());

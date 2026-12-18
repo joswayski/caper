@@ -1697,10 +1697,7 @@ fn controls(row: &Row, top: f32) -> Vec<(Action, Common::D2D_RECT_F)> {
 
 /// Each fenced code block's index in `Row::code_blocks`, its card and its
 /// Copy pill (when the card is wide enough), with `ty` the text's top.
-fn code_cards(
-    row: &Row,
-    ty: f32,
-) -> Vec<(usize, Common::D2D_RECT_F, Option<Common::D2D_RECT_F>)> {
+fn code_cards(row: &Row, ty: f32) -> Vec<(usize, Common::D2D_RECT_F, Option<Common::D2D_RECT_F>)> {
     row.code_blocks
         .iter()
         .enumerate()
@@ -1991,16 +1988,11 @@ impl Rows {
 
     /// The part of row `i` (message `m`) under (x, y), in row-local DIPs as
     /// `who_at`, that lights under the pointer.
-    pub fn hover_at(
-        &self,
-        i: usize,
-        m: &crate::model::Message,
-        x: f32,
-        y: f32,
-    ) -> Option<Hover> {
+    pub fn hover_at(&self, i: usize, m: &crate::model::Message, x: f32, y: f32) -> Option<Hover> {
         let row = self.row(i)?;
         let grouped = m.grouped;
-        let inside = |r: &Common::D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        let inside =
+            |r: &Common::D2D_RECT_F| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
         let ty = content_top(grouped) + row.text_y;
         if let Some(k) = self.spoiler_at(i, grouped, x, y) {
             return Some(Hover::Spoiler(k));
@@ -2048,10 +2040,12 @@ impl Rows {
         {
             return Some(Hover::Embed(k));
         }
-        row.forward_parts(grouped).into_iter().find_map(|(p, r, _)| {
-            (matches!(p, ForwardPart::Conversation | ForwardPart::Jump(_)) && inside(&r))
-                .then_some(Hover::Forward(p))
-        })
+        row.forward_parts(grouped)
+            .into_iter()
+            .find_map(|(p, r, _)| {
+                (matches!(p, ForwardPart::Conversation | ForwardPart::Jump(_)) && inside(&r))
+                    .then_some(Hover::Forward(p))
+            })
     }
 
     /// Row `i`'s hidden spoiler under (x, y), in row-local DIPs as

@@ -479,9 +479,9 @@ impl App {
             let ay = self.scroll_top + (y - self.history_y()) as f64;
             let i = self.rows.row_at(ay)?;
             let m = self.c.messages.get(i)?;
-            let part = self
-                .rows
-                .hover_at(i, m, x - self.list_x(), (ay - self.rows.top[i]) as f32)?;
+            let part =
+                self.rows
+                    .hover_at(i, m, x - self.list_x(), (ay - self.rows.top[i]) as f32)?;
             Some((i, part))
         });
         if hover != self.rows.part_hover {
