@@ -275,7 +275,7 @@ import AppKit
                     shelfLoads.forEach { $0.cancel() }; shelfLoads = []
                     replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
                     if let gif = edit.gif {
-                        let kind = gif.kind == "sticker" ? "Sticker" : "GIF"
+                        let kind = gif.kind.label
                         let title = gif.title.trimmingCharacters(in: .whitespacesAndNewlines)
                         let label = title.isEmpty ? "\(kind) ×" : "\(kind): \(title) ×"
                         let removeGif = AppKitKitButton(label, kind: .secondary) { [chat, inThread] in
@@ -647,7 +647,7 @@ import UIKit
                 shelfLoads.forEach { $0.cancel() }; shelfLoads = []
                 replyShelf.arrangedSubviews.forEach { $0.removeFromSuperview() }
                 if let gif = edit.gif {
-                    let kind = gif.kind == "sticker" ? "Sticker" : "GIF"
+                    let kind = gif.kind.label
                     let title = gif.title.trimmingCharacters(in: .whitespacesAndNewlines)
                     let label = title.isEmpty ? "\(kind) ×" : "\(kind): \(title) ×"
                     let removeGif = UIKitMessageDialog.button(label) { [chat, inThread] in

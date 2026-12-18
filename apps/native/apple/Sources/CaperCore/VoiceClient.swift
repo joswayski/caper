@@ -354,7 +354,7 @@ public final class VoiceClient {
     private var factory: RTCPeerConnectionFactory?
     private static let initializeSSL: Void = { RTCInitializeSSL() }()
     private var gatewayCreated = false
-    private lazy var gateway: Gateway = {
+    @ObservationIgnored private lazy var gateway: Gateway = {
         gatewayCreated = true
         return Gateway(baseURL: api.baseURL, token: { [api] in await api.authorizationToken() }) { _, _ in }
     }()
