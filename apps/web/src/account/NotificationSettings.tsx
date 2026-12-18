@@ -148,7 +148,7 @@ export default function NotificationSettings() {
               }}
             />
             <span>
-              <strong>Show desktop notifications</strong>
+              <strong>Show browser notifications</strong>
               <small>
                 {background
                   ? "Get alerts from other channels, even when Caper is closed."
@@ -179,7 +179,7 @@ export default function NotificationSettings() {
           <small>
             {permission === "denied"
               ? "Notifications are blocked. Allow them in your browser’s site settings to receive alerts."
-              : "This browser doesn’t support desktop notifications."}
+              : "This browser doesn’t support notifications."}
           </small>
         )}
       </fieldset>

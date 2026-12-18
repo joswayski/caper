@@ -737,50 +737,74 @@ function CreateSpaceForm({
       </div>
     </form>
   );
+  const inviteForm = onJoined && (
+    <LazyBoundary>
+      <JoinInviteLinkForm disabled={pending} onJoined={onJoined} />
+    </LazyBoundary>
+  );
   return onCancel ? (
     <Dialog title="Create a space" dismissOnBackdrop={!pending} onClose={onCancel}>
       {form}
-      {onJoined && (
-        <LazyBoundary>
-          <JoinInviteLinkForm disabled={pending} onJoined={onJoined} />
-        </LazyBoundary>
-      )}
+      {inviteForm}
     </Dialog>
   ) : (
-    form
+    <>
+      {form}
+      {inviteForm}
+    </>
   );
 }
 
-/** First-space setup's way out, as on the profile step and the native apps. */
-function FirstSpaceLogout() {
+/** First-space setup's way out: open direct messages or log out, as on the profile step and native apps. */
+function FirstSpaceLogout({
+  onOpenDirects,
+  openingDirects = false,
+}: {
+  onOpenDirects?: () => void;
+  openingDirects?: boolean;
+}) {
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string>();
   return (
-    <div className="mt-8 flex flex-wrap items-center justify-end gap-x-4 border-t border-border pt-3 text-[.85rem]">
-      {error && (
-        <p className="m-0 text-[var(--error-text)]" role="alert">
-          {error}
-        </p>
+    <div className="mt-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border pt-3 text-[.85rem]">
+      {onOpenDirects ? (
+        <button
+          className="-ml-2 min-h-11 cursor-pointer rounded-control border-0 bg-transparent px-2 text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 disabled:cursor-wait"
+          type="button"
+          disabled={loggingOut || openingDirects}
+          onClick={onOpenDirects}
+        >
+          {openingDirects ? "Opening direct messages…" : "Open direct messages"}
+        </button>
+      ) : (
+        <span />
       )}
-      <button
-        className="-mr-2 min-h-11 cursor-pointer rounded-control border-0 bg-transparent px-2 text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 disabled:cursor-wait"
-        type="button"
-        disabled={loggingOut}
-        onClick={() => {
-          setLoggingOut(true);
-          setError(undefined);
-          logout().then(
-            () => window.location.assign("/"),
-            () => {
-              // Stay signed in and say so, instead of a click that silently did nothing.
-              setLoggingOut(false);
-              setError("Couldn’t log out. Check your connection and try again.");
-            },
-          );
-        }}
-      >
-        {loggingOut ? "Logging out…" : "Log out"}
-      </button>
+      <div className="flex flex-wrap items-center justify-end gap-x-4">
+        {error && (
+          <p className="m-0 text-[var(--error-text)]" role="alert">
+            {error}
+          </p>
+        )}
+        <button
+          className="-mr-2 min-h-11 cursor-pointer rounded-control border-0 bg-transparent px-2 text-content-muted transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2 disabled:cursor-wait"
+          type="button"
+          disabled={loggingOut}
+          onClick={() => {
+            setLoggingOut(true);
+            setError(undefined);
+            logout().then(
+              () => window.location.assign("/"),
+              () => {
+                // Stay signed in and say so, instead of a click that silently did nothing.
+                setLoggingOut(false);
+                setError("Couldn’t log out. Check your connection and try again.");
+              },
+            );
+          }}
+        >
+          {loggingOut ? "Logging out…" : "Log out"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -5589,6 +5613,7 @@ export default function Spaces({
     historyChange: (_history: GeneralChatHistory) => undefined as void,
     openGroupSettings: () => undefined as void,
     onVisitSent: () => undefined as void,
+    openInvitePeople: () => undefined as void,
   });
   chatBridgeRef.current.readDirect = readDirect;
   chatBridgeRef.current.readSpaceChannel = readSpaceChannel;
@@ -5618,6 +5643,11 @@ export default function Spaces({
     void refreshFeedback();
     void refreshUnread();
   };
+  chatBridgeRef.current.openInvitePeople = () => {
+    setInviteChannelId(channel?.id);
+    setDialog("invite-people");
+  };
+  const openInvitePeopleStable = useCallback(() => chatBridgeRef.current.openInvitePeople(), []);
   const readDirectStable = useCallback((seq: string) => chatBridgeRef.current.readDirect(seq), []);
   const readSpaceChannelStable = useCallback((seq: string) => chatBridgeRef.current.readSpaceChannel(seq), []);
   const markDirectUnreadStable = useCallback((seq: string) => chatBridgeRef.current.markDirectUnread(seq), []);
@@ -5722,11 +5752,28 @@ export default function Spaces({
               setSpaces([space]);
               choose(space.id);
             }}
+            onJoined={(space, channelId) => {
+              setInvitations((items) => items.filter((item) => item.id !== space.id));
+              setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
+              navigation.current.forget(space.id);
+              choose(space.id, channelId ?? undefined);
+            }}
           />
           {!canCreateSpace && <small>You have reached your space limit.</small>}
-          <FirstSpaceLogout />
+          {officialOffer && (
+            <OfficialSpaceOffer
+              inline
+              offer={officialOffer}
+              onClose={() => setOfficialOffer(undefined)}
+              onJoined={(space, channelId) => {
+                setOfficialOffer(undefined);
+                setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
+                choose(space.id, channelId ?? undefined);
+              }}
+            />
+          )}
+          <FirstSpaceLogout onOpenDirects={() => void openSelfDirect()} openingDirects={selfDirectPending} />
         </section>
-        {officialDialog}
       </main>
     );
   if (!detail && !error) return <SpacesLoading />;
@@ -6732,6 +6779,16 @@ export default function Spaces({
         focusThread={!visit && focusMessage !== inboxFocus.current}
         // A reply from the team answers the report in the inbox.
         onSent={visitView ? onVisitSentStable : undefined}
+        onInvitePeople={
+          !directView &&
+          !visitView &&
+          detail &&
+          !detail.space.demo &&
+          (detail.memberCount ?? detail.members.length) <= 1 &&
+          has(detail.space.permissions, "CREATE_INVITES")
+            ? openInvitePeopleStable
+            : undefined
+        }
         onHistoryChange={historyChangeStable}
         spaceRail={rail}
         channelNavigation={channelNavigation}
@@ -6753,6 +6810,11 @@ export default function Spaces({
                   onMessagePerson={messagePerson}
                   onBlockAuthor={blockAuthor}
                   profileSpaces={profileSpaces}
+                  onInvitePeople={
+                    !detail.space.demo && has(detail.space.permissions, "CREATE_INVITES")
+                      ? openInvitePeopleStable
+                      : undefined
+                  }
                   onClose={onClose}
                 />
               )

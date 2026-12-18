@@ -54,7 +54,7 @@ test("invite HTML contains the resolved content and session action without waiti
     [{ ...ready, account: { ...account, username: null } }, "Finish your profile to join"],
     [{ ...ready, account, preview: { ...ready.preview, alreadyMember: true } }, "Open space"],
     [{ status: "invalid" }, "Invite link invalid or expired"],
-    [{ status: "unavailable" }, "Couldn’t load this invite"],
+    [{ status: "unavailable" }, "Try again"],
   ];
   for (const [state, action] of states) {
     const html = renderToStaticMarkup(
@@ -109,6 +109,14 @@ test("sign-in returns to a pending invite only for valid codes", () => {
   assert.equal(inviteFromSearch("?invite=AbCdE12345"), "AbCdE12345");
   assert.equal(inviteFromSearch("?invite=//evil.example"), undefined);
   assert.equal(signedInPath({ username: "jose" }, "?invite=AbCdE12345"), "/invite/AbCdE12345");
+  assert.equal(
+    signedInPath({ username: "jose" }, "?invite=AbCdE12345", { autoJoin: true }),
+    "/invite/AbCdE12345?join=1",
+  );
+  assert.equal(
+    signedInPath({ username: "jose", displayName: null }, "?invite=AbCdE12345"),
+    "/profile?invite=AbCdE12345",
+  );
   assert.equal(signedInPath({ username: null }, "?invite=AbCdE12345"), "/profile?invite=AbCdE12345");
   assert.equal(signedInPath({ username: "jose" }, ""), "/spaces");
   assert.equal(signedInPath({ username: null }, "?invite=b%40d"), "/profile");

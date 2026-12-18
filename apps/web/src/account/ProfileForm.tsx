@@ -121,19 +121,17 @@ export default function ProfileForm({
   return (
     <>
       <fieldset disabled={pending} className="m-0 min-w-0 border-0 p-0">
-        {account.username && (
-          <div className="mt-6">
-            <ProfilePictureSettings
-              account={original}
-              draft={picture}
-              onChange={(draft) => {
-                setPicture(draft);
-                setError(undefined);
-              }}
-              onBusyChange={setPictureBusy}
-            />
-          </div>
-        )}
+        <div className="mt-6">
+          <ProfilePictureSettings
+            account={original}
+            draft={picture}
+            onChange={(draft) => {
+              setPicture(draft);
+              setError(undefined);
+            }}
+            onBusyChange={setPictureBusy}
+          />
+        </div>
         <form noValidate onSubmit={(event) => void save(event)}>
           <label className="my-2 mt-6 block text-[.9rem] font-bold" htmlFor="username">
             Username
@@ -223,7 +221,10 @@ export default function ProfileForm({
           </div>
           {/* Below the button, so an error never moves anything above it. */}
           {error && (
-            <p className="mt-4 mb-0 rounded-control border border-terracotta px-3.5 py-3 leading-[1.5]" role="alert">
+            <p
+              className="mt-4 mb-0 rounded-control border border-danger bg-danger-wash px-3.5 py-3 leading-[1.5]"
+              role="alert"
+            >
               {error}
             </p>
           )}

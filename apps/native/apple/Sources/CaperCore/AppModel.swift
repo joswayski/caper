@@ -752,8 +752,11 @@ public final class AppModel {
     /// Shows the Feedback inbox and opens feedback notifications as visits.
     public var isFeedbackTeam: Bool { account?.isFeedbackTeam == true }
     /// An invite link the system opened the app with, until the join dialog
-    /// takes it (see `openInviteLink`). Memory only: never kept across launches.
+    /// takes it (see `openInviteLink`). Persisted briefly so switching to Mail
+    /// for a sign-in code does not lose it if the OS terminates the app.
     public private(set) var openedInviteLink: OpenedInviteLink?
+    private static let pendingInviteKey = "caper.pendingInvite"
+    private static let pendingInviteTTL: TimeInterval = 1800
     @ObservationIgnored private var lastOpenedInvite: (code: String, at: Date)?
     @ObservationIgnored private var placingShare = false
     @ObservationIgnored private var shareRecentsAt: Date?
@@ -932,6 +935,16 @@ public final class AppModel {
         whatsNew = WhatsNewModel(api: api)
         self.preferredInitialSpaceID = preferredInitialSpaceID
         self.landingDefaults = landingDefaults
+        if let saved = landingDefaults.dictionary(forKey: Self.pendingInviteKey),
+           let link = saved["link"] as? String,
+           let savedAt = saved["savedAt"] as? TimeInterval,
+           Date().timeIntervalSince1970 - savedAt < Self.pendingInviteTTL,
+           let url = URL(string: link),
+           InviteLinks.code(opening: url) != nil {
+            openedInviteLink = OpenedInviteLink(link: link)
+        } else {
+            landingDefaults.removeObject(forKey: Self.pendingInviteKey)
+        }
         let chatModel = ChatModel(api: api)
         let voiceClient = VoiceClient(api: api)
         chat = chatModel
@@ -1470,6 +1483,7 @@ public final class AppModel {
         openingSpaceID = nil; openingChannelID = nil
         limits = nil; navigationOpen = false; restoringWorkspace = false
         openedInviteLink = nil; lastOpenedInvite = nil
+        landingDefaults.removeObject(forKey: Self.pendingInviteKey)
         dismissIncomingCall(); rungCalls = []
         MessageLinkCards.shared.clear()
         ShareInbox.saveRecents(nil); shareRecentsAt = nil
@@ -3627,6 +3641,17 @@ public final class AppModel {
         if let last = lastOpenedInvite, last.code == code, now.timeIntervalSince(last.at) < 1 { return }
         lastOpenedInvite = (code, now)
         openedInviteLink = OpenedInviteLink(link: url.absoluteString)
+        landingDefaults.set(
+            ["link": url.absoluteString, "savedAt": now.timeIntervalSince1970],
+            forKey: Self.pendingInviteKey
+        )
+    }
+
+    /// Whether the open view is a solo non-demo space where the viewer can invite people.
+    public var soloSpaceCanInvite: Bool {
+        guard selectedDirectMessageID == nil, visit == nil, let detail, detail.space.demo != true else { return false }
+        let count = detail.memberCount ?? detail.members.count
+        return count <= 1 && can(Permission.createInvites)
     }
 
     /// The opened link, once the workspace (signed in, profile finished,
@@ -3640,6 +3665,7 @@ public final class AppModel {
     public func takeInviteLink() -> OpenedInviteLink? {
         guard let link = deliverableInviteLink else { return nil }
         openedInviteLink = nil
+        landingDefaults.removeObject(forKey: Self.pendingInviteKey)
         return link
     }
 

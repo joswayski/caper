@@ -140,7 +140,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -576,7 +578,11 @@ internal data class VoiceJoinIntent(
                 SessionScreen.Loading -> BrandLoading(viewModel::reportSquishes)
                 SessionScreen.SignedOut -> LoginScreen(state.busy, state.error, viewModel::requestCode)
                 is SessionScreen.Verify -> VerifyScreen(screen, state.busy, state.error, viewModel::showLogin, viewModel::verify, viewModel::resendCode)
-                is SessionScreen.Profile -> ProfileScreen(screen.account, state.busy, state.error, null, submit = viewModel::saveProfile)
+                is SessionScreen.Profile -> ProfileScreen(
+                    screen.account, state.busy, state.error, null,
+                    logout = viewModel::logout, loggingOut = state.loggingOut,
+                    submit = viewModel::saveProfile,
+                )
                 is SessionScreen.Unavailable -> UnavailableScreen(screen, state.loggingOut, state.error, viewModel::retryLoading, viewModel::logout)
                 SessionScreen.Home, is SessionScreen.Spaces -> {
                     val reduceMotion = reducedMotion()
@@ -590,7 +596,7 @@ internal data class VoiceJoinIntent(
                         // Web's first-space page: an account with no spaces names one.
                         else if (state.account != null && state.limits != null && state.invitations.isEmpty() &&
                             state.spaces.none { !it.demo } && state.selectedDirectId == null && state.visit == null && !state.feedbackShown && !navigationOpen)
-                            FirstSpaceScreen(state, viewModel)
+                            FirstSpaceScreen(state, viewModel) { overlay = Overlay.JoinInvite }
                         else HomeScreen(
                             state, voice, navigationOpen, { navigationOpen = it },
                             { if (it == Overlay.Settings) settingsPage = SettingsPage.Root else overlay = it }, viewModel,
@@ -3207,10 +3213,16 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             var composerHeight by remember(channel.id) { mutableStateOf(0.dp) }
             val density = LocalDensity.current
             Box(Modifier.weight(1f)) {
+                val soloInvite: (() -> Unit)? = if (
+                    !channel.direct &&
+                    visit == null &&
+                    state.selectedSpace?.let { !it.space.demo && (it.memberCount ?: it.members.size) <= 1 } == true &&
+                    state.spaceBits.holds(Permission.CREATE_INVITES)
+                ) ({ show(Overlay.InvitePeople(channel.id)) }) else null
                 MessageTimeline(state, viewModel, Modifier.fillMaxSize().browseSwipeRegion(LocalBrowseDrawer.current, enabled = narrow && !membersVisible && !channelMenuOpen)
                     // A left swipe opens the member list, as a right one opens Browse.
                     .browseSwipeRegion(LocalMembersDrawer.current, enabled = narrow && !membersVisible && !channelMenuOpen && !channel.direct && joined && visit == null),
-                    listState = timelineState, follow = timelineFollow, overlap = composerHeight) {
+                    listState = timelineState, follow = timelineFollow, overlap = composerHeight, onInvitePeople = soloInvite) {
                     channelPending?.error?.let { pending ->
                         val editable = canEditRejectedMessage(draft.text, channelPending.text)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3750,7 +3762,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     }
 }
 
-@Composable private fun MessageTimeline(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, inThread: Boolean = false, listState: LazyListState = rememberLazyListState(), follow: TimelineFollow = remember { TimelineFollow() }, overlap: Dp = 0.dp, pendingStatus: @Composable () -> Unit = {}) {
+@Composable private fun MessageTimeline(state: AppUiState, viewModel: CaperViewModel, modifier: Modifier, inThread: Boolean = false, listState: LazyListState = rememberLazyListState(), follow: TimelineFollow = remember { TimelineFollow() }, overlap: Dp = 0.dp, onInvitePeople: (() -> Unit)? = null, pendingStatus: @Composable () -> Unit = {}) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
@@ -4161,6 +4173,14 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 } else {
                     Text("No messages yet.", color = TextMuted)
                     if (emptyDetail != null) Text(emptyDetail, color = TextMuted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    if (!inThread && onInvitePeople != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Button(onInvitePeople, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+                            Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Invite people")
+                        }
+                    }
                 }
             }
         } }
@@ -6352,7 +6372,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (email.contains('@') && !busy) submit(email) }),
             // Named by the visible "Email address" above it (web: <label for>), not only by its placeholder.
-            singleLine = true, readOnly = busy, modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).semantics { contentDescription = "Email address" },
+            singleLine = true, readOnly = busy, modifier = Modifier.fillMaxWidth().focusRequester(emailFocus).semantics { contentDescription = "Email address"; contentType = ContentType.EmailAddress },
         )
         if (error != null) SignInError(error, errorStale || busy, PaddingValues(horizontal = 14.dp, vertical = 12.dp))
         PrimaryButton("Email me a code", "Sending…", busy, email.contains('@'), Modifier.align(Alignment.End).padding(top = 12.dp)) { submit(email) }
@@ -6393,7 +6413,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         // Done submits a complete code, like Continue (and the email field's Send).
         OutlinedTextField(code, { code = it.uppercase().filter { character -> character in "ABCDEFGHJKMNPQRSTWXYZ23456789" }.take(6); errorStale = true }, singleLine = true,
             placeholder = { Text("e.g. ABC234") },
-            readOnly = busy, enabled = !exhausted, modifier = Modifier.fillMaxWidth().focusRequester(codeFocus).semantics { contentDescription = "Sign-in code" },
+            readOnly = busy, enabled = !exhausted, modifier = Modifier.fillMaxWidth().focusRequester(codeFocus).semantics { contentDescription = "Sign-in code"; contentType = ContentType.SmsOtpCode },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (code.length == 6 && !busy) submit(screen.challengeId, code) }))
         if (error != null) SignInError(error, errorStale || busy, PaddingValues(14.dp))
@@ -6427,6 +6447,8 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
 @Composable internal fun ProfileScreen(
     account: Account, busy: Boolean, error: String?, close: (() -> Unit)?, picture: (@Composable () -> Unit)? = null,
     pictureChanged: Boolean = false,
+    logout: (() -> Unit)? = null,
+    loggingOut: Boolean = false,
     submit: (String, String) -> Unit,
 ) {
     var username by remember(account.id) { mutableStateOf(account.username.orEmpty()) }
@@ -6461,7 +6483,17 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         }
     }
     // Onboarding spaces the form as the Edit profile dialog does.
-    if (close == null) AuthFrame { Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) { form() } }
+    if (close == null) AuthFrame {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            form()
+            if (logout != null) {
+                HorizontalDivider(color = Border)
+                TextButton(logout, Modifier.align(Alignment.End), enabled = !busy && !loggingOut, shape = MaterialTheme.shapes.small) {
+                    Text(if (loggingOut) "Logging out…" else "Log out", color = TextMuted)
+                }
+            }
+        }
+    }
     else CaperDialog("Edit profile", requestClose, busy = busy) { form() }
     if (confirmDiscard) AlertDialog(
         onDismissRequest = { confirmDiscard = false },
@@ -6472,7 +6504,7 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
     )
 }
 
-@Composable private fun FirstSpaceScreen(state: AppUiState, viewModel: CaperViewModel) {
+@Composable private fun FirstSpaceScreen(state: AppUiState, viewModel: CaperViewModel, openJoinInvite: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     val limits = state.limits
@@ -6492,7 +6524,26 @@ private val mascotVectors = android.util.LruCache<Int, ImageVector>(64)
         Button({ spaceNameError(name)?.let { error = it } ?: viewModel.createSpace(spaceName(name)) },
             enabled = allowed && !state.busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, colors = primaryButtonColors(),
         ) { Text(if (state.busy) "Creating…" else "Create space") }
-        TextButton(viewModel::logout, Modifier.align(Alignment.End), enabled = !state.loggingOut, shape = MaterialTheme.shapes.small) { Text(if (state.loggingOut) "Logging out…" else "Log out", color = TextMuted) }
+        Spacer(Modifier.height(20.dp))
+        HorizontalDivider(color = Border)
+        Spacer(Modifier.height(14.dp))
+        Text("Have an invite link?", color = TextMuted, fontSize = 12.sp)
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(openJoinInvite, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !state.busy,
+            shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, Border)) {
+            Icon(painterResource(R.drawable.lucide_link), null, Modifier.size(16.dp), tint = TextMuted)
+            Spacer(Modifier.width(8.dp))
+            Text("Join with invite link", color = Text)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(viewModel::openSelfDirect, enabled = !state.busy && !state.loggingOut, shape = MaterialTheme.shapes.small) {
+                Text("Open direct messages", color = TextMuted)
+            }
+            TextButton(viewModel::logout, enabled = !state.loggingOut, shape = MaterialTheme.shapes.small) {
+                Text(if (state.loggingOut) "Logging out…" else "Log out", color = TextMuted)
+            }
+        }
     }
 }
 

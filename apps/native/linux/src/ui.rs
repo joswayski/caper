@@ -1302,6 +1302,8 @@ pub struct Ui {
     /// The first-space page: a signed-in account with no spaces names one.
     pub first_name: gtk::Entry,
     pub first_create: gtk::Button,
+    pub first_join: gtk::Button,
+    pub first_directs: gtk::Button,
     pub first_limit: gtk::Label,
     pub first_error: gtk::Label,
     pub first_logout: gtk::Button,
@@ -1415,6 +1417,8 @@ pub struct Ui {
     /// "Message <owner>" when the space has no channels to browse.
     pub empty_message: gtk::Button,
     pub empty_message_label: gtk::Label,
+    /// "Invite people" in a solo space's empty channel.
+    pub empty_invite: gtk::Button,
     pub compose_bar: gtk::Box,
     pub compose_arrow: gtk::Image,
     pub compose_label: gtk::Label,
@@ -1566,7 +1570,7 @@ impl Ui {
             .build();
         let code_hint = label("", &["muted"]);
         steps.add_named(
-            &step("Check your email.", &code_hint, "Sign-in code", &code),
+            &step("Check your email", &code_hint, "Sign-in code", &code),
             Some("code"),
         );
         column.append(&steps);
@@ -1655,7 +1659,7 @@ impl Ui {
         first.append(&first_label);
         let first_name = gtk::Entry::builder()
             .placeholder_text("Gaming nights")
-            .max_length(64)
+            .max_length(80)
             .build();
         first_label.set_mnemonic_widget(Some(&first_name));
         first.append(&first_name);
@@ -1673,11 +1677,23 @@ impl Ui {
         first_create.add_css_class("primary");
         first_create.add_css_class("first-create");
         first.append(&first_create);
+        let first_join = gtk::Button::with_label("Join with invite link");
+        first_join.add_css_class("secondary");
+        first_join.set_margin_top(12);
+        first.append(&first_join);
+        let first_footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        first_footer.set_margin_top(24);
+        let first_directs = gtk::Button::with_label("Open direct messages");
+        first_directs.add_css_class("flat");
+        first_directs.set_hexpand(true);
+        first_directs.set_halign(gtk::Align::Start);
         let first_logout = gtk::Button::with_label("Log out");
         first_logout.add_css_class("flat");
         first_logout.add_css_class("first-logout");
         first_logout.set_halign(gtk::Align::End);
-        first.append(&first_logout);
+        first_footer.append(&first_directs);
+        first_footer.append(&first_logout);
+        first.append(&first_footer);
         let first_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&first)
@@ -2100,12 +2116,21 @@ impl Ui {
         empty_message.add_css_class("primary");
         empty_message.set_halign(gtk::Align::Center);
         empty_message.set_visible(false);
+        let empty_invite: gtk::Button = crate::app::named("GtkButton", "Invite people");
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&images.icon_image(Icon::UserPlus, "#090a0c", 16));
+        line.append(&label("Invite people", &[]));
+        empty_invite.set_child(Some(&line));
+        empty_invite.add_css_class("primary");
+        empty_invite.set_halign(gtk::Align::Center);
+        empty_invite.set_visible(false);
         empty.append(&empty_caper);
         empty.append(&empty_icon);
         empty.append(&empty_title);
         empty.append(&empty_note);
         empty.append(&empty_action);
         empty.append(&empty_message);
+        empty.append(&empty_invite);
         let list_overlay = gtk::Overlay::new();
         list_overlay.set_child(Some(&list.scroller));
         crate::autoscroll::attach(&list.scroller, &list_overlay);
@@ -2471,6 +2496,8 @@ impl Ui {
             signin_error,
             first_name,
             first_create,
+            first_join,
+            first_directs,
             first_limit,
             first_error,
             first_logout,
@@ -2550,6 +2577,7 @@ impl Ui {
             empty_action,
             empty_message,
             empty_message_label,
+            empty_invite,
             compose_bar,
             compose_arrow,
             compose_label,

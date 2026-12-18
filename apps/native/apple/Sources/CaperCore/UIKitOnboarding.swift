@@ -83,7 +83,20 @@ import SwiftUI
             field(name, label: "Space name", placeholder: "Gaming nights")
             action = UIKitMessageDialog.button("Create space", primary: true) { [weak self] in self?.submit() }
             action.accessibilityIdentifier = "first-space-create"
-            [action!, limit, error].forEach(body.addArrangedSubview)
+            let joinLink = UIKitMessageDialog.button("Join with invite link") { [weak self] in
+                guard let self, self.presentedViewController == nil else { return }
+                let controller = UIKitJoinInvite(model: self.model, opened: nil) { [weak self] in
+                    self?.invite?.dismiss(animated: false); self?.invite = nil
+                }
+                self.invite = controller; UIKitHosting.sheet(controller, background: CaperTheme.surface)
+                self.present(controller, animated: !CaperAccessibility.reduceMotion)
+            }
+            joinLink.accessibilityIdentifier = "first-space-join-invite"
+            let openDMs = UIKitMessageDialog.button("Open direct messages") { [model] in
+                Task { await model.openSelfDirectMessage() }
+            }
+            openDMs.accessibilityIdentifier = "first-space-direct-messages"
+            [action!, joinLink, openDMs, limit, error].forEach(body.addArrangedSubview)
         case .unavailable:
             let caper = UIKitSquishyCaperView()
             caper.setError(true)

@@ -404,7 +404,7 @@ impl SignIn {
     /// The screen's text for UI Automation names.
     pub fn title(&self) -> &'static str {
         if self.challenge.is_some() {
-            "Check your email."
+            "Check your email"
         } else {
             "Welcome to Caper"
         }

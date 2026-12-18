@@ -57,6 +57,8 @@ pub struct Editor {
     epoch: u64,
     api: Api,
     token: String,
+    /// Mandatory first-run profile setup: non-dismissible, Cancel logs out.
+    pub setup: bool,
     pub draft: Option<Draft>,
     pub name: Composer,
     pub focus: Part,
@@ -163,6 +165,7 @@ impl Editor {
             epoch,
             api,
             token,
+            setup: false,
             draft: None,
             name: Composer::default(),
             focus: Part::Close,
@@ -211,7 +214,12 @@ impl Dialog {
             return String::new();
         };
         match part {
-            Part::Title => "Edit profile".into(),
+            Part::Title => if e.setup {
+                "Set up your profile"
+            } else {
+                "Edit profile"
+            }
+            .into(),
             Part::Close => "Close Edit profile".into(),
             Part::Field | Part::Line(0) => "Username".into(),
             Part::Number(0) | Part::Line(2) => "Display name".into(),
@@ -237,6 +245,8 @@ impl Dialog {
             Part::Retry => "Retry loading profile".into(),
             Part::Cancel => if e.confirm() {
                 "Keep editing"
+            } else if e.setup {
+                "Log out"
             } else {
                 "Cancel"
             }
@@ -245,6 +255,8 @@ impl Dialog {
                 "Discard changes"
             } else if self.busy {
                 "Saving…"
+            } else if e.setup {
+                "Finish setup"
             } else {
                 "Save profile"
             }
@@ -298,7 +310,10 @@ impl Dialog {
         if !focusable(p) {
             return false;
         }
-        if matches!(p, Part::Close | Part::Cancel) {
+        if p == Part::Close {
+            return !e.setup && !e.protected();
+        }
+        if p == Part::Cancel {
             return !e.protected();
         }
         if e.confirm() {
@@ -315,7 +330,7 @@ impl Dialog {
         };
         match p {
             Part::Primary => {
-                e.dirty(&self.draft())
+                (e.setup || e.dirty(&self.draft()))
                     && !self.field.composing
                     && self.field.comp.is_empty()
                     && !e.name.composing
@@ -839,6 +854,14 @@ impl Dialog {
 
 impl App {
     pub fn open_profile_editor(&mut self) {
+        self.open_profile_dialog(false);
+    }
+
+    pub fn open_profile_setup(&mut self) {
+        self.open_profile_dialog(true);
+    }
+
+    fn open_profile_dialog(&mut self, setup: bool) {
         let Some((epoch, api, token)) = self.live.as_ref().and_then(|l| l.profile_session()) else {
             return;
         };
@@ -848,6 +871,7 @@ impl App {
         let loading = Some(request(self.hwnd, move || a.me(&t).map_err(|e| e.message)));
         let mut d = Dialog::new(Kind::Profile, None, Composer::default());
         let mut editor = Editor::new(epoch, api, token);
+        editor.setup = setup;
         editor.loading = loading;
         d.profile_edit = Some(Box::new(editor));
         self.open_dialog(d);
@@ -859,7 +883,7 @@ impl App {
         };
         let username = d.draft();
         let e = d.profile_edit.as_mut().unwrap();
-        if e.protected() {
+        if e.setup || e.protected() {
             return;
         }
         if e.dirty(&username) {
@@ -896,6 +920,7 @@ impl App {
             Part::Cancel if e.confirm() => {
                 e.draft.as_mut().unwrap().confirm_discard = false;
             }
+            Part::Cancel if e.setup => return self.logout(),
             Part::Cancel => return self.close_profile_editor(),
             Part::Primary if e.confirm() => {
                 self.dismiss_dialog();

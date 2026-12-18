@@ -1,5 +1,5 @@
 import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Search, UserPlus, X } from "lucide-react";
 import { LazyBoundary } from "../components/LazyBoundary";
 import PresenceDot from "../components/PresenceDot";
 import Avatar from "../components/Avatar";
@@ -137,6 +137,7 @@ const MemberPresence = memo(function MemberPresence({
   onMessagePerson,
   onBlockAuthor,
   profileSpaces,
+  onInvitePeople,
   onClose,
 }: {
   spaceId: string;
@@ -156,6 +157,7 @@ const MemberPresence = memo(function MemberPresence({
   onMessagePerson: (username: string) => Promise<void>;
   onBlockAuthor: (author: ChatAuthor) => void;
   profileSpaces: (personId: string) => Space[];
+  onInvitePeople?: () => void;
   onClose: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -618,6 +620,7 @@ const MemberPresence = memo(function MemberPresence({
       <div className="member-presence-scroll">
         <div className={`member-roster${searching ? " member-roster-searching" : ""}`}>
           {!demo &&
+            ((memberCount ?? members.length) > 1 || searching) &&
             (searching ? (
               <div
                 className="member-search"
@@ -660,6 +663,14 @@ const MemberPresence = memo(function MemberPresence({
                 <Search aria-hidden="true" />
               </button>
             ))}
+          {!demo && !searching && (memberCount ?? members.length) <= 1 && onInvitePeople && (
+            <div className="member-solo-invite">
+              <button type="button" onClick={onInvitePeople}>
+                <UserPlus aria-hidden="true" />
+                Invite people
+              </button>
+            </div>
+          )}
           {demo ? (
             <p className="member-presence-connecting">
               General is open to everyone. People in voice appear in the channel sidebar.

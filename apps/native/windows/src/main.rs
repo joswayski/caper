@@ -1596,6 +1596,11 @@ impl App {
                     }
                     self.refresh_paging();
                     self.bar_changed();
+                    if self.live.as_ref().is_some_and(live::Live::needs_profile)
+                        && self.dialog.as_ref().map(|d| d.kind) != Some(overlay::Kind::Profile)
+                    {
+                        self.open_profile_setup();
+                    }
                 }
                 live::Update::Older(older) => {
                     let (c, ids) = *older;

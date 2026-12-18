@@ -804,6 +804,8 @@ interface CallProps {
   answerCall?: { id: string; at: number };
   /** The conversation your call is in, as it changes, and its space; undefined when not in one. */
   onCallChange?: (channelId: string | undefined, spaceId: string | undefined) => void;
+  /** Shown in a solo space's empty channel so creators can invite friends in one click. */
+  onInvitePeople?: () => void;
 }
 
 export default function Call({
@@ -848,6 +850,7 @@ export default function Call({
   onBlockAuthor,
   answerCall,
   onCallChange,
+  onInvitePeople,
 }: CallProps = {}) {
   const voiceSendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
   const [state, setState] = useState(initialState);
@@ -2725,7 +2728,7 @@ export default function Call({
           <button
             type="button"
             className="voice-strip-open"
-            aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open Browse.`}
+            aria-label={`Your call in ${place}, ${people.length} ${people.length === 1 ? "person" : "people"}. Open channels.`}
             onClick={onNavigationToggle}
           >
             <span className="voice-strip-title">
@@ -2858,42 +2861,84 @@ export default function Call({
   callActionsRef.current = { prepareJoin, leave, joinChannel, changeMembers: members.change };
   const channelIdForCall = channel?.id;
   const isDirectChannel = !!channel?.direct;
+  const headerChannelCanConnect = isDirectChannel || canConnect(channelIdForCall);
+  const showHeaderVoiceButton = !voiceless && !!channelIdForCall && (isDirectChannel || (channelJoined && !demo));
   const callButton = useMemo(
     () =>
-      isDirectChannel && !voiceless && channelIdForCall ? (
+      showHeaderVoiceButton && channelIdForCall ? (
         <Tooltip
           content={
             inThisCall
-              ? "Leave call"
-              : joinUnavailable
-                ? available === false
-                  ? "Calls aren’t available right now."
-                  : "Checking call availability…"
-                : inVoiceHere > 0
-                  ? "Join the call"
-                  : "Start a call"
+              ? isDirectChannel
+                ? "Leave call"
+                : "Leave voice"
+              : !headerChannelCanConnect
+                ? `You don’t have permission to join voice in #${channel?.name ?? "channel"}`
+                : joinUnavailable
+                  ? available === false
+                    ? isDirectChannel
+                      ? "Calls aren’t available right now."
+                      : "Voice isn’t available right now."
+                    : isDirectChannel
+                      ? "Checking call availability…"
+                      : "Checking voice availability…"
+                  : isDirectChannel
+                    ? inVoiceHere > 0
+                      ? "Join the call"
+                      : "Start a call"
+                    : inVoiceHere > 0
+                      ? `Join voice (${inVoiceHere} in voice)`
+                      : "Join voice"
           }
         >
           <button
             type="button"
             className="member-list-toggle call-toggle"
             data-active={inThisCall ? "" : undefined}
-            aria-label={inThisCall ? "Leave call" : inVoiceHere > 0 ? "Join the call" : "Start a call"}
-            aria-disabled={!inThisCall && joinBlocked}
-            onPointerEnter={() => {
-              if (!inThisCall) callActionsRef.current.prepareJoin(channelIdForCall);
-            }}
-            onClick={() =>
-              inThisCall ? callActionsRef.current.leave() : callActionsRef.current.joinChannel(channelIdForCall)
+            aria-label={
+              inThisCall
+                ? isDirectChannel
+                  ? "Leave call"
+                  : "Leave voice"
+                : isDirectChannel
+                  ? inVoiceHere > 0
+                    ? "Join the call"
+                    : "Start a call"
+                  : `Join voice in #${channel?.name ?? "channel"}`
             }
+            aria-disabled={!inThisCall && (joinBlocked || !headerChannelCanConnect)}
+            onPointerEnter={() => {
+              if (!inThisCall && headerChannelCanConnect) callActionsRef.current.prepareJoin(channelIdForCall);
+            }}
+            onClick={() => {
+              if (inThisCall) callActionsRef.current.leave();
+              else if (headerChannelCanConnect) callActionsRef.current.joinChannel(channelIdForCall);
+            }}
           >
-            {inThisCall ? <PhoneOff aria-hidden="true" /> : <Phone aria-hidden="true" />}
+            {inThisCall ? (
+              <PhoneOff aria-hidden="true" />
+            ) : isDirectChannel ? (
+              <Phone aria-hidden="true" />
+            ) : (
+              <Headphones aria-hidden="true" />
+            )}
           </button>
         </Tooltip>
       ) : (
         false
       ),
-    [isDirectChannel, voiceless, channelIdForCall, inThisCall, joinUnavailable, available, inVoiceHere, joinBlocked],
+    [
+      showHeaderVoiceButton,
+      isDirectChannel,
+      channelIdForCall,
+      channel?.name,
+      headerChannelCanConnect,
+      inThisCall,
+      joinUnavailable,
+      available,
+      inVoiceHere,
+      joinBlocked,
+    ],
   );
   const chatComposerBanner = useMemo(
     () =>
@@ -2921,7 +2966,7 @@ export default function Call({
   const chatHeaderLeading = useMemo(
     () =>
       onNavigationToggle && (
-        <button className="navigation-toggle" type="button" aria-label="Back to Browse" onClick={onNavigationToggle}>
+        <button className="navigation-toggle" type="button" aria-label="Back to channels" onClick={onNavigationToggle}>
           <ArrowLeft aria-hidden="true" />
         </button>
       ),
@@ -3214,7 +3259,7 @@ export default function Call({
                       menuRef={audioMenu === "input" ? audioMenuRef : undefined}
                     >
                       <AudioDevicePicker
-                        title="Input device"
+                        title="Microphone"
                         input
                         devices={devices}
                         value={deviceId}
@@ -3266,14 +3311,9 @@ export default function Call({
                       menuRef={audioMenu === "output" ? audioMenuRef : undefined}
                     >
                       {outputSelectable ? (
-                        <AudioDevicePicker
-                          title="Output device"
-                          devices={devices}
-                          value={output}
-                          onChange={setOutput}
-                        />
+                        <AudioDevicePicker title="Speaker" devices={devices} value={output} onChange={setOutput} />
                       ) : (
-                        <p className="noise-status">Choose audio output in system settings.</p>
+                        <p className="noise-status">Switch speakers in your system audio settings.</p>
                       )}
                       <div className="volume-control output-volume">
                         <span>
@@ -3423,6 +3463,7 @@ export default function Call({
               focusMessage={focusMessage}
               focusThread={focusThread}
               onSent={onSent}
+              onInvitePeople={onInvitePeople}
               visitor={!!channel?.visitor}
               channelId={channel?.id}
               spaceId={channel?.direct ? undefined : spaceId}

@@ -72,7 +72,18 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         button.accessibilityIdentifier = "chat-try-again"
         return button
     }()
-    private lazy var statusStack = UIStackView(arrangedSubviews: [emptyCaper, statusTitle, status, tryAgain])
+    private lazy var invitePeople: CaperButton = {
+        let button = CaperButton("Invite people", kind: .primary, size: 13) { [weak self] in
+            guard let self, let spaceID = self.model.detail?.space.id else { return }
+            self.present(
+                UIKitHosting.workspaceDialog(model: self.model, .invitePeople(spaceID: spaceID, channelID: self.model.chat.channelID)),
+                animated: false
+            )
+        }
+        button.accessibilityIdentifier = "chat-empty-invite"
+        return button
+    }()
+    private lazy var statusStack = UIStackView(arrangedSubviews: [emptyCaper, statusTitle, status, tryAgain, invitePeople])
     private let skeleton = MessageSkeletonView(rows: 5, label: "Loading messages")
     private let typing = TypingIndicatorView()
     private let composer = ComposerView()
@@ -1038,6 +1049,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         status.text = note
         status.isHidden = note == nil
         tryAgain.isHidden = !(live && chat.loadFailed)
+        invitePeople.isHidden = !(live && messages.isEmpty && pending == nil && !chat.loadFailed && chat.error == nil && model.soloSpaceCanInvite && model.detail?.space.id != nil)
         statusStack.isHidden = emptyTitle == nil && note == nil
         // The first page's skeleton, as SwiftUI's MessageSkeleton.
         skeleton.isHidden = !(live && chat.loading && messages.isEmpty && chat.error == nil)

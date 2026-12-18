@@ -705,7 +705,7 @@ export function JoinInviteLinkForm({
       }}
     >
       <p className="invite-link-example" id={`${id}-example`}>
-        Paste an invite link below.
+        Have an invite link?
       </p>
       <div className="member-add">
         <label className="sr-only" htmlFor={id}>

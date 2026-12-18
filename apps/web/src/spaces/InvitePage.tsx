@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { primaryButtonClass, Spinner } from "../account/controls";
 import AdminBadge from "../chat/AdminBadge";
 import { OfficialBadge } from "./OfficialSpace";
@@ -17,6 +17,10 @@ export function alreadyMemberLabel(memberCount: number) {
     : "You’re already a member";
 }
 
+function androidIntentUrl(code: string, fallback: string) {
+  return `intent://invite/${code}#Intent;scheme=caper;S.browser_fallback_url=${encodeURIComponent(fallback)};end`;
+}
+
 /**
  * Hands an invite to the installed app. A page can't tell whether it is installed:
  * this resolves true once the page loses focus or visibility (the app, or a browser
@@ -24,9 +28,7 @@ export function alreadyMemberLabel(memberCount: number) {
  */
 function openInApp(code: string, fallback: string): Promise<boolean> {
   // Chrome on Android opens the app, or the web space when it isn't installed.
-  location.href = /Android/i.test(navigator.userAgent)
-    ? `intent://invite/${code}#Intent;scheme=caper;S.browser_fallback_url=${encodeURIComponent(fallback)};end`
-    : appInviteUrl(code);
+  location.href = /Android/i.test(navigator.userAgent) ? androidIntentUrl(code, fallback) : appInviteUrl(code);
   return new Promise((resolve) => {
     const left = () => {
       if (document.hidden || !document.hasFocus()) finish(true);
@@ -58,8 +60,15 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [openedInApp, setOpenedInApp] = useState<string>();
+  const [device, setDevice] = useState<"desktop" | "apple-mobile" | "android">("desktop");
+  const autoJoined = useRef(false);
 
-  const join = async () => {
+  useEffect(() => {
+    if (appleMobile()) setDevice("apple-mobile");
+    else if (/Android/i.test(navigator.userAgent)) setDevice("android");
+  }, []);
+
+  const join = useCallback(async () => {
     if (pending || state.status !== "ready") return;
     const { account } = state;
     if (!account) return void navigate({ href: `/login?invite=${code}` });
@@ -80,9 +89,25 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
     } catch (reason) {
       if (reason instanceof SpacesApiError && reason.status === 404) setInvalid(true);
       else setError(friendlyError(reason));
+      // Clear ?join=1 so refreshing after a failure does not re-attempt automatically.
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("join")) {
+        url.searchParams.delete("join");
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+      }
       setPending(false);
     }
-  };
+  }, [code, navigate, pending, state]);
+
+  // Complete the join automatically right after sign-in or profile setup from this invite.
+  useEffect(() => {
+    if (autoJoined.current || state.status !== "ready") return;
+    const { account, preview } = state;
+    if (!account?.username || !account.displayName || preview.alreadyMember) return;
+    if (new URLSearchParams(window.location.search).get("join") !== "1") return;
+    autoJoined.current = true;
+    void join();
+  }, [join, state]);
 
   return (
     <main className="grid min-h-dvh place-items-start justify-items-center px-6 pt-[clamp(48px,10vh,96px)] pb-12 max-[480px]:px-5 max-[480px]:pt-8">
@@ -98,9 +123,23 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
                 ? "Ask the person who sent it for a fresh link."
                 : "Something went wrong on our end. Try again in a moment."}
             </p>
-            <a className={`${primaryButtonClass} mt-8 no-underline`} href="/">
-              Go to Caper <span aria-hidden="true">→</span>
-            </a>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              {state.status === "unavailable" && (
+                <button className={primaryButtonClass} type="button" onClick={() => window.location.reload()}>
+                  Try again
+                </button>
+              )}
+              <a
+                className={
+                  state.status === "unavailable"
+                    ? "inline-flex min-h-[54px] items-center gap-1.5 rounded-[var(--radius-pill)] border border-border bg-surface px-6 text-base font-bold text-content no-underline transition-colors hover:bg-surface-raised focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                    : `${primaryButtonClass} no-underline`
+                }
+                href="/"
+              >
+                Go to Caper <span aria-hidden="true">→</span>
+              </a>
+            </div>
           </>
         )}
         {state.status === "ready" && (
@@ -181,15 +220,48 @@ export default function InvitePage({ code, state: loadedState }: { code: string;
                 </>
               )}
             </button>
-            <p className="mt-5 text-right text-[.85rem] text-content-muted" role={openedInApp ? "status" : undefined}>
-              {openedInApp ? "Opening in the Caper app… Didn’t open?" : "Have the app?"}{" "}
-              <a
-                className="rounded-control text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
-                href={openedInApp ?? appInviteUrl(code)}
-              >
-                {openedInApp ? "Continue in the browser" : "Open in the Caper app"}
-              </a>
-            </p>
+            {openedInApp ? (
+              <p className="mt-5 text-right text-[.85rem] text-content-muted" role="status">
+                Opening in the Caper app… Didn’t open?{" "}
+                <a
+                  className="rounded-control text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  href={openedInApp}
+                >
+                  Continue in the browser
+                </a>
+              </p>
+            ) : device === "apple-mobile" ? (
+              <p className="mt-5 text-right text-[.85rem] text-content-muted">
+                Don’t have the app?{" "}
+                <a
+                  className="rounded-control text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  href="/download"
+                >
+                  Get Caper for iOS
+                </a>
+              </p>
+            ) : (
+              <p className="mt-5 text-right text-[.85rem] text-content-muted">
+                Have the app?{" "}
+                <a
+                  className="rounded-control text-content underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  href={
+                    device === "android" && typeof window !== "undefined"
+                      ? androidIntentUrl(code, window.location.href)
+                      : appInviteUrl(code)
+                  }
+                >
+                  Open in the Caper app
+                </a>
+                {" · "}
+                <a
+                  className="rounded-control text-content-muted underline-offset-4 hover:text-content hover:underline focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-2"
+                  href="/download"
+                >
+                  Get the app
+                </a>
+              </p>
+            )}
           </>
         )}
       </section>

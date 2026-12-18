@@ -781,6 +781,40 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.chat-empty-invite {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--btn-primary-border);
+  border-radius: var(--radius-pill);
+  background: var(--btn-primary-bg);
+  color: var(--on-action);
+  box-shadow: var(--btn-primary-shadow);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-hover) var(--ease-hover),
+    border-color var(--motion-hover) var(--ease-hover),
+    transform var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .chat-empty-invite:hover {
+    border-color: var(--action-hover);
+    background: var(--action-hover);
+  }
+}
+.chat-empty-invite:active {
+  transform: translateY(1px) scale(0.985);
+}
+.chat-empty-invite svg {
+  width: 15px;
+  height: 15px;
+}
 .chat-state button,
 .chat-inline-error button {
   margin-top: 10px;

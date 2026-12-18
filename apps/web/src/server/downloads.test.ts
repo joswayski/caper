@@ -66,20 +66,21 @@ test("each homepage offers only its own platform: direct links except for the Li
   const base = "https://github.com/joswayski/caper/releases/download/native-latest/";
   const repository = "https://github.com/joswayski/caper";
   for (const [platform, hrefs] of [
-    ["macos", [`${base}Caper-macOS-Apple-Silicon.dmg`, repository]],
-    ["windows", [`${base}Caper-Windows-x64-Setup.exe`, repository]],
-    ["ios", ["https://testflight.apple.com/join/khGQMuYP", repository]],
+    ["macos", [`${base}Caper-macOS-Apple-Silicon.dmg`, "/login", repository]],
+    ["windows", [`${base}Caper-Windows-x64-Setup.exe`, "/login", repository]],
+    ["ios", ["https://testflight.apple.com/join/khGQMuYP", "/login", repository]],
     [
       "android",
       [
         "https://groups.google.com/g/caper-testers",
         "https://play.google.com/apps/testing/chat.caper.android",
+        "/login",
         repository,
       ],
     ],
-    ["linux", [repository]],
-    ["linux-deb", [repository]],
-    [null, [repository]],
+    ["linux", ["/login", repository]],
+    ["linux-deb", ["/login", repository]],
+    [null, ["/login", repository]],
   ] as const) {
     const router = createRouter({
       routeTree: createRootRoute(),

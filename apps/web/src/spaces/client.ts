@@ -1250,10 +1250,15 @@ export function carryPending(path: "/login" | "/profile", search: string) {
 }
 
 /** Where to go once signed in: back to a pending invite or conversation, after the profile if it is unfinished. */
-export function signedInPath(account: { username: string | null }, search: string) {
-  if (!account.username) return carryPending("/profile", search);
+export function signedInPath(
+  account: { username: string | null; displayName?: string | null },
+  search: string,
+  options?: { autoJoin?: boolean },
+) {
+  if (!account.username || account.displayName === null || account.displayName === "")
+    return carryPending("/profile", search);
   const invite = inviteFromSearch(search);
-  if (invite) return `/invite/${invite}`;
+  if (invite) return options?.autoJoin ? `/invite/${invite}?join=1` : `/invite/${invite}`;
   const next = nextFromSearch(search);
   return next ? `/spaces?${next}` : "/spaces";
 }

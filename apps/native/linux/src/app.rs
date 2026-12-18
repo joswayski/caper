@@ -1508,6 +1508,26 @@ impl App {
             app.render();
         });
         let app = self.clone();
+        ui.first_join
+            .connect_clicked(move |_| app.open_join_invite());
+        let app = self.clone();
+        ui.first_directs.connect_clicked(move |_| {
+            let existing = {
+                let state = app.state.borrow();
+                let me = state.account.as_ref().map(|account| account.id.as_str());
+                state
+                    .directs
+                    .iter()
+                    .find(|direct| me.is_some_and(|me| direct.is_with(me)))
+                    .map(|direct| direct.id.clone())
+            };
+            if let Some(id) = existing {
+                app.open_direct(id);
+            } else {
+                app.create_self_notes();
+            }
+        });
+        let app = self.clone();
         ui.first_logout.connect_clicked(move |_| app.sign_out());
         // Your avatar and name open the Profile & Status popover (status + Edit profile).
         let app = self.clone();
@@ -1557,6 +1577,11 @@ impl App {
         let app = self.clone();
         ui.empty_message
             .connect_clicked(move |_| app.message_space_owner());
+        let app = self.clone();
+        ui.empty_invite.connect_clicked(move |_| {
+            let channel = app.state.borrow().channel.clone();
+            app.open_invite_people(channel);
+        });
         for button in ui.thread_back.iter().chain([&ui.thread_close]) {
             let app = self.clone();
             button.connect_clicked(move |_| app.close_thread());
@@ -2260,7 +2285,9 @@ impl App {
             None
         };
         state.layout += 1;
-        self.check_official_space(state);
+        if !state.needs_profile() {
+            self.check_official_space(state);
+        }
         // The DM list, uploads, Klipy, drafts and scheduled messages arrive with `Restore`.
         self.refresh_unread(state);
         if let Some(token) = state.token.clone() {
@@ -7907,6 +7934,15 @@ impl App {
             ui.empty_message_label
                 .set_label(&format!("Message {}", owner.display_name));
         }
+        let invite = empty_visible
+            && !stage
+            && state.direct.is_none()
+            && state.detail.as_ref().is_some_and(|detail| {
+                !detail.space.demo
+                    && detail.member_count.unwrap_or(detail.members.len() as i64) <= 1
+            })
+            && state.can(permissions::CREATE_INVITES);
+        ui.empty_invite.set_visible(invite);
     }
 
     /// The empty stage's Message button: opens your DM with the space's

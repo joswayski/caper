@@ -6,6 +6,7 @@ import SwiftUI
     private let model: AppModel
     private let observation = NativeObservation()
     private let heading = NativeStyle.label("Welcome to Caper", size: 30, bold: true)
+    private let subtitle = NativeStyle.label("", size: 13)
     private let email = SignInController.field()
     private let code = SignInController.field()
     private let username = SignInController.field()
@@ -25,6 +26,10 @@ import SwiftUI
     private lazy var changeEmail = NativeButton("Use a different email") { [weak self] in
         self?.errorStale = false
         self?.model.challengeID = nil; self?.model.error = nil; self?.code.stringValue = ""
+    }
+    private lazy var logOut = NativeButton("Log out") { [weak self] in
+        guard let model = self?.model else { return }
+        Task { await model.logout() }
     }
     private lazy var clickerButton: NativeButton = {
         let button = NativeButton("Caper Clicker") { [weak self] in self?.openClicker() }
@@ -53,6 +58,10 @@ import SwiftUI
             field.target = self; field.action = #selector(enterPressed)
             view.addSubview(field)
         }
+        code.contentType = .oneTimeCode
+        subtitle.textColor = NativeStyle.muted
+        subtitle.maximumNumberOfLines = 3
+        subtitle.lineBreakMode = .byWordWrapping
         error.textColor = NativeStyle.error
         error.maximumNumberOfLines = 4
         error.lineBreakMode = .byWordWrapping
@@ -61,7 +70,7 @@ import SwiftUI
         limitNote.maximumNumberOfLines = 3
         limitNote.lineBreakMode = .byWordWrapping
         limitNote.setAccessibilityIdentifier("login-resend-limit")
-        [heading, error, submit, resend, limitNote, changeEmail, clickerButton].forEach { view.addSubview($0) }
+        [heading, subtitle, error, submit, resend, limitNote, changeEmail, logOut, clickerButton].forEach { view.addSubview($0) }
         observation.start { [weak self] in self?.update() }
     }
     override func viewDidAppear() {
@@ -74,14 +83,21 @@ import SwiftUI
         let x = (view.bounds.width - width) / 2
         let fields = [email, code, username, name].filter { !$0.isHidden }
         // The limit note takes Resend code's place, with room for two lines.
-        let controls = ([resend, limitNote, changeEmail] as [NSView]).filter { !$0.isHidden }
+        let controls = ([resend, limitNote, changeEmail, logOut] as [NSView]).filter { !$0.isHidden }
         func controlHeight(_ control: NSView) -> CGFloat { control === limitNote ? 40 : 32 }
         let controlsHeight = controls.reduce(CGFloat(0)) { $0 + controlHeight($1) + 10 }
         let submitHeight: CGFloat = submit.isHidden ? 0 : 52
-        let height = 64 + CGFloat(fields.count) * 60 + submitHeight + controlsHeight + 80
+        let subtitleHeight: CGFloat = subtitle.isHidden ? 0 : 40
+        let height = 52 + subtitleHeight + CGFloat(fields.count) * 60 + submitHeight + controlsHeight + 80
         var y = max(40, (view.bounds.height - height) / 2)
         heading.frame = NSRect(x: x, y: y, width: min(400, view.bounds.width - x - 24), height: 44)
-        y += 64
+        y += 48
+        if !subtitle.isHidden {
+            subtitle.frame = NSRect(x: x, y: y, width: width, height: subtitleHeight)
+            y += subtitleHeight + 8
+        } else {
+            y += 16
+        }
         for field in fields {
             field.frame = NSRect(x: x, y: y, width: width, height: 48)
             y += 60
@@ -111,6 +127,15 @@ import SwiftUI
         let onboarding = model.phase == .onboarding
         let challenge = model.challengeID != nil
         heading.stringValue = onboarding ? "Make yourself at home" : challenge ? "Check your email" : "Welcome to Caper"
+        let trimmedEmail = email.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        subtitle.stringValue = onboarding
+            ? "3–32 lowercase letters, numbers, or underscores. Must be unique."
+            : challenge
+                ? (trimmedEmail.isEmpty
+                    ? "Enter the 6-character code we emailed you. It expires in 10 minutes."
+                    : "We sent a 6-character code to \(trimmedEmail). It expires in 10 minutes.")
+                : "Enter your email to sign in or create an account."
+        subtitle.isHidden = subtitle.stringValue.isEmpty
         email.isHidden = onboarding || challenge
         code.isHidden = onboarding || !challenge
         username.isHidden = !onboarding; name.isHidden = !onboarding
@@ -118,6 +143,8 @@ import SwiftUI
         let resendState = NativePresentation.resend(availableAt: model.resendAvailableAt, resendsRemaining: model.resendsRemaining, now: Date())
         resendShownAllowed = resendState.allowed
         changeEmail.isHidden = onboarding || !challenge
+        logOut.isHidden = !onboarding
+        logOut.isEnabled = !model.busy
         resend.isHidden = changeEmail.isHidden || exhausted || !resendState.allowed
         limitNote.isHidden = changeEmail.isHidden || resendState.note == nil
         // Email me a new code gives way to the limit note while no code can be requested.
@@ -134,9 +161,15 @@ import SwiftUI
         error.alphaValue = 1
         if let message = model.error {
             error.textColor = NativeStyle.error
-            error.stringValue = message
+            let suffix = challenge && model.loginAttemptsRemaining == 1
+                ? "\nOne try left — double-check your code before continuing."
+                : ""
+            error.stringValue = message + suffix
             // Edited since, or a request in flight: dimmed until a new result.
             if errorStale || model.busy { error.alphaValue = 0.55 }
+        } else if challenge, model.loginAttemptsRemaining == 1 {
+            error.textColor = NativeStyle.text
+            error.stringValue = "One try left — double-check your code before continuing."
         } else if challenge, let notice = model.codeNotice {
             error.textColor = NativeStyle.muted
             error.stringValue = notice

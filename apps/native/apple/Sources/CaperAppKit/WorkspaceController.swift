@@ -147,9 +147,19 @@ import QuartzCore
     }()
     private let emptyTitle = NativeStyle.label("", size: 16, bold: true)
     private let emptyNote = NativeStyle.label("", size: 12)
-    /// Message <owner>, when the open space has no channels to browse and you can't create one.
+    /// Primary CTA on the empty stage or solo empty channel:
+    /// Message <owner>, Create your first space, or Invite people.
     private lazy var emptyAction = NativeButton("", primary: true) { [weak self] in
-        guard let self else { return }; Task { await self.model.messageSpaceOwner() }
+        guard let self else { return }
+        if self.model.chat.channelID == nil && self.model.selectedDirectMessageID == nil && self.model.visit == nil {
+            if self.model.spaces.isEmpty {
+                self.dialogs.show(.createSpace, in: self)
+            } else {
+                Task { await self.model.messageSpaceOwner() }
+            }
+        } else if self.model.soloSpaceCanInvite, let spaceID = self.model.detail?.space.id {
+            self.dialogs.show(.invitePeople(spaceID: spaceID, channelID: self.model.chat.channelID), in: self)
+        }
     }
     private var shownEmptyCaperKey: String?
     /// Under the status row and composer, which float over the timeline's end.
@@ -339,7 +349,10 @@ import QuartzCore
         emptyNote.textColor = NativeStyle.muted
         emptyNote.lineBreakMode = .byWordWrapping
         emptyNote.maximumNumberOfLines = 0
-        emptyAction.isHidden = true
+        let canInvite = model.soloSpaceCanInvite && model.detail?.space.id != nil
+        emptyAction.title = canInvite ? "Invite people" : ""
+        emptyAction.setAccessibilityLabel(emptyAction.title)
+        emptyAction.isHidden = !canInvite
         [emptyCaper, emptyTitle, emptyNote, emptyAction].forEach { emptyState.addSubview($0) }
         browse.setAccessibilityIdentifier("open-navigation")
         searchButton.setAccessibilityIdentifier("channel-search")
@@ -1107,9 +1120,9 @@ import QuartzCore
                     : (manage ? "Browse channels or create one to start a conversation." : "Browse channels to find a conversation, or accept a private channel invitation.")
             emptyNote.textColor = NativeStyle.muted
             emptyNote.isHidden = false
-            emptyAction.title = owner.map { "Message \($0.displayName)" } ?? ""
+            emptyAction.title = noSpaces ? "Create your first space" : (owner.map { "Message \($0.displayName)" } ?? "")
             emptyAction.setAccessibilityLabel(emptyAction.title)
-            emptyAction.isHidden = owner == nil
+            emptyAction.isHidden = !noSpaces && owner == nil
             emptyState.isHidden = false
             layoutEmptyState()
             return
@@ -1124,7 +1137,10 @@ import QuartzCore
             shownEmptyCaperKey = channelID
             emptyCaper.reset(error: false)
         }
-        emptyAction.isHidden = true
+        let canInvite = model.soloSpaceCanInvite && model.detail?.space.id != nil
+        emptyAction.title = canInvite ? "Invite people" : ""
+        emptyAction.setAccessibilityLabel(emptyAction.title)
+        emptyAction.isHidden = !canInvite
         emptyCaper.isHidden = false
         emptyCaper.isActive = true
         if let conversation = model.selectedDirectMessage, conversation.isSelf(accountID: model.account?.id) {

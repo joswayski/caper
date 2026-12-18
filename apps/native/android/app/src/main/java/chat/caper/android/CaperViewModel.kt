@@ -3,6 +3,7 @@ package chat.caper.android
 import android.Manifest
 import android.app.Application
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
@@ -495,8 +496,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var threadUnreadDirty = false
     private val threadReadPending = mutableSetOf<String>()
     private var inviteLinkSequence = 0L
-    /** An opened invite link that has not been shown yet; in memory only, so it never outlives the app. */
+    /** An opened invite link that has not been shown yet; persisted briefly so switching to mail for a sign-in code survives process death. */
     private val pendingInviteLink = MutableStateFlow<InviteLinkRequest?>(null)
+    private val onboardingPrefs by lazy { getApplication<Application>().getSharedPreferences("onboarding", Context.MODE_PRIVATE) }
     /** A message link waiting for sign-in: (channel, message). */
     private val pendingMessageLink = MutableStateFlow<Pair<String, String>?>(null)
     val messageLinkToOpen: StateFlow<Pair<String, String>?> =
@@ -518,6 +520,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private var shortcutsRefreshedAt = 0L
 
     init {
+        restorePendingInviteLink()
         loadHome()
         // Working copies only matter to this process; drop any left by an earlier one.
         viewModelScope.launch(Dispatchers.IO) { uploadRoot.listFiles()?.filter { it != uploadSession }?.forEach { it.deleteRecursively() } }
@@ -873,6 +876,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pendingInvitationIntent = null
         pendingChannelIntent = null
         pendingDirectIntent = null
+        pendingInviteLink.value = null
+        clearPersistedInviteLink()
         pendingShare.value = null
         ShareShortcuts.clear(getApplication())
         // Local cleanup only: the server already revoked this session's push address.
@@ -972,7 +977,31 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun openInviteLink(url: String) {
         val code = inviteCode(url) ?: return
-        pendingInviteLink.value = InviteLinkRequest(url.trim(), code, ++inviteLinkSequence)
+        val trimmed = url.trim()
+        pendingInviteLink.value = InviteLinkRequest(trimmed, code, ++inviteLinkSequence)
+        onboardingPrefs.edit()
+            .putString(PENDING_INVITE_URL_KEY, trimmed)
+            .putLong(PENDING_INVITE_AT_KEY, System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun restorePendingInviteLink() {
+        val savedUrl = onboardingPrefs.getString(PENDING_INVITE_URL_KEY, null) ?: return
+        val savedAt = onboardingPrefs.getLong(PENDING_INVITE_AT_KEY, 0L)
+        val fresh = System.currentTimeMillis() - savedAt in 0 until PENDING_INVITE_TTL_MS
+        val code = if (fresh) inviteCode(savedUrl) else null
+        if (code != null) {
+            pendingInviteLink.value = InviteLinkRequest(savedUrl, code, ++inviteLinkSequence)
+        } else {
+            clearPersistedInviteLink()
+        }
+    }
+
+    private fun clearPersistedInviteLink() {
+        onboardingPrefs.edit()
+            .remove(PENDING_INVITE_URL_KEY)
+            .remove(PENDING_INVITE_AT_KEY)
+            .apply()
     }
 
     /**
@@ -1054,7 +1083,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The dialog opened for [request]; a newer link that arrived meanwhile still waits. */
     fun inviteLinkShown(request: InviteLinkRequest) {
-        pendingInviteLink.compareAndSet(request, null)
+        if (pendingInviteLink.compareAndSet(request, null)) {
+            clearPersistedInviteLink()
+        }
     }
 
     fun consumeNotificationInvitation() {
@@ -6640,6 +6671,9 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         const val DRAFT_SAVE_DELAY_MS = 1_000L
         /** The drafts file is written this long after the last change ([scheduleDraftWrite]). */
         const val DRAFT_WRITE_DELAY_MS = 750L
+        private const val PENDING_INVITE_URL_KEY = "pending_invite_url"
+        private const val PENDING_INVITE_AT_KEY = "pending_invite_at"
+        private const val PENDING_INVITE_TTL_MS = 1_800_000L
     }
 }
 

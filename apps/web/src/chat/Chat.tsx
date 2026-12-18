@@ -454,6 +454,7 @@ function Chat({
   focusThread = false,
   visitor = false,
   onSent,
+  onInvitePeople,
 }: {
   name: string;
   signedIn: boolean;
@@ -519,6 +520,8 @@ function Chat({
   visitor?: boolean;
   /** After one of the viewer's messages (or thread replies) is accepted. */
   onSent?: () => void;
+  /** Shown in a solo space's empty channel so creators can invite friends in one click. */
+  onInvitePeople?: () => void;
 }) {
   const [state, setState] = useState(() =>
     initialChatView(
@@ -3765,6 +3768,12 @@ function Chat({
                               ? `Only you and ${channelName} can read this conversation.`
                               : `Start the conversation in #${channelName}.`}
                       </small>
+                      {!direct && !team && onInvitePeople && (
+                        <button type="button" className="chat-empty-invite" onClick={onInvitePeople}>
+                          <UserPlus aria-hidden="true" />
+                          Invite people
+                        </button>
+                      )}
                     </>
                   )}
                 </div>

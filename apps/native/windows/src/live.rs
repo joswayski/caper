@@ -2187,12 +2187,32 @@ impl Live {
         });
     }
 
+    /// Whether this signed-in account still needs initial profile setup.
+    pub fn needs_profile(&self) -> bool {
+        self.username.is_none() || self.name.trim().is_empty()
+    }
+
+    /// Whether the account has loaded its space list and belongs to none.
+    pub fn has_no_spaces(&self) -> bool {
+        self.spaces.as_ref().is_some_and(|s| s.spaces.is_empty())
+    }
+
+    /// Whether the open view is a solo non-demo space where the viewer can invite people.
+    pub fn solo_space_can_invite(&self) -> bool {
+        self.direct.is_none()
+            && self.detail.as_ref().is_some_and(|d| {
+                !d.space.demo && d.member_count.unwrap_or(d.members.len() as i64) <= 1
+            })
+            && self.can(caper_client::permissions::CREATE_INVITES)
+    }
+
     /// Apply the saved identity to retained snapshots without navigating or
     /// resetting cursors, pending sends, or composer drafts.
     pub fn profile_saved(&mut self, account: &core::Account) {
         if self.account_id.as_deref() != Some(&account.id) {
             return;
         }
+        let was_unset = self.needs_profile();
         let update = core::PersonUpdate::from(account);
         self.feedback_team = account.feedback_team;
         self.debug_enabled = account.debug_enabled;
@@ -2205,6 +2225,9 @@ impl Live {
             .cloned()
             .unwrap_or_default();
         self.account_name.clone_from(&self.name);
+        if was_unset && !self.needs_profile() {
+            self.account(AccountOperation::LoadOfficialSpace);
+        }
         if let Some(author) = &mut self.author {
             author.apply_person(&update);
         }
@@ -2284,8 +2307,10 @@ impl Live {
         });
         self.token = Some(token);
         self.check_klipy();
-        // Whether to offer the official Caper space, once the spaces are in.
-        self.account(AccountOperation::LoadOfficialSpace);
+        // Whether to offer the official Caper space, once profile setup is complete.
+        if !self.needs_profile() {
+            self.account(AccountOperation::LoadOfficialSpace);
+        }
         // The DM list arrives with the account (`SignedInDirects`).
         // Blocked people's DMs show the blocked bar; muted ones their bell.
         self.load_blocks();
