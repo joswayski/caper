@@ -6,7 +6,7 @@ import UIKit
 /// picker with Caper's extension chosen (apps can't start a broadcast
 /// themselves); the extension then hands its frames to the call. Stopping
 /// ends the share here and the broadcast with it.
-final class ScreenShareButton {
+@MainActor final class ScreenShareButton {
     private let model: AppModel
     let view: IconButton
     /// The system picker: it must sit in the window to present its sheet, so

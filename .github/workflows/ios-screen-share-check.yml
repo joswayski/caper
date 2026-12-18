@@ -15,11 +15,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [macos-26, macos-27]
+    runs-on: xcode-27
     timeout-minutes: 90
     env:
       CAPER_IOS_BROADCAST_EXTENSION: 'true'
@@ -27,15 +23,11 @@ jobs:
       CAPER_MACOS_BUNDLE_ID: chat.caper.macos
     steps:
       - uses: actions/checkout@v4
-      - name: Use Xcode 27
+      - name: Use Xcode 27.1, as the TestFlight job does
         run: |
           set -euo pipefail
-          for xcode in /Applications/Xcode*.app; do
-            version="$(DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version 2>/dev/null | head -1 || true)"
-            echo "$xcode: $version"
-            if [[ "$version" == "Xcode 27"* ]]; then echo "DEVELOPER_DIR=$xcode/Contents/Developer" >>"$GITHUB_ENV"; exit 0; fi
-          done
-          echo "No Xcode 27 on this image." >&2; exit 1
+          echo "DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer" >>"$GITHUB_ENV"
+          DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer xcodebuild -version
       - uses: ./.github/actions/mobile-rust
         with:
           platform: apple

@@ -73,7 +73,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         // Rotation to show the picture upright, as WebRTC's own iOS capturers read it.
         let orientation = (CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber)
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) }
-        let rotation = switch orientation { case .left: 90; case .down: 180; case .right: 270; default: 0 }
+        let rotation = switch orientation ?? .up { case .left: 90; case .down: 180; case .right: 270; default: 0 }
         let now = ProcessInfo.processInfo.systemUptime
         // Writing holds the lock, so the socket can't close underneath it.
         let failed = lock.withLock { () -> Bool in

@@ -7,12 +7,16 @@ import XCTest
 final class BroadcastFramesTests: XCTestCase {
     func testFramesFitTheShareBudgetInEitherOrientation() {
         // iPhone portrait: the long side reaches 16:9 of 1080 lines first.
-        XCTAssertTrue(BroadcastFrames.scaledSize(width: 1179, height: 2556, maxHeight: 1080) == (886, 1920))
-        XCTAssertTrue(BroadcastFrames.scaledSize(width: 2556, height: 1179, maxHeight: 1080) == (1920, 886))
+        func size(_ width: Int, _ height: Int) -> [Int] {
+            let scaled = BroadcastFrames.scaledSize(width: width, height: height, maxHeight: 1080)
+            return [scaled.width, scaled.height]
+        }
+        XCTAssertEqual(size(1179, 2556), [886, 1920])
+        XCTAssertEqual(size(2556, 1179), [1920, 886])
         // iPad portrait: the short side reaches 1080 first.
-        XCTAssertTrue(BroadcastFrames.scaledSize(width: 2048, height: 2732, maxHeight: 1080) == (1080, 1440))
+        XCTAssertEqual(size(2048, 2732), [1080, 1440])
         // Smaller screens are never scaled up.
-        XCTAssertTrue(BroadcastFrames.scaledSize(width: 800, height: 600, maxHeight: 1080) == (800, 600))
+        XCTAssertEqual(size(800, 600), [800, 600])
     }
 
     func testHeaderRoundTripsAndRejectsWhatIsNotAFrame() {

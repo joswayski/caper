@@ -11,9 +11,13 @@ import WebRTC
     private var path: String?
 
     /// Idempotent; `accepted` runs on the main actor for each extension that connects.
-    func start(_ accepted: @escaping @MainActor (BroadcastConnection) -> Void) {
+    func start(_ accepted: @escaping @MainActor @Sendable (BroadcastConnection) -> Void) {
         guard source == nil, let path = BroadcastFrames.socketPath, let fd = BroadcastFrames.listen(at: path) else { return }
         self.path = path
+        source = Self.accepting(fd, accepted)
+    }
+
+    nonisolated private static func accepting(_ fd: Int32, _ accepted: @escaping @MainActor @Sendable (BroadcastConnection) -> Void) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue(label: "chat.caper.broadcast-listener"))
         source.setEventHandler {
             let client = accept(fd, nil, nil)
@@ -24,7 +28,7 @@ import WebRTC
         }
         source.setCancelHandler { close(fd) }
         source.resume()
-        self.source = source
+        return source
     }
 
     func stop() {
@@ -53,7 +57,7 @@ final class BroadcastConnection: @unchecked Sendable {
     deinit { close(fd) }
 
     /// Accepts the broadcast: tells the extension the caps, then reads its frames.
-    @MainActor func start(source: RTCVideoSource, maxHeight: Int, frameRate: Int) {
+    func start(source: RTCVideoSource, maxHeight: Int, frameRate: Int) {
         let capturer = RTCVideoCapturer(delegate: source)
         let fd = fd
         writes.async { _ = BroadcastFrames.write(fd, BroadcastFrames.encode(.settings(maxHeight: maxHeight, frameRate: frameRate))) }
