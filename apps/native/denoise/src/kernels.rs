@@ -7,11 +7,11 @@
 //! 32-bit ARM (`neon32`).
 //!
 //! Every accumulator sums over `k` in order, one output per SIMD lane, so
-//! vector width changes speed, not the arithmetic. x86 and WebAssembly
-//! multiply and add separately; AArch64 fuses them, as ONNX Runtime does
-//! there. `W` is how many `NR`-wide panels one register block spans: 1 where
-//! the target has 16 vector registers of 4 lanes (SSE, WebAssembly), 2 with
-//! AVX2.
+//! vector width changes speed, not the arithmetic. `W` is how many `NR`-wide
+//! panels one register block spans: 1 where the target has 16 vector
+//! registers of 4 lanes (SSE, WebAssembly, 32-bit ARM), 2 with AVX2 and on
+//! AArch64. The `W = 2` targets also fuse each multiply and add, as ONNX
+//! Runtime does there (AVX2 runs with FMA); the others round after both.
 
 /// The vector type of the matrix-product register blocks, `L` lanes wide. On
 /// AArch64 a NEON register: from plain arrays, LLVM vectorizes those loops
@@ -45,7 +45,7 @@ mod lanes {
     /// `acc + a * b`, fused.
     #[inline(always)]
     #[allow(unsafe_code)]
-    pub fn madd(acc: Lanes, a: Lanes, b: Lanes) -> Lanes {
+    pub fn madd<const W: usize>(acc: Lanes, a: Lanes, b: Lanes) -> Lanes {
         unsafe { vfmaq_f32(acc, a, b) }
     }
 
@@ -71,10 +71,15 @@ mod lanes {
         *x
     }
 
-    /// `acc + a * b`, rounded after the product and after the sum.
+    /// `acc + a * b`: fused for `W = 2` (only ever compiled with FMA
+    /// enabled), otherwise rounded after the product and after the sum.
     #[inline(always)]
-    pub fn madd(acc: Lanes, a: Lanes, b: Lanes) -> Lanes {
-        std::array::from_fn(|i| acc[i] + a[i] * b[i])
+    pub fn madd<const W: usize>(acc: Lanes, a: Lanes, b: Lanes) -> Lanes {
+        if W == 2 {
+            std::array::from_fn(|i| a[i].mul_add(b[i], acc[i]))
+        } else {
+            std::array::from_fn(|i| acc[i] + a[i] * b[i])
+        }
     }
 
     #[inline(always)]
@@ -486,11 +491,11 @@ pub fn gemm<const W: usize>(
     while row + MR <= m {
         let mut p = 0;
         while p + W <= panels {
-            block::<MR, W>(a, lda, row, w, p, bias, out);
+            block::<MR, W, W>(a, lda, row, w, p, bias, out);
             p += W;
         }
         while p < panels {
-            block::<MR, 1>(a, lda, row, w, p, bias, out);
+            block::<MR, 1, W>(a, lda, row, w, p, bias, out);
             p += 1;
         }
         row += MR;
@@ -498,11 +503,11 @@ pub fn gemm<const W: usize>(
     while row < m {
         let mut p = 0;
         while p + ROW_PANELS <= panels {
-            block::<1, ROW_PANELS>(a, lda, row, w, p, bias, out);
+            block::<1, ROW_PANELS, W>(a, lda, row, w, p, bias, out);
             p += ROW_PANELS;
         }
         while p < panels {
-            block::<1, 1>(a, lda, row, w, p, bias, out);
+            block::<1, 1, W>(a, lda, row, w, p, bias, out);
             p += 1;
         }
         row += 1;
@@ -514,7 +519,7 @@ pub fn gemm<const W: usize>(
 /// and panels are exactly `k` long, so the accumulators never touch memory
 /// and the `k` loop has no bounds checks.
 #[inline(always)]
-fn block<const MR: usize, const P: usize>(
+fn block<const MR: usize, const P: usize, const W: usize>(
     a: &[f32],
     lda: usize,
     row: usize,
@@ -556,7 +561,7 @@ fn block<const MR: usize, const P: usize>(
                 for q in 0..Q {
                     let weights = load(&weights[q]);
                     for r in 0..MR {
-                        acc[r][p][q] = madd(acc[r][p][q], x[r], weights);
+                        acc[r][p][q] = madd::<W>(acc[r][p][q], x[r], weights);
                     }
                 }
             }
@@ -643,7 +648,7 @@ fn columns<const MR: usize, const W: usize>(
                     for q in 0..Q {
                         let values = load(&line[p * Q + q]);
                         for r in 0..MR {
-                            acc[p][r][q] = madd(acc[p][r][q], x[r], values);
+                            acc[p][r][q] = madd::<W>(acc[p][r][q], x[r], values);
                         }
                     }
                 }
@@ -857,8 +862,9 @@ pub struct GruDirection {
     pub reverse: bool,
 }
 
-/// Runs every direction over `x` (`[seq, input]`, contiguous). Directions are
-/// interleaved step by step so their independent recurrences overlap.
+/// Runs every direction over `x` (`[seq, input]`, contiguous). Directions
+/// run one after the other, so one direction's recurrent weights stay in the
+/// L1 cache.
 /// `scratch` holds `dirs * (seq + 1) * 3H + dirs * H` values. `y` is
 /// `[seq, dirs, H]`; `last` is `[dirs, H]`.
 #[inline(always)]
@@ -893,8 +899,8 @@ pub fn gru<const W: usize>(
         Some(h) => state.copy_from_slice(&h[..count * hidden]),
         None => state.fill(0.0),
     }
-    for step in 0..seq {
-        for (d, direction) in dirs.iter().enumerate() {
+    for (d, direction) in dirs.iter().enumerate() {
+        for step in 0..seq {
             let t = if direction.reverse {
                 seq - 1 - step
             } else {

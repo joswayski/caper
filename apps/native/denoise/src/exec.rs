@@ -50,7 +50,7 @@ impl Session {
         #[cfg(target_arch = "x86_64")]
         if avx2() {
             #[allow(unsafe_code)]
-            // SAFETY: the CPU reports AVX2, the only requirement of `run_avx2`.
+            // SAFETY: the CPU reports AVX2 and FMA, the only requirements of `run_avx2`.
             unsafe {
                 run_avx2(&self.plan, &mut self.buffers)
             };
@@ -67,11 +67,12 @@ fn avx2() -> bool {
     *DETECTED.get_or_init(|| {
         std::env::var_os("CAPER_DENOISE_BASELINE").is_none()
             && std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
     })
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2,fma")]
 fn run_avx2(plan: &Plan, buffers: &mut [Vec<f32>]) {
     run_steps::<2>(plan, buffers);
 }
@@ -159,7 +160,7 @@ fn run_step<const W: usize>(plan: &Plan, buffers: &mut [Vec<f32>], step: &Step) 
         } => {
             let mut out = take(buffers, *dst);
             let bias = bias.map(|bias| &read(plan, buffers, bias)[..*m]);
-            kernels::weights_left::<1>(
+            kernels::weights_left::<W>(
                 read(plan, buffers, *w),
                 *m,
                 *k,
