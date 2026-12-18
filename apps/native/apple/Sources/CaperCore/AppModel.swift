@@ -437,9 +437,9 @@ public final class AppModel {
         guard selectedDirectMessageID == nil, visit == nil, selectedChannelID == chat.channelID,
               let unreadVisit, unreadVisit.unreadCount != 0 else { return nil }
         if let marked = markedUnread, marked.rootID == nil, marked.channelID == chat.channelID { return nil }
-        if let read = unreadVisit.readSeq.flatMap(UInt64.init),
-           let oldest = chat.channelMessages.first.flatMap({ UInt64($0.seq) }),
-           oldest <= (read == .max ? read : read + 1) { return nil }
+        if let readSeq = unreadVisit.readSeq, let read = UInt64(readSeq),
+           let oldestSeq = chat.channelMessages.first?.seq, let oldest = UInt64(oldestSeq),
+           oldest <= (read == UInt64.max ? read : read + 1) { return nil }
         return unreadVisit
     }
 

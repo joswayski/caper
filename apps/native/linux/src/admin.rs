@@ -150,7 +150,7 @@ struct Join {
 pub(super) struct Admin {
     /// Spaces you're invited to, and the account's limits.
     pub(super) invitations: Vec<Space>,
-    limits: Option<SpaceLimits>,
+    pub(super) limits: Option<SpaceLimits>,
     pub(super) dialog: Option<Dialog>,
     pub(super) confirm: Option<Confirm>,
     /// A change is in flight.

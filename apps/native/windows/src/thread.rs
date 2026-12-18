@@ -1156,7 +1156,8 @@ impl App {
         self.events |= EV_SCREEN;
         self.need = true;
         let pointer = self.pointer;
-        self.set_thread_hover(pointer);
+        let hit = pointer.and_then(|(x, y)| self.thread_hit(x, y));
+        self.set_thread_hover(hit);
         self.set_thread_name_hover(pointer);
         self.set_thread_part_hover(pointer);
     }
