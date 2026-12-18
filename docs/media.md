@@ -1811,11 +1811,13 @@ the shared object; verify privacy by inspecting the downloaded result.
 | Web | libavif 1.0.1 + aom 3.7.0 WASM (`@jsquash/avif` 2.1.1), single-threaded worker, speed 9 | `@jsquash/webp` 1.5.0 worker; indexed PNG | Mediabunny/WebCodecs H.264; HDR tone mapped on WebGL2 | 3.5 MB WASM (1.1 MB gzipped), fetched only when a photo is encoded. HEIC the browser cannot decode: libheif 1.23 + libde265 WASM (`libheif-js` 1.23.5, LGPL-3.0, own worker chunk; joins iPhone tile grids, applies rotation, converts Display P3 to sRGB), 2 MB (0.7 MB gzipped) |
 | Android | libavif 1.4.2 + aom 3.15.1 JNI built from pinned sources (`prepare-avif.sh`), speed 8, `tune=ssim`; AOMedia decoder shows AVIF on API 26–30 | Bitmap lossless WebP; indexed PNG | Media3 Transformer H.264; HDR tone mapped with OpenGL | +1.8 MB download per ABI |
 | Apple | libavif 1.4.2 + aom 3.15.1 static XCFramework from [joswayski/libavif-apple](https://github.com/joswayski/libavif-apple), speed 6, `tune=ssim`; ImageIO decodes | libwebp 1.6.0 lossless; indexed PNG | AVAssetWriter H.264 at the shared size and bitrate; HDR to BT.709 via AVVideoComposition | ≈4.3 MB per arm64 slice |
-| Desktop (Windows, Linux) | rav1e 0.8.1 + avif-serialize, speed 10, quantizer 55 for quality 85; x86 assembly when nasm is present | libwebp 1.6.0 lossless (`webpx`); indexed PNG | Bundled FFmpeg 9.0.2: Media Foundation H.264 on Windows, else x264 `veryfast`; HDR tone mapped with zimg (Hable) | ≈2.4 MB, plus FFmpeg ≈16.6 MB |
+| Desktop (Windows, Linux) | rav1e 0.8.1 + avif-serialize, speed 10, quantizer 55 for quality 85; x86 assembly when nasm is present | libwebp 1.6.0 lossless (`webpx`); indexed PNG | Windows: `caper-media.exe`, Media Foundation H.264 High (unconstrained VBR) and AAC, HDR tone mapped in Rust like the FFmpeg chain (Hable). Linux: bundled FFmpeg 9.0.2, x264 `veryfast`, HDR tone mapped with zimg (Hable) | ≈2.4 MB, plus the media program (see [desktop media](#desktop-media)) |
 
-Desktop decodes HEIC and AVIF with the bundled FFmpeg (r2 or later, whose
-`xstack` joins iPhone tile grids), converts Display P3 to sRGB, then converts
-HEIC like web. HEIC uploads unchanged when no FFmpeg is found or the photo
+Desktop decodes HEIC and AVIF with its media program (Linux: FFmpeg r2 or
+later, whose `xstack` joins iPhone tile grids; Windows: `caper-media still`,
+which joins grids and applies `clap`/`irot`/`imir` itself), converts Display P3
+to sRGB, then converts HEIC like web. HEIC uploads unchanged when no media
+program is found or the photo
 exceeds the 50-megapixel compression bound. Desktop and web read Display P3 from
 an nclx box or an ICC profile.
 
@@ -1961,7 +1963,7 @@ The server sees an ordinary upload.
 | Web | `AttachmentEditor.tsx` (loaded on demand), full-window dialog | Canvas at full resolution, then the existing encoders | Mediabunny/WebCodecs: rotate, crop and resize, then the overlay; HDR through `hdr-video.ts`. Offered only where the browser encodes H.264 |
 | Android | `AttachmentEditor.kt`, full-screen Compose dialog; the custom swatch opens a small hue and saturation/value picker | `EditPainter` (android.graphics) on the decoded crop region, then the existing encoders | Media3: `ScaleAndRotateTransformation`, `Crop`, `Presentation`, then a `BitmapOverlay`; HDR needs Android 10+. AVIF editable from Android 12, HEIC from 9; TIFF not at all |
 | Apple | `AttachmentEditor.swift`: full-screen cover on iPhone/iPad, window overlay on Mac (inside the profile popover there); system `ColorPicker` | `AttachmentEditRenderer` (CoreGraphics/CoreText), then the existing encoders | The BT.709 composition read as BGRA, each frame turned, cropped, scaled and overlaid with Core Image, written through a pixel-buffer adaptor |
-| Rust desktop | Full-window modal: `attachment_editor.rs` (Windows), `editor.rs` (Linux) | `attachment_edit.rs`: tiny-skia strokes, Inrond 40 Bold through ab_glyph, then the existing encoders; HEIC/AVIF decode through the bundled FFmpeg | FFmpeg filter graph: `transpose`/flips, `crop`, then scale or tone map. Marks need `overlay` with `png_pipe` input, which the bundled FFmpeg lacks, so Draw and Text are disabled for videos (with an explanation) until joswayski/ffmpeg-desktop enables them; the app detects them once present. Videos show a frame from 1 s in |
+| Rust desktop | Full-window modal: `attachment_editor.rs` (Windows), `editor.rs` (Linux) | `attachment_edit.rs`: tiny-skia strokes, Inrond 40 Bold through ab_glyph, then the existing encoders; HEIC/AVIF decode through the media program | Linux: FFmpeg filter graph (`transpose`/flips, `crop`, then scale or tone map); Windows: `caper-media transcode` turns, crops, scales and tone maps the same way. Marks need an overlay neither bundled program has (FFmpeg's `overlay` with `png_pipe` input; the app detects it in an FFmpeg that has it), so Draw and Text are disabled for videos with an explanation. Videos show a frame from 1 s in |
 
 ### Sharing into Caper
 
@@ -2159,30 +2161,55 @@ other files keep their inline behaviour; pending rows never open the viewer. The
 iPhone/iPad swipe dismissal keeps the file's release offset while the cover
 dismisses.
 
-Desktop has no platform video player or AVIF decoder, so it ships a trimmed,
-static FFmpeg built from pinned sources by
-[joswayski/ffmpeg-desktop](https://github.com/joswayski/ffmpeg-desktop) (FFmpeg
-9.0.2, x264, dav1d 1.5.4, zimg 3.0.6; GPL-2.0-or-later, run as a separate program
-so the app stays Apache-2.0). `build.sh` and `build.ps1` download its
-`ffmpeg-9.0.2-r2` release, check the zip's SHA-256 and package `ffmpeg`
-(`ffmpeg.exe`) beside the app, with its licences, `SOURCES.txt` and recipe in
-`ffmpeg-licenses/` (`/usr/share/doc/caper-desktop/` in the .deb). A newer build
-is a new release revision and a new pin. The app uses it to:
+#### Desktop media
+
+Desktop has no platform video player or AVIF decoder, so each package ships a
+media program that Caper runs as a separate process over pipes (never linked
+in, so a malformed file can crash only that program):
+
+- **Linux** ships a trimmed, static FFmpeg built from pinned sources by
+  [joswayski/ffmpeg-desktop](https://github.com/joswayski/ffmpeg-desktop)
+  (FFmpeg 9.0.2, x264, dav1d 1.5.4, zimg 3.0.6; GPL-2.0-or-later, run as a
+  separate program so the app stays Apache-2.0). `build.sh` downloads its
+  `ffmpeg-9.0.2-r2` release, checks the zip's SHA-256 and packages `ffmpeg`
+  with its licences, `SOURCES.txt` and recipe in `ffmpeg-licenses/`
+  (`/usr/share/doc/caper-desktop/` in the .deb). A newer build is a new release
+  revision and a new pin. Stock Ubuntu has no H.264/AAC encoder or HEVC decoder
+  (GStreamer's need `ubuntu-restricted-extras`), so Linux keeps it.
+- **Windows** ships `caper-media.exe` (`apps/native/media`, Apache-2.0). It
+  reads files and loopback URLs with Media Foundation, which decodes H.264,
+  MPEG-4, AAC, MP3, Opus and FLAC and encodes H.264 and AAC on every Windows
+  10/11 install. HEVC (libde265 1.1.3, LGPL-3.0, vendored in
+  `apps/native/media/vendor` and linked statically) and AV1 (rav1d 1.1.0,
+  BSD-2-Clause) decode with bundled decoders, so iPhone videos, HEIC photos and
+  AVIF photos need no Store extension. HEVC videos use Windows' faster
+  decoder instead when Microsoft's free HEVC Video Extensions are installed,
+  except 10-bit clips whose file does not state their colour, which libde265
+  reads from the bitstream. VP8/VP9 and Vorbis decode only where Windows has
+  its VP9 and Web Media extensions; without them those videos upload
+  unchanged and the viewer offers the browser.
+  It takes one command per run (`probe`, `transcode`, `poster`, `video`,
+  `audio`, `voice`, `still`) and answers in the shapes Caper read from FFmpeg;
+  `caper_client::ffmpeg` tells the two apart by file name.
+
+The app uses it to:
 
 - compress videos before upload with the shared rules, reporting
   "Compressing… N%" on the draft chip; any failure uploads the original;
-- play videos in the viewer: one FFmpeg decodes RGBA frames into a texture,
-  another decodes 48 kHz stereo PCM for rodio, and audio is the clock. FFmpeg has
-  no TLS, so it streams the signed CDN URL through a loopback range proxy
+- play videos in the viewer: one process decodes BGRA frames into a texture,
+  another decodes 48 kHz stereo PCM for rodio, and audio is the clock. Neither
+  has TLS, so they stream the signed CDN URL through a loopback range proxy
   (`media_proxy.rs`, bound to 127.0.0.1 with an unguessable per-video token).
   Seeking restarts both decoders;
+- encode voice messages to AAC/M4A and play them;
 - decode AVIF and HEIC stills (including iPhone tile grids) for uploads, the
   editor, profile pictures and the viewer.
 
 It is found beside the executable (`/usr/lib/caper-desktop` for the .deb) or at
-`CAPER_FFMPEG`. Without it, videos upload unchanged and the viewer offers the
-browser. The ignored real-FFmpeg tests use `CAPER_FFMPEG` for the shipped build
-and `CAPER_FFMPEG_FIXTURES` for a full FFmpeg that makes their inputs.
+`CAPER_FFMPEG`, which may name either program. Without it, videos upload
+unchanged and the viewer offers the browser. The ignored real-media tests use
+`CAPER_FFMPEG` for the shipped program and `CAPER_FFMPEG_FIXTURES` for a full
+FFmpeg that makes their inputs.
 
 ### Deletion and purge
 
@@ -2276,7 +2303,7 @@ loop.
 | Web (desktop and mobile layouts) | Upload a file on desktop; attach drawer (Photos and videos, Files, and Camera on touch devices), clipboard files/images, drag and drop with an overlay | Images, video, audio, file cards; images and videos open in the in-app viewer |
 | Apple (iOS and macOS) | Attach drawer with the photo library and camera on iPhone/iPad (Upload a file on macOS), file importer, clipboard files/images, drag and drop with an overlay | Images, video (AVKit), audio, file cards, "File removed"; in-app viewer |
 | Android | Attach drawer with the photo library and camera (system photo picker without library access), document picker, clipboard content URIs, drag and drop from other apps, draft chips with final size and progress; on-device compression (Media3) | Images, in-app video/audio playback (Media3), file cards, "File removed"; in-app viewer |
-| Rust desktop (Windows, Linux) | Upload a file (Win32 dialog; XDG desktop portal on Linux), clipboard files/images, drag and drop with an overlay; stills and videos compressed per the shared rules (videos via bundled FFmpeg, else unchanged with metadata stripped) | Inline images and video posters (decoded off the UI thread); in-app viewer and player; audio and files open in the system browser or player; "File removed" |
+| Rust desktop (Windows, Linux) | Upload a file (Win32 dialog; XDG desktop portal on Linux), clipboard files/images, drag and drop with an overlay; stills and videos compressed per the shared rules (videos via the bundled media program, else unchanged with metadata stripped) | Inline images and video posters (decoded off the UI thread); in-app viewer and player; audio and files open in the system browser or player; "File removed" |
 
 Every client refreshes signed URLs through `POST /api/assets/urls` when `exp` is
 past or within an hour, or once after a 403/404, and decodes attachment lists
@@ -2410,7 +2437,7 @@ audio, PDFs and plain text open in the browser and other formats download. Apple
 uses Quick Look; Android grants the content URI to a system preview app; Rust
 desktop opens the file in the system browser. Draft video tiles show a poster
 with a small play indicator (web and Apple decode an early frame, Android reuses
-its prepared poster, Rust uses FFmpeg). Long press or context click offers
+its prepared poster, Rust uses its media program). Long press or context click offers
 **Remove attachment**, affecting only the draft. Ready chips show only the final
 upload size on Android, iOS and web mobile/touch (≤ 760px or coarse pointer);
 desktop web, macOS and Rust desktop show original-to-final when compression saved
@@ -2619,7 +2646,7 @@ when processing can't start, logging one line without audio.
 | Web desktop and mobile layout | MediaRecorder of the call's processed microphone (browser processing during a call or as fallback); click/tap dictates, hold on touch or "Voice note" records | Player, seek, one at a time, 3-line transcript |
 | Android | Processed AudioRecord to AAC/M4A (MediaRecorder fallback); tap dictates, hold records | Media3 player, transcript |
 | iOS / macOS | Processed AVAudioEngine to AAC/M4A (AVAudioRecorder fallback); tap dictates and hold records (iOS), click dictates (macOS) | AVPlayer, transcript |
-| Desktop (Windows, Linux) | Call-processed audio to bundled FFmpeg AAC/M4A (WAV fallback); click dictates | Bundled FFmpeg audio-only player |
+| Desktop (Windows, Linux) | Call-processed audio to AAC/M4A through the bundled media program (WAV fallback); click dictates | Audio-only player on the bundled media program |
 
 The ignored Postgres tests `voice_messages_store_aac_and_deliver_transcripts`
 and `dictation_returns_text_and_keeps_none_of_it` exercise the full server paths

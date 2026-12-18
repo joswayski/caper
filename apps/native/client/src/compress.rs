@@ -12,7 +12,7 @@
 //!   asks for it (`imageFormat` "avif", see `avif`), else lossy WebP at
 //!   `imageQuality` (libwebp); AVIF falls back to WebP, and WebP to JPEG, on
 //!   any failure. Scaled to `imageMaxEdge`, kept only when at least 10%
-//!   smaller. HEIC (decoded by the bundled FFmpeg) converts the same way at
+//!   smaller. HEIC (decoded by the bundled media program) converts the same way at
 //!   any quality and size, since most clients cannot show it.
 //! - Video, GIF, SVG, AVIF, audio and other files upload unchanged, except
 //!   that JPEG, PNG and MP4/QuickTime originals lose their metadata
@@ -389,7 +389,7 @@ pub fn heif_still(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Decode within memory limits and apply the EXIF orientation. HEIC and
-/// AVIF go through the bundled FFmpeg, which returns them upright in sRGB.
+/// AVIF go through the bundled media program, which returns them upright in sRGB.
 fn decode(bytes: &[u8]) -> Option<Decoded> {
     decode_with_image(bytes).or_else(|| {
         let image = crate::ffmpeg::decode_still(bytes, heif_still(bytes)?, None)?;

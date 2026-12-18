@@ -1077,7 +1077,7 @@ fn set_clipboard_image(hwnd: HWND, copied: &Copied) -> bool {
     }
 }
 
-/// Uploads one video frame (opaque BGRA from FFmpeg) directly to `frame`
+/// Uploads one video frame (opaque BGRA from the media helper) directly to `frame`
 /// without copying or swizzling.
 fn show_frame(
     dc: &ID2D1DeviceContext,
@@ -1242,7 +1242,7 @@ impl App {
             handoff: None,
         };
         match caper_client::ffmpeg::binary() {
-            None => failed("Video playback needs the FFmpeg that ships with Caper."),
+            None => failed("Video playback needs the media support that ships with Caper."),
             Some(binary) => match (self.playback.proxy(), caper_client::api::media_url(&url)) {
                 (Some(proxy), Some(_)) => {
                     let local = proxy.route(&url);

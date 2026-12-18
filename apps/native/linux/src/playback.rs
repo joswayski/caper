@@ -173,7 +173,7 @@ impl Voice {
         };
         let started = (|| {
             let binary = caper_client::ffmpeg::binary()
-                .ok_or("Voice playback needs the FFmpeg that ships with Caper.")?;
+                .ok_or("Voice playback needs the media support that ships with Caper.")?;
             let (input, local, scratch) = match source {
                 Source::Sent(attachment) => {
                     let local = attachment

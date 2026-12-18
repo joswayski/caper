@@ -480,7 +480,7 @@ impl Editor {
                 } else if self.kind == Some(Kind::Video)
                     && !self.still.as_ref().is_some_and(|s| s.marks)
                 {
-                    "Drawing on videos needs a newer FFmpeg than this build includes."
+                    "Drawing on videos isn\u{2019}t available in this build yet."
                 } else if self.kind == Some(Kind::Video) {
                     "Edits apply to the whole video; preview shows one frame."
                 } else {

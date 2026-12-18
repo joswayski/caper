@@ -20,22 +20,9 @@ if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_4
   throw 'DPDFNet model hash mismatch'
 }
 
-# Caper's trimmed static FFmpeg (joswayski/ffmpeg-desktop, GPL-2.0-or-later),
-# run as a separate program to compress videos, play them in the app and decode
-# AVIF/HEIC originals. That repo's CI smoke-tests the app's exact commands.
-$FfmpegRelease = 'ffmpeg-9.0.2-r2'
-$FfmpegArchive = Join-Path $Native "target\ffmpeg-desktop-windows-x64-$FfmpegRelease.zip"
-$FfmpegExtract = Join-Path $Native "target\ffmpeg-desktop-windows-x64-$FfmpegRelease"
-if (-not (Test-Path $FfmpegArchive)) {
-  Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$FfmpegRelease/ffmpeg-desktop-windows-x64.zip" -OutFile $FfmpegArchive -MaximumRetryCount 6 -RetryIntervalSec 5
-}
-if ((Get-FileHash $FfmpegArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd5a188de00effc18ad9f87c63fa0eaafcbd50fd97df59699de47222fce57fbb6') {
-  throw 'FFmpeg download hash mismatch'
-}
-Remove-Item $FfmpegExtract -Recurse -Force -ErrorAction SilentlyContinue
-Expand-Archive $FfmpegArchive -DestinationPath $FfmpegExtract -Force
-& (Join-Path $FfmpegExtract 'ffmpeg.exe') -hide_banner -version
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# Videos, voice messages and HEIC/AVIF photos go through caper-media.exe
+# (apps/native/media): Windows' Media Foundation plus bundled HEVC (libde265)
+# and AV1 (rav1d) decoders, run as a separate process beside Caper.exe.
 
 # Windows ships the Win32 client (apps/native/windows, package caper-windows)
 # as Caper.exe in the earlier desktop client's layout, so installs, the updater,
@@ -44,26 +31,33 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # (CAPER_DESKTOP_STAGE=checks or package), so the tests gate publishing without
 # delaying the installer. Without it, this script does both.
 if ($env:CAPER_DESKTOP_STAGE -ne "package") {
-  cargo fmt --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --package caper-web-player -- --check
+  cargo fmt --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --package caper-media --package caper-web-player -- --check
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   # Link preview players' allowlist and WebView2 configuration (linked into Caper.exe).
   cargo test --manifest-path (Join-Path $Native "Cargo.toml") --package caper-web-player --features engine --target $Target --locked --lib
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  cargo test --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --target $Target --locked
+  cargo test --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --package caper-media --target $Target --locked
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $env:CAPER_FFMPEG = Join-Path $FfmpegExtract 'ffmpeg.exe'
+  # The helper decodes an iPhone HEIC tile grid upright. `cargo test` builds
+  # only its test harness, so build the program itself.
+  cargo build --manifest-path (Join-Path $Native "Cargo.toml") --package caper-media --target $Target --locked
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  $env:CAPER_FFMPEG = Join-Path $Native "target\$Target\debug\caper-media.exe"
+  cargo test --manifest-path (Join-Path $Native "Cargo.toml") --package caper-client --target $Target --locked iphone_heic_photos_convert_upright_for_upload -- --ignored
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   cargo test --manifest-path (Join-Path $Native "Cargo.toml") --package caper-client --target $Target --locked native_inference_is_finite_and_owns_fresh_state -- --ignored
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  cargo clippy --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --target $Target --locked --all-targets --no-deps -- -D warnings
+  cargo clippy --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-client --package caper-media --target $Target --locked --all-targets --no-deps -- -D warnings
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   cargo clippy --manifest-path (Join-Path $Native "Cargo.toml") --package caper-web-player --features engine --target $Target --locked --lib --tests --no-deps -- -D warnings
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 if ($env:CAPER_DESKTOP_STAGE -eq "checks") { exit 0 }
-# rav1e's assembly halves AVIF photo encode time when NASM is available.
+# rav1e's assembly halves AVIF photo encode time, and rav1d's speeds up AV1
+# decoding, when NASM is available.
 $ReleaseFeatures = @()
-if (Get-Command nasm -ErrorAction SilentlyContinue) { $ReleaseFeatures = @("--features", "avif-asm") }
-cargo build --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --target $Target --locked --release @ReleaseFeatures
+if (Get-Command nasm -ErrorAction SilentlyContinue) { $ReleaseFeatures = @("--features", "caper-windows/avif-asm,caper-media/asm") }
+cargo build --manifest-path (Join-Path $Native "Cargo.toml") --package caper-windows --package caper-media --target $Target --locked --release @ReleaseFeatures
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # The self-updater ships beside Caper.exe. Release builds set CAPER_BUILD_NUMBER
 # (2026111903, compared), CAPER_VERSION (2026.11.19.3, shown) and
@@ -77,6 +71,7 @@ Remove-Item $Dist, $Stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item $Dist, $Stage -ItemType Directory -Force | Out-Null
 Copy-Item (Join-Path $Native "target\$Target\release\caper-windows.exe") (Join-Path $Stage "Caper.exe")
 Copy-Item (Join-Path $Native "target\$Target\release\caper-updater.exe") (Join-Path $Stage "caper-updater.exe")
+Copy-Item (Join-Path $Native "target\$Target\release\caper-media.exe") (Join-Path $Stage "caper-media.exe")
 Copy-Item (Join-Path $Root "LICENSE"), (Join-Path $Native "README.md"), (Join-Path $Native "THIRD-PARTY-NOTICES.md") $Stage
 Copy-Item (Join-Path $Root "shared\fonts\OFL.txt") (Join-Path $Stage "Fonts-OFL.txt")
 Copy-Item (Join-Path $Native "voice-spike\licenses\*") $Stage
@@ -84,9 +79,10 @@ Get-ChildItem (Join-Path $Root 'shared\emoji\*.txt') | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $Stage ("EMOJI-" + $_.Name))
 }
 Copy-Item (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\LICENSE-APACHE-2.0') (Join-Path $Stage 'DPDFNET-LICENSE')
-Copy-Item (Join-Path $FfmpegExtract 'ffmpeg.exe') $Stage
-$FfmpegLicenses = New-Item (Join-Path $Stage 'ffmpeg-licenses') -ItemType Directory -Force
-Copy-Item (Join-Path $FfmpegExtract 'licenses\*'), (Join-Path $FfmpegExtract 'SOURCES.txt') $FfmpegLicenses.FullName
+# The media helper's decoders: libde265 (LGPL-3.0, its source is vendored in
+# apps/native/media/vendor/libde265) and rav1d (BSD-2-Clause).
+Copy-Item (Join-Path $Root 'apps\native\media\vendor\libde265\COPYING') (Join-Path $Stage 'LIBDE265-COPYING')
+Copy-Item (Join-Path $Root 'apps\native\media\licenses\rav1d-COPYING') (Join-Path $Stage 'RAV1D-COPYING')
 $Output = Join-Path $Dist "Caper-windows-x64.zip"
 Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Output -CompressionLevel Optimal
 # Keep the archive for signed self-updates; users download the setup executable.

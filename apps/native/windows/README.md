@@ -37,7 +37,7 @@ image or video opens the in-app media viewer with the rest of the message's
 media (arrows, Left/Right or a touch swipe, with a swipe down to close;
 wheel or double-click zoom, drag to pan; Open
 in browser, Save, Copy image and Copy media link; videos play with
-play/pause, seek and mute through the bundled FFmpeg). A link preview's
+play/pause, seek and mute through the bundled media helper, `caper-media.exe`). A link preview's
 images and direct videos open there too. Its YouTube, Vimeo and Twitch
 players play Caper's `play` page in WebView2 over the card, as the egui
 client does (`src/web_player.rs`): one at a time, hidden with the poster

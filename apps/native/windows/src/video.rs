@@ -1,4 +1,4 @@
-//! One inline video, using the media viewer's existing FFmpeg pipeline.
+//! One inline video, using the media viewer's existing media helper pipeline.
 //! Targets follow message/attachment IDs across prepends; clipping pauses,
 //! removal stops, and expanding transfers the player instead of decoding twice.
 use crate::{

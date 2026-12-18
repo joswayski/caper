@@ -2332,7 +2332,7 @@ mod tests {
     /// A phone-style clip through the real pipeline (`CAPER_FFMPEG`, the
     /// shipped build or a distribution FFmpeg; its input made by
     /// `CAPER_FFMPEG_FIXTURES`): 4K HEVC HLG, rotated to portrait, becomes
-    /// 1080×1920 SDR H.264 with a poster, and its compressed copy is removed
+    /// 1440×2560 SDR H.264 with a poster, and its compressed copy is removed
     /// with the upload body.
     #[test]
     #[ignore = "needs CAPER_FFMPEG (and CAPER_FFMPEG_FIXTURES with lavfi and libx265 if it lacks them)"]
@@ -2354,8 +2354,10 @@ mod tests {
             .args([
                 "-c:v",
                 "libx265",
+                // x265 writes the colour into the stream only when told
+                // directly; `-color_trc` alone leaves the clip unmarked.
                 "-x265-params",
-                "log-level=error",
+                "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
                 "-pix_fmt",
                 "yuv420p10le",
             ])
@@ -2381,6 +2383,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        let source = crate::ffmpeg::probe(binary, &picked).unwrap();
+        assert!(source.video.as_ref().is_some_and(|video| video.hdr));
         let reported = std::sync::Mutex::new(Vec::new());
         let prepared = prepare_path_with(
             &picked,
@@ -2391,7 +2395,7 @@ mod tests {
         .unwrap();
         assert_eq!(prepared.content_type, "video/mp4");
         assert_eq!(prepared.name, "IMG_0001.mp4");
-        assert_eq!((prepared.width, prepared.height), (Some(1080), Some(1920)));
+        assert_eq!((prepared.width, prepared.height), (Some(1440), Some(2560)));
         assert!(
             prepared
                 .duration_ms
@@ -2417,7 +2421,13 @@ mod tests {
         let video = stored.video.unwrap();
         assert_eq!(
             (video.codec.as_str(), video.width, video.height, video.hdr),
-            ("h264", 1080, 1920, false)
+            ("h264", 1440, 2560, false)
+        );
+        // Every frame kept: a B-frame source once lost three in four.
+        assert!(
+            video.fps.is_some_and(|fps| (28.0..=32.0).contains(&fps)),
+            "{:?}",
+            video.fps
         );
         drop(prepared);
         assert!(!copy.exists());
