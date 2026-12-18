@@ -106,7 +106,8 @@ jobs:
           $release = (Select-String -Path apps/native/desktop/build.ps1 -Pattern '^\$CodecsRelease = ''([^'']+)''').Matches[0].Groups[1].Value
           Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$release/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile "$env:RUNNER_TEMP\codecs.zip"
           Expand-Archive "$env:RUNNER_TEMP\codecs.zip" "$env:RUNNER_TEMP\codecs"
-          Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\new\"
+          # Both, so a base that already loads it compares like with like.
+          Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\old\", "$env:RUNNER_TEMP\new\"
           Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
           Get-ChildItem "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -File | Get-FileHash | Format-Table Hash, Path -AutoSize | Out-String -Width 300 | Write-Host
       - name: Measure
