@@ -105,6 +105,8 @@ pub struct Codecs {
     decoder: *mut c_void,
     /// Opened to try the graphics card (decoding on one thread there).
     pub gpu: bool,
+    /// Skipping the top temporal layer.
+    skipping: bool,
 }
 
 // The decoder is used from one thread at a time.
@@ -133,7 +135,12 @@ impl Codecs {
                 c_int::from(gpu),
             )
         };
-        (!decoder.is_null()).then_some(Self { api, decoder, gpu })
+        (!decoder.is_null()).then_some(Self {
+            api,
+            decoder,
+            gpu,
+            skipping: false,
+        })
     }
 
     /// Whether the graphics card decodes; `None` until a picture says.
@@ -182,12 +189,17 @@ impl Codecs {
         unsafe { (self.api.reset)(self.decoder) };
     }
 
-    /// Skips the top temporal layer's unreferenced HEVC pictures: a phone's
-    /// 60 fps video decodes at 30. Returns whether the stream has such a
-    /// layer.
-    pub fn skip_top_layer(&mut self) -> bool {
+    /// Skips the top temporal layer's unreferenced HEVC pictures (a phone's
+    /// 60 fps video decodes at 30), or decodes them again. Returns whether
+    /// that changed anything.
+    pub fn skip_top_layer(&mut self, skip: bool) -> bool {
+        if self.skipping == skip {
+            return false;
+        }
         // SAFETY: `decoder` is live.
-        unsafe { (self.api.skip_top_layer)(self.decoder, 1) != 0 }
+        let layered = unsafe { (self.api.skip_top_layer)(self.decoder, c_int::from(skip)) } != 0;
+        self.skipping = skip && layered;
+        layered
     }
 
     /// Takes out every ready picture; false once the decoder has ended

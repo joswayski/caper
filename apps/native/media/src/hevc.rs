@@ -137,6 +137,12 @@ impl Hevc {
         true
     }
 
+    /// Decodes the layer the last `drop_top_layer` dropped again.
+    pub fn restore_top_layer(&mut self) {
+        // SAFETY: `decoder` is live; called between decodes on its thread.
+        unsafe { de265_change_framerate(self.decoder, 1) };
+    }
+
     /// One NAL unit without a start code (HEIF and MP4 `hvcC` style).
     pub fn push_nal(&mut self, nal: &[u8], pts: i64) {
         if nal.len() < 2 || nal.len() > i32::MAX as usize {

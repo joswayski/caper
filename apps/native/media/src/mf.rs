@@ -404,13 +404,24 @@ impl VideoReader {
         &self.track
     }
 
-    /// Decodes fewer frames from here on, when the decoder can: libde265
-    /// skips the stream's top temporal layer. Returns whether it did.
+    /// Decodes fewer frames from here on, when the decoder can: HEVC skips
+    /// the stream's top temporal layer. Returns whether it did.
     pub fn lighten(&mut self) -> bool {
         match &mut self.decoder {
-            Decoder::Codecs(codecs) => codecs.skip_top_layer(),
+            Decoder::Codecs(codecs) => codecs.skip_top_layer(true),
             Decoder::Hevc(hevc) => hevc.drop_top_layer(),
             _ => false,
+        }
+    }
+
+    /// Undoes one successful `lighten`.
+    pub fn restore(&mut self) {
+        match &mut self.decoder {
+            Decoder::Codecs(codecs) => {
+                codecs.skip_top_layer(false);
+            }
+            Decoder::Hevc(hevc) => hevc.restore_top_layer(),
+            _ => {}
         }
     }
 

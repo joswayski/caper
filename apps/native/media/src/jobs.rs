@@ -415,7 +415,7 @@ pub fn video(
                     None if looping && any => {
                         offset += last_pts + interval as i64;
                         reader.seek(0)?;
-                        pace = Pace::default();
+                        pace.restart();
                         match reader.next()? {
                             Some(frame) => frame,
                             None => return Ok(()),
@@ -423,8 +423,10 @@ pub fn video(
                     }
                     None => return Ok(()),
                 };
-                if pace.behind(frame.pts, started.elapsed()) && reader.lighten() {
-                    pace = Pace::default();
+                match pace.next(frame.pts, started.elapsed()) {
+                    Change::Lighten if reader.lighten() => pace.lightened(),
+                    Change::Restore => reader.restore(),
+                    _ => {}
                 }
                 any = true;
                 last_pts = frame.pts;
@@ -488,34 +490,90 @@ pub fn video(
 /// Whether decoding keeps up with playback: over each stretch of about
 /// half a second of video, the time spent decoding against the video time
 /// it covered. Waiting for the player to take frames does not count.
-#[derive(Default)]
+///
+/// A stretch over 90% asks to decode fewer frames, which leaves too little
+/// time to convert them and no room for slower moments. Once lighter, a
+/// second of stretches under 40% (where every frame would fit in 80%) asks
+/// for them back. Each return waits twice as long as the last, so a video
+/// on the edge settles instead of flickering between frame rates.
 struct Pace {
     /// The stretch's first frame time, once one has decoded.
     from: Option<i64>,
     busy: std::time::Duration,
+    /// Layers dropped by `Change::Lighten`.
+    dropped: u32,
+    /// Light stretches in a row, and how many a return needs.
+    light: u32,
+    patience: u32,
+}
+
+#[derive(Debug, PartialEq)]
+enum Change {
+    Keep,
+    Lighten,
+    Restore,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            from: None,
+            busy: std::time::Duration::ZERO,
+            dropped: 0,
+            light: 0,
+            patience: 2,
+        }
+    }
 }
 
 impl Pace {
-    /// Adds a frame at `pts` that took `took` to decode. True when a full
-    /// stretch took more than 90% of its own length, leaving too little time
-    /// to convert frames and no room for slower moments.
-    fn behind(&mut self, pts: i64, took: std::time::Duration) -> bool {
+    /// Adds a frame at `pts` that took `took` to decode.
+    fn next(&mut self, pts: i64, took: std::time::Duration) -> Change {
         let Some(from) = self.from else {
-            // The first frame includes opening the decoder.
+            // The first frame includes opening the decoder or seeking.
             self.from = Some(pts);
-            return false;
+            return Change::Keep;
         };
         self.busy += took;
         let span = pts - from;
         if span < 500 * MS {
-            return false;
+            return Change::Keep;
         }
-        let behind = self.busy.as_nanos() > (span as u128 * 100) * 9 / 10;
-        *self = Self {
-            from: Some(pts),
-            busy: std::time::Duration::ZERO,
-        };
-        behind
+        // Percent: nanoseconds over 100 ns ticks.
+        let load = self.busy.as_nanos() / span.max(1) as u128;
+        self.from = Some(pts);
+        self.busy = std::time::Duration::ZERO;
+        if load > 90 {
+            self.light = 0;
+            return Change::Lighten;
+        }
+        if self.dropped == 0 || load >= 40 {
+            self.light = 0;
+            return Change::Keep;
+        }
+        self.light += 1;
+        if self.light < self.patience {
+            return Change::Keep;
+        }
+        self.dropped -= 1;
+        self.light = 0;
+        self.patience = (self.patience * 2).min(64);
+        // The stretch after a change starts clean.
+        self.from = None;
+        Change::Restore
+    }
+
+    /// The decoder took the last `Change::Lighten`.
+    fn lightened(&mut self) {
+        self.dropped += 1;
+        self.from = None;
+    }
+
+    /// Starts measuring again after a seek; dropped layers stay dropped.
+    fn restart(&mut self) {
+        self.from = None;
+        self.busy = std::time::Duration::ZERO;
+        self.light = 0;
     }
 }
 
@@ -596,22 +654,79 @@ pub fn voice(input: &str, output: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MS, Pace};
+    use super::{Change, MS, Pace};
     use std::time::Duration;
 
-    /// Feeds a second of 60 fps frames that each took `took` to decode and
-    /// says whether the pace fell behind.
-    fn falls_behind(took: Duration) -> bool {
-        let mut pace = Pace::default();
-        (0..60).any(|index| pace.behind(index * 1000 * MS / 60, took))
+    /// A phone's 60 fps video, whose top temporal layer holds every other
+    /// frame, as the player decodes it.
+    #[derive(Default)]
+    struct Video {
+        pace: Pace,
+        frame: i64,
+        dropped: bool,
+    }
+
+    impl Video {
+        /// Plays on for `seconds` with each decoded frame taking `took`,
+        /// and lists the changes the pace asked for.
+        fn play(&mut self, seconds: i64, took: u64) -> Vec<Change> {
+            let mut changes = Vec::new();
+            let end = self.frame + seconds * 60;
+            while self.frame < end {
+                let pts = self.frame * 1000 * MS / 60;
+                self.frame += if self.dropped { 2 } else { 1 };
+                match self.pace.next(pts, Duration::from_millis(took)) {
+                    Change::Keep => {}
+                    // The decoder has one layer to drop.
+                    Change::Lighten if self.dropped => {}
+                    Change::Lighten => {
+                        self.dropped = true;
+                        self.pace.lightened();
+                        changes.push(Change::Lighten);
+                    }
+                    Change::Restore => {
+                        self.dropped = false;
+                        changes.push(Change::Restore);
+                    }
+                }
+            }
+            changes
+        }
     }
 
     #[test]
     fn decoding_falls_behind_only_when_it_is_slower_than_the_video() {
         // 60 fps leaves 16.7 ms a frame; 90% of that is 15 ms.
-        assert!(!falls_behind(Duration::from_millis(10)));
-        assert!(!falls_behind(Duration::from_millis(14)));
-        assert!(falls_behind(Duration::from_millis(16)));
-        assert!(falls_behind(Duration::from_millis(40)));
+        let lightens = |took| !Video::default().play(1, took).is_empty();
+        assert!(!lightens(10));
+        assert!(!lightens(14));
+        assert!(lightens(16));
+        assert!(lightens(40));
+    }
+
+    #[test]
+    fn every_frame_returns_once_decoding_has_room_again() {
+        let mut video = Video::default();
+        // A slow start (opening the graphics card, say) drops a layer...
+        assert_eq!(video.play(1, 20), [Change::Lighten]);
+        // ...that steady decoding under 40% brings back within two seconds,
+        assert_eq!(video.play(2, 5), [Change::Restore]);
+        // and then stays.
+        assert_eq!(video.play(5, 5), []);
+    }
+
+    #[test]
+    fn a_video_on_the_edge_waits_longer_each_time_before_returning() {
+        let mut video = Video::default();
+        assert_eq!(video.play(1, 20), [Change::Lighten]);
+        // 20 ms a frame is 60% at 30 fps and 120% at 60: stay lighter.
+        assert_eq!(video.play(5, 20), []);
+        // Room for a second brings frames back; slow again drops them.
+        assert_eq!(video.play(2, 5), [Change::Restore]);
+        assert_eq!(video.play(1, 20), [Change::Lighten]);
+        assert_eq!(video.play(2, 20), []);
+        // The next return needs two seconds of room, not one.
+        assert_eq!(video.play(2, 5), []);
+        assert_eq!(video.play(1, 5), [Change::Restore]);
     }
 }

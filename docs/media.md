@@ -2194,7 +2194,9 @@ in, so a malformed file can crash only that program):
   decode only where Windows has its VP9 extension; otherwise those videos
   upload unchanged and the viewer offers the browser. Vorbis sound needs
   Windows' Web Media extension. When playback cannot keep up, the player
-  skips the top temporal layer of HEVC (a phone's 60 fps clip plays at 30).
+  skips the top temporal layer of HEVC (a phone's 60 fps clip plays at 30),
+  and decodes every frame again after a second with room to spare; each
+  return waits twice as long as the last, so the rate does not flicker.
   It takes one command per run (`probe`, `transcode`, `poster`, `video`,
   `audio`, `voice`, `still`) and answers in the shapes Caper read from FFmpeg;
   `caper_client::ffmpeg` tells the two apart by file name.
