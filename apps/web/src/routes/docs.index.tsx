@@ -1,5 +1,5 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { ArrowRight, Braces, Shield, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, Braces, Search, Shield, SlidersHorizontal } from "lucide-react";
 import { CopyButton, DocsArticle, DocsSectionHeading, type TocItem } from "../docs/DocsShell";
 import { formatLimitValue, limitsSpec } from "../docs/limits";
 
@@ -82,6 +82,19 @@ function DocsOverview() {
             <h3 className="docs-card-title">Permissions</h3>
             <p className="docs-card-desc">
               What each space and channel permission allows, and the built-in role templates.
+            </p>
+          </Link>
+
+          <Link className="docs-card" to="/docs/search">
+            <div className="docs-card-head">
+              <span className="docs-card-icon">
+                <Search size={16} aria-hidden="true" />
+              </span>
+              <ArrowRight size={15} className="docs-sidebar-icon" aria-hidden="true" />
+            </div>
+            <h3 className="docs-card-title">Search &amp; CaperQL</h3>
+            <p className="docs-card-desc">
+              Filter operators, grouped OR expressions, exclusions, date ranges, and typo hints.
             </p>
           </Link>
 

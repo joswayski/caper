@@ -39,7 +39,8 @@ pub(crate) mod video;
 pub(crate) mod worker;
 
 use query::{
-    ParsedQuery, normalize_author_type, normalize_has, parse_date_bound, parse_inline, push_unique,
+    DidYouMean, FilterExpr, FilterPredicate, ParsedQuery, normalize_author_type, normalize_has,
+    parse_date_bound, parse_inline, push_unique,
 };
 use turbopuffer::{MatchSource, NamespaceQuery, RawHit, SortMode, TurbopufferClient};
 
@@ -320,14 +321,10 @@ async fn execute_search(
     merge_explicit_params(&mut parsed, &params)?;
 
     if parsed.is_empty() {
-        return Ok(crate::pictures::signed_json(
-            json!({
-                "results": [],
-                "hasMore": false,
-                "nextOffset": Value::Null,
-                "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
-                "sort": "newest",
-            }),
+        return Ok(empty_response(
+            search,
+            SortMode::Newest,
+            parsed.did_you_mean.as_ref(),
             search.cdn.as_deref(),
         ));
     }
@@ -359,12 +356,14 @@ async fn execute_search(
     // 1. Resolve every channel the caller is currently permitted to view.
     //    If the user explicitly typed a DM selector like `in:dms` or `in:@alice`
     //    while scoped to a space, widen to include DMs so the filter works seamlessly.
-    let effective_scope =
-        if scope == Scope::Space && parsed.in_channels.iter().any(|s| is_dm_in_selector(s)) {
-            Scope::All
-        } else {
-            scope
-        };
+    let effective_scope = if scope == Scope::Space && parsed.has_dm_in_selector(is_dm_in_selector) {
+        Scope::All
+    } else {
+        scope
+    };
+
+    let all_from_selectors = parsed.all_from_selectors();
+    let all_mention_selectors = parsed.all_mention_selectors();
 
     let channels_fut = resolve_allowed_channels(
         &search.pool,
@@ -373,82 +372,162 @@ async fn execute_search(
         params.space_id.as_deref(),
     );
     let from_fut = async {
-        if parsed.from.is_empty() {
-            Ok(None)
+        if all_from_selectors.is_empty() {
+            Ok(Vec::new())
         } else {
-            resolve_users(&search.pool, &parsed.from).await.map(Some)
+            resolve_users(&search.pool, &all_from_selectors).await
         }
     };
     let mentions_fut = async {
-        if parsed.mentions.is_empty() {
-            Ok(None)
+        if all_mention_selectors.is_empty() {
+            Ok(Vec::new())
         } else {
-            resolve_users(&search.pool, &parsed.mentions)
-                .await
-                .map(Some)
+            resolve_users(&search.pool, &all_mention_selectors).await
         }
     };
-    let (mut channels, resolved_from, resolved_mentions) =
+    let (channels, resolved_from, resolved_mentions) =
         tokio::try_join!(channels_fut, from_fut, mentions_fut)?;
 
-    if !parsed.in_channels.is_empty() {
-        channels.retain(|ch| {
-            parsed
-                .in_channels
-                .iter()
-                .any(|needle| channel_matches_in_selector(ch, needle))
-        });
-    }
-
     if channels.is_empty() {
-        return Ok(empty_response(search, sort, search.cdn.as_deref()));
+        return Ok(empty_response(
+            search,
+            sort,
+            parsed.did_you_mean.as_ref(),
+            search.cdn.as_deref(),
+        ));
     }
 
     let channel_map: HashMap<i64, AllowedChannel> =
         channels.iter().map(|c| (c.id, c.clone())).collect();
 
-    // 2. Map `from:` and `mentions:` user tokens to account IDs / external IDs.
-    let from_user_ids = match resolved_from {
-        None => None,
-        Some(resolved) if resolved.is_empty() => {
-            return Ok(empty_response(search, sort, search.cdn.as_deref()));
-        }
-        Some(resolved) => Some(resolved.into_iter().map(|(id, _)| id).collect::<Vec<_>>()),
+    // Pre-filter candidate channels only when there is no top-level OR in `filter_expr`
+    // that could combine different `in:` branches; otherwise `filter_expr` filters channels directly.
+    let top_level_in_safe = !matches!(parsed.filter_expr, Some(FilterExpr::Or(_)));
+    let scoped_channels: Vec<AllowedChannel> = if top_level_in_safe
+        && (!parsed.in_channels.is_empty() || !parsed.exclude_in_channels.is_empty())
+    {
+        channels
+            .iter()
+            .filter(|ch| {
+                let inc_ok = parsed.in_channels.is_empty()
+                    || parsed
+                        .in_channels
+                        .iter()
+                        .any(|needle| channel_matches_in_selector(ch, needle));
+                let exc_ok = !parsed
+                    .exclude_in_channels
+                    .iter()
+                    .any(|needle| channel_matches_in_selector(ch, needle));
+                inc_ok && exc_ok
+            })
+            .cloned()
+            .collect()
+    } else {
+        channels.clone()
     };
 
-    let mention_user_ext_ids = match resolved_mentions {
-        None => None,
-        Some(resolved) if resolved.is_empty() => {
-            return Ok(empty_response(search, sort, search.cdn.as_deref()));
-        }
-        Some(resolved) => Some(resolved.into_iter().map(|(_, ext)| ext).collect::<Vec<_>>()),
+    if scoped_channels.is_empty() {
+        return Ok(empty_response(
+            search,
+            sort,
+            parsed.did_you_mean.as_ref(),
+            search.cdn.as_deref(),
+        ));
+    }
+
+    // 2. Map `from:` and `mentions:` user tokens to account IDs / external IDs.
+    let positive_from_ids: Option<Vec<i64>> = if parsed.from.is_empty() {
+        None
+    } else {
+        Some(
+            match_users_for_selectors(&resolved_from, &parsed.from)
+                .into_iter()
+                .map(|u| u.id)
+                .collect(),
+        )
     };
+    let exclude_from_ids: Option<Vec<i64>> = if parsed.exclude_from.is_empty() {
+        None
+    } else {
+        let ids: Vec<i64> = match_users_for_selectors(&resolved_from, &parsed.exclude_from)
+            .into_iter()
+            .map(|u| u.id)
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    };
+    let positive_mention_ext_ids: Option<Vec<String>> = if parsed.mentions.is_empty() {
+        None
+    } else {
+        Some(
+            match_users_for_selectors(&resolved_mentions, &parsed.mentions)
+                .into_iter()
+                .map(|u| u.external_id)
+                .collect(),
+        )
+    };
+
+    // Short-circuit only when there is a top-level positive `from:`/`mentions:` with no OR branch
+    // and zero matching users exist.
+    if top_level_in_safe
+        && (positive_from_ids.as_ref().is_some_and(Vec::is_empty)
+            || positive_mention_ext_ids.as_ref().is_some_and(Vec::is_empty))
+    {
+        return Ok(empty_response(
+            search,
+            sort,
+            parsed.did_you_mean.as_ref(),
+            search.cdn.as_deref(),
+        ));
+    }
 
     // 3. Execute retrieval (Turbopuffer hybrid when configured, else Postgres fallback).
+    let fetch_target = if parsed.exclude_terms.is_empty() && parsed.text_or_groups.is_empty() {
+        limit + offset + 1
+    } else {
+        ((limit + offset + 1) * 3).min(150)
+    };
     let mut raw_hits = if let Some(tpuf) = &search.turbopuffer {
         query_turbopuffer(
             search,
             tpuf,
-            &channels,
+            &scoped_channels,
             &parsed,
-            from_user_ids.as_deref(),
-            mention_user_ext_ids.as_deref(),
+            &resolved_from,
+            &resolved_mentions,
             sort,
-            limit + offset + 1,
+            fetch_target,
         )
         .await?
     } else {
         query_postgres_fallback(
             &search.pool,
-            &channels,
+            &scoped_channels,
             &parsed,
-            from_user_ids.as_deref(),
-            mention_user_ext_ids.as_deref(),
+            positive_from_ids.as_deref(),
+            exclude_from_ids.as_deref(),
+            positive_mention_ext_ids.as_deref(),
             sort,
-            limit + offset + 1,
+            fetch_target,
         )
         .await?
     };
+
+    // Enforce negative text terms (`-waffles`, `-"exact phrase"`) and text OR groups.
+    if !parsed.exclude_terms.is_empty() || !parsed.text_or_groups.is_empty() {
+        raw_hits.retain(|hit| {
+            let lower = hit.text.to_lowercase();
+            let exc_ok = !parsed
+                .exclude_terms
+                .iter()
+                .any(|term| lower.contains(&term.to_lowercase()));
+            let or_ok = parsed.text_or_groups.iter().all(|group| {
+                group
+                    .iter()
+                    .any(|term| lower.contains(&term.to_lowercase()))
+            });
+            exc_ok && or_ok
+        });
+    }
 
     // Apply soft relevance bias toward the user's current space / channel or DM
     // when searching globally, so local hits float above distant spaces without
@@ -492,6 +571,7 @@ async fn execute_search(
             "nextOffset": if has_more { json!(offset + limit) } else { Value::Null },
             "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
             "sort": sort_name(sort),
+            "didYouMean": parsed.did_you_mean,
         }),
         search.cdn.as_deref(),
     ))
@@ -500,6 +580,7 @@ async fn execute_search(
 fn empty_response(
     search: &Search,
     sort: SortMode,
+    did_you_mean: Option<&DidYouMean>,
     cdn: Option<&crate::assets::CdnSigner>,
 ) -> axum::response::Response {
     crate::pictures::signed_json(
@@ -509,6 +590,7 @@ fn empty_response(
             "nextOffset": Value::Null,
             "engine": if search.turbopuffer.is_some() { "turbopuffer" } else { "postgres_fallback" },
             "sort": sort_name(sort),
+            "didYouMean": did_you_mean,
         }),
         cdn,
     )
@@ -524,39 +606,88 @@ fn sort_name(sort: SortMode) -> &'static str {
 
 fn merge_explicit_params(parsed: &mut ParsedQuery, params: &SearchParams) -> Result<(), ApiError> {
     if let Some(from) = &params.from {
+        let mut group = Vec::new();
         for item in from.split(',') {
-            push_unique(&mut parsed.from, item.trim().trim_start_matches('@'));
+            let cleaned = item.trim().trim_start_matches('@');
+            if !cleaned.is_empty() {
+                push_unique(&mut parsed.from, cleaned);
+                group.push(FilterExpr::Predicate(FilterPredicate::From(
+                    cleaned.to_owned(),
+                )));
+            }
+        }
+        if group.len() == 1 {
+            parsed.push_filter_expr(group.pop().unwrap());
+        } else if group.len() > 1 {
+            parsed.push_filter_expr(FilterExpr::Or(group));
         }
     }
     if let Some(in_ch) = &params.in_channels {
+        let mut group = Vec::new();
         for item in in_ch.split(',') {
-            push_unique(&mut parsed.in_channels, item.trim().trim_start_matches('#'));
+            let cleaned = item.trim().trim_start_matches('#');
+            if !cleaned.is_empty() {
+                push_unique(&mut parsed.in_channels, cleaned);
+                group.push(FilterExpr::Predicate(FilterPredicate::InChannel(
+                    cleaned.to_owned(),
+                )));
+            }
+        }
+        if group.len() == 1 {
+            parsed.push_filter_expr(group.pop().unwrap());
+        } else if group.len() > 1 {
+            parsed.push_filter_expr(FilterExpr::Or(group));
         }
     }
     if let Some(mentions) = &params.mentions {
+        let mut group = Vec::new();
         for item in mentions.split(',') {
-            push_unique(&mut parsed.mentions, item.trim().trim_start_matches('@'));
+            let cleaned = item.trim().trim_start_matches('@');
+            if !cleaned.is_empty() {
+                push_unique(&mut parsed.mentions, cleaned);
+                group.push(FilterExpr::Predicate(FilterPredicate::Mentions(
+                    cleaned.to_owned(),
+                )));
+            }
+        }
+        if group.len() == 1 {
+            parsed.push_filter_expr(group.pop().unwrap());
+        } else if group.len() > 1 {
+            parsed.push_filter_expr(FilterExpr::Or(group));
         }
     }
     if let Some(has) = &params.has {
         for item in has.split(',') {
             if let Some(norm) = normalize_has(item) {
                 push_unique(&mut parsed.has, norm);
+                parsed
+                    .push_filter_expr(FilterExpr::Predicate(FilterPredicate::Has(norm.to_owned())));
             }
         }
     }
     if let Some(at) = &params.author_type {
+        let mut group = Vec::new();
         for item in at.split(',') {
             if let Some(norm) = normalize_author_type(item) {
                 push_unique(&mut parsed.author_types, norm);
+                group.push(FilterExpr::Predicate(FilterPredicate::AuthorType(
+                    norm.to_owned(),
+                )));
             }
+        }
+        if group.len() == 1 {
+            parsed.push_filter_expr(group.pop().unwrap());
+        } else if group.len() > 1 {
+            parsed.push_filter_expr(FilterExpr::Or(group));
         }
     }
     if let Some(pinned) = params.pinned {
         parsed.pinned = Some(pinned);
+        parsed.push_filter_expr(FilterExpr::Predicate(FilterPredicate::Pinned(pinned)));
     }
     if let Some(in_thread) = params.in_thread {
         parsed.in_thread = Some(in_thread);
+        parsed.push_filter_expr(FilterExpr::Predicate(FilterPredicate::InThread(in_thread)));
     }
     if let Some(after) = params
         .after
@@ -564,12 +695,14 @@ fn merge_explicit_params(parsed: &mut ParsedQuery, params: &SearchParams) -> Res
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        parsed.after = Some(parse_date_bound(after, true).ok_or_else(|| {
+        let dt = parse_date_bound(after, true).ok_or_else(|| {
             ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid after date (use YYYY-MM-DD or ISO-8601)",
             )
-        })?);
+        })?;
+        parsed.after = Some(dt);
+        parsed.push_filter_expr(FilterExpr::Predicate(FilterPredicate::After(dt)));
     }
     if let Some(before) = params
         .before
@@ -577,12 +710,14 @@ fn merge_explicit_params(parsed: &mut ParsedQuery, params: &SearchParams) -> Res
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        parsed.before = Some(parse_date_bound(before, false).ok_or_else(|| {
+        let dt = parse_date_bound(before, false).ok_or_else(|| {
             ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid before date (use YYYY-MM-DD or ISO-8601)",
             )
-        })?);
+        })?;
+        parsed.before = Some(dt);
+        parsed.push_filter_expr(FilterExpr::Predicate(FilterPredicate::Before(dt)));
     }
     Ok(())
 }
@@ -721,30 +856,61 @@ async fn resolve_allowed_channels(
     Ok(out)
 }
 
-async fn resolve_users(
-    pool: &PgPool,
-    selectors: &[String],
-) -> Result<Vec<(i64, String)>, ApiError> {
+#[derive(Clone, Debug)]
+struct ResolvedUser {
+    id: i64,
+    external_id: String,
+    username: String,
+    display_name: Option<String>,
+}
+
+async fn resolve_users(pool: &PgPool, selectors: &[String]) -> Result<Vec<ResolvedUser>, ApiError> {
     let lowered: Vec<String> = selectors.iter().map(|s| s.to_lowercase()).collect();
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, external_id FROM (
-             SELECT id, external_id FROM public.users
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, external_id, username, display_name FROM (
+             SELECT id, external_id, username, display_name FROM public.users
              WHERE deleted_at IS NULL AND username = ANY($1)
              UNION
-             SELECT id, external_id FROM public.users
+             SELECT id, external_id, username, display_name FROM public.users
              WHERE deleted_at IS NULL AND external_id = ANY($2)
              UNION
-             SELECT id, external_id FROM public.users
+             SELECT id, external_id, username, display_name FROM public.users
              WHERE deleted_at IS NULL AND display_name IS NOT NULL AND lower(display_name) = ANY($1)
          ) matched
-         LIMIT 50",
+         LIMIT 100",
     )
     .bind(&lowered)
     .bind(selectors)
     .fetch_all(pool)
     .await
     .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
-    Ok(rows)
+    Ok(rows
+        .into_iter()
+        .map(|(id, external_id, username, display_name)| ResolvedUser {
+            id,
+            external_id,
+            username,
+            display_name,
+        })
+        .collect())
+}
+
+fn user_matches_selector(user: &ResolvedUser, selector: &str) -> bool {
+    let needle = selector.trim().trim_start_matches('@');
+    user.username.eq_ignore_ascii_case(needle)
+        || user.external_id == needle
+        || user
+            .display_name
+            .as_deref()
+            .is_some_and(|d| d.eq_ignore_ascii_case(needle))
+}
+
+fn match_users_for_selectors(users: &[ResolvedUser], selectors: &[String]) -> Vec<ResolvedUser> {
+    users
+        .iter()
+        .filter(|u| selectors.iter().any(|sel| user_matches_selector(u, sel)))
+        .cloned()
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -753,20 +919,20 @@ async fn query_turbopuffer(
     tpuf: &TurbopufferClient,
     channels: &[AllowedChannel],
     parsed: &ParsedQuery,
-    from_user_ids: Option<&[i64]>,
-    mention_user_ext_ids: Option<&[String]>,
+    resolved_from: &[ResolvedUser],
+    resolved_mentions: &[ResolvedUser],
     sort: SortMode,
     target_count: usize,
 ) -> Result<Vec<RawHit>, ApiError> {
     // Group channels by Turbopuffer namespace (`space_id` -> space namespace, `None` -> DMs).
-    let mut by_namespace: HashMap<String, (Option<i64>, Vec<i64>)> = HashMap::new();
+    let mut by_namespace: HashMap<String, (Option<i64>, Vec<AllowedChannel>)> = HashMap::new();
     for ch in channels {
         let ns = tpuf.namespace_for_space(ch.space_id);
         by_namespace
             .entry(ns)
             .or_insert_with(|| (ch.space_id, Vec::new()))
             .1
-            .push(ch.id);
+            .push(ch.clone());
     }
 
     // Check active indexed spaces concurrently with embedding the query text.
@@ -827,8 +993,13 @@ async fn query_turbopuffer(
 
     let tasks: Vec<(String, Value)> = by_namespace
         .into_iter()
-        .map(|(ns, (_, ch_ids))| {
-            let filters = build_tpuf_filters(&ch_ids, parsed, from_user_ids, mention_user_ext_ids);
+        .map(|(ns, (_, ns_channels))| {
+            let filters = build_tpuf_filters(
+                &ns_channels,
+                parsed.filter_expr.as_ref(),
+                resolved_from,
+                resolved_mentions,
+            );
             (ns, filters)
         })
         .collect();
@@ -865,42 +1036,99 @@ async fn query_turbopuffer(
 }
 
 fn build_tpuf_filters(
-    channel_ids: &[i64],
-    parsed: &ParsedQuery,
-    from_user_ids: Option<&[i64]>,
-    mention_user_ext_ids: Option<&[String]>,
+    channels: &[AllowedChannel],
+    filter_expr: Option<&FilterExpr>,
+    resolved_from: &[ResolvedUser],
+    resolved_mentions: &[ResolvedUser],
 ) -> Value {
-    let mut clauses: Vec<Value> = vec![json!(["channel_id", "In", channel_ids])];
+    let channel_ids: Vec<i64> = channels.iter().map(|c| c.id).collect();
+    let scope_clause = json!(["channel_id", "In", channel_ids]);
+    match filter_expr {
+        None => scope_clause,
+        Some(expr) => {
+            let compiled = compile_tpuf_expr(expr, channels, resolved_from, resolved_mentions);
+            json!(["And", [scope_clause, compiled]])
+        }
+    }
+}
 
-    if let Some(authors) = from_user_ids {
-        clauses.push(json!(["author_id", "In", authors]));
-    }
-    if !parsed.author_types.is_empty() {
-        clauses.push(json!(["author_type", "In", parsed.author_types]));
-    }
-    if let Some(mentions) = mention_user_ext_ids {
-        clauses.push(json!(["mention_user_ids", "ContainsAny", mentions]));
-    }
-    for tag in &parsed.has {
-        clauses.push(json!(["has", "Contains", tag]));
-    }
-    if let Some(pinned) = parsed.pinned {
-        clauses.push(json!(["is_pinned", "Eq", pinned]));
-    }
-    if let Some(in_thread) = parsed.in_thread {
-        clauses.push(json!(["is_thread", "Eq", in_thread]));
-    }
-    if let Some(after) = parsed.after {
-        clauses.push(json!(["created_at", "Gte", after.timestamp_millis()]));
-    }
-    if let Some(before) = parsed.before {
-        clauses.push(json!(["created_at", "Lte", before.timestamp_millis()]));
-    }
-
-    if clauses.len() == 1 {
-        clauses.into_iter().next().unwrap()
-    } else {
-        json!(["And", clauses])
+fn compile_tpuf_expr(
+    expr: &FilterExpr,
+    channels: &[AllowedChannel],
+    resolved_from: &[ResolvedUser],
+    resolved_mentions: &[ResolvedUser],
+) -> Value {
+    match expr {
+        FilterExpr::And(items) => {
+            let clauses: Vec<Value> = items
+                .iter()
+                .map(|i| compile_tpuf_expr(i, channels, resolved_from, resolved_mentions))
+                .collect();
+            if clauses.len() == 1 {
+                clauses.into_iter().next().unwrap()
+            } else {
+                json!(["And", clauses])
+            }
+        }
+        FilterExpr::Or(items) => {
+            let clauses: Vec<Value> = items
+                .iter()
+                .map(|i| compile_tpuf_expr(i, channels, resolved_from, resolved_mentions))
+                .collect();
+            if clauses.len() == 1 {
+                clauses.into_iter().next().unwrap()
+            } else {
+                json!(["Or", clauses])
+            }
+        }
+        FilterExpr::Not(inner) => {
+            let compiled = compile_tpuf_expr(inner, channels, resolved_from, resolved_mentions);
+            json!(["Not", compiled])
+        }
+        FilterExpr::Predicate(pred) => match pred {
+            FilterPredicate::From(selector) => {
+                let ids: Vec<i64> = resolved_from
+                    .iter()
+                    .filter(|u| user_matches_selector(u, selector))
+                    .map(|u| u.id)
+                    .collect();
+                if ids.is_empty() {
+                    json!(["author_id", "Eq", -1])
+                } else {
+                    json!(["author_id", "In", ids])
+                }
+            }
+            FilterPredicate::InChannel(selector) => {
+                let ids: Vec<i64> = channels
+                    .iter()
+                    .filter(|ch| channel_matches_in_selector(ch, selector))
+                    .map(|ch| ch.id)
+                    .collect();
+                if ids.is_empty() {
+                    json!(["channel_id", "Eq", -1])
+                } else {
+                    json!(["channel_id", "In", ids])
+                }
+            }
+            FilterPredicate::Mentions(selector) => {
+                let ext_ids: Vec<String> = resolved_mentions
+                    .iter()
+                    .filter(|u| user_matches_selector(u, selector))
+                    .map(|u| u.external_id.clone())
+                    .collect();
+                if ext_ids.is_empty() {
+                    json!(["channel_id", "Eq", -1])
+                } else {
+                    json!(["mention_user_ids", "ContainsAny", ext_ids])
+                }
+            }
+            FilterPredicate::Has(tag) => json!(["has", "Contains", tag]),
+            FilterPredicate::AuthorType(kind) => json!(["author_type", "Eq", kind]),
+            FilterPredicate::Pinned(b) => json!(["is_pinned", "Eq", b]),
+            FilterPredicate::InThread(b) => json!(["is_thread", "Eq", b]),
+            FilterPredicate::After(dt) => json!(["created_at", "Gte", dt.timestamp_millis()]),
+            FilterPredicate::Before(dt) => json!(["created_at", "Lte", dt.timestamp_millis()]),
+        },
     }
 }
 
@@ -934,13 +1162,14 @@ async fn query_postgres_fallback(
     channels: &[AllowedChannel],
     parsed: &ParsedQuery,
     from_user_ids: Option<&[i64]>,
+    exclude_from_user_ids: Option<&[i64]>,
     mention_user_ext_ids: Option<&[String]>,
     sort: SortMode,
     limit: usize,
 ) -> Result<Vec<RawHit>, ApiError> {
     let channel_ids: Vec<i64> = channels.iter().map(|c| c.id).collect();
     let needle = parsed.text.trim();
-    let like_pattern = if needle.is_empty() {
+    let like_pattern = if needle.is_empty() || !parsed.text_or_groups.is_empty() {
         None
     } else {
         Some(format!(
@@ -998,13 +1227,23 @@ async fn query_postgres_fallback(
                AND (NOT ('pin' = ANY($9)) OR jsonb_typeof(m.payload->'pin') = 'object')
            ))
            AND ($10::text[] IS NULL OR (
-               (CASE WHEN cs.user_id IS NOT NULL THEN 'user' ELSE 'guest' END) = ANY($10)
+               (CASE WHEN m.user_id IS NOT NULL THEN 'user' ELSE 'guest' END) = ANY($10)
+           ))
+           AND ($11::bigint[] IS NULL OR m.user_id IS NULL OR NOT (m.user_id = ANY($11)))
+           AND ($12::text[] IS NULL OR (
+               (NOT ('image' = ANY($12)) OR NOT (jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'image')))
+               AND (NOT ('video' = ANY($12)) OR NOT EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'video'))
+               AND (NOT ('voice' = ANY($12)) OR NOT EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.voice))
+               AND (NOT ('file' = ANY($12)) OR NOT EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'file'))
+               AND (NOT ('gif' = ANY($12)) OR NOT (jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.content_type = 'image/gif')))
+               AND (NOT ('emoji' = ANY($12)) OR NOT EXISTS (SELECT 1 FROM public.message_reactions r WHERE r.message_id = m.id AND r.deleted_at IS NULL AND r.emoji LIKE 'custom:%'))
            ))
          ORDER BY {order_clause}
-         LIMIT $11"
+         LIMIT $13"
     );
 
     let has_opt = (!parsed.has.is_empty()).then_some(parsed.has.as_slice());
+    let exclude_has_opt = (!parsed.exclude_has.is_empty()).then_some(parsed.exclude_has.as_slice());
     let author_types_opt =
         (!parsed.author_types.is_empty()).then_some(parsed.author_types.as_slice());
 
@@ -1019,6 +1258,8 @@ async fn query_postgres_fallback(
         .bind(mention_user_ext_ids)
         .bind(has_opt)
         .bind(author_types_opt)
+        .bind(exclude_from_user_ids)
+        .bind(exclude_has_opt)
         .bind(limit as i64)
         .fetch_all(pool)
         .await

@@ -31,6 +31,7 @@ import { Route as DocsIndexRouteImport } from './routes/docs.index'
 import { Route as DocsApiRouteImport } from './routes/docs.api'
 import { Route as DocsLimitsRouteImport } from './routes/docs.limits'
 import { Route as DocsPermissionsRouteImport } from './routes/docs.permissions'
+import { Route as DocsSearchRouteImport } from './routes/docs.search'
 import { Route as InviteCodeRouteImport } from './routes/invite.$code'
 import { Route as DocsApiIndexRouteImport } from './routes/docs.api.index'
 import { Route as DocsApiEndpointRouteImport } from './routes/docs.api.$endpoint'
@@ -148,6 +149,11 @@ const DocsPermissionsRoute = DocsPermissionsRouteImport.update({
   path: '/permissions',
   getParentRoute: () => DocsRoute,
 } as any)
+const DocsSearchRoute = DocsSearchRouteImport.update({
+  id: '/search',
+  path: '/search',
+  getParentRoute: () => DocsRoute,
+} as any)
 const InviteCodeRoute = InviteCodeRouteImport.update({
   id: '/invite/$code',
   path: '/invite/$code',
@@ -191,6 +197,7 @@ export interface FileRoutesByFullPath {
   '/docs/api': typeof DocsApiRouteWithChildren
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
+  '/docs/search': typeof DocsSearchRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs/': typeof DocsIndexRoute
   '/docs/api/$endpoint': typeof DocsApiEndpointRoute
@@ -217,6 +224,7 @@ export interface FileRoutesByTo {
   '/.well-known/assetlinks.json': typeof DotwellKnownAssetlinksDotjsonRoute
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
+  '/docs/search': typeof DocsSearchRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs': typeof DocsIndexRoute
   '/docs/api/$endpoint': typeof DocsApiEndpointRoute
@@ -246,6 +254,7 @@ export interface FileRoutesById {
   '/docs/api': typeof DocsApiRouteWithChildren
   '/docs/limits': typeof DocsLimitsRoute
   '/docs/permissions': typeof DocsPermissionsRoute
+  '/docs/search': typeof DocsSearchRoute
   '/invite/$code': typeof InviteCodeRoute
   '/docs/': typeof DocsIndexRoute
   '/docs/api/$endpoint': typeof DocsApiEndpointRoute
@@ -276,6 +285,7 @@ export interface FileRouteTypes {
     | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
+    | '/docs/search'
     | '/invite/$code'
     | '/docs/'
     | '/docs/api/$endpoint'
@@ -302,6 +312,7 @@ export interface FileRouteTypes {
     | '/.well-known/assetlinks.json'
     | '/docs/limits'
     | '/docs/permissions'
+    | '/docs/search'
     | '/invite/$code'
     | '/docs'
     | '/docs/api/$endpoint'
@@ -330,6 +341,7 @@ export interface FileRouteTypes {
     | '/docs/api'
     | '/docs/limits'
     | '/docs/permissions'
+    | '/docs/search'
     | '/invite/$code'
     | '/docs/'
     | '/docs/api/$endpoint'
@@ -516,6 +528,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsPermissionsRouteImport
       parentRoute: typeof DocsRoute
     }
+    '/docs/search': {
+      id: '/docs/search'
+      path: '/search'
+      fullPath: '/docs/search'
+      preLoaderRoute: typeof DocsSearchRouteImport
+      parentRoute: typeof DocsRoute
+    }
     '/invite/$code': {
       id: '/invite/$code'
       path: '/invite/$code'
@@ -564,6 +583,7 @@ interface DocsRouteChildren {
   DocsApiRoute: typeof DocsApiRouteWithChildren
   DocsLimitsRoute: typeof DocsLimitsRoute
   DocsPermissionsRoute: typeof DocsPermissionsRoute
+  DocsSearchRoute: typeof DocsSearchRoute
   DocsIndexRoute: typeof DocsIndexRoute
 }
 
@@ -571,6 +591,7 @@ const DocsRouteChildren: DocsRouteChildren = {
   DocsApiRoute: DocsApiRouteWithChildren,
   DocsLimitsRoute: DocsLimitsRoute,
   DocsPermissionsRoute: DocsPermissionsRoute,
+  DocsSearchRoute: DocsSearchRoute,
   DocsIndexRoute: DocsIndexRoute,
 }
 

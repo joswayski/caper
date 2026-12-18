@@ -101,7 +101,7 @@ function PermissionsDocs() {
     <DocsArticle
       toc={TOC}
       previous={{ to: "/docs/limits", label: "Limits & quotas" }}
-      next={{ to: "/docs/api", label: "API" }}
+      next={{ to: "/docs/search", label: "Search & CaperQL" }}
     >
       <p className="docs-breadcrumb">
         <Link to="/docs">Docs</Link>

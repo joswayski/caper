@@ -608,12 +608,27 @@ public enum SearchThumbnailLoader {
     }
 }
 
+public struct SearchCorrection: Codable, Equatable, Sendable {
+    public let from: String
+    public let to: String
+}
+
+public struct SearchDidYouMean: Codable, Equatable, Sendable {
+    public let query: String
+    public let corrections: [SearchCorrection]
+
+    public var displayLabel: String {
+        corrections.count == 1 ? corrections[0].to : query
+    }
+}
+
 public struct SearchPage: Codable, Equatable, Sendable {
     public let results: [SearchHit]
     public let hasMore: Bool
     public let nextOffset: Int?
     public let engine: String
     public let sort: String
+    public let didYouMean: SearchDidYouMean?
 }
 
 public struct SearchHistoryItem: Codable, Equatable, Identifiable, Sendable {

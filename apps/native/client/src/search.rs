@@ -753,6 +753,21 @@ pub struct SearchHit {
     pub score: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchCorrection {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchDidYouMean {
+    pub query: String,
+    #[serde(default)]
+    pub corrections: Vec<SearchCorrection>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
@@ -765,6 +780,8 @@ pub struct SearchPage {
     pub engine: String,
     #[serde(default)]
     pub sort: String,
+    #[serde(default)]
+    pub did_you_mean: Option<SearchDidYouMean>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

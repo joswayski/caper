@@ -17,6 +17,7 @@ import {
 import { gifOf } from "../chat/klipy";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
+import { detectCaperQLTypos, tokenizeCaperQLForHighlight, type CaperQLDidYouMean } from "./caperql";
 import type { Channel, Member } from "./client";
 import {
   applySearchSuggestion,
@@ -570,7 +571,13 @@ export function SearchDialog({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [serverDidYouMean, setServerDidYouMean] = useState<CaperQLDidYouMean | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const mirrorRef = useRef<HTMLDivElement>(null);
+
+  const localDidYouMean = useMemo(() => detectCaperQLTypos(query), [query]);
+  const didYouMean = localDidYouMean ?? serverDidYouMean;
+  const highlightSpans = useMemo(() => tokenizeCaperQLForHighlight(query), [query]);
 
   const lastSavedKey = useRef("");
 
@@ -701,6 +708,7 @@ export function SearchDialog({
       setHasMore(false);
       setNextOffset(null);
       setError(null);
+      setServerDidYouMean(null);
       setLoading(false);
       return;
     }
@@ -727,6 +735,7 @@ export function SearchDialog({
         setHits(res.results);
         setHasMore(res.hasMore);
         setNextOffset(res.nextOffset);
+        setServerDidYouMean(res.didYouMean ?? null);
         setActiveIndex(0);
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -982,83 +991,95 @@ export function SearchDialog({
             <label className="sr-only" htmlFor={`${listId}-input`}>
               Search messages, photos, transcripts, and files
             </label>
-            <input
-              id={`${listId}-input`}
-              ref={inputRef}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={
-                scope === "space" && currentSpace
-                  ? `Search ${currentSpace.name} — try from:, in:, has:image, has:emoji`
-                  : scope === "direct"
-                    ? "Search direct messages — words, photos, videos, voice notes, files"
-                    : "Search everywhere — words, photos, videos, voice notes, files, emoji"
-              }
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setCursorPos(event.target.selectionStart ?? event.target.value.length);
-                setTypeaheadDismissed(false);
-                setSuggestionIndex(0);
-              }}
-              onClick={(event) => {
-                const target = event.currentTarget;
-                setCursorPos(target.selectionStart ?? target.value.length);
-              }}
-              onKeyUp={(event) => {
-                if (
-                  event.key === "ArrowLeft" ||
-                  event.key === "ArrowRight" ||
-                  event.key === "Home" ||
-                  event.key === "End"
-                ) {
+            <div className="search-input-stack">
+              <div ref={mirrorRef} className="search-input-mirror" aria-hidden="true">
+                {highlightSpans.map((span, idx) => (
+                  <span key={idx} className={`cql-${span.kind}`}>
+                    {span.text}
+                  </span>
+                ))}
+              </div>
+              <input
+                id={`${listId}-input`}
+                ref={inputRef}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={
+                  scope === "space" && currentSpace
+                    ? `Search ${currentSpace.name} — try from:(alice OR bob), -has:emoji`
+                    : scope === "direct"
+                      ? "Search direct messages — words, photos, videos, voice notes, files"
+                      : "Search everywhere — try from:, in:, has:video, OR, -exclude"
+                }
+                value={query}
+                onScroll={(event) => {
+                  if (mirrorRef.current) mirrorRef.current.scrollLeft = event.currentTarget.scrollLeft;
+                }}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setCursorPos(event.target.selectionStart ?? event.target.value.length);
+                  setTypeaheadDismissed(false);
+                  setSuggestionIndex(0);
+                }}
+                onClick={(event) => {
                   const target = event.currentTarget;
                   setCursorPos(target.selectionStart ?? target.value.length);
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
-                if (suggestionGroup && suggestionGroup.items.length > 0) {
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setSuggestionIndex((i) => (i + 1) % suggestionGroup.items.length);
-                    return;
+                }}
+                onKeyUp={(event) => {
+                  if (
+                    event.key === "ArrowLeft" ||
+                    event.key === "ArrowRight" ||
+                    event.key === "Home" ||
+                    event.key === "End"
+                  ) {
+                    const target = event.currentTarget;
+                    setCursorPos(target.selectionStart ?? target.value.length);
                   }
-                  if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setSuggestionIndex((i) => (i - 1 + suggestionGroup.items.length) % suggestionGroup.items.length);
-                    return;
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (suggestionGroup && suggestionGroup.items.length > 0) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      setSuggestionIndex((i) => (i + 1) % suggestionGroup.items.length);
+                      return;
+                    }
+                    if (event.key === "ArrowUp") {
+                      event.preventDefault();
+                      setSuggestionIndex((i) => (i - 1 + suggestionGroup.items.length) % suggestionGroup.items.length);
+                      return;
+                    }
+                    if (event.key === "Tab" || event.key === "Enter") {
+                      event.preventDefault();
+                      const picked = suggestionGroup.items[activeSuggestionIdx];
+                      if (picked) acceptSuggestion(picked);
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setTypeaheadDismissed(true);
+                      return;
+                    }
                   }
-                  if (event.key === "Tab" || event.key === "Enter") {
+                  if (event.key === "ArrowDown" && hits.length > 0) {
                     event.preventDefault();
-                    const picked = suggestionGroup.items[activeSuggestionIdx];
-                    if (picked) acceptSuggestion(picked);
-                    return;
-                  }
-                  if (event.key === "Escape") {
+                    setActiveIndex((i) => (i + 1) % hits.length);
+                  } else if (event.key === "ArrowUp" && hits.length > 0) {
                     event.preventDefault();
-                    event.stopPropagation();
-                    setTypeaheadDismissed(true);
-                    return;
+                    setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
+                  } else if (event.key === "Enter" && !filtersOpen) {
+                    if (hits.length > 0) {
+                      event.preventDefault();
+                      chooseHit(hits[currentIndex]);
+                    } else if (hasSearchCriteria) {
+                      persistCurrentSearch();
+                    }
                   }
-                }
-                if (event.key === "ArrowDown" && hits.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex((i) => (i + 1) % hits.length);
-                } else if (event.key === "ArrowUp" && hits.length > 0) {
-                  event.preventDefault();
-                  setActiveIndex((i) => (i - 1 + hits.length) % hits.length);
-                } else if (event.key === "Enter" && !filtersOpen) {
-                  if (hits.length > 0) {
-                    event.preventDefault();
-                    chooseHit(hits[currentIndex]);
-                  } else if (hasSearchCriteria) {
-                    persistCurrentSearch();
-                  }
-                }
-              }}
-            />
+                }}
+              />
+            </div>
             {query && (
               <button
                 type="button"
@@ -1115,6 +1136,25 @@ export function SearchDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
+
+      {didYouMean && (
+        <div className="search-did-you-mean" role="status">
+          <span>Did you mean</span>
+          <button
+            type="button"
+            className="search-did-you-mean-btn"
+            onClick={() => {
+              setQuery(didYouMean.query);
+              setCursorPos(didYouMean.query.length);
+              setServerDidYouMean(null);
+              inputRef.current?.focus();
+            }}
+          >
+            {didYouMean.corrections.length === 1 ? didYouMean.corrections[0].to : didYouMean.query}
+          </button>
+          <span>?</span>
+        </div>
+      )}
 
       <div className="search-controls">
         <div className="search-controls-left">
@@ -1757,11 +1797,13 @@ export function SearchDialog({
         )}
       </div>
 
-      <div className="search-footer" aria-hidden="true">
-        <span>
+      <div className="search-footer">
+        <span aria-hidden="true">
           <kbd>↑</kbd> <kbd>↓</kbd> navigate · <kbd>{keyLabel(["enter"])[0]}</kbd> select · <kbd>Esc</kbd> close
         </span>
-        <span>Type from:, in:, mentions:, has: for suggestions</span>
+        <a className="search-footer-docs" href="/docs/search" target="_blank" rel="noreferrer">
+          CaperQL guide
+        </a>
       </div>
     </dialog>
   );

@@ -121,18 +121,111 @@
   color: var(--text-muted);
 }
 
-.search-input-wrap input {
+.search-input-stack {
+  position: relative;
   flex: 1;
   min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.search-input-mirror,
+.search-input-stack input {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 36px;
+  white-space: pre;
+}
+
+.search-input-mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text);
+}
+
+.search-input-mirror .cql-key {
+  color: var(--accent-soft-text, #9bc47f);
+}
+
+.search-input-mirror .cql-value {
+  color: var(--text);
+}
+
+.search-input-mirror .cql-operator {
+  color: #93c5fd;
+}
+
+.search-input-mirror .cql-neg {
+  color: #f87171;
+}
+
+.search-input-mirror .cql-paren {
+  color: var(--text-muted);
+}
+
+.search-input-mirror .cql-quote {
+  color: var(--text);
+}
+
+.search-input-mirror .cql-typo {
+  color: #fbbf24;
+  text-decoration: underline wavy #f59e0b;
+  text-underline-offset: 3px;
+}
+
+.search-input-stack input {
+  position: relative;
+  z-index: 1;
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--text);
-  font-size: 0.9375rem;
+  color: transparent;
+  caret-color: var(--text);
 }
 
-.search-input-wrap input::placeholder {
+.search-input-stack input:focus,
+.search-input-stack input:focus-visible {
+  outline: 0;
+}
+
+.search-input-stack input::placeholder {
   color: var(--text-muted);
+}
+
+.search-did-you-mean {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-sidebar);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.search-did-you-mean-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-surface);
+  color: var(--accent-soft-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease-out;
+}
+
+.search-did-you-mean-btn:hover {
+  background: color-mix(in srgb, var(--accent-surface) 80%, var(--accent-bright) 20%);
 }
 
 .search-typeahead {
@@ -1126,6 +1219,17 @@
   background: var(--surface-raised);
   color: var(--text);
   font-size: 0.72rem;
+}
+
+.search-footer-docs {
+  color: var(--text-muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 120ms ease-out;
+}
+
+.search-footer-docs:hover {
+  color: var(--text);
 }
 
 /* Channel header main search bar (fills center between channel name and Pins/Members) */
