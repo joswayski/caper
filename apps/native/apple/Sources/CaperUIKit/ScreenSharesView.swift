@@ -2,8 +2,9 @@ import UIKit
 import CaperCore
 
 /// Screen shares in your call, above its conversation: a Watch card per share,
-/// a viewer for each one you watch, and why your own share ended. iPhone and
-/// iPad watch; sharing is on the Mac. Leaving the conversation stops watching.
+/// a viewer for each one you watch, your own share with Stop sharing, and why
+/// it ended. Leaving the conversation stops watching. There's no self-preview:
+/// it would show this screen inside itself.
 final class ScreenSharesView: UIStackView {
     private let model: AppModel
     private let observer = ModelObserver()

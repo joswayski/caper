@@ -141,7 +141,19 @@ final class WorkspaceViewController: UIViewController {
 
     /// A ringing DM call, over both panes near the top; sheets cover it.
     private lazy var incomingCall = IncomingCallView(model: model)
+    /// "Still sharing your screen?", in the same place; whichever arrived last is in front.
+    private lazy var shareCheck = ShareCheckView(model: model)
     private func buildIncomingCall() {
+        view.addSubview(shareCheck)
+        let checkWide = shareCheck.widthAnchor.constraint(equalToConstant: 420)
+        checkWide.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            shareCheck.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            shareCheck.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            shareCheck.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            shareCheck.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            checkWide,
+        ])
         view.addSubview(incomingCall)
         let wide = incomingCall.widthAnchor.constraint(equalToConstant: 420)
         wide.priority = .defaultHigh

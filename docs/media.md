@@ -349,9 +349,33 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   local self-preview (hideable) above the conversation. It shares without sound:
   its custom audio device feeds every audio track the microphone, so there is no
   separate track for computer sound, and the share says so. iPhone and iPad
-  watch only (sharing would need a broadcast upload extension). Both pull a
-  share only while it is open, play its sound with the call's audio, and show it
-  full screen on request.
+  share the whole screen through a ReplayKit broadcast upload extension
+  (`Sources/CaperBroadcast`, target in `broadcast-ios.yml`): Share your screen
+  in the call drawer opens the system's broadcast picker with Caper chosen.
+  The extension never holds the session or talks to the API. It connects to a
+  Unix socket the app listens on while connected to a call, `screen.sock` in
+  the App Group container (`BroadcastFrames.swift`), and sends each NV12 frame
+  unscaled with its rotation, at most `maxFrameRate` per second once the app
+  accepts. The app feeds them to a WebRTC screen-cast source scaled to
+  `maxHeight` lines on the short side (16:9 of that on the long one, as
+  Android), repeats a still picture each second, and publishes it as the
+  `screen` track like the Mac. Refusals (`share_limit` from `SCREEN_SHARE_MAX`,
+  `share_off`, no Stream, no call) and every stop the app makes end the
+  broadcast with the reason, which iOS shows in its alert; the system's Stop
+  (status bar or Control Center) closes the socket and stops the share. It
+  shares without sound, as the Mac, and shows no self-preview (it would show
+  the screen inside itself). "Still sharing?" shows as a card over the
+  workspace and, because sharing usually puts another app in front, as a local
+  notification with Stop sharing and Keep sharing. The extension is off until
+  the team registers the `<CAPER_IOS_BUNDLE_ID>.broadcast` App ID and the
+  `group.<CAPER_IOS_BUNDLE_ID>` App Group (on both App IDs, shared with the
+  Share extension). Then set `CAPER_IOS_BROADCAST_EXTENSION=true` for
+  `prepare.sh` (repository variable `CAPER_IOS_BROADCAST_EXTENSION` for the
+  TestFlight job in `release.yml`); it adds the group to the app's entitlements
+  and the `CaperAppGroup` and `CaperBroadcastExtension` Info.plist keys. Builds
+  without them hide Share your screen. Mac, iPhone and iPad pull a share only
+  while it is open, play its sound with the call's audio, and show it full
+  screen on request.
 - **Rust desktop (Windows and Linux).** The voice engine pulls microphones
   automatically and a share's `screen`/`screenAudio` tracks only while it is
   watched; other track kinds are listed and never pulled. Share your screen sits
@@ -1827,7 +1851,7 @@ editor rather than the system viewer. The viewing state zooms like the media
 viewer (pinch or Ctrl+scroll; double-tap/click; drag to pan); video doesn't zoom
 except desktop's still frame. Desktop's preview also has Open in default app,
 which opens what will be sent (the original when unedited, otherwise the prepared
-edited file, \"Available when your edit is ready\" while it prepares). On web
+edited file, "Available when your edit is ready" while it prepares). On web
 phones the editor takes over the preview's history entry, so Back closes it.
 
 - **Crop** with corner and edge handles (drag inside to move; arrow keys nudge on
@@ -1853,8 +1877,8 @@ profile card composer, which uploads at Send, applies the edit when it prepares
 the file. Edit is hidden while a send carrying the files is pending.
 
 **Never the unedited file.** An edit that cannot be applied (undecodable image, no
-H.264 encoder, failed transcode) fails the tile with \"Couldn’t apply your
-edits.\" and Retry, rather than uploading the original. Send retries it once and
+H.264 encoder, failed transcode) fails the tile with "Couldn’t apply your
+edits." and Retry, rather than uploading the original. Send retries it once and
 never sends the message without it.
 
 **The model** (`apps/web/src/chat/edit.ts`, mirrored by each client): quarter
@@ -2074,7 +2098,7 @@ Clicking a sent image or video opens it almost full screen inside the app on eve
 client (`MediaViewer.tsx`, `MediaViewer.kt`, the `AttachmentViews.swift` viewer,
 `viewer.rs`). The viewer holds that message's ready images and videos in order,
 starting at the one clicked: arrows, Left/Right or a swipe move between them (no
-wrap) with an \"n / m\" counter. Images show the preview until the original loads,
+wrap) with an "n / m" counter. Images show the preview until the original loads,
 zoom with double-click/tap, pinch or Ctrl+scroll, and pan while zoomed; animated
 GIF/WebP play. Videos autoplay with sound and pause when you move away or close;
 `animated` videos loop muted. Inline videos on web and Windows also offer **Copy
@@ -2098,7 +2122,7 @@ so the app stays Apache-2.0). `build.sh` and `build.ps1` download its
 is a new release revision and a new pin. The app uses it to:
 
 - compress videos before upload with the shared rules, reporting
-  \"Compressing… N%\" on the draft chip; any failure uploads the original;
+  "Compressing… N%" on the draft chip; any failure uploads the original;
 - play videos in the viewer: one FFmpeg decodes RGBA frames into a texture,
   another decodes 48 kHz stereo PCM for rodio, and audio is the clock. FFmpeg has
   no TLS, so it streams the signed CDN URL through a loopback range proxy
@@ -2228,8 +2252,8 @@ library and files; desktop web, the Mac and Rust desktop offer one unfiltered
 
 - **Width**: mobile drawers reach both window edges; controls keep safe-area
   padding. Android and touch web do not cap the width on tablets or landscape.
-- **Limit line**: nothing below the limit. At 10 files it shows only \"Remove a
-  file to add another.\" The drawer and menu stay openable; choosing anything then
+- **Limit line**: nothing below the limit. At 10 files it shows only "Remove a
+  file to add another." The drawer and menu stay openable; choosing anything then
   shakes the line sideways (4 px, `--motion-slow`, none under reduced motion) and
   buzzes on phones instead of opening a picker.
 - **iPhone** (`UIKitAttachDrawer.swift`): the composer's drawer docks in the
@@ -2251,7 +2275,7 @@ library and files; desktop web, the Mac and Rust desktop offer one unfiltered
   (`AttachDrawerQueue`). Tapping again or removing the chip deselects. At the
   limit other tiles dim. In a sheet, a floating Send sends once uploads settle. The bar holds
   Photos and Files. Access is asked when the drawer first opens
-  (`NSPhotoLibraryUsageDescription`); limited access shows \"Manage\"
+  (`NSPhotoLibraryUsageDescription`); limited access shows "Manage"
   (`presentLimitedLibraryPicker`; the automatic limited-access alert is off);
   denied access offers Settings, the system Photos picker and the camera
   (`UIImagePickerController`, `NSCameraUsageDescription`).
@@ -2263,13 +2287,13 @@ library and files; desktop web, the Mac and Rust desktop offer one unfiltered
   tap toggles. The profile composer and picture choosers use a bottom
   sheet. Both read MediaStore. It asks when first opened: `READ_MEDIA_IMAGES` and
   `READ_MEDIA_VIDEO`, plus `READ_MEDIA_VISUAL_USER_SELECTED` on Android 14+
-  (partial access, with \"Manage\"), or `READ_EXTERNAL_STORAGE` up to Android 12.
+  (partial access, with "Manage"), or `READ_EXTERNAL_STORAGE` up to Android 12.
   Without access it offers Settings, the system photo picker and the camera. The
   camera tile uses `TakePicture`/`CaptureVideo` into the FileProvider cache (no
   `CAMERA` permission). Drafts map back to tiles by `pickedUri`.
-- **Web**: desktop `+` opens a menu with \"Upload a file\". Touch layouts open a
+- **Web**: desktop `+` opens a menu with "Upload a file". Touch layouts open a
   bottom sheet with Camera (`capture`), Photos and videos, and Files.
-- **Rust desktop** (`attach_drawer.rs`): a menu above `+` with \"Upload a file\".
+- **Rust desktop** (`attach_drawer.rs`): a menu above `+` with "Upload a file".
   Profile messages add Paste from clipboard.
 
 Phones show four tiles across (more on wider screens). Holding a tile opens a

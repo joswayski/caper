@@ -189,6 +189,12 @@ public final class VoiceClient {
             if let left = voiceSpace, left != space { onLeftSpace?(left) }
             voiceSpace = space
             updateRing()
+            #if os(iOS)
+            // The broadcast extension can reach the app only while you're in a call.
+            if phase == .connected, Self.canShareScreen {
+                broadcastListener.start { [weak self] connection in Task { await self?.startBroadcastShare(connection) } }
+            } else { broadcastListener.stop() }
+            #endif
         }
     }
     /// The space whose voice you just left, so its rail activity can catch up.
@@ -300,13 +306,19 @@ public final class VoiceClient {
     private(set) var screenVideo: [String: RTCVideoTrack] = [:]
     /// Local video track of your own active screen share, for live self-preview.
     public private(set) var ownScreenVideo: RTCVideoTrack?
-    /// Whether this Mac can share: shares need ScreenCaptureKit's picker. iPhone and iPad watch only.
+    /// Whether this device can share: the Mac through ScreenCaptureKit's picker,
+    /// iPhone and iPad through the broadcast extension, in builds that embed it.
     public static var canShareScreen: Bool {
         #if os(macOS)
         true
         #else
-        false
+        broadcastExtension != nil && BroadcastFrames.socketPath != nil
         #endif
+    }
+
+    /// The broadcast upload extension's bundle ID, which the system picker offers.
+    public static var broadcastExtension: String? {
+        (Bundle.main.object(forInfoDictionaryKey: BroadcastFrames.extensionKey) as? String).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private let api: APIClient
@@ -326,6 +338,9 @@ public final class VoiceClient {
     /// The newest roster, replayed when watching starts or stops.
     private var lastSnapshot: VoiceSnapshot?
     private var share: ShareSession?
+    #if os(iOS)
+    private let broadcastListener = BroadcastListener()
+    #endif
     private var pollTask: Task<Void, Never>?
     private var pollRetryTask: Task<Void, Never>?
     private var controlFailedSince: ContinuousClock.Instant?
@@ -1024,7 +1039,8 @@ public final class VoiceClient {
     /// Shares a display, window or app chosen in the system picker. Returns
     /// once the share is live, refused, or the picker was closed. The Mac
     /// shares without the computer's sound: the call's audio device carries
-    /// only the microphone. iPhone and iPad only watch.
+    /// only the microphone. iPhone and iPad start sharing from the system's
+    /// broadcast picker instead (`startBroadcastShare`).
     public func startScreenShare() async {
         #if os(macOS)
         guard phase == .connected, share == nil, streamAllowed, let settings = screenShareSettings,
@@ -1038,7 +1054,7 @@ public final class VoiceClient {
         // Closing the picker is not an error.
         guard let filter = await capture.pick() else { capture.stop(); return }
         guard generation == attempt, self.peer === peer, phase == .connected, share == nil else { capture.stop(); return }
-        let session = ShareSession { capture.stop() }
+        let session = ShareSession { _ in capture.stop() }
         share = session
         screenShare = OwnScreenShare()
         // The system's Stop sharing, or the shared window closing.
@@ -1053,6 +1069,45 @@ public final class VoiceClient {
         }
         guard share === session, generation == attempt else { return }
         screenShareNotice = "Your screen is shared without sound: the Mac app can’t send your computer’s sound yet."
+        await publishScreenShare(session, source: source, factory: factory, peer: peer, token: token,
+                                 channelID: callChannelID, settings: settings, attempt: attempt)
+        #endif
+    }
+
+    #if os(iOS)
+    /// The broadcast extension connected after you chose Caper in the system's
+    /// broadcast picker: shares its frames, or tells it why it can't, which the
+    /// system shows. Shares without sound, as the Mac does.
+    private func startBroadcastShare(_ connection: BroadcastConnection) async {
+        guard phase == .connected, share == nil, let settings = screenShareSettings,
+              let factory, let peer, let token else {
+            connection.finish(share != nil ? "You’re already sharing your screen." : BroadcastFrames.noCall)
+            return
+        }
+        guard streamAllowed else { connection.finish("You don’t have permission to share your screen here."); return }
+        guard settings.maxShares > 0 else { connection.finish("Screen sharing is turned off."); return }
+        let attempt = generation
+        let callChannelID = channelID
+        let source = factory.videoSource(forScreenCast: true)
+        let session = ShareSession { reason in connection.finish(reason ?? BroadcastFrames.ended) }
+        share = session
+        screenShare = OwnScreenShare()
+        // The system's Stop, from the status bar or Control Center.
+        connection.ended = { [weak self, weak session] in
+            guard let self, let session, self.share === session else { return }
+            Task { await self.stopScreenShare() }
+        }
+        connection.start(source: source, maxHeight: settings.maxHeight, frameRate: settings.maxFrameRate)
+        screenShareNotice = "Your screen is shared without sound: Caper can’t send this device’s sound yet."
+        await publishScreenShare(session, source: source, factory: factory, peer: peer, token: token,
+                                 channelID: callChannelID, settings: settings, attempt: attempt)
+    }
+    #endif
+
+    /// Sends a running capture as the call's screen track at the API's caps.
+    private func publishScreenShare(_ session: ShareSession, source: RTCVideoSource, factory: RTCPeerConnectionFactory,
+                                    peer: RTCPeerConnection, token: String, channelID callChannelID: String?,
+                                    settings: ScreenShareSettings, attempt: Int) async {
         do {
             try await acquireSignaling(generation: attempt, peer: peer)
             defer { releaseSignaling(generation: attempt, peer: peer) }
@@ -1094,17 +1149,20 @@ public final class VoiceClient {
             screenShare?.published = true
             scheduleShareCheck(session)
         } catch {
-            if share === session { endScreenShare(); screenShareNotice = nil }
-            guard generation == attempt, self.peer === peer else { return }
+            var refusal: String?
             if let failure = error as? APIError, (failure.status < 500 && failure.status != 408) || failure.isApiDraining {
-                self.error = Self.shareRefusal(failure)
+                refusal = Self.shareRefusal(failure)
+            }
+            if share === session { endScreenShare(reason: refusal); screenShareNotice = nil }
+            guard generation == attempt, self.peer === peer else { return }
+            if let refusal {
+                self.error = refusal
             } else if !(error is CancellationError) {
                 // A provider failure ended this participant on the server, as
                 // after a failed microphone publication.
                 scheduleReconnect(generation: attempt)
             }
         }
-        #endif
     }
 
     /// What a refused share tells you: the server's limit and switch wording, else Caper's.
@@ -1121,7 +1179,7 @@ public final class VoiceClient {
     public func stopScreenShare(notice: String? = nil) async {
         guard let session = share else { return }
         let published = session.publishedAt != nil
-        endScreenShare()
+        endScreenShare(reason: notice)
         screenShareNotice = notice
         // An unpublished share is rolled back by its own start.
         guard published, phase == .connected, let token else { return }
@@ -1161,10 +1219,19 @@ public final class VoiceClient {
         guard let settings = screenShareSettings else { return }
         session.timer?.cancel()
         screenShare?.checkDeadline = nil
+        #if os(iOS)
+        ShareCheckNotice.remove()
+        #endif
         session.timer = Task { [weak self, weak session] in
             try? await Task.sleep(for: .seconds(settings.checkAfterSeconds))
             guard !Task.isCancelled, let self, let session, self.share === session else { return }
-            self.screenShare?.checkDeadline = Date().addingTimeInterval(settings.answerWithinSeconds)
+            let deadline = Date().addingTimeInterval(settings.answerWithinSeconds)
+            self.screenShare?.checkDeadline = deadline
+            #if os(iOS)
+            // Sharing usually puts another app in front, so the question also
+            // arrives as a notification with Keep sharing and Stop sharing.
+            ShareCheckNotice.post(detail: ScreenSharePresentation.checkDetail(deadline: deadline, now: Date()))
+            #endif
             try? await Task.sleep(for: .seconds(settings.answerWithinSeconds))
             guard !Task.isCancelled, self.share === session else { return }
             await self.stopScreenShare(notice: "Your screen share stopped because nobody answered “Still sharing?”.")
@@ -1173,11 +1240,15 @@ public final class VoiceClient {
 
     /// Stops local capture and retires the share's sender without renegotiating:
     /// the server closes its MID, and later offers list it as inactive.
-    private func endScreenShare() {
+    /// `reason` is what the iPhone's broadcast extension shows as it stops.
+    private func endScreenShare(reason: String? = nil) {
         guard let session = share else { return }
         share = nil; screenShare = nil; ownScreenVideo = nil
         session.timer?.cancel()
-        session.stopCapture()
+        #if os(iOS)
+        ShareCheckNotice.remove()
+        #endif
+        session.stopCapture(reason)
         if let transceiver = session.transceiver, !transceiver.isStopped {
             transceiver.sender.track = nil
             var directionError: NSError?
@@ -1907,13 +1978,13 @@ public final class VoiceClient {
 }
 
 /// Your running screen share: its sender, when the server accepted it, and its
-/// "Still sharing?" timer. `stopCapture` ends the platform capture.
+/// "Still sharing?" timer. `stopCapture` ends the platform capture, with why.
 @MainActor private final class ShareSession {
     var transceiver: RTCRtpTransceiver?
     var publishedAt: Date?
     var timer: Task<Void, Never>?
-    let stopCapture: @MainActor () -> Void
-    init(stopCapture: @escaping @MainActor () -> Void) { self.stopCapture = stopCapture }
+    let stopCapture: @MainActor (String?) -> Void
+    init(stopCapture: @escaping @MainActor (String?) -> Void) { self.stopCapture = stopCapture }
 }
 
 private struct TurnRequest: Encodable { let generation: String }

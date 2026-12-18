@@ -15,11 +15,14 @@ packages:
     exactVersion: 1.6.0
 # The Share extensions join only when switched on (docs/media.md, "Sharing into
 # Caper"): the iPhone one needs its bundle ID and App Group registered first.
+# So does the iPhone screen-sharing extension (docs/media.md, "Screen sharing").
 include:
   - path: share-macos.yml
     enable: ${CAPER_MAC_SHARE_EXTENSION}
   - path: share-ios.yml
     enable: ${CAPER_IOS_SHARE_EXTENSION}
+  - path: broadcast-ios.yml
+    enable: ${CAPER_IOS_BROADCAST_EXTENSION}
 configFiles:
   Release: .build/SourceRevision.xcconfig
 settings:
@@ -346,7 +349,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
       configs:
-        # share-ios.yml sets CAPER_ENTITLEMENTS_SUFFIX to -Share, adding its App Group.
+        # share-ios.yml and broadcast-ios.yml set CAPER_ENTITLEMENTS_SUFFIX to -Share, adding their App Group.
         Debug:
           CAPER_APNS_ENVIRONMENT: development
           CODE_SIGN_ENTITLEMENTS: Configuration/iOS-Debug$(CAPER_ENTITLEMENTS_SUFFIX).entitlements
@@ -415,6 +418,7 @@ targets:
       - Tests/CaperCoreTests/DraftLinkTests.swift
       - Tests/CaperCoreTests/FileDropTests.swift
       - Tests/CaperCoreTests/ShareInboxTests.swift
+      - Tests/CaperCoreTests/BroadcastFramesTests.swift
       - Tests/CaperCoreTests/AttachmentEditTests.swift
       - Tests/CaperCoreTests/AttachmentTests.swift
       - Tests/CaperCoreTests/MessageGroupingTests.swift

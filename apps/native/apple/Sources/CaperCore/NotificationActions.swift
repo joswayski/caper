@@ -14,8 +14,12 @@ enum NotificationActions {
         let reply = UNTextInputNotificationAction(identifier: reply, title: "Reply", options: [],
                                                   textInputButtonTitle: "Send", textInputPlaceholder: "Reply")
         let read = UNNotificationAction(identifier: read, title: "Mark as read", options: [])
-        center.setNotificationCategories([UNNotificationCategory(identifier: category, actions: [reply, read],
-                                                                 intentIdentifiers: [], options: [])])
+        var categories: Set<UNNotificationCategory> = [UNNotificationCategory(identifier: category, actions: [reply, read],
+                                                                              intentIdentifiers: [], options: [])]
+        #if os(iOS)
+        categories.insert(ShareCheckNotice.notificationCategory)
+        #endif
+        center.setNotificationCategories(categories)
     }
 
     /// Messages only: never invitations, message requests or voice.
