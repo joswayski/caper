@@ -536,11 +536,13 @@ import QuartzCore
                 _ = self.model.chat.discardRejected()
             }
         }
-        timeline.visibleMessagesChanged = { [weak self] ids in
-            guard let self, self.inThread, self.visibleReplyIDs != ids else { return }
-            self.visibleReplyIDs = ids
-            // Model observations never run inside the timeline's layout pass.
-            DispatchQueue.main.async { [weak self] in self?.acknowledgeVisibleThread() }
+        if inThread {
+            timeline.visibleMessagesChanged = { [weak self] ids in
+                guard let self, self.inThread, self.visibleReplyIDs != ids else { return }
+                self.visibleReplyIDs = ids
+                // Model observations never run inside the timeline's layout pass.
+                DispatchQueue.main.async { [weak self] in self?.acknowledgeVisibleThread() }
+            }
         }
         timeline.messageMenu = { [weak self] message, anchor in self?.messageMenu(message, anchor: anchor) }
         timeline.messageAction = { [weak self] message, action, anchor in self?.messageAction(message, action: action, anchor: anchor) }

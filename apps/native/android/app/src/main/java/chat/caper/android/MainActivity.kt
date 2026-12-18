@@ -4479,13 +4479,20 @@ internal fun followScroll(follow: TimelineFollow, ready: Boolean, now: FollowFra
             width = currentWidth
             height = visible
             // A shown row measured taller (embeds arriving, a card loading after opening) pushes the end down.
-            val grew = info.visibleItemsInfo.any { item -> sizes[item.key]?.let { item.size > it } == true }
-            sizes = info.visibleItemsInfo.associate { it.key to it.size }
+            val scrolling = list.isScrollInProgress
+            val grew = if (scrolling) {
+                if (sizes.isNotEmpty()) sizes = emptyMap()
+                false
+            } else {
+                val g = info.visibleItemsInfo.any { item -> sizes[item.key]?.let { item.size > it } == true }
+                sizes = info.visibleItemsInfo.associate { it.key to it.size }
+                g
+            }
             val live = follow.settled && follow.last?.historical == false && info.totalItemsCount > 0
-            if (live && near && (shrank || grew && !list.isScrollInProgress && !info.nearBottom(0))) {
+            if (live && near && (shrank || grew && !scrolling && !info.nearBottom(0))) {
                 displacement.clear()
                 list.requestScrollToItem(info.totalItemsCount - 1, PAST_END)
-            } else if (delta != 0 && !(live && near) && follow.settled && info.totalItemsCount > 0 && !list.isScrollInProgress) {
+            } else if (delta != 0 && !(live && near) && follow.settled && info.totalItemsCount > 0 && !scrolling) {
                 displacement.clear()
                 list.dispatchRawDelta(delta.toFloat())
             } else {
@@ -6031,8 +6038,10 @@ internal fun messageText(
             addLink(LinkAnnotation.Clickable(SpoilerReveal, HiddenSpoiler) { reveal(index) }, start, end)
         }
     }
-    val built = toAnnotatedString().text
-    quotes.forEach { addQuoteBlock(built, renderedOffset(it.first), renderedOffset(it.last + 1)) }
+    if (quotes.isNotEmpty()) {
+        val built = toAnnotatedString().text
+        quotes.forEach { addQuoteBlock(built, renderedOffset(it.first), renderedOffset(it.last + 1)) }
+    }
     openHistory?.let { history ->
         append(" ")
         withLink(LinkAnnotation.Clickable("edited", EditedMarker) { history() }) { append("(edited)") }

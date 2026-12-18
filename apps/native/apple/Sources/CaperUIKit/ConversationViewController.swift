@@ -125,6 +125,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     /// Blocked messages the reader chose to show, in memory only.
     private var revealedBlocked: Set<String> = []
     private var edge: TimelineEdge?
+    private var lastEdge: TimelineEdge?
+    private var lastNewerLoading = false
     /// The conversation whose rows are shown, and whether it is the live one.
     private var shownKey: String?
     /// The conversation whose whole loaded page is shown, not just its first window.
@@ -1125,7 +1127,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
             case let .row(id): return rows[id] != nextRows[id]
             case let .day(day): return days[day] != nextDays[day]
             case let .blocked(run): return blockedRuns[run] != nextRuns[run]
-            case .edge, .newer: return true
+            case .edge: return edge != lastEdge
+            case .newer: return newerLoading != lastNewerLoading
             case .newMessages: return false
             }
         }
@@ -1136,6 +1139,8 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         rows = nextRows
         days = nextDays
         blockedRuns = nextRuns
+        lastEdge = edge
+        lastNewerLoading = newerLoading
         shownKey = key
         self.live = live
         arriving.formUnion(appended)
@@ -1182,6 +1187,9 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
     private func refreshUnreadBanner() {
         let chat = model.chat
         guard live, !chat.hasNewer, !chat.loading else { return unreadBanner.update(nil) }
+        if unreadDivider == nil, model.unreadBannerSnapshot == nil {
+            return unreadBanner.update(nil)
+        }
         let index = newMessagesPath == nil ? nil : unreadDivider?.index
         let top = collection.contentOffset.y + collection.adjustedContentInset.top
         let above = newMessagesPath

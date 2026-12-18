@@ -486,43 +486,59 @@ impl Row {
         }
         let text = self.markup.plain();
         let files = self.content.attachments.len() + usize::from(self.content.gif.is_some());
-        let mut parts = vec![self.author.clone()];
-        if self.person.admin && !self.person.is_guest {
-            parts.push("Admin".to_owned());
-        }
-        parts.push(self.time.clone());
         let text = text.trim();
-        parts.extend((!text.is_empty()).then(|| text.to_owned()));
+        let mut out = String::with_capacity(self.author.len() + self.time.len() + text.len() + 32);
+        let push = |out: &mut String, part: &str| {
+            if part.is_empty() {
+                return;
+            }
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(part);
+        };
+        push(&mut out, &self.author);
+        if self.person.admin && !self.person.is_guest {
+            push(&mut out, "Admin");
+        }
+        push(&mut out, &self.time);
+        push(&mut out, text);
         if text.is_empty() {
             // Nothing else speaks for the files, so name them: "Image ·
             // picture.png"; a hidden spoiler keeps its name hidden.
-            parts.extend(self.content.attachments.iter().map(|(file, hidden)| {
+            for (file, hidden) in &self.content.attachments {
                 use caper_client::model::AttachmentKind;
+                if file.voice {
+                    push(&mut out, "Voice message");
+                    continue;
+                }
                 let kind = match file.kind {
-                    _ if file.voice => return "Voice message".to_owned(),
                     AttachmentKind::Image => "Image",
                     AttachmentKind::Video => "Video",
                     AttachmentKind::Audio => "Audio",
                     AttachmentKind::File => "File",
                 };
                 if *hidden {
-                    format!("Spoiler {}", kind.to_lowercase())
+                    push(&mut out, &format!("Spoiler {}", kind.to_lowercase()));
                 } else {
-                    format!("{kind} · {}", file.name)
+                    push(&mut out, &format!("{kind} · {}", file.name));
                 }
-            }));
-            parts.extend(self.content.gif.is_some().then(|| "GIF".to_owned()));
-        } else {
-            parts.extend(match files {
-                0 => None,
-                1 => Some("1 attachment".to_owned()),
-                n => Some(format!("{n} attachments")),
-            });
+            }
+            if self.content.gif.is_some() {
+                push(&mut out, "GIF");
+            }
+        } else if files == 1 {
+            push(&mut out, "1 attachment");
+        } else if files > 1 {
+            push(&mut out, &format!("{files} attachments"));
         }
-        parts.extend(self.edited.then(|| "edited".to_owned()));
-        parts.extend(self.pending.then(|| "sending".to_owned()));
-        parts.retain(|part| !part.is_empty());
-        parts.join(", ")
+        if self.edited {
+            push(&mut out, "edited");
+        }
+        if self.pending {
+            push(&mut out, "sending");
+        }
+        out
     }
 
     /// "⊘ N blocked messages — Show" for a run by blocked accounts.
@@ -1660,6 +1676,7 @@ struct Widgets {
     call_icon: gtk::Box,
     call_text: gtk::Label,
     call_time: gtk::Label,
+    root_classes: RefCell<Vec<&'static str>>,
     row: RefCell<Option<Rc<Row>>>,
 }
 
@@ -2106,6 +2123,7 @@ fn build_widgets() -> Widgets {
     // connector between them, as egui, web and Android do.
     let connector = gtk::DrawingArea::new();
     connector.set_can_target(false);
+    connector.set_visible(false);
     let swing = Rc::new(RefCell::new(Swing::default()));
     // A jump's highlight lies under the message, below its own wash, hover
     // and text; the message sizes the layer.
@@ -2223,6 +2241,7 @@ fn build_widgets() -> Widgets {
         thread_context,
         tools: slot,
         toolbar: RefCell::new(None),
+        root_classes: RefCell::new(vec!["message-row"]),
         row: RefCell::new(None),
     }
 }
@@ -2237,7 +2256,15 @@ fn toolbar(widgets: &Rc<Widgets>, images: &Images, handler: &Handler) {
         .as_ref()
         .map(|toolbar| toolbar.quick == quick_reactions);
     match current {
-        Some(true) => return,
+        Some(true) => {
+            if let (Some(toolbar), Some(row)) = (
+                widgets.toolbar.borrow().as_ref(),
+                widgets.row.borrow().as_ref(),
+            ) {
+                dress(toolbar, row);
+            }
+            return;
+        }
         Some(false) => {
             if let Some(stale) = widgets.toolbar.take() {
                 widgets.tools.remove(&stale.group);
@@ -2685,7 +2712,6 @@ fn align_join(widgets: &Widgets) {
 /// so; a blocked author's quote says only "Blocked message". Show more
 /// appears once the text runs past three lines.
 fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
-    widgets.connector.queue_draw();
     // A recycled row never saw the pointer leave its previous message.
     widgets.reply.remove_css_class("lit");
     {
@@ -2698,9 +2724,12 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     }
     let Some(quote) = &row.reply else {
         widgets.reply.set_visible(false);
+        widgets.connector.set_visible(false);
         return;
     };
     widgets.reply.set_visible(true);
+    widgets.connector.set_visible(true);
+    widgets.connector.queue_draw();
     widgets
         .quote_avatar
         .root
@@ -2932,7 +2961,13 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     {
         classes.push("menu-open");
     }
-    widgets.root.set_css_classes(&classes);
+    {
+        let mut prev_classes = widgets.root_classes.borrow_mut();
+        if *prev_classes != classes {
+            widgets.root.set_css_classes(&classes);
+            *prev_classes = classes;
+        }
+    }
     widgets
         .flash
         .show(row.focused.filter(|_| row.blocked_run.is_none()));
@@ -2993,14 +3028,17 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.avatar.set(images, &row.avatar);
     }
     widgets.author.set_label(&row.author);
-    if row.person.is_guest {
-        widgets.author.remove_css_class("clickable");
-        widgets.author.set_cursor_from_name(None);
-        widgets.avatar.root.set_cursor_from_name(None);
-    } else {
-        widgets.author.add_css_class("clickable");
-        widgets.author.set_cursor_from_name(Some("pointer"));
-        widgets.avatar.root.set_cursor_from_name(Some("pointer"));
+    let want_clickable = !row.person.is_guest;
+    if widgets.author.has_css_class("clickable") != want_clickable {
+        if want_clickable {
+            widgets.author.add_css_class("clickable");
+            widgets.author.set_cursor_from_name(Some("pointer"));
+            widgets.avatar.root.set_cursor_from_name(Some("pointer"));
+        } else {
+            widgets.author.remove_css_class("clickable");
+            widgets.author.set_cursor_from_name(None);
+            widgets.avatar.root.set_cursor_from_name(None);
+        }
     }
     widgets
         .admin
@@ -3214,7 +3252,14 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     widgets.tools.set_visible(row.offers.act);
     if let Some(toolbar) = widgets.toolbar.borrow().as_ref() {
-        dress(toolbar, row);
+        let engaged = widgets.root.has_css_class("active")
+            || widgets
+                .root
+                .state_flags()
+                .intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUS_WITHIN);
+        if engaged {
+            dress(toolbar, row);
+        }
     }
 }
 

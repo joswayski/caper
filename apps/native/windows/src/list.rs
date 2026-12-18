@@ -2857,20 +2857,18 @@ fn draw_content(
                     fill_round(dc, btn, RADIUS_SMALL, &g.brushes.hover);
                 }
                 stroke_round(dc, btn, RADIUS_SMALL, &g.brushes.border);
-                if let Ok(lbl) = g.layout(&gfx::wide("Copy"), &g.formats.file_detail, 44.0) {
-                    let m = gfx::metrics(&lbl);
-                    crate::text::draw(
-                        dc,
-                        &lbl,
-                        btn.left + (48.0 - m.widthIncludingTrailingWhitespace) / 2.0,
-                        btn.top + (18.0 - m.height) / 2.0,
-                        if copy_lit {
-                            &g.brushes.text
-                        } else {
-                            &g.brushes.muted
-                        },
-                    );
-                }
+                let (lbl, w, h) = &g.copy_label;
+                crate::text::draw(
+                    dc,
+                    lbl,
+                    btn.left + (48.0 - w) / 2.0,
+                    btn.top + (18.0 - h) / 2.0,
+                    if copy_lit {
+                        &g.brushes.text
+                    } else {
+                        &g.brushes.muted
+                    },
+                );
             }
         }
         // Inline code pills.

@@ -28,8 +28,13 @@ impl App {
             self.ui.unread.show(None);
             return;
         }
-        let channel = state.channel.clone().unwrap_or_default();
         let divider = state.rows.iter().position(|row| row.unread);
+        if divider.is_none() && state.unread_boundary.is_none() {
+            drop(state);
+            self.ui.unread.show(None);
+            return;
+        }
+        let channel = state.channel.clone().unwrap_or_default();
         let oldest_seq = state
             .timeline
             .messages()

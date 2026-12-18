@@ -115,23 +115,37 @@ private fun parseFencedBlocks(text: String): List<ParsedMessageBlock> {
     }
 }
 
-internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
-    val raw = CaperMobile.highlightCode(code, languageId)
-    if (raw.isEmpty()) return emptyList()
-    return buildList(raw.size / 3) {
-        for (i in raw.indices step 3) {
-            add(CodeToken(raw[i], raw[i + 1], raw[i + 2]))
+private val recentHighlights = RecentParses<List<CodeToken>>(
+    parse = { key ->
+        val split = key.indexOf(':')
+        val languageId = key.substring(0, split).toInt()
+        val code = key.substring(split + 1)
+        val raw = CaperMobile.highlightCode(code, languageId)
+        if (raw.isEmpty()) emptyList()
+        else buildList(raw.size / 3) {
+            for (i in raw.indices step 3) {
+                add(CodeToken(raw[i], raw[i + 1], raw[i + 2]))
+            }
         }
-    }
+    },
+    maxEntries = 64,
+)
+
+internal fun highlightCode(code: String, languageId: Int): List<CodeToken> {
+    if (code.isEmpty()) return emptyList()
+    return recentHighlights("$languageId:$code")
 }
 
 /**
- * Recent parse results keyed on exact text (LRU up to 256 entries) so visible
+ * Recent parse results keyed on exact text (LRU) so visible
  * chat timeline rows do not re-cross JNI on recomposition or scroll-back.
  */
-internal class RecentParses<T : Any>(private val parse: (String) -> T) {
-    private val entries = object : LinkedHashMap<String, T>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > 256
+internal class RecentParses<T : Any>(
+    private val parse: (String) -> T,
+    private val maxEntries: Int = 256,
+) {
+    private val entries = object : LinkedHashMap<String, T>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > maxEntries
     }
     operator fun invoke(text: String): T = synchronized(this) {
         entries[text] ?: parse(text).also { entries[text] = it }

@@ -10,14 +10,32 @@ extension NSAttributedString.Key {
 /// rounded, faintly glowing tint behind both, drawn by TextKit 2. The symbol is
 /// decoration: copying and VoiceOver read the message text without it.
 enum LinkPills {
+    private struct SymbolKey: Hashable {
+        let sizeTenths: Int
+        let tint: UIColor
+    }
+    @MainActor private static var symbolCache: [SymbolKey: UIImage] = [:]
+
+    @MainActor
+    private static func linkSymbol(size: CGFloat) -> UIImage? {
+        let tint = UIKitStyle.link
+        let key = SymbolKey(sizeTenths: Int((size * 10).rounded()), tint: tint)
+        if let cached = symbolCache[key] { return cached }
+        let configuration = UIImage.SymbolConfiguration(pointSize: size * 10 / 14)
+        guard let image = UIImage(systemName: "link", withConfiguration: configuration)?
+            .withTintColor(tint, renderingMode: .alwaysOriginal) else { return nil }
+        if symbolCache.count >= 32 { symbolCache.removeAll(keepingCapacity: true) }
+        symbolCache[key] = image
+        return image
+    }
+
+    @MainActor
     static func decorate(_ text: NSMutableAttributedString, size: CGFloat) {
         var links: [NSRange] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             if value != nil { links.append(range) }
         }
-        let configuration = UIImage.SymbolConfiguration(pointSize: size * 10 / 14)
-        guard !links.isEmpty, let symbol = UIImage(systemName: "link", withConfiguration: configuration)?
-            .withTintColor(UIKitStyle.link, renderingMode: .alwaysOriginal) else { return }
+        guard !links.isEmpty, let symbol = linkSymbol(size: size) else { return }
         // Back to front, so earlier ranges stay valid.
         for (occurrence, range) in links.enumerated().reversed() {
             let attachment = NSTextAttachment(image: symbol)

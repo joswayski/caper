@@ -7284,9 +7284,8 @@ public final class ChatModel {
         if type == "message.reactions" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
                   let reactionEvent = try? Self.eventDecoder.decode(MessageReactionsEvent.self, from: data),
-                  reactionEvent.isValid,
-                  let seq = ReactionEvent.sequence(event, channelID: eventChannelID),
-                  delivery.receive(seq: seq) else {
+                  reactionEvent.isValid, reactionEvent.channelId == eventChannelID,
+                  delivery.receive(seq: reactionEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID)
                 return
             }

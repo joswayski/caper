@@ -32,41 +32,47 @@ thread_local! {
     static CACHED_SPOILER_WASH: RefCell<Option<SpoilerWash>> = const { RefCell::new(None) };
 }
 
-fn theme_spans() -> ThemeSpans {
+fn with_theme_spans<R>(f: impl FnOnce(&ThemeSpans) -> R) -> R {
     crate::settings::with_active_theme(|theme| {
         CACHED_THEME_SPANS.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            if let Some((id, spans)) = slot.as_ref()
-                && *id == theme.id
-            {
-                return spans.clone();
+            let needs_refresh = slot.borrow().as_ref().is_none_or(|(id, _)| *id != theme.id);
+            if needs_refresh {
+                let is_light = theme.is_light();
+                let accent = &theme.accent.primary;
+                let primary = &theme.text.primary;
+                let border = &theme.borders.default;
+                let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
+                let code_bg = if is_light {
+                    theme.surfaces.composer.as_str()
+                } else {
+                    "#232329"
+                };
+                let spans = ThemeSpans {
+                    mention: format!(
+                        "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
+                    ),
+                    quiet_mention: format!(
+                        "background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""
+                    ),
+                    hidden: format!(
+                        "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
+                    ),
+                    revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
+                    inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
+                    is_light,
+                };
+                *slot.borrow_mut() = Some((theme.id.clone(), spans));
             }
-            let is_light = theme.is_light();
-            let accent = &theme.accent.primary;
-            let primary = &theme.text.primary;
-            let border = &theme.borders.default;
-            let reveal_bg = if is_light { "#0f172a" } else { "#ffffff" };
-            let code_bg = if is_light {
-                theme.surfaces.composer.as_str()
-            } else {
-                "#232329"
-            };
-            let spans = ThemeSpans {
-                mention: format!(
-                    "background=\"{accent}\" bgalpha=\"22%\" foreground=\"{primary}\" weight=\"500\" underline=\"none\""
-                ),
-                quiet_mention: format!("background=\"{accent}\" bgalpha=\"15%\" underline=\"none\""),
-                hidden: format!(
-                    "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
-                ),
-                revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
-                inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
-                is_light,
-            };
-            *slot = Some((theme.id.clone(), spans.clone()));
-            spans
+            let borrowed = slot.borrow();
+            let (_, spans) = borrowed.as_ref().expect("theme spans populated");
+            f(spans)
         })
     })
+}
+
+#[cfg(test)]
+fn theme_spans() -> ThemeSpans {
+    with_theme_spans(Clone::clone)
 }
 
 /// Clean understated link underline, matching web's `.chat-link`.
@@ -445,7 +451,10 @@ fn code_markup(code: &str, language: Language) -> String {
 /// `pieces` as GtkLabel markup. A hidden spoiler is one link over its
 /// text, without the links and pills inside it.
 fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
-    let spans = theme_spans();
+    with_theme_spans(|spans| markup_with_spans(pieces, revealed, spans))
+}
+
+fn markup_with_spans(pieces: &[Piece], revealed: &BTreeSet<usize>, spans: &ThemeSpans) -> String {
     let _ = spans.is_light;
     let mut out = String::new();
     // The hidden spoiler whose link is open.
@@ -543,23 +552,28 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
 /// (those wholly before `end`) drawn quietly: a reply quote and the
 /// "Replying to" excerpt.
 pub fn quiet_mentions(text: &str, end: usize, mentions: &[Mention]) -> String {
-    let quiet_mention = theme_spans().quiet_mention;
     let end = end.min(text.len());
-    let mut out = String::new();
-    let mut at = 0;
-    for (range, _) in caper_client::mentions::highlights(text, mentions) {
-        if range.end > end {
-            break;
-        }
-        out.push_str(&glib::markup_escape_text(&text[at..range.start]));
-        out.push_str(&format!(
-            "<span {quiet_mention}>{}</span>",
-            glib::markup_escape_text(&text[range.clone()])
-        ));
-        at = range.end;
+    if mentions.is_empty() || !text[..end].contains('@') {
+        return glib::markup_escape_text(&text[..end]).to_string();
     }
-    out.push_str(&glib::markup_escape_text(&text[at..end]));
-    out
+    with_theme_spans(|spans| {
+        let quiet_mention = spans.quiet_mention.as_str();
+        let mut out = String::new();
+        let mut at = 0;
+        for (range, _) in caper_client::mentions::highlights(text, mentions) {
+            if range.end > end {
+                break;
+            }
+            out.push_str(&glib::markup_escape_text(&text[at..range.start]));
+            out.push_str(&format!(
+                "<span {quiet_mention}>{}</span>",
+                glib::markup_escape_text(&text[range.clone()])
+            ));
+            at = range.end;
+        }
+        out.push_str(&glib::markup_escape_text(&text[at..end]));
+        out
+    })
 }
 
 type LinkHandler = Rc<dyn Fn(&gtk::Label, &str) -> glib::Propagation>;

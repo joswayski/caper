@@ -183,6 +183,7 @@ pub struct Gfx {
     pub wic: IWICImagingFactory,
     pub brushes: Brushes,
     pub formats: Formats,
+    pub copy_label: (IDWriteTextLayout, f32, f32),
     solids: std::cell::RefCell<std::collections::HashMap<u32, ID2D1SolidColorBrush>>,
     solids_alpha: std::cell::RefCell<std::collections::HashMap<(u32, u8), ID2D1SolidColorBrush>>,
 }
@@ -459,6 +460,9 @@ impl Gfx {
             for f in [&f.message, &f.composer] {
                 f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 15.0 * 1.35, 15.0 * 1.05)?;
             }
+            let copy_layout =
+                dwrite.CreateTextLayout(&wide("Copy"), &formats.file_detail, 44.0, 100_000.0)?;
+            let copy_metrics = metrics(&copy_layout);
             Ok(Self {
                 d2d,
                 dxgi,
@@ -469,6 +473,11 @@ impl Gfx {
                 wic,
                 brushes,
                 formats,
+                copy_label: (
+                    copy_layout,
+                    copy_metrics.widthIncludingTrailingWhitespace,
+                    copy_metrics.height,
+                ),
                 solids: Default::default(),
                 solids_alpha: Default::default(),
             })

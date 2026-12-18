@@ -58,6 +58,30 @@ import kotlinx.coroutines.delay
 import chat.caper.android.ui.ItemShape
 import chat.caper.android.ui.RadiusSmall
 
+private class MessagePillCache {
+    var lastResult: TextLayoutResult? = null
+    var lastUrlRanges: List<IntRange> = emptyList()
+    var lastSpoilers: List<AnnotatedString.Range<String>> = emptyList()
+    var urlRects: List<Rect> = emptyList()
+    var spoilerRects: List<Triple<IntRange, Boolean, List<Rect>>> = emptyList()
+
+    fun update(
+        result: TextLayoutResult,
+        urlRanges: List<IntRange>,
+        spoilers: List<AnnotatedString.Range<String>>,
+    ) {
+        if (lastResult === result && lastUrlRanges === urlRanges && lastSpoilers === spoilers) return
+        lastResult = result
+        lastUrlRanges = urlRanges
+        lastSpoilers = spoilers
+        urlRects = computePillRects(result, urlRanges)
+        spoilerRects = if (spoilers.isEmpty()) emptyList() else spoilers.map { spoiler ->
+            val range = spoiler.start until spoiler.end
+            Triple(range, spoiler.item == SPOILER_SHOWN, computePillRects(result, listOf(range)))
+        }
+    }
+}
+
 /**
  * Visual-only padding preserves source text, wrapping, selection and Compose's link semantics.
  * Also draws [QuoteBlock] bars and [SpoilerText] backgrounds; while a spoiler is hidden, TalkBack hears
@@ -72,7 +96,9 @@ import chat.caper.android.ui.RadiusSmall
     maxLines: Int = Int.MAX_VALUE,
     actions: List<CustomAccessibilityAction> = emptyList(),
 ) {
+    // Read only inside drawBehind so onTextLayout invalidates draw without triggering recomposition.
     var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val pillCache = remember { MessagePillCache() }
     val spoilers = remember(text) { text.getStringAnnotations(SpoilerText, 0, text.length) }
     val reveals = remember(text) {
         text.getLinkAnnotations(0, text.length).mapNotNull { link ->
@@ -81,15 +107,26 @@ import chat.caper.android.ui.RadiusSmall
             CustomAccessibilityAction(SPOILER_REVEAL_LABEL) { item.linkInteractionListener?.onClick(item); true }
         }
     }
+    val hasSpoilers = spoilers.isNotEmpty()
     // Web fades a revealed spoiler's background from the hidden one, over the fast motion token.
-    val still = reducedMotion()
-    val shown = remember(spoilers) { spoilers.filter { it.item == SPOILER_SHOWN }.map { it.start until it.end }.toSet() }
+    val still = if (hasSpoilers) reducedMotion() else true
+    val shown = remember(spoilers) {
+        if (spoilers.isEmpty()) emptySet()
+        else spoilers.filter { it.item == SPOILER_SHOWN }.map { it.start until it.end }.toSet()
+    }
     var previous by remember { mutableStateOf(shown) }
-    val revealing = remember { Animatable(1f) }
-    val arriving = remember(shown) { shown - previous }
-    LaunchedEffect(shown) {
-        previous = shown
-        if (arriving.isNotEmpty() && !still) { revealing.snapTo(0f); revealing.animateTo(1f, tween(MOTION_FAST, easing = EaseOut)) }
+    val revealing = remember(hasSpoilers) { if (hasSpoilers) Animatable(1f) else null }
+    val arriving = remember(shown) { if (shown.isEmpty()) emptySet() else shown - previous }
+    if (hasSpoilers) {
+        LaunchedEffect(shown) {
+            previous = shown
+            if (arriving.isNotEmpty() && !still) {
+                revealing?.snapTo(0f)
+                revealing?.animateTo(1f, tween(MOTION_FAST, easing = EaseOut))
+            }
+        }
+    } else if (previous.isNotEmpty()) {
+        previous = emptySet()
     }
     val described = if (reveals.isEmpty() && actions.isEmpty()) Modifier else Modifier.semantics {
         customActions = actions + reveals
@@ -100,31 +137,21 @@ import chat.caper.android.ui.RadiusSmall
             .filter { it.item is LinkAnnotation.Url }
             .map { it.start until it.end }
     }
-    val cachedUrlRects = remember(layout, urlRanges) {
-        val result = layout ?: return@remember emptyList()
-        computePillRects(result, urlRanges)
-    }
-    val cachedSpoilerRects = remember(layout, spoilers) {
-        val result = layout ?: return@remember emptyList()
-        spoilers.map { spoiler ->
-            val range = spoiler.start until spoiler.end
-            Triple(range, spoiler.item == SPOILER_SHOWN, computePillRects(result, listOf(range)))
-        }
-    }
     Text(
         text,
         modifier.then(described).drawBehind {
             val result = layout ?: return@drawBehind
+            pillCache.update(result, urlRanges, spoilers)
             // Until the fade starts, a just-revealed spoiler keeps its hidden colour rather than flashing.
-            for ((range, isShown, rects) in cachedSpoilerRects) {
+            for ((range, isShown, rects) in pillCache.spoilerRects) {
                 val spoilerTint = if (range !in arriving) {
                     if (isShown) SpoilerShown else Border
-                } else if (previous != shown) Border else lerp(Border, SpoilerShown, revealing.value)
+                } else if (previous != shown) Border else lerp(Border, SpoilerShown, revealing?.value ?: 1f)
                 drawCachedPills(rects, spoilerTint, 0f, 0f)
             }
             drawQuoteBars(result)
             // Clickable mentions/history deliberately do not receive the URL treatment.
-            drawCachedPills(cachedUrlRects, LinkBlue.copy(alpha = 0.10f), 2.dp.toPx(), 1.dp.toPx())
+            drawCachedPills(pillCache.urlRects, LinkBlue.copy(alpha = 0.10f), 2.dp.toPx(), 1.dp.toPx())
         },
         color = color, fontSize = fontSize, lineHeight = lineHeight,
         overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis, maxLines = maxLines,

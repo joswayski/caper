@@ -48,7 +48,7 @@ enum EmojiAutocomplete {
 
     /// The open `:` token with the caret at UTF-16 offset `caret`: its source range and visible query.
     static func token(_ text: String, caret: Int) -> (range: NSRange, query: String)? {
-        guard caret >= 0, caret <= text.utf16.count else { return nil }
+        guard caret >= 0, caret <= text.utf16.count, text.utf8.contains(0x3A) else { return nil }
         var source = text
         let token: [Int32] = source.withUTF8 { bytes in
             let token = caper_mobile_emoji_token(bytes.baseAddress, bytes.count, Int32(caret))
@@ -104,16 +104,22 @@ public enum ComposerAutocompleteMatch: Equatable {
 enum ComposerAutocomplete {
     static func match(text: String, selection: NSRange, markedText: Bool, mentions: MentionSource) -> ComposerAutocompleteMatch? {
         guard !markedText, selection.length == 0, selection.location <= text.utf16.count else { return nil }
-        let projection = MessageFormatting.projection(text)
-        let displayed = projection.runs.map(\.text).joined()
-        let caret = NSRange(location: projection.sourceIndices.filter { $0 < selection.location }.count, length: 0)
-        func original(_ range: NSRange) -> NSRange {
-            let start = projection.sourceIndices[range.location]
-            return NSRange(location: start, length: projection.sourceIndices[NSMaxRange(range) - 1] + 1 - start)
+        let hasAt = text.utf8.contains(0x40)
+        let hasColon = text.utf8.contains(0x3A)
+        guard hasAt || hasColon else { return nil }
+        if hasAt {
+            let projection = MessageFormatting.projection(text)
+            let displayed = projection.runs.map(\.text).joined()
+            let caret = NSRange(location: projection.displayed(selection.location), length: 0)
+            func original(_ range: NSRange) -> NSRange {
+                let start = projection.sourceIndices[range.location]
+                return NSRange(location: start, length: projection.sourceIndices[NSMaxRange(range) - 1] + 1 - start)
+            }
+            if let mention = MentionAutocomplete.match(text: displayed, selection: caret, markedText: false, source: mentions) {
+                return .mention(MentionAutocompleteMatch(replacementRange: original(mention.replacementRange), choices: mention.choices))
+            }
         }
-        if let mention = MentionAutocomplete.match(text: displayed, selection: caret, markedText: false, source: mentions) {
-            return .mention(MentionAutocompleteMatch(replacementRange: original(mention.replacementRange), choices: mention.choices))
-        }
+        guard hasColon else { return nil }
         return EmojiAutocomplete.match(text: text, selection: selection, markedText: false).map { .emoji($0) }
     }
 

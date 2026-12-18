@@ -30,27 +30,36 @@ extension NSAttributedString.Key {
 public final class DraftLinkLayoutManager: NSLayoutManager {
     static let iconAdvance: CGFloat = 14
 
-    /// Inspects attribute runs once to skip the per-attribute `enumerateAttribute`
+    /// Inspects attribute runs once in `range` to skip the per-attribute `enumerateAttribute`
     /// scans completely on plain-text cells (the common case during scrolling).
-    private static func backgroundFlags(in storage: NSTextStorage) -> UInt8 {
+    private static func backgroundFlags(in storage: NSTextStorage, range: NSRange) -> UInt8 {
         var flags: UInt8 = 0
-        guard storage.length > 0 else { return 0 }
-        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, _ in
+        guard range.length > 0 else { return 0 }
+        storage.enumerateAttributes(in: range, options: []) { attrs, _, stop in
             if attrs[.codeBlockFill] != nil { flags |= 1 }
             if attrs[.quoteBar] != nil { flags |= 2 }
             if attrs[.inlineCodeFill] != nil { flags |= 4 }
             if attrs[.spoilerFill] != nil { flags |= 8 }
             if attrs[.draftLink] != nil { flags |= 16 }
+            if flags == 31 { stop.pointee = true }
         }
         return flags
     }
 
     public override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage else {
+        guard let storage = textStorage, storage.length > 0 else {
             super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
             return
         }
-        let flags = Self.backgroundFlags(in: storage)
+        let visibleChars = NSIntersectionRange(
+            characterRange(forGlyphRange: glyphsToShow, actualCharacterRange: nil),
+            NSRange(location: 0, length: storage.length)
+        )
+        guard visibleChars.length > 0 else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        let flags = Self.backgroundFlags(in: storage, range: visibleChars)
         guard flags != 0 else {
             super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
             return
@@ -76,7 +85,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             context.saveGState()
             if (flags & 1) != 0 {
                 // Full-width recessed cards for fenced code blocks.
-                storage.enumerateAttribute(.codeBlockFill, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
+                storage.enumerateAttribute(.codeBlockFill, in: visibleChars) { value, characters, _ in
                     guard value != nil else { return }
                     let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
                     guard glyphs.length > 0 else { return }
@@ -105,7 +114,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             }
             if (flags & 2) != 0 {
                 context.setFillColor(border.cgColor)
-                storage.enumerateAttribute(.quoteBar, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
+                storage.enumerateAttribute(.quoteBar, in: visibleChars) { value, characters, _ in
                     guard value != nil else { return }
                     let glyphs = NSIntersectionRange(self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil), glyphsToShow)
                     guard glyphs.length > 0 else { return }
@@ -117,10 +126,10 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
                 }
             }
             if (flags & 4) != 0 {
-                self.fillRoundedRuns(.inlineCodeFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in inlineCodeBg }
+                self.fillRoundedRuns(.inlineCodeFill, in: storage, range: visibleChars, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in inlineCodeBg }
             }
             if (flags & 8) != 0 {
-                self.fillRoundedRuns(.spoilerFill, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { value in
+                self.fillRoundedRuns(.spoilerFill, in: storage, range: visibleChars, glyphsToShow: glyphsToShow, at: origin, context: context) { value in
                     #if os(iOS)
                     return (value as? UIColor)?.cgColor
                     #else
@@ -130,7 +139,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
             }
             if (flags & 16) != 0 {
                 let linkFill = color.withAlphaComponent(0.10).cgColor
-                self.fillRoundedRuns(.draftLink, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in linkFill }
+                self.fillRoundedRuns(.draftLink, in: storage, range: visibleChars, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in linkFill }
             }
             context.restoreGState()
         }
@@ -140,9 +149,9 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
 
     /// A rounded fill behind each line's part of every run carrying `key`,
     /// in the colour `fill` gives for the attribute's value.
-    private func fillRoundedRuns(_ key: NSAttributedString.Key, in storage: NSTextStorage, glyphsToShow: NSRange,
+    private func fillRoundedRuns(_ key: NSAttributedString.Key, in storage: NSTextStorage, range: NSRange, glyphsToShow: NSRange,
                                  at origin: CGPoint, context: CGContext, fill: (Any) -> CGColor?) {
-        storage.enumerateAttribute(key, in: NSRange(location: 0, length: storage.length)) { value, characters, _ in
+        storage.enumerateAttribute(key, in: range) { value, characters, _ in
             guard let value, let color = fill(value) else { return }
             context.setFillColor(color)
             let glyphs = self.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
@@ -229,18 +238,24 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
     }
 
     private func drawDecoratedGlyphs(_ glyphsToShow: NSRange, at origin: CGPoint) {
-        guard let storage = textStorage else {
+        guard let storage = textStorage, storage.length > 0 else {
+            super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        let visibleChars = NSIntersectionRange(
+            characterRange(forGlyphRange: glyphsToShow, actualCharacterRange: nil),
+            NSRange(location: 0, length: storage.length)
+        )
+        guard visibleChars.length > 0 else {
             super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
             return
         }
         var hasDraftLink = false
         var hasHiddenSpoiler = false
-        if storage.length > 0 {
-            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length), options: []) { attrs, _, stop in
-                if attrs[.draftLink] != nil { hasDraftLink = true }
-                if attrs[NativePresentation.hiddenSpoilerAttribute] != nil { hasHiddenSpoiler = true }
-                if hasDraftLink && hasHiddenSpoiler { stop.pointee = true }
-            }
+        storage.enumerateAttributes(in: visibleChars, options: []) { attrs, _, stop in
+            if attrs[.draftLink] != nil { hasDraftLink = true }
+            if attrs[NativePresentation.hiddenSpoilerAttribute] != nil { hasHiddenSpoiler = true }
+            if hasDraftLink && hasHiddenSpoiler { stop.pointee = true }
         }
         guard hasDraftLink || hasHiddenSpoiler else {
             super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
@@ -248,7 +263,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         }
         var starts: [Int] = []
         if hasDraftLink {
-            storage.enumerateAttribute(.draftLink, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            storage.enumerateAttribute(.draftLink, in: visibleChars) { value, range, _ in
                 // Marked-text input can split a decorated run while highlighting
                 // is deliberately paused. Only the character with reserved width
                 // owns an icon; never shift a suffix's first glyph over its neighbour.
@@ -289,7 +304,7 @@ public final class DraftLinkLayoutManager: NSLayoutManager {
         #endif
         if let context {
             context.saveGState()
-            fillRoundedRuns(NativePresentation.hiddenSpoilerAttribute, in: storage, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in cover }
+            fillRoundedRuns(NativePresentation.hiddenSpoilerAttribute, in: storage, range: visibleChars, glyphsToShow: glyphsToShow, at: origin, context: context) { _ in cover }
             context.restoreGState()
         }
     }

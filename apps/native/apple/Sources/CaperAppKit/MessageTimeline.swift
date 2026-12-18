@@ -640,7 +640,10 @@ enum PendingAction { case retry, edit, dismiss }
                 let footerWidth = min(180, max(0, width - 40))
                 footer.frame = NSRect(x: (width - footerWidth) / 2, y: lead + geometry.contentHeight + 8, width: footerWidth, height: 28)
             }
-            contentView.scroll(to: NSPoint(x: 0, y: offset()))
+            let nextY = offset()
+            if abs(contentView.bounds.origin.y - nextY) > 0.5 {
+                contentView.scroll(to: NSPoint(x: 0, y: nextY))
+            }
             reflectScrolledClipView(contentView)
             return needed
         }
@@ -664,12 +667,14 @@ enum PendingAction { case retry, edit, dismiss }
             lastAccessibilityChildren = childIDs
             document.setAccessibilityChildren(children)
         }
-        let visible = Set(needed.compactMap { index -> String? in
-            guard index < entries.count, case .message(let message) = entries[index] else { return nil }
-            let bottom = geometry.origin(of: index) + geometry.height(at: index)
-            return bottom > contentView.bounds.minY && bottom <= contentView.bounds.maxY - bottomReserve + 1 ? message.id : nil
-        })
-        visibleMessagesChanged?(visible)
+        if let visibleMessagesChanged {
+            let visible = Set(needed.compactMap { index -> String? in
+                guard index < entries.count, case .message(let message) = entries[index] else { return nil }
+                let bottom = geometry.origin(of: index) + geometry.height(at: index)
+                return bottom > contentView.bounds.minY && bottom <= contentView.bounds.maxY - bottomReserve + 1 ? message.id : nil
+            })
+            visibleMessagesChanged(visible)
+        }
         refreshJump()
         refreshDivider()
         recede()
@@ -1638,8 +1643,13 @@ enum PendingAction { case retry, edit, dismiss }
         avatarAction.isHidden = authorAction.isHidden
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
-        timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
-        timestamp.toolTip = NativePresentation.fullTime(message.createdAt)
+        if grouped && callLine == nil {
+            timestamp.stringValue = ""
+            timestamp.toolTip = nil
+        } else {
+            timestamp.stringValue = NativePresentation.time(message.createdAt, includingDate: inPins)
+            timestamp.toolTip = NativePresentation.fullTime(message.createdAt)
+        }
         joinIcon.isHidden = !isJoin
         if isJoin {
             let face = ensureJoinFace()

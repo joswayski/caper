@@ -40,8 +40,10 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -154,7 +156,13 @@ private val FORMAT_STYLE_BITS = intArrayOf(
     var pending by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
-    val transformed = remember(value.annotatedString, visualTransformation) { visualTransformation.filter(value.annotatedString) }
+    val transformedCache = remember {
+        object {
+            var annotated: AnnotatedString? = null
+            var transformation: VisualTransformation? = null
+            var result: TransformedText? = null
+        }
+    }
     /**
      * The selection with [style] (a [FormatStyle] bit) toggled through the shared toolbar logic, or null when it
      * can't be formatted without changing its text or a link, or would pass the 4,000-character limit.
@@ -167,16 +175,29 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         onValueChange(TextFieldValue(result.text, TextRange(result.start, result.end)))
     }
     val currentRanges by rememberUpdatedState(ranges)
-    val currentTransformed by rememberUpdatedState(transformed)
+    val currentAnnotated by rememberUpdatedState(value.annotatedString)
+    val currentTransformation by rememberUpdatedState(visualTransformation)
     LaunchedEffect(scroll.value, enabled) { pending?.cancel(); name = null }
     LaunchedEffect(value.text) { pending?.cancel(); name = null }
     LaunchedEffect(focused) { if (!focused) { pending?.cancel(); name = null } }
     DisposableEffect(Unit) { onDispose { pending?.cancel() } }
     fun at(point: Offset): Triple<Int, Int, String>? {
+        val activeRanges = currentRanges
+        if (activeRanges.isEmpty()) return null
         val result = layout ?: return null
-        val t = currentTransformed
+        val annotated = currentAnnotated
+        val transformation = currentTransformation
+        val t = if (transformedCache.annotated == annotated && transformedCache.transformation == transformation) {
+            transformedCache.result!!
+        } else {
+            transformation.filter(annotated).also {
+                transformedCache.annotated = annotated
+                transformedCache.transformation = transformation
+                transformedCache.result = it
+            }
+        }
         if (result.layoutInput.text.text != t.text.text) return null
-        return currentRanges.firstOrNull { range ->
+        return activeRanges.firstOrNull { range ->
             (range.first until range.second).any {
                 result.getBoundingBox(t.offsetMapping.originalToTransformed(it)).contains(point)
             }

@@ -946,7 +946,9 @@ impl Composer {
             d.splice(caret..caret, self.comp.iter().copied());
         }
         let layout = g.layout(&d, format, width)?;
-        crate::emoji::apply(&layout, &String::from_utf16_lossy(&d), size, 1.2)?;
+        if d.iter().any(|&u| u >= 128) {
+            crate::emoji::apply(&layout, &String::from_utf16_lossy(&d), size, 1.2)?;
+        }
         let (mut spoilers, mut quotes, mut codes) = (Vec::new(), Vec::new(), Vec::new());
         unsafe {
             if self.rich.is_some() {
