@@ -5,12 +5,14 @@
 //!
 //! The playout device pulls 10 ms at a time. The target delay follows the
 //! 95th percentile of recent arrival jitter, as libwebrtc's NetEq does.
-//! A missing packet with nothing after it is treated as late: concealment
-//! plays in its place without skipping it, which grows the delay. One with a
-//! later packet already here is lost: FEC or concealment replaces it. A
-//! buffer below its target stretches with one concealed frame per pull
-//! until it holds the target; one running long drops quiet 10 ms frames to
-//! catch up, and one that stays dry past `MAX_CONCEAL_MS` rebuffers.
+//! A packet missing when its turn comes is lost: the next packet's FEC
+//! rebuilds it when that packet is here (the target keeps one packet in
+//! reserve for this), otherwise concealment replaces it, and playout moves
+//! on either way. Moving on keeps the timeline intact; a late packet then
+//! counts as late and raises the target. A buffer a full packet below its
+//! target stretches with one concealed frame per pull; one running long
+//! drops quiet 10 ms frames to catch up, and one that stays dry past
+//! `MAX_CONCEAL_MS` rebuffers.
 
 use crate::audio::{FRAME, RATE};
 use std::collections::{BTreeMap, VecDeque};
@@ -160,7 +162,9 @@ impl JitterBuffer {
             self.next = self.packets.first_key_value().map(|(ts, _)| *ts);
         }
         let level = self.level_ms();
-        if level < self.target_ms && !self.packets.is_empty() {
+        // A packet's worth of hysteresis: one missing tail packet is loss
+        // that FEC or concealment covers, not a reason to add delay.
+        if level + 20 < self.target_ms && !self.packets.is_empty() {
             // Below target with audio still queued: the jitter estimate rose.
             // Play 10 ms of concealment ahead of the queue so the delay grows
             // before the next late packet, as NetEq's preemptive expand does.
@@ -210,11 +214,11 @@ impl JitterBuffer {
                 if self.concealed_run_ms >= MAX_CONCEAL_MS {
                     return;
                 }
-                // Nothing after it yet: probably late, not lost. Conceal
-                // without moving on, so it still plays when it comes.
+                // Nothing after it either: conceal and move on.
                 self.conceal();
                 self.stats.concealed_frames += 1;
                 self.concealed_run_ms += 10;
+                self.next = Some(next + FRAME as u64);
                 continue;
             };
             // A later packet is here, so this one is lost. In-band FEC in the
@@ -354,10 +358,10 @@ mod tests {
             .map(|i| (!(40..43).contains(&i)).then_some(i * 20))
             .collect();
         let (stats, _) = run(&schedule, 8_000.0);
-        // Packet 40 is due at 820 ms; nothing follows until packet 43 at
-        // 860, so four frames stretch. Then 40 and 41 are concealed (four
-        // frames) and 42 comes back from 43's FEC (two frames).
-        assert_eq!(stats.concealed_frames, 8, "{stats:?}");
+        // 40 and 41 are concealed (four frames) and 42 comes back from 43's
+        // FEC (two frames). Nothing stretches: the timeline stays intact.
+        assert_eq!(stats.concealed_frames, 4, "{stats:?}");
+        assert_eq!(stats.stretched_frames, 0, "{stats:?}");
         assert_eq!(stats.fec_frames, 2, "{stats:?}");
         assert_eq!(stats.rebuffers, 0, "{stats:?}");
         assert_eq!(stats.late, 0, "{stats:?}");

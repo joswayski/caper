@@ -45,6 +45,9 @@ pub struct PeerConfig {
     /// The host candidate's address; `None` uses the default route's.
     /// Tests pin loopback here.
     pub host_ip: Option<IpAddr>,
+    /// Benchmarks only: drop this percentage of media packets (SRTP and
+    /// SRTCP, never STUN or DTLS) in each direction, from a fixed seed.
+    pub simulated_loss_percent: u8,
 }
 
 #[derive(Debug)]
@@ -170,6 +173,7 @@ struct Inner {
     closed: bool,
     generation: u64,
     next_relay: u64,
+    loss: Option<(fastrand::Rng, u8)>,
 }
 
 pub struct Peer {
@@ -219,10 +223,10 @@ impl Peer {
             .enable_vp8(true)
             .enable_h264(true)
             .set_stats_interval(Some(Duration::from_secs(1)))
-            // Wait a little for reordered audio, not the default 15 packets:
-            // the jitter buffer above us conceals losses.
-            .set_reordering_size_audio(4)
-            .set_reordering_timeout_audio(Some(Duration::from_millis(60)));
+            // Release audio as it arrives. The jitter buffer orders packets
+            // by timestamp itself; holding packets behind a lost one (str0m's
+            // default) delays them past their playout time.
+            .set_reordering_size_audio(0);
         if let Some(start) = config.bwe_start {
             builder = builder.enable_bwe(Some(start));
         }
@@ -258,6 +262,12 @@ impl Peer {
                 closed: false,
                 generation: 0,
                 next_relay,
+                loss: (config.simulated_loss_percent > 0).then(|| {
+                    (
+                        fastrand::Rng::with_seed(7),
+                        config.simulated_loss_percent.min(100),
+                    )
+                }),
             }),
             Condvar::new(),
         ));
@@ -502,7 +512,19 @@ impl Inner {
         next
     }
 
+    /// Whether the simulated loss eats this datagram.
+    fn dropped(&mut self, data: &[u8]) -> bool {
+        let media = data.first().is_some_and(|b| (128..192).contains(b));
+        match &mut self.loss {
+            Some((rng, percent)) if media => rng.u8(..100) < *percent,
+            _ => false,
+        }
+    }
+
     fn transmit(&mut self, source: SocketAddr, destination: SocketAddr, data: &[u8], now: Instant) {
+        if self.dropped(data) {
+            return;
+        }
         if let Some(relay) = self
             .relays
             .iter_mut()
@@ -561,6 +583,9 @@ impl Inner {
     }
 
     fn receive(&mut self, source: SocketAddr, destination: SocketAddr, data: &[u8], now: Instant) {
+        if self.dropped(data) {
+            return;
+        }
         let Ok(receive) = Receive::new(Protocol::Udp, source, destination, data) else {
             return;
         };
