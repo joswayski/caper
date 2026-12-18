@@ -4915,45 +4915,61 @@ export default function Spaces({
     leaveRequest(request);
   };
   const directPeer = (conversation: PairConversation): BlockedAccount => ({ ...conversation.peer });
+  const directBridgeRef = useRef({
+    acceptRequest,
+    declineRequest,
+    unblock,
+  });
+  directBridgeRef.current.acceptRequest = acceptRequest;
+  directBridgeRef.current.declineRequest = declineRequest;
+  directBridgeRef.current.unblock = unblock;
+  const currentPairStatus = currentPair ? directStatus(currentPair) : undefined;
   // Keep blocking secondary: the name menu on phones and the profile menu elsewhere.
-  const directMenuItems = currentGroup ? (
-    <>
-      <button type="button" aria-haspopup="dialog" onClick={() => setGroupSettings(currentGroup)}>
-        <Users aria-hidden="true" />
-        Group settings
-      </button>
-      <button type="button" aria-haspopup="dialog" onClick={() => setLeavingGroup(currentGroup)}>
-        <LogOut aria-hidden="true" />
-        Leave group
-      </button>
-    </>
-  ) : currentPair && currentPair.peer.id !== account?.id && directBlocked ? (
-    <button type="button" onClick={() => void unblock(currentPair.peer.id)}>
-      <Ban aria-hidden="true" />
-      Unblock @{currentPair.peer.username}
-    </button>
-  ) : currentPair &&
-    currentPair.peer.id !== account?.id &&
-    !directBlocked &&
-    directCanBlock &&
-    directStatus(currentPair) !== "incoming" ? (
-    <button type="button" aria-haspopup="dialog" onClick={() => setBlockTarget(directPeer(currentPair))}>
-      <Ban aria-hidden="true" />
-      Block @{currentPair.peer.username}
-    </button>
-  ) : undefined;
-  const directActions =
-    !currentPair || currentPair.peer.id === account?.id ? undefined : directBlocked ? (
-      <BlockedBar conversation={currentPair} />
-    ) : directStatus(currentPair) === "incoming" ? (
-      <RequestBar
-        key={currentPair.id}
-        conversation={currentPair}
-        onAccept={() => acceptRequest(currentPair)}
-        onDecline={() => declineRequest(currentPair)}
-        onBlock={() => setBlockTarget(directPeer(currentPair))}
-      />
-    ) : undefined;
+  const directMenuItems = useMemo(
+    () =>
+      currentGroup ? (
+        <>
+          <button type="button" aria-haspopup="dialog" onClick={() => setGroupSettings(currentGroup)}>
+            <Users aria-hidden="true" />
+            Group settings
+          </button>
+          <button type="button" aria-haspopup="dialog" onClick={() => setLeavingGroup(currentGroup)}>
+            <LogOut aria-hidden="true" />
+            Leave group
+          </button>
+        </>
+      ) : currentPair && currentPair.peer.id !== account?.id && directBlocked ? (
+        <button type="button" onClick={() => void directBridgeRef.current.unblock(currentPair.peer.id)}>
+          <Ban aria-hidden="true" />
+          Unblock @{currentPair.peer.username}
+        </button>
+      ) : currentPair &&
+        currentPair.peer.id !== account?.id &&
+        !directBlocked &&
+        directCanBlock &&
+        currentPairStatus !== "incoming" ? (
+        <button type="button" aria-haspopup="dialog" onClick={() => setBlockTarget(directPeer(currentPair))}>
+          <Ban aria-hidden="true" />
+          Block @{currentPair.peer.username}
+        </button>
+      ) : undefined,
+    [currentGroup, currentPair, account?.id, directBlocked, directCanBlock, currentPairStatus],
+  );
+  const directActions = useMemo(
+    () =>
+      !currentPair || currentPair.peer.id === account?.id ? undefined : directBlocked ? (
+        <BlockedBar conversation={currentPair} />
+      ) : currentPairStatus === "incoming" ? (
+        <RequestBar
+          key={currentPair.id}
+          conversation={currentPair}
+          onAccept={() => directBridgeRef.current.acceptRequest(currentPair)}
+          onDecline={() => directBridgeRef.current.declineRequest(currentPair)}
+          onBlock={() => setBlockTarget(directPeer(currentPair))}
+        />
+      ) : undefined,
+    [currentPair, account?.id, directBlocked, currentPairStatus],
+  );
   const visitHistory = visitView?.history;
   const channel = visitView
     ? {
@@ -5614,6 +5630,8 @@ export default function Spaces({
     openGroupSettings: () => undefined as void,
     onVisitSent: () => undefined as void,
     openInvitePeople: () => undefined as void,
+    openChannel: (_spaceId?: string, _channelId?: string) => undefined as void,
+    joinPreviewChannel: (_spaceId: string, _channelId: string) => undefined as void,
   });
   chatBridgeRef.current.readDirect = readDirect;
   chatBridgeRef.current.readSpaceChannel = readSpaceChannel;
@@ -5647,7 +5665,22 @@ export default function Spaces({
     setInviteChannelId(channel?.id);
     setDialog("invite-people");
   };
+  chatBridgeRef.current.openChannel = (spaceId, channelId) => {
+    // A DM call's card opens its conversation.
+    const conversation = directs.find((item) => item.id === channelId);
+    if (conversation) openDirect(conversation);
+    else choose(spaceId ?? detail?.space.id, channelId);
+  };
+  chatBridgeRef.current.joinPreviewChannel = (spaceId, channelId) => {
+    void changeChannelMembership(() => joinChannel(spaceId, channelId)).catch((reason) =>
+      setMembershipError(errorMessage(reason)),
+    );
+  };
   const openInvitePeopleStable = useCallback(() => chatBridgeRef.current.openInvitePeople(), []);
+  const openChannelStable = useCallback(
+    (spaceId?: string, channelId?: string) => chatBridgeRef.current.openChannel(spaceId, channelId),
+    [],
+  );
   const readDirectStable = useCallback((seq: string) => chatBridgeRef.current.readDirect(seq), []);
   const readSpaceChannelStable = useCallback((seq: string) => chatBridgeRef.current.readSpaceChannel(seq), []);
   const markDirectUnreadStable = useCallback((seq: string) => chatBridgeRef.current.markDirectUnread(seq), []);
@@ -5685,6 +5718,133 @@ export default function Spaces({
     }
     return view?.detail ? detail?.members : undefined;
   }, [visitView, directView, currentGroup, account?.id, people, currentPair, view?.detail, detail?.members]);
+
+  const callSpaceProp = useMemo(
+    () => (detail ? { id: detail.space.id, name: detail.space.name, demo: detail.space.demo } : undefined),
+    [detail?.space.id, detail?.space.name, detail?.space.demo],
+  );
+  const callVoiceChannelsProp = useMemo(
+    () =>
+      detail
+        ? joinedChannels.map((item) => {
+            const access = channelAccess(channelBits(item, detail.space, account?.id));
+            return {
+              id: item.id,
+              name: item.name,
+              private: item.private,
+              connect: access.connect,
+              speak: access.speak,
+              stream: access.stream,
+            };
+          })
+        : [],
+    [detail, joinedChannels, account?.id],
+  );
+  const channelPermBits =
+    !visitView && !directView && channel && detail ? channelBits(channel, detail.space, account?.id) : undefined;
+  const currentDirectStatus = currentDirect ? directStatus(currentDirect) : undefined;
+  const currentDirectSelf = currentDirect ? isSelfDirect(currentDirect, account?.id) : false;
+  const callChannelProp = useMemo(() => {
+    if (visitView) {
+      return {
+        id: visitView.target.channelId,
+        name: visitHistory?.channel.name ?? "",
+        spaceName: visitHistory?.space.name ?? "",
+        direct: !!visitHistory?.channel.direct,
+        joined: true,
+        visitor: true,
+      };
+    }
+    if (!channel || !detail) return undefined;
+    return {
+      id: channel.id,
+      name: channel.name,
+      spaceName: detail.space.name,
+      spaceId: detail.space.id,
+      demo: detail.space.demo,
+      direct: !!directView,
+      directPeerId: currentPair?.peer.id,
+      directPeer: currentPair?.peer,
+      directGroup: currentGroup?.group,
+      team: currentPair?.peer.team,
+      callable:
+        !!currentDirect &&
+        currentDirectStatus === "accepted" &&
+        !directBlocked &&
+        !currentPair?.peer.team &&
+        !currentDirectSelf,
+      // An open request or a blocked DM replaces the composer.
+      joined: currentDirect ? !directLocked : channel.joined,
+      access: channelPermBits !== undefined ? channelAccess(channelPermBits) : undefined,
+    };
+  }, [
+    visitView,
+    visitHistory?.channel.name,
+    visitHistory?.space.name,
+    visitHistory?.channel.direct,
+    channel?.id,
+    channel?.name,
+    channel?.joined,
+    detail?.space.name,
+    detail?.space.id,
+    detail?.space.demo,
+    directView,
+    currentPair?.peer,
+    currentGroup?.group,
+    currentDirect,
+    currentDirectStatus,
+    directBlocked,
+    currentDirectSelf,
+    directLocked,
+    channelPermBits,
+  ]);
+  const callChannelActions = useMemo(() => {
+    if (visitView) return undefined;
+    if (currentDirect) return directActions;
+    if (channel?.joined === false && detail) {
+      const spaceId = detail.space.id;
+      const channelId = channel.id;
+      return (
+        <div className="channel-preview">
+          <div>
+            <strong>Preview</strong>
+            <span>
+              Join <strong>#{channel.name}</strong> to send messages and join voice.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="primary"
+            disabled={membershipPending}
+            onClick={() => chatBridgeRef.current.joinPreviewChannel(spaceId, channelId)}
+          >
+            {membershipPending ? "Joining…" : "Join channel"}
+          </button>
+          {membershipError && <p role="alert">{membershipError}</p>}
+        </div>
+      );
+    }
+    return undefined;
+  }, [
+    visitView,
+    currentDirect,
+    directActions,
+    channel?.joined,
+    channel?.id,
+    channel?.name,
+    detail?.space.id,
+    membershipPending,
+    membershipError,
+  ]);
+  const callComposerBanner = useMemo(
+    () =>
+      visitView ? undefined : currentDirect && currentDirectStatus === "outgoing" && !directLocked ? (
+        <p className="direct-waiting" role="status">
+          Waiting for @{currentPair?.peer.username} to accept. They’ll see your messages when they do.
+        </p>
+      ) : undefined,
+    [visitView, currentDirect, currentDirectStatus, directLocked, currentPair?.peer.username],
+  );
 
   shortcutKeys.current = () => undefined;
   if (loading) return <SpacesLoading />;
@@ -6639,9 +6799,6 @@ export default function Spaces({
     </div>
   );
 
-  // The open channel's permissions drive its composer, message actions and voice.
-  const spaceChannelBits = (item: Channel) => channelBits(item, detail.space, account?.id);
-
   return (
     <MessageLinkContext value={openMessageLinkStable}>
       {inboxPanel}
@@ -6654,96 +6811,18 @@ export default function Spaces({
         engaged={engaged}
         chatReadActive={!inboxOpen}
         onChatOnlineChange={onChatOnlineChange}
-        channel={
-          visitView
-            ? {
-                id: visitView.target.channelId,
-                name: visitHistory?.channel.name ?? "",
-                spaceName: visitHistory?.space.name ?? "",
-                direct: !!visitHistory?.channel.direct,
-                joined: true,
-                visitor: true,
-              }
-            : channel && {
-                id: channel.id,
-                name: channel.name,
-                spaceName: detail.space.name,
-                spaceId: detail.space.id,
-                demo: detail.space.demo,
-                direct: !!directView,
-                directPeerId: currentPair?.peer.id,
-                directPeer: currentPair?.peer,
-                directGroup: currentGroup?.group,
-                team: currentPair?.peer.team,
-                callable:
-                  !!currentDirect &&
-                  directStatus(currentDirect) === "accepted" &&
-                  !directBlocked &&
-                  !currentPair?.peer.team &&
-                  !isSelfDirect(currentDirect, account?.id),
-                // An open request or a blocked DM replaces the composer.
-                joined: currentDirect ? !directLocked : channel.joined,
-                access: directView ? undefined : channelAccess(spaceChannelBits(channel)),
-              }
-        }
+        channel={callChannelProp}
         stage={emptyStage || undefined}
-        space={{ id: detail.space.id, name: detail.space.name, demo: detail.space.demo }}
-        voiceChannels={joinedChannels.map((item) => {
-          const access = channelAccess(spaceChannelBits(item));
-          return {
-            id: item.id,
-            name: item.name,
-            private: item.private,
-            connect: access.connect,
-            speak: access.speak,
-            stream: access.stream,
-          };
-        })}
-        onOpenChannel={(spaceId, channelId) => {
-          // A DM call's card opens its conversation.
-          const conversation = directs.find((item) => item.id === channelId);
-          if (conversation) openDirect(conversation);
-          else choose(spaceId ?? detail.space.id, channelId);
-        }}
+        space={callSpaceProp}
+        voiceChannels={callVoiceChannelsProp}
+        onOpenChannel={openChannelStable}
         headerMenuItems={visitView ? undefined : directMenuItems}
         onOpenSearch={account && !embedded && !visitView ? openSearchStable : undefined}
         onPrefetchSearch={account && !embedded && !visitView ? prefetchSearchStable : undefined}
         searchOpen={searchOpen}
         onGroupSettings={!visitView && currentGroup ? openGroupSettingsStable : undefined}
-        channelActions={
-          visitView ? undefined : currentDirect ? (
-            directActions
-          ) : channel?.joined === false ? (
-            <div className="channel-preview">
-              <div>
-                <strong>Preview</strong>
-                <span>
-                  Join <strong>#{channel.name}</strong> to send messages and join voice.
-                </span>
-              </div>
-              <button
-                type="button"
-                className="primary"
-                disabled={membershipPending}
-                onClick={() =>
-                  void changeChannelMembership(() => joinChannel(detail.space.id, channel.id)).catch((reason) =>
-                    setMembershipError(errorMessage(reason)),
-                  )
-                }
-              >
-                {membershipPending ? "Joining…" : "Join channel"}
-              </button>
-              {membershipError && <p role="alert">{membershipError}</p>}
-            </div>
-          ) : undefined
-        }
-        composerBanner={
-          visitView ? undefined : currentDirect && directStatus(currentDirect) === "outgoing" && !directLocked ? (
-            <p className="direct-waiting" role="status">
-              Waiting for @{currentPair?.peer.username} to accept. They’ll see your messages when they do.
-            </p>
-          ) : undefined
-        }
+        channelActions={callChannelActions}
+        composerBanner={callComposerBanner}
         onBlockAuthor={blockAuthor}
         initialAccount={account}
         initialHistory={

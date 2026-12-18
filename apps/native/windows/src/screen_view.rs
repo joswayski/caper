@@ -756,14 +756,17 @@ unsafe fn render(hwnd: HWND) {
         let scale = view.scale.max(0.5);
         let cw = w_px as f32 / scale;
         let ch = h_px as f32 / scale;
-        let heading = view_heading(view);
-        let d = compute_dock(view);
         let full = view.restore.is_some();
         let show_dock = view.hud_visible || view.frame.is_none() || view.hover.is_some();
-        let res_text = view
-            .frame
-            .as_ref()
-            .map(|f| format!("{}\u{d7}{}", f.width, f.height));
+        let dock_state = show_dock.then(|| {
+            let heading = view_heading(view);
+            let d = compute_dock(view);
+            let res_text = view
+                .frame
+                .as_ref()
+                .map(|f| format!("{}\u{d7}{}", f.width, f.height));
+            (heading, d, res_text)
+        });
 
         let draw_result = gfx::draw(&surface, scale, |dc| {
             unsafe {
@@ -847,7 +850,7 @@ unsafe fn render(hwnd: HWND) {
             }
 
             // Floating Obsidian glass control dock.
-            if show_dock {
+            if let Some((heading, d, res_text)) = dock_state.as_ref() {
                 let (dx, dy, dw, dh) = d.dock;
                 let dock_r = rect(dx, dy, dx + dw, dy + dh);
                 let shadow =

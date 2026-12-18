@@ -266,16 +266,19 @@ impl VoiceSound {
     }
 }
 
-fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
+/// One shared sound player thread for voice chimes and Squishy Caper taps so
+/// both reuse a single audio output stream and idle-close timer.
+fn sound_player(sound: Option<(std::borrow::Cow<'static, [u8]>, f32)>) {
+    use std::borrow::Cow;
     use std::sync::OnceLock;
     use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
     const IDLE_CLOSE: Duration = Duration::from_secs(30);
-    static PLAYER: OnceLock<Sender<(&'static [u8], u16)>> = OnceLock::new();
+    static PLAYER: OnceLock<Sender<Option<(Cow<'static, [u8]>, f32)>>> = OnceLock::new();
     let player = PLAYER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(&'static [u8], u16)>();
+        let (tx, rx) = mpsc::channel::<Option<(Cow<'static, [u8]>, f32)>>();
         let _ = std::thread::Builder::new()
-            .name("caper-voice-chime".into())
+            .name("caper-sound-player".into())
             .spawn(move || {
                 while let Ok(mut next) = rx.recv() {
                     let Ok(mut stream) = rodio::OutputStreamBuilder::open_default_stream() else {
@@ -283,11 +286,10 @@ fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
                     };
                     stream.log_on_drop(false);
                     loop {
-                        let (bytes, percent) = next;
-                        if let Ok(chime) = rodio::Decoder::new(std::io::Cursor::new(bytes)) {
-                            stream
-                                .mixer()
-                                .add(rodio::Source::amplify(chime, f32::from(percent) / 100.0));
+                        if let Some((bytes, gain)) = next
+                            && let Ok(source) = rodio::Decoder::new(std::io::Cursor::new(bytes))
+                        {
+                            stream.mixer().add(rodio::Source::amplify(source, gain));
                         }
                         next = match rx.recv_timeout(IDLE_CLOSE) {
                             Ok(more) => more,
@@ -299,7 +301,14 @@ fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
             });
         tx
     });
-    let _ = player.send((wav, volume_percent));
+    let _ = player.send(sound);
+}
+
+fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
+    sound_player(Some((
+        std::borrow::Cow::Borrowed(wav),
+        f32::from(volume_percent) / 100.0,
+    )));
 }
 
 /// Plays a tiny subtle Squishy Caper interaction sound on the default output
@@ -321,51 +330,16 @@ pub fn play_squishy_sound(sound: crate::squishy::SquishySound, poke_index: u32) 
         return;
     }
 
-    squishy_player(Some(crate::squishy::synthesize_wav(sound, poke_index)));
+    sound_player(Some((
+        std::borrow::Cow::Owned(crate::squishy::synthesize_wav(sound, poke_index)),
+        0.85,
+    )));
 }
 
 /// Opens the Squishy Caper output ahead of the first squish (as the clicker
 /// opens), so a cold audio device does not swallow it.
 pub fn warm_squishy_sounds() {
-    squishy_player(None);
-}
-
-/// Hands a sound (or `None`, just to open the output) to the one thread that
-/// plays every Squishy Caper sound. It keeps a single output stream open until
-/// the sounds stop for a while: a fresh stream per 75 ms blip lost most of it
-/// to device start-up and stopped before the tail played (silent on Windows).
-fn squishy_player(wav: Option<Vec<u8>>) {
-    use std::sync::OnceLock;
-    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-    use std::time::Duration;
-
-    const IDLE_CLOSE: Duration = Duration::from_secs(30);
-    static PLAYER: OnceLock<Sender<Option<Vec<u8>>>> = OnceLock::new();
-    let player = PLAYER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
-        std::thread::spawn(move || {
-            while let Ok(mut next) = rx.recv() {
-                let Ok(mut stream) = rodio::OutputStreamBuilder::open_default_stream() else {
-                    continue;
-                };
-                stream.log_on_drop(false);
-                loop {
-                    if let Some(source) =
-                        next.and_then(|wav| rodio::Decoder::new(std::io::Cursor::new(wav)).ok())
-                    {
-                        stream.mixer().add(rodio::Source::amplify(source, 0.85));
-                    }
-                    next = match rx.recv_timeout(IDLE_CLOSE) {
-                        Ok(more) => more,
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    };
-                }
-            }
-        });
-        tx
-    });
-    let _ = player.send(wav);
+    sound_player(None);
 }
 
 /// What the chimes compare between updates.
@@ -1445,8 +1419,7 @@ impl Voice {
             let send = |state| report(&events, &repaint, Report::Microphone(generation, state));
             let done = |event| report(&events, &repaint, event);
             let result = (|| -> Result<(), String> {
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?;
@@ -1741,8 +1714,7 @@ impl Voice {
             let result = (|| -> Result<(), String> {
                 let pcm = crate::speaker_test::speaker_test_pcm()
                     .ok_or("speaker test sound is unavailable")?;
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
+                tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| error.to_string())?

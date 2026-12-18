@@ -813,9 +813,11 @@ private val LocalSettingsFocus = staticCompositionLocalOf<FocusRequester?> { nul
             pushPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    LaunchedEffect(voice, pendingVoiceJoin, state) {
-        val requested = pendingVoiceJoin ?: return@LaunchedEffect
-        if (!requested.isCurrent(state, viewModel.accountEpoch) || !VoiceCallService.joinAuthorizationCurrent(requested.controlEpoch)) pendingVoiceJoin = null
+    if (pendingVoiceJoin != null) {
+        LaunchedEffect(voice, pendingVoiceJoin, state) {
+            val requested = pendingVoiceJoin ?: return@LaunchedEffect
+            if (!requested.isCurrent(state, viewModel.accountEpoch) || !VoiceCallService.joinAuthorizationCurrent(requested.controlEpoch)) pendingVoiceJoin = null
+        }
     }
     val joinVoiceNow: (Channel) -> Unit = joinVoiceNow@{ channel ->
         // A DM's call: any DM you can call, open or not (Accept may come before it opens). The
@@ -2513,9 +2515,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         val width = preferredWidth.coerceIn(minimum, maximum)
         fun saveWidth() { preferences.edit().putFloat("threadWidth", preferredWidth.coerceIn(300f, 600f)).apply() }
         fun resize(value: Float) { preferredWidth = value.coerceIn(minimum, maximum).coerceAtLeast(300f); saveWidth() }
+        val conversationCovered = LocalSpaceGlowPaused.current || (narrow && state.thread != null)
         Row(Modifier.fillMaxSize()) {
-            ChannelConversation(state, voice, viewModel, show, narrow, membersVisible, toggleMembers, voicePermissionError, dismissVoiceError,
-                joinVoice, pendingVoiceJoin, pickFiles, browseChannels, Modifier.weight(1f), openNavigation)
+            CompositionLocalProvider(LocalSpaceGlowPaused provides conversationCovered) {
+                ChannelConversation(state, voice, viewModel, show, narrow, membersVisible, toggleMembers, voicePermissionError, dismissVoiceError,
+                    joinVoice, pendingVoiceJoin, pickFiles, browseChannels, Modifier.weight(1f), openNavigation)
+            }
             // The thread opens beside the conversation (web's `.chat-thread-panel`).
             if (!narrow && state.thread != null) Box(Modifier.entrance(MOTION_FAST, dx = 8.dp).width(width.dp).fillMaxHeight()) {
                 threadDrafts.SaveableStateProvider("${state.selectedChannel?.id}:${state.thread.rootId}") {

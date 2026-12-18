@@ -3838,8 +3838,15 @@ var caperResourceBundle: Bundle {
 }
 
 extension AvatarArtwork {
-    /// The mascots in the framework/package's own resources.
-    static let core = AvatarArtwork(bundle: caperResourceBundle)
+    /// The mascots in the framework/package's own resources, trimmed with the
+    /// other image caches when backgrounded or under memory pressure.
+    static let core: AvatarArtwork = {
+        let artwork = AvatarArtwork(bundle: caperResourceBundle)
+        _ = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: nil) { _ in
+            artwork.clearCache()
+        }
+        return artwork
+    }()
 }
 
 extension CaperAvatar {

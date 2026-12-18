@@ -1137,13 +1137,11 @@ private struct ScheduleDay: Equatable, Comparable {
     }
 
     private func updateHeader() {
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.setLocalizedDateFormatFromTemplate("yMMMM")
+        let utc = TimeZone(secondsFromGMT: 0) ?? .current
         var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        cal.timeZone = utc
         let mid = cal.date(from: DateComponents(year: grid.displayedYear, month: grid.displayedMonth, day: 15, hour: 12)) ?? Date()
-        monthLabel.stringValue = formatter.string(from: mid)
+        monthLabel.stringValue = CaperDates.localizedTemplate(mid, template: "yMMMM", locale: .current, timeZone: utc)
 
         let cur = grid.displayedYear * 12 + (grid.displayedMonth - 1)
         let minM = grid.minDay.year * 12 + (grid.minDay.month - 1)

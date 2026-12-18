@@ -3122,7 +3122,10 @@ function Chat({
   const channelAttachmentsError = channelEditing ? channelEditing.attachError : attachErrors.channel;
   const channelSendWaiting = channelEditing ? !!channelEditing.waiting : !!uploadWaiting.channel;
   const channelHasPendingSend = !!state.pendingSend;
-  const channelEditVoice = editVoiceFor(channelEditing);
+  const channelEditVoice = useMemo(
+    () => editVoiceFor(channelEditing),
+    [channelEditing, signedIn, readOnly, addEditVoice],
+  );
   const channelAttachments = useMemo(
     () =>
       channelAttachmentsActive

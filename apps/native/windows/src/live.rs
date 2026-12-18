@@ -50,9 +50,25 @@ pub struct Requests {
     /// drain, not another immediate WM_LIVE (Voice requests its release
     /// deadline every time it is read).
     draining: bool,
+    /// Coalesces bursts of `PostMessageW(..., WM_LIVE)` into a single queued
+    /// message until `drain_live` starts draining (mirroring Linux `Wakes`).
+    posted: bool,
 }
 
-/// The window as the worker's host: every call posts `WM_LIVE`.
+impl Requests {
+    /// Takes pending UI requests while preserving `posted` / `draining` flags.
+    pub fn take_actions(&mut self) -> Self {
+        Self {
+            wake_after: self.wake_after.take(),
+            front: std::mem::take(&mut self.front),
+            title: self.title.take(),
+            draining: false,
+            posted: false,
+        }
+    }
+}
+
+/// The window as the worker's host: coalesced wakes post `WM_LIVE`.
 #[derive(Clone)]
 pub struct WinHost {
     hwnd: isize,
@@ -60,17 +76,43 @@ pub struct WinHost {
 }
 
 impl WinHost {
-    fn post(&self) {
+    /// Clears the coalescing flag before draining so any wake arriving while
+    /// draining posts another `WM_LIVE`.
+    pub fn clear_pending(&self) {
+        if let Ok(mut r) = self.requests.lock() {
+            r.posted = false;
+        }
+    }
+
+    fn post_raw(&self) {
         unsafe {
             let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_LIVE, WPARAM(0), LPARAM(0));
         }
     }
 
-    fn request(&self, f: impl FnOnce(&mut Requests)) {
-        if let Ok(mut r) = self.requests.lock() {
-            f(&mut r);
+    fn post(&self) {
+        let send = self
+            .requests
+            .lock()
+            .map(|mut r| !std::mem::replace(&mut r.posted, true))
+            .unwrap_or(true);
+        if send {
+            self.post_raw();
         }
-        self.post();
+    }
+
+    fn request(&self, f: impl FnOnce(&mut Requests)) {
+        let send = self
+            .requests
+            .lock()
+            .map(|mut r| {
+                f(&mut r);
+                !std::mem::replace(&mut r.posted, true)
+            })
+            .unwrap_or(true);
+        if send {
+            self.post_raw();
+        }
     }
 }
 
@@ -9795,8 +9837,16 @@ impl Live {
                 session_started_at,
             }) if generation == current => {
                 let started = session_started_at.filter(|_| !participants.is_empty());
-                self.rosters.insert(channel, (participants, started));
-                out.push(Update::Voice);
+                let changed =
+                    self.rosters
+                        .get(&channel)
+                        .is_none_or(|(existing, existing_started)| {
+                            existing != &participants || *existing_started != started
+                        });
+                if changed {
+                    self.rosters.insert(channel, (participants, started));
+                    out.push(Update::Voice);
+                }
             }
             // A channel whose voice you lost access to; a call in it ends.
             Event::Gateway(gateway::GatewayEvent::VoiceUnavailable {
@@ -9902,12 +9952,16 @@ impl Live {
                 members,
                 ..
             }) if generation == current => {
-                self.presence_space = self.detail.as_ref().map(|d| d.space.id.clone());
-                self.presence_first = members
+                let next_space = self.detail.as_ref().map(|d| d.space.id.clone());
+                let next_first: HashMap<String, model::Presence> = members
                     .into_iter()
                     .map(|p| (p.user_id, model::Presence::from_status(&p.status)))
                     .collect();
-                out.push(Update::Presence(self.presence()));
+                if self.presence_space != next_space || self.presence_first != next_first {
+                    self.presence_space = next_space;
+                    self.presence_first = next_first;
+                    out.push(Update::Presence(self.presence()));
+                }
             }
             Event::Gateway(gateway::GatewayEvent::ExtraPresence {
                 generation,

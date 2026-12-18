@@ -76,6 +76,7 @@ import { dialogKeyDown } from "../components/dialogKeyboard";
 import { watchPresence as watchAccountPresence, type PresenceStatus } from "../gateway/client";
 import { acquireAudioContext, releaseAudioContext, setPlaybackBlocked } from "../media/audio-context";
 import { PublicCallClient, prepareVoiceJoin } from "../media/client";
+import { appleMobileWebKit } from "../media/microphone";
 import { hasWarmVoice, keepVoiceWarm, stopVoiceWarm } from "../media/warm";
 import { watchPresence } from "../media/presence";
 import { sessionDuration } from "../media/session-duration";
@@ -315,6 +316,9 @@ function ScreenView({
     if (!el) return;
     el.srcObject = stream ?? null;
     if (!stream) setResolution("");
+    return () => {
+      el.srcObject = null;
+    };
   }, [stream]);
 
   useEffect(() => {
@@ -439,14 +443,26 @@ function ShareCheck({
 }: Readonly<{ deadline: number; onKeep: () => void; onStop: () => void }>) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    let timer: number | undefined;
     const tick = () => {
       if (!document.hidden) setNow(Date.now());
     };
-    const timer = window.setInterval(tick, 1_000);
-    document.addEventListener("visibilitychange", tick);
+    const sync = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          window.clearInterval(timer);
+          timer = undefined;
+        }
+      } else {
+        tick();
+        timer ??= window.setInterval(tick, 1_000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
     };
   }, []);
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1_000));
@@ -625,6 +641,13 @@ function AudioOutput({
   const ref = useRef<HTMLAudioElement>(null);
   const gainRef = useRef<GainNode | null>(null);
   const contextRef = useRef<AudioContext | null>(null);
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  // Direct <audio srcObject> playback avoids an extra 48 kHz Web Audio graph and
+  // dummy sink element for every remote speaker at <= 100% volume on desktop.
+  // Only engage GainNode when boosting above 100% or adjusting volume on iOS
+  // WebKit where HTMLAudioElement.volume is read-only.
+  const needsWebAudio = volume > 100 || (appleMobileWebKit() && volume !== 100);
   const [blocked, setBlocked] = useState(false);
   const [deviceError, setDeviceError] = useState(false);
   useEffect(() => {
@@ -636,6 +659,24 @@ function AudioOutput({
     const element = ref.current;
     if (!element) return;
     let cancelled = false;
+    const currentVolume = volumeRef.current;
+    if (!needsWebAudio) {
+      element.srcObject = stream;
+      element.volume = Math.min(currentVolume / 100, 1);
+      void element
+        .play()
+        .then(() => {
+          if (!cancelled) setBlocked(false);
+        })
+        .catch((error: unknown) => {
+          if (cancelled || (error instanceof DOMException && error.name === "AbortError")) return;
+          setBlocked(true);
+        });
+      return () => {
+        cancelled = true;
+        element.srcObject = null;
+      };
+    }
     // Chromium delivers silence from a remote WebRTC stream into Web Audio unless
     // that stream is also attached to a media element. This muted sink never plays.
     const sink = new Audio();
@@ -652,7 +693,7 @@ function AudioOutput({
       gain = context.createGain();
       destination = context.createMediaStreamDestination();
       source.connect(gain).connect(destination);
-      gain.gain.value = volume / 100;
+      gain.gain.value = currentVolume / 100;
       gainRef.current = gain;
       contextRef.current = context;
       element.srcObject = destination.stream;
@@ -671,7 +712,7 @@ function AudioOutput({
       if (context) releaseAudioContext(context);
       context = undefined;
       element.srcObject = stream;
-      element.volume = Math.min(volume / 100, 1);
+      element.volume = Math.min(currentVolume / 100, 1);
       void element
         .play()
         .then(() => {
@@ -694,7 +735,7 @@ function AudioOutput({
       contextRef.current = null;
       if (context) releaseAudioContext(context);
     };
-  }, [stream]);
+  }, [stream, needsWebAudio]);
   useEffect(() => {
     const gain = gainRef.current;
     if (gain) gain.gain.setValueAtTime(volume / 100, gain.context.currentTime);
@@ -2860,7 +2901,9 @@ export default function Call({
     openPublicRoster,
     voiceless,
     channelJoined,
-    channel,
+    channel?.id,
+    channel?.name,
+    channel?.direct,
     idle,
     actionPending,
     joinBlocked,
@@ -2871,7 +2914,8 @@ export default function Call({
     deviceId,
     identityName,
     mediaRoot,
-    space,
+    space?.id,
+    space?.name,
     engaged,
     signedIn,
     demo,

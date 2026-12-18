@@ -1007,8 +1007,7 @@ impl Recorder {
                         prepare(&prefix, crate::ffmpeg::binary()).map(Some)
                     };
                 }
-                let runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|_| ACCESS_NEEDED.to_owned())?;

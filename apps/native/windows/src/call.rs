@@ -502,12 +502,8 @@ impl App {
             } else {
                 call_tray_border()
             };
-            fill_round(dc, b, RADIUS_PILL, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-            });
-            stroke_round(dc, b, RADIUS_PILL, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
-            });
+            fill_round(dc, b, RADIUS_PILL, &g.solid_alpha(fill_hex, fill_alpha)?);
+            stroke_round(dc, b, RADIUS_PILL, &g.solid_alpha(b_hex, b_alpha)?);
             let caption = if switching { "Switch" } else { "Join" };
             let l = g.layout(&gfx::wide(caption), &g.formats.direct_note, jw)?;
             let m = gfx::metrics(&l);
@@ -604,13 +600,9 @@ impl App {
                 fill_round(dc, b, RADIUS, &g.solid(crate::theme::action())?);
             } else {
                 let (fill_hex, fill_alpha) = call_button_fill(hover);
-                fill_round(dc, b, RADIUS, &unsafe {
-                    dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-                });
+                fill_round(dc, b, RADIUS, &g.solid_alpha(fill_hex, fill_alpha)?);
                 let (b_hex, b_alpha) = call_tray_border();
-                stroke_round(dc, b, RADIUS, &unsafe {
-                    dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
-                });
+                stroke_round(dc, b, RADIUS, &g.solid_alpha(b_hex, b_alpha)?);
             }
             let l = g.layout(&gfx::wide(caption), &g.formats.direct_note, bw)?;
             let m = gfx::metrics(&l);
@@ -672,27 +664,17 @@ impl App {
             // Top-right Hide preview glass button (subtle at rest, crisp on hover).
             if let Some((tx, ty, tw, th)) = local(VPart::TogglePreview) {
                 let on = self.voice_hover == Some(VPart::TogglePreview);
-                let pill = unsafe {
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(
-                            0x121317,
-                            if on {
-                                0.92
-                            } else if card_hover {
-                                0.80
-                            } else {
-                                0.52
-                            },
-                        ),
-                        None,
-                    )?
-                };
-                let pill_edge = unsafe {
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(0xFFFFFF, if on { 0.18 } else { 0.10 }),
-                        None,
-                    )?
-                };
+                let pill = g.solid_alpha(
+                    0x121317,
+                    if on {
+                        0.92
+                    } else if card_hover {
+                        0.80
+                    } else {
+                        0.52
+                    },
+                )?;
+                let pill_edge = g.solid_alpha(0xFFFFFF, if on { 0.18 } else { 0.10 })?;
                 let tr = rect(tx, ty, tx + tw, ty + th);
                 fill_round(dc, tr, RADIUS_ITEM, &pill);
                 stroke_round(dc, tr, RADIUS_ITEM, &pill_edge);
@@ -720,13 +702,8 @@ impl App {
                 px + pw - pill_pad,
                 py + ph - pill_pad,
             );
-            let dock_bg = unsafe {
-                dc.CreateSolidColorBrush(
-                    &gfx::color(0x121317, if card_hover { 0.90 } else { 0.82 }),
-                    None,
-                )?
-            };
-            let dock_edge = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.11), None)? };
+            let dock_bg = g.solid_alpha(0x121317, if card_hover { 0.90 } else { 0.82 })?;
+            let dock_edge = g.solid_alpha(0xFFFFFF, 0.11)?;
             fill_round(dc, bar_r, RADIUS_ITEM, &dock_bg);
             stroke_round(dc, bar_r, RADIUS_ITEM, &dock_edge);
 
@@ -783,19 +760,14 @@ impl App {
                 if expand_hover { 1.0 } else { 0.78 },
             );
 
-            let edge = unsafe {
-                dc.CreateSolidColorBrush(
-                    &gfx::color(
-                        if expand_hover {
-                            crate::theme::voice_green()
-                        } else {
-                            0xFFFFFF
-                        },
-                        if expand_hover { 0.55 } else { 0.10 },
-                    ),
-                    None,
-                )?
-            };
+            let edge = g.solid_alpha(
+                if expand_hover {
+                    crate::theme::voice_green()
+                } else {
+                    0xFFFFFF
+                },
+                if expand_hover { 0.55 } else { 0.10 },
+            )?;
             stroke_round(dc, pr, RADIUS_POPOVER, &edge);
         }
         if let Some(notice) = &call.share_notice {
@@ -849,13 +821,19 @@ impl App {
             )?;
             let on = self.voice_hover == Some(VPart::TogglePreview);
             let (fill_hex, fill_alpha) = call_button_fill(on);
-            fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-            });
+            fill_round(
+                dc,
+                rect(tx, ty, tx + tw, ty + th),
+                RADIUS,
+                &g.solid_alpha(fill_hex, fill_alpha)?,
+            );
             let (b_hex, b_alpha) = call_tray_border();
-            stroke_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS, &unsafe {
-                dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)?
-            });
+            stroke_round(
+                dc,
+                rect(tx, ty, tx + tw, ty + th),
+                RADIUS,
+                &g.solid_alpha(b_hex, b_alpha)?,
+            );
             icons::draw(
                 dc,
                 Icon::Eye,
@@ -939,12 +917,8 @@ impl App {
             let b = rect(bx, by, bx + bw, by + bh);
             let hover = self.voice_hover == Some(VPart::Share) && (sharing || !call.shares_full);
             if sharing {
-                let fill = unsafe {
-                    dc.CreateSolidColorBrush(
-                        &gfx::color(crate::theme::voice_green(), if hover { 0.20 } else { 0.14 }),
-                        None,
-                    )?
-                };
+                let fill =
+                    g.solid_alpha(crate::theme::voice_green(), if hover { 0.20 } else { 0.14 })?;
                 fill_round(dc, b, RADIUS_ITEM, &fill);
             } else if hover {
                 fill_round(dc, b, RADIUS_ITEM, &g.brushes.hover);
@@ -2447,12 +2421,9 @@ impl App {
                 if narrow {
                     let deck_y = cy + ch - NARROW_DECK_H;
                     let (tray_hex, tray_alpha) = call_tray_fill();
-                    let tray_brush = unsafe {
-                        dc.CreateSolidColorBrush(&gfx::color(tray_hex, tray_alpha), None)?
-                    };
+                    let tray_brush = g.solid_alpha(tray_hex, tray_alpha)?;
                     let (tb_hex, tb_alpha) = call_tray_border();
-                    let tray_border =
-                        unsafe { dc.CreateSolidColorBrush(&gfx::color(tb_hex, tb_alpha), None)? };
+                    let tray_border = g.solid_alpha(tb_hex, tb_alpha)?;
                     unsafe {
                         dc.FillRectangle(
                             &rect(x + 1.0, deck_y, x + cw - 1.0, cy + ch),
@@ -2495,16 +2466,13 @@ impl App {
                         } else {
                             call_button_fill(hover)
                         };
-                        let fill = unsafe {
-                            dc.CreateSolidColorBrush(&gfx::color(fill_hex, fill_alpha), None)?
-                        };
+                        let fill = g.solid_alpha(fill_hex, fill_alpha)?;
                         let (b_hex, b_alpha) = if on {
                             (0xEB5265, 0.26)
                         } else {
                             call_tray_border()
                         };
-                        let btn_border =
-                            unsafe { dc.CreateSolidColorBrush(&gfx::color(b_hex, b_alpha), None)? };
+                        let btn_border = g.solid_alpha(b_hex, b_alpha)?;
                         fill_round(dc, b, RADIUS_ITEM, &fill);
                         stroke_round(dc, b, RADIUS_ITEM, &btn_border);
                         let fg = if on { LEAVE_ICON } else { crate::theme::text() };
@@ -2553,15 +2521,10 @@ impl App {
                 if let Some((bx, by, bw, bh)) = local(VPart::Leave) {
                     let b = rect(bx, by, bx + bw, by + bh);
                     let hover = self.voice_hover == Some(VPart::Leave);
-                    let fill = unsafe {
-                        dc.CreateSolidColorBrush(
-                            &if hover {
-                                gfx::color(LEAVE_HOVER, 1.0)
-                            } else {
-                                gfx::color(0xEB5265, 0.15)
-                            },
-                            None,
-                        )?
+                    let fill = if hover {
+                        g.solid(LEAVE_HOVER)?
+                    } else {
+                        g.solid_alpha(0xEB5265, 0.15)?
                     };
                     fill_round(dc, b, RADIUS_ITEM, &fill);
                     icons::draw(

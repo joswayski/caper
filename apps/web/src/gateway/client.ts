@@ -4,6 +4,7 @@ const HEARTBEAT_TIMEOUT_MS = 30_000;
 const OPEN_TIMEOUT_MS = 10_000;
 const IDLE_CLOSE_MS = 1_000;
 const ACTIVITY_THROTTLE_MS = 1_000;
+const ACTIVITY_REPEAT_MS = 30_000;
 const MAX_COMMAND_TIMEOUT_MS = 35_000;
 const MAX_SUBSCRIPTION_RETRIES = 8;
 
@@ -153,6 +154,7 @@ export class AppGateway {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setTimeout>;
   private activityTimer?: ReturnType<typeof setTimeout>;
+  private lastActivitySentAt = 0;
   private reconnects = 0;
   private idleTimeoutMs = 600_000;
   private readonly subscriptions = new Map<string, LogicalSubscription>();
@@ -352,10 +354,18 @@ export class AppGateway {
       return;
     }
     if (this.activityTimer) return;
+    // Promptly report first interaction after connect or after a quiet stretch,
+    // then let the 10 s heartbeat carry activityAgeMs while continuously active
+    // instead of sending a WebSocket frame every second of mouse movement.
+    const elapsed = this.lastActivitySentAt > 0 ? now - this.lastActivitySentAt : ACTIVITY_REPEAT_MS;
+    const delay =
+      elapsed >= ACTIVITY_REPEAT_MS
+        ? ACTIVITY_THROTTLE_MS
+        : Math.max(ACTIVITY_THROTTLE_MS, ACTIVITY_REPEAT_MS - elapsed);
     this.activityTimer = setTimeout(() => {
       this.activityTimer = undefined;
       if (this.active?.hello) this.sendActivity(this.active);
-    }, ACTIVITY_THROTTLE_MS);
+    }, delay);
   }
 
   destroy() {
@@ -463,6 +473,7 @@ export class AppGateway {
         throw new Error("Invalid gateway hello.");
       }
       stream.hello = true;
+      this.lastActivitySentAt = 0;
       this.idleTimeoutMs = frame.idleTimeoutSeconds * 1_000;
       stream.serverOffsetMs = frame.serverTime - Date.now();
       clearTimeout(stream.openTimer);
@@ -698,7 +709,8 @@ export class AppGateway {
   }
 
   private sendActivity(stream: Stream) {
-    this.send(stream, { type: "activity", activityAgeMs: Math.max(0, Date.now() - lastActivityAt) });
+    this.lastActivitySentAt = Date.now();
+    this.send(stream, { type: "activity", activityAgeMs: Math.max(0, this.lastActivitySentAt - lastActivityAt) });
   }
 
   private send(stream: Stream, value: unknown) {

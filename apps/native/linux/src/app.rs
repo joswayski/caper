@@ -6292,6 +6292,7 @@ impl App {
         // Before draining, so an event arriving meanwhile wakes again.
         self.wakes.draining();
         let mut typing = false;
+        let mut presence = false;
         // Only typing and presence arrived: no row, page or panel changed.
         let mut ambient = None;
         let mut forwards = Vec::new();
@@ -6300,6 +6301,12 @@ impl App {
             let mut state = self.state.borrow_mut();
             while let Ok(event) = self.worker.events.try_recv() {
                 typing |= matches!(event, Event::Gateway(GatewayEvent::Typing { .. }));
+                presence |= matches!(
+                    event,
+                    Event::Gateway(
+                        GatewayEvent::Presence { .. } | GatewayEvent::ExtraPresence { .. }
+                    )
+                );
                 ambient = Some(
                     ambient.unwrap_or(true)
                         && matches!(
@@ -6367,9 +6374,47 @@ impl App {
         if ambient == Some(true) {
             if typing {
                 self.tick();
+                self.render_typing();
             }
-            self.render_typing();
-            self.render_members();
+            if presence {
+                self.render_members();
+            }
+            return;
+        }
+        // Non-worker wakes (voice speaking rings, timers, updates, dialogs):
+        // avoid rescanning the whole timeline when no chat/worker event arrived.
+        if ambient.is_none() {
+            let voice_before = {
+                let voice = self.voice.borrow();
+                (
+                    std::mem::discriminant(&voice.state.phase),
+                    voice.active_space.clone(),
+                    voice.state.active_channel().map(str::to_owned),
+                    voice.direct,
+                )
+            };
+            self.poll_profile_picture();
+            if self.profile_dialog.borrow().is_some() {
+                self.render_profile();
+            }
+            self.render_updates();
+            self.poll_whats_new();
+            self.poll_invite_links();
+            self.poll_web_player();
+            self.receive_voice();
+            self.render_voice();
+            let voice_changed = {
+                let voice = self.voice.borrow();
+                (
+                    std::mem::discriminant(&voice.state.phase),
+                    voice.active_space.clone(),
+                    voice.state.active_channel().map(str::to_owned),
+                    voice.direct,
+                ) != voice_before
+            };
+            if voice_changed {
+                self.render();
+            }
             return;
         }
         for (generation, request, result) in forwards {
@@ -8246,11 +8291,14 @@ impl App {
                 space,
                 members,
             } if generation == state.generation && state.space.as_deref() == Some(&space) => {
-                state.presence = members
+                let next: HashMap<String, String> = members
                     .into_iter()
                     .map(|presence| (presence.user_id, presence.status))
                     .collect();
-                state.members_revision = state.members_revision.wrapping_add(1);
+                if state.presence != next {
+                    state.presence = next;
+                    state.members_revision = state.members_revision.wrapping_add(1);
+                }
                 Ok(Apply::Duplicate)
             }
             GatewayEvent::ExtraPresence {

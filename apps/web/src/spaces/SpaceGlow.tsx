@@ -942,31 +942,32 @@ const SpaceGlow = memo(function SpaceGlow({
           headerH = 0;
         }
 
-        // Sample DM avatars & track DM row positions for vertical passing-color blends.
-        const dmButtons = [...sideHost.querySelectorAll<HTMLElement>(".direct-select")];
-        dmRowsY = [];
-        dmColors = [];
-        for (const btn of dmButtons) {
-          const url = btn.dataset.icon;
-          if (url && !iconCache.has(url)) sampleIcon(url, () => kick.current());
-          const bb = btn.getBoundingClientRect();
-          if (bb.height <= 0) continue;
-          dmRowsY.push(bb.top + bb.height / 2 - originY);
-          dmColors.push((url && iconCache.get(url)) || DEFAULT_COLORS);
-        }
-
         const currentBtn = sideHost.querySelector<HTMLElement>(
           ".channel-navigation .channel-select[aria-current='page'], .channel-navigation .direct-select[aria-current='page']",
         );
+        const isCurrentDm = currentBtn?.classList.contains("direct-select") ?? false;
+        // Sample DM avatars & track DM row positions for vertical passing-color blends
+        // only when a DM row is active; otherwise skip measuring every DM button.
+        dmRowsY = [];
+        dmColors = [];
+        if (isCurrentDm) {
+          const dmButtons = [...sideHost.querySelectorAll<HTMLElement>(".direct-select")];
+          for (const btn of dmButtons) {
+            const url = btn.dataset.icon;
+            if (url && !iconCache.has(url)) sampleIcon(url, () => kick.current());
+            const bb = btn.getBoundingClientRect();
+            if (bb.height <= 0) continue;
+            dmRowsY.push(bb.top + bb.height / 2 - originY);
+            dmColors.push((url && iconCache.get(url)) || DEFAULT_COLORS);
+          }
+        }
         if (currentBtn) {
           const host = currentBtn.closest<HTMLElement>(".channel-line, .direct-line") ?? currentBtn;
           const rb = host.getBoundingClientRect();
           if (rb.width > 0 && rb.height > 0) {
             const url = currentBtn.dataset.icon;
             if (url && !iconCache.has(url)) sampleIcon(url, () => kick.current());
-            const dmCols = currentBtn.classList.contains("direct-select")
-              ? (url && iconCache.get(url)) || DEFAULT_COLORS
-              : undefined;
+            const dmCols = isCurrentDm ? (url && iconCache.get(url)) || DEFAULT_COLORS : undefined;
             activeRowRect = {
               cx: rb.left - originX + rb.width / 2,
               cy: rb.top - originY + rb.height / 2,
@@ -1286,7 +1287,13 @@ const SpaceGlow = memo(function SpaceGlow({
 
     // 1:1 scroll lock on rail & sidebar scrollers: redraw synchronously in the scroll turn
     // so the WebGL slices land on the same paint as the scrolled DOM without a 1-frame rAF lag.
-    const onScrollSync = () => {
+    const onScrollSync = (event: Event) => {
+      if (event.target !== railList && event.target instanceof Element) {
+        const activeBtn = sideHost?.querySelector<HTMLElement>(
+          ".channel-navigation .channel-select[aria-current='page'], .channel-navigation .direct-select[aria-current='page']",
+        );
+        if (!activeBtn || !event.target.contains(activeBtn)) return;
+      }
       layoutDirty = true;
       cancelScheduled();
       if (!railLost && railSetup) draw(performance.now());

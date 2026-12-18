@@ -118,6 +118,11 @@ export function useTimelineMotion(
         until = now + duration;
       }
       positions = next;
+      if (seen.size > 256) {
+        for (const key of seen) {
+          if (!next.has(key)) seen.delete(key);
+        }
+      }
       near = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 80;
       clearTimeout(cleanupTimer);
       cleanupTimer = undefined;

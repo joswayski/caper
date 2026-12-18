@@ -197,15 +197,17 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
     let event = &frame["event"];
     match event["type"].as_str()? {
         "profile.updated" => {
-            serde_json::from_value::<crate::model::Person>(event["person"].clone())
+            <crate::model::Person as serde::Deserialize>::deserialize(&event["person"])
                 .ok()
                 .filter(|person| !person.id.is_empty())
                 .map(ProfileEvent::Person)
         }
-        "space.updated" => serde_json::from_value::<crate::model::Space>(event["space"].clone())
-            .ok()
-            .filter(|space| !space.id.is_empty())
-            .map(ProfileEvent::Space),
+        "space.updated" => {
+            <crate::model::Space as serde::Deserialize>::deserialize(&event["space"])
+                .ok()
+                .filter(|space| !space.id.is_empty())
+                .map(ProfileEvent::Space)
+        }
         "space.permissions" => event["spaceId"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -235,21 +237,25 @@ pub fn profiles_event(frame: &Value) -> Option<ProfileEvent> {
             .filter(|id| !id.is_empty())
             .map(|id| ProfileEvent::NotificationRetracted(id.to_owned())),
         "notifications.updated" => {
-            serde_json::from_value::<crate::model::NotificationSettings>(event["settings"].clone())
-                .ok()
-                .map(ProfileEvent::NotificationSettings)
+            <crate::model::NotificationSettings as serde::Deserialize>::deserialize(
+                &event["settings"],
+            )
+            .ok()
+            .map(ProfileEvent::NotificationSettings)
         }
         "draft.updated" => {
-            serde_json::from_value::<crate::saved_drafts::ServerDraft>(event["draft"].clone())
+            <crate::saved_drafts::ServerDraft as serde::Deserialize>::deserialize(&event["draft"])
                 .ok()
                 .filter(|draft| !draft.channel_id.is_empty() && !draft.updated_at.is_empty())
                 .map(ProfileEvent::Draft)
         }
         "scheduled.updated" => {
-            serde_json::from_value::<crate::scheduled::ScheduledMessage>(event["scheduled"].clone())
-                .ok()
-                .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
-                .map(ProfileEvent::Scheduled)
+            <crate::scheduled::ScheduledMessage as serde::Deserialize>::deserialize(
+                &event["scheduled"],
+            )
+            .ok()
+            .filter(|item| !item.id.is_empty() && !item.channel_id.is_empty())
+            .map(ProfileEvent::Scheduled)
         }
         "resync_required" => Some(ProfileEvent::Ready),
         _ => None,

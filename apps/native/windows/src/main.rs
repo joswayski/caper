@@ -1397,6 +1397,7 @@ impl App {
         let Some(live) = self.live.as_mut() else {
             return Ok(());
         };
+        live.host.clear_pending();
         // A toast asks whether its conversation is being read by waking the
         // window; renewing the lease here answers without drawing a frame.
         live.showing(showing && front);
@@ -1407,7 +1408,7 @@ impl App {
             .host
             .requests
             .lock()
-            .map(|mut r| std::mem::take(&mut *r))
+            .map(|mut r| r.take_actions())
             .unwrap_or_default();
         unsafe {
             if let Some(delay) = requests.wake_after {
@@ -1705,7 +1706,6 @@ impl App {
                     self.dirty.sidebar = true;
                     // The narrow account panel's Feedback count.
                     self.dirty.narrow = true;
-                    self.events |= EV_ROWS;
                     self.need = true;
                 }
                 live::Update::Unread(id) => self.mark_unread(&id)?,
@@ -4171,6 +4171,7 @@ impl App {
             if wp.0 & 0xffff != 0 {
                 self.resume_gifs();
                 self.shine_tick();
+                self.arm_typing();
                 self.arm_signin_timer();
                 self.resume_clicker_timer();
                 self.set_unread_timer(true);
@@ -4209,9 +4210,13 @@ impl App {
                 }
                 files::release_fine_timers_now();
                 self.pause_clicker_timer();
+                self.set_empty_squishy_timer(false);
                 self.sync_inbox_timer(false);
                 self.set_glow_timer(false);
                 self.set_unread_timer(false);
+                self.shine_tick();
+                self.arm_typing();
+                self.arm_signin_timer();
                 self.arm_call_timer();
                 self.arm_playback();
                 self.inline_video_follow();

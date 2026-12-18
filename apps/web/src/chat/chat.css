@@ -333,9 +333,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   color: var(--text);
-  background: var(--surface-glass-bg);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  background: var(--surface-raised);
   box-shadow: var(--popover-shadow);
   font-size: 0.78rem;
   font-weight: 600;
@@ -357,8 +355,7 @@
   padding: 6px 8px 6px 14px;
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-control);
-  background: var(--surface-glass-bg);
-  backdrop-filter: blur(14px);
+  background: var(--surface-raised);
   color: var(--text);
   box-shadow: var(--popover-shadow);
   font-size: 0.82rem;
@@ -415,9 +412,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   color: var(--text);
-  background: var(--surface-glass-bg);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
+  background: var(--surface-raised);
   box-shadow: var(--popover-shadow);
   font-size: 0.8rem;
   font-weight: 600;
@@ -492,9 +487,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     color: var(--text);
-    background: var(--surface-glass-bg);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
+    background: var(--surface-raised);
     box-shadow: var(--popover-shadow);
   }
   .chat-jump-latest[data-new] button {
@@ -1674,7 +1667,7 @@ button.chat-edit-reply-row:focus-visible {
   .chat-message-tools {
     top: -6px;
     border-color: var(--border);
-    background: var(--surface-glass-bg);
+    background: var(--surface-raised);
   }
   .chat-message-grouped > div > .chat-message-tools {
     top: -4px;
@@ -1694,8 +1687,6 @@ button.chat-edit-reply-row:focus-visible {
   .chat-message:hover .chat-message-tools,
   .chat-message:has(:focus-visible) .chat-message-tools,
   .chat-message-tools:has(> [aria-expanded="true"]) {
-    -webkit-backdrop-filter: blur(14px);
-    backdrop-filter: blur(14px);
     box-shadow: var(--popover-shadow);
     opacity: 1;
   }

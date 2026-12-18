@@ -153,7 +153,23 @@ public struct ComposerTyping {
 
 /// The deliberately small Markdown subset shared with the web composer.
 public enum MessageFormatting {
+    /// Fast ASCII scan matching web/Android: plain messages without any Markdown
+    /// delimiter skip crossing the C ABI into Rust entirely.
+    private static func hasFormatTrigger(_ text: String) -> Bool {
+        for byte in text.utf8 {
+            switch byte {
+            case 0x2A, 0x5F, 0x7E, 0x7C, 0x60, 0x3E, 0x5C: // * _ ~ | ` > \
+                return true
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
     static func runs(_ text: String) -> [FormattedMessageRun] {
+        if text.isEmpty { return [] }
+        if !hasFormatTrigger(text) { return [.init(text: text, style: [])] }
         var source = text
         return source.withUTF8 { bytes in
             let spans = caper_mobile_format_spans(bytes.baseAddress, bytes.count)
@@ -254,6 +270,11 @@ public enum MessageFormatting {
     /// Parsed by the shared Rust grammar (shared/messages/formatting.rs), which
     /// returns each visible span's UTF-16 and UTF-8 offsets.
     static func projection(_ text: String) -> Projection {
+        if text.isEmpty { return Projection(runs: [], sourceIndices: [], sourceLength: 0) }
+        if !hasFormatTrigger(text) {
+            let length = text.utf16.count
+            return Projection(runs: [.init(text: text, style: [])], sourceIndices: Array(0..<length), sourceLength: length)
+        }
         var source = text
         return source.withUTF8 { bytes in
             let spans = caper_mobile_format_spans(bytes.baseAddress, bytes.count)
@@ -387,6 +408,8 @@ public enum MessageFormatting {
 
     /// Splits a message into alternating prose and fenced code blocks via the shared Rust parser.
     public static func codeBlocks(_ text: String) -> [ParsedBlock] {
+        if text.isEmpty { return [] }
+        if !text.contains("```") { return [.prose(text)] }
         var source = text
         return source.withUTF8 { bytes in
             let raw = caper_mobile_code_blocks(bytes.baseAddress, bytes.count)

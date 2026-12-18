@@ -3929,8 +3929,7 @@ svg.status-icon[data-status="dnd"] {
   padding: 6px 10px;
   border: 1px solid rgb(255 255 255 / 12%);
   border-radius: var(--radius-popover);
-  background: rgb(18 19 23 / 88%);
-  backdrop-filter: blur(12px);
+  background: rgb(18 19 23 / 94%);
   box-shadow: 0 8px 24px rgb(0 0 0 / 38%);
   font-size: 0.8rem;
   color: #f4f4f6;

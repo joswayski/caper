@@ -37,6 +37,11 @@ final class AvatarArtwork: @unchecked Sendable {
         images.countLimit = 256
     }
 
+    /// Drops cached rasterized mascots on memory pressure or backgrounding.
+    func clearCache() {
+        images.removeAllObjects()
+    }
+
     private func design(_ index: Int) -> [Layer]? {
         guard (0..<Self.count).contains(index) else { return nil }
         lock.lock(); defer { lock.unlock() }
@@ -96,15 +101,19 @@ final class AvatarArtwork: @unchecked Sendable {
         return image
     }
     #else
-    /// Avatar `index` as a 256-point image holding 1x and 2x bitmaps drawn from its paths, the
-    /// representations the asset catalog compiled, so AppKit scales it exactly as it did those.
-    /// `side` is accepted for the same calls as iOS.
+    /// Avatar `index` drawn from its vector paths at `side` points (1x and 2x
+    /// bitmaps, capped at 512 px) so small 24–34 pt avatars don't rasterize and
+    /// cache 1.3 MiB 256/512 px bitmaps.
     func image(_ index: Int, branding: Bool = false, side: CGFloat = 256) -> NSImage? {
-        let key = NSNumber(value: branding ? Self.count + index : index)
+        guard side > 0 else { return nil }
+        let pt = max(1, min(256, Int(side.rounded())))
+        let key = NSNumber(value: (pt * 2 + (branding ? 1 : 0)) * Self.count + index)
         if let image = images.object(forKey: key) { return image }
         guard design(index) != nil, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let image = NSImage(size: NSSize(width: 256, height: 256))
-        for pixels in [256, 512] {
+        let image = NSImage(size: NSSize(width: CGFloat(pt), height: CGFloat(pt)))
+        let sizes = [pt, min(512, pt * 2)]
+        var cost = 0
+        for pixels in sizes {
             guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             // SVG's y runs down.
@@ -115,8 +124,9 @@ final class AvatarArtwork: @unchecked Sendable {
             let rep = NSBitmapImageRep(cgImage: bitmap)
             rep.size = image.size
             image.addRepresentation(rep)
+            cost += pixels * pixels * 4
         }
-        images.setObject(image, forKey: key, cost: (256 * 256 + 512 * 512) * 4)
+        images.setObject(image, forKey: key, cost: cost)
         return image
     }
     #endif

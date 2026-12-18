@@ -7,15 +7,26 @@ export default function AudioDiagnostics({ client }: { client: PublicCallClient 
   const [snapshot, setSnapshot] = useState(() => client?.getAudioDiagnostics());
   const [copyStatus, setCopyStatus] = useState("");
   useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
     const update = () => {
       if (!document.hidden) setSnapshot(client?.getAudioDiagnostics());
     };
-    update();
-    const timer = setInterval(update, 1000);
-    document.addEventListener("visibilitychange", update);
+    const sync = () => {
+      if (document.hidden) {
+        if (timer !== undefined) {
+          clearInterval(timer);
+          timer = undefined;
+        }
+      } else {
+        update();
+        timer ??= setInterval(update, 1000);
+      }
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", update);
+      if (timer !== undefined) clearInterval(timer);
+      document.removeEventListener("visibilitychange", sync);
     };
   }, [client]);
   const report = JSON.stringify(

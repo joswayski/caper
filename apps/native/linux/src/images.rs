@@ -450,18 +450,9 @@ impl Images {
                 if decoded.len() >= MAX_DECODED_SHEETS {
                     decoded.remove(0);
                 }
-                // Straight RGBA, the format GTK's own PNG loader produced for
-                // the sheets, so `download` premultiplies exactly as before.
-                let sheet = gdk::MemoryTexture::new(
-                    SHEET_EDGE as i32,
-                    SHEET_EDGE as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(caper_client::emoji::sheet_rgba(entry.sheet)?),
-                    SHEET_EDGE * 4,
-                );
-                let mut pixels = vec![0; SHEET_EDGE * SHEET_EDGE * 4];
-                sheet.download(&mut pixels, SHEET_EDGE * 4);
-                decoded.push((entry.sheet, pixels));
+                // Keep straight RGBA and let `texture_from` convert only the
+                // extracted 128×128 cell instead of premultiplying all 4M pixels.
+                decoded.push((entry.sheet, caper_client::emoji::sheet_rgba(entry.sheet)?));
                 decoded.len() - 1
             };
         let (_, sheet) = &decoded[sheet_idx];
@@ -472,8 +463,7 @@ impl Images {
         }
         drop(decoded);
         self.arm_emoji_sheet_eviction();
-        // `download` writes GDK's default format, premultiplied BGRA.
-        let texture = texture_from(EMOJI_EDGE, EMOJI_EDGE, cell, true, true);
+        let texture = texture_from(EMOJI_EDGE, EMOJI_EDGE, cell, false, false);
         let mut cells = self.emoji.borrow_mut();
         cells.insert(entry.id.clone(), texture.clone());
         // A browsed picker leaves thousands of cells behind (64 KiB each).

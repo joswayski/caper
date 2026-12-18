@@ -423,7 +423,7 @@ pub fn watch(
                                 && cursor.is_none_or(|old| next > old)
                                 && event["type"] == "notification.created"
                             {
-                                let alert: Alert = serde_json::from_value(event.clone())
+                                let alert: Alert = serde::Deserialize::deserialize(event)
                                     .map_err(|_| Failure::Retry("invalid notification".into()))?;
                                 let lifetime = retractions.lifetime(&alert, &stop, Instant::now());
                                 receive(alert, lifetime);
@@ -521,25 +521,14 @@ fn attachment(alert: &Alert, directory: &std::path::Path) -> Option<std::path::P
     {
         return None;
     }
-    // One client for every alert: building one loads the TLS roots, and a
-    // shared one keeps its connections to the CDN.
-    static CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
-        std::sync::OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            crate::init_tls();
-            reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .pool_max_idle_per_host(2)
-                .pool_idle_timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .no_gzip()
-                .no_brotli()
-                .build()
-                .ok()
-        })
-        .as_ref()?;
-    let response = client.get(url).send().ok()?;
+    // Reuse the shared CDN media client with a short per-request timeout so
+    // notification attachments don't spin up another reqwest runtime + TLS pool.
+    let client = crate::api::shared_media_client()?;
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .ok()?;
     if response.status() != reqwest::StatusCode::OK
         || response
             .content_length()

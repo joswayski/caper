@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.Stable
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -59,6 +60,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private val ExternalIdRegex = Regex("^[A-Za-z0-9]{12}$")
 
+@Stable
 class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private val api = CaperApi()
     private val activityMutable = MutableStateFlow(ActivityInboxState())

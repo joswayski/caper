@@ -188,15 +188,25 @@ public enum CaperDates {
         }
     }
 
+    private static let clockLocaleLock = NSLock()
+    nonisolated(unsafe) private static var clockLocaleCache: [String: Locale] = [:]
+
     /// The locale a time picker, or an explicit clock pattern, uses: the
     /// device's own under Automatic, else one forcing the chosen 12- or
     /// 24-hour cycle while keeping the language and region, so a system
     /// 12/24-hour override can't rewrite "h:mm a" or "HH:mm" (QA1480).
     public static func clockLocale(_ format: CaperTimeFormat = timeFormat, locale: Locale = .current) -> Locale {
         guard format != .auto else { return locale }
-        var components = Locale.Components(locale: locale)
-        components.hourCycle = format == .h12 ? .oneToTwelve : .zeroToTwentyThree
-        return Locale(components: components)
+        let key = "\(format.rawValue)|\(locale.identifier)"
+        return clockLocaleLock.withLock {
+            if let cached = clockLocaleCache[key] { return cached }
+            var components = Locale.Components(locale: locale)
+            components.hourCycle = format == .h12 ? .oneToTwelve : .zeroToTwentyThree
+            let built = Locale(components: components)
+            if clockLocaleCache.count >= 64 { clockLocaleCache.removeAll(keepingCapacity: true) }
+            clockLocaleCache[key] = built
+            return built
+        }
     }
 
     /// A written date, with names: what each style shows in en_US under
@@ -319,22 +329,34 @@ public enum CaperDates {
         }
     }
 
+    private static let writtenPatternLock = NSLock()
+    nonisolated(unsafe) private static var writtenPatternCache: [String: String] = [:]
+
     /// The locale's own pattern for the style when its order already matches,
     /// else an explicit one in the wanted order. Month-first patterns use the
     /// stand-alone month (L), which isn't governed by a following day number.
     static func writtenPattern(_ style: Written, dayFirst: Bool, locale: Locale) -> String {
-        let template: String, dayFirstPattern: String, monthFirstPattern: String
-        switch style {
-        case .full: template = "yMMMMEEEEd"; dayFirstPattern = "EEEE, d MMMM y"; monthFirstPattern = "EEEE, LLLL d, y"
-        case .long: template = "yMMMMd"; dayFirstPattern = "d MMMM y"; monthFirstPattern = "LLLL d, y"
-        case .abbreviated, .yearMonthDay: template = "yMMMd"; dayFirstPattern = "d MMM y"; monthFirstPattern = "LLL d, y"
-        case .monthDay: template = "MMMd"; dayFirstPattern = "d MMM"; monthFirstPattern = "LLL d"
+        let key = "\(style)|\(dayFirst ? 1 : 0)|\(locale.identifier)"
+        return writtenPatternLock.withLock {
+            if let cached = writtenPatternCache[key] { return cached }
+            let template: String, dayFirstPattern: String, monthFirstPattern: String
+            switch style {
+            case .full: template = "yMMMMEEEEd"; dayFirstPattern = "EEEE, d MMMM y"; monthFirstPattern = "EEEE, LLLL d, y"
+            case .long: template = "yMMMMd"; dayFirstPattern = "d MMMM y"; monthFirstPattern = "LLLL d, y"
+            case .abbreviated, .yearMonthDay: template = "yMMMd"; dayFirstPattern = "d MMM y"; monthFirstPattern = "LLL d, y"
+            case .monthDay: template = "MMMd"; dayFirstPattern = "d MMM"; monthFirstPattern = "LLL d"
+            }
+            let pattern: String
+            if let localized = DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale),
+               dayPrecedesMonth(localized) == dayFirst {
+                pattern = localized
+            } else {
+                pattern = dayFirst ? dayFirstPattern : monthFirstPattern
+            }
+            if writtenPatternCache.count >= 64 { writtenPatternCache.removeAll(keepingCapacity: true) }
+            writtenPatternCache[key] = pattern
+            return pattern
         }
-        if let localized = DateFormatter.dateFormat(fromTemplate: template, options: 0, locale: locale),
-           dayPrecedesMonth(localized) == dayFirst {
-            return localized
-        }
-        return dayFirst ? dayFirstPattern : monthFirstPattern
     }
 
     /// Whether a date pattern's day field comes before its month field, outside

@@ -49,7 +49,7 @@ pub fn indicator(typists: &[(&str, Option<&TypingStatus>)]) -> Indicator {
 /// `author.typingStatus` on a `typing.updated` event, or `None` when it is
 /// absent or malformed.
 pub fn from_author(author: &Value) -> Option<TypingStatus> {
-    serde_json::from_value(author.get("typingStatus")?.clone()).ok()
+    serde::Deserialize::deserialize(author.get("typingStatus")?).ok()
 }
 
 /// What Settings would save: the chosen emoji and the typed word, trimmed,
