@@ -33,7 +33,7 @@ use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{
     ContinualGatheringPolicy, IceServer as RtcIceServer, PeerConnectionFactory, RtcConfiguration,
 };
-use libwebrtc::rtp_parameters::RtpEncodingParameters;
+use libwebrtc::rtp_parameters::{DegradationPreference, RtpEncodingParameters};
 use libwebrtc::rtp_sender::RtpSender;
 use libwebrtc::rtp_transceiver::RtpTransceiver;
 use libwebrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
@@ -44,7 +44,7 @@ use libwebrtc::video_frame::{VideoBuffer, VideoFormatType};
 use libwebrtc::video_source::VideoResolution;
 use libwebrtc::video_source::native::NativeVideoSource;
 use libwebrtc::video_stream::native::NativeVideoStream;
-use libwebrtc::video_track::RtcVideoTrack;
+use libwebrtc::video_track::{RtcVideoTrack, VideoContentHint};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response};
@@ -2801,6 +2801,7 @@ impl NativeSession {
             audio,
         } = captured;
         let track = self.factory.create_video_track("caper-screen", video);
+        track.set_content_hint(VideoContentHint::Detailed);
         let transceiver = self
             .peer
             .add_transceiver(
@@ -2811,11 +2812,18 @@ impl NativeSession {
                     send_encodings: vec![RtpEncodingParameters {
                         max_bitrate: Some(u64::from(settings.max_bitrate_kbps) * 1_000),
                         max_framerate: Some(f64::from(settings.max_frame_rate)),
+                        scale_resolution_down_by: Some(1.0),
                         ..RtpEncodingParameters::default()
                     }],
                 },
             )
             .map_err(|error| error.to_string())?;
+        // Prefer keeping full resolution over frame rate so shared text stays
+        // legible instead of dropping to blurry low-res frames.
+        let sender = transceiver.sender();
+        let mut params = sender.parameters();
+        params.set_degradation_preference(DegradationPreference::MaintainResolution);
+        let _ = sender.set_parameters(params);
         let mut transceivers = vec![transceiver.clone()];
         let (audio_capture, audio_transceiver) = match audio {
             Some((audio_capture, audio_source)) => {

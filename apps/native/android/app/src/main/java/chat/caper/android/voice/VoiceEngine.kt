@@ -442,10 +442,17 @@ class VoiceEngine(
                 val encoding = RtpParameters.Encoding(null, true, null).apply {
                     maxBitrateBps = settings.maxBitrateKbps * 1000
                     maxFramerate = settings.maxFrameRate
+                    scaleResolutionDownBy = 1.0
                 }
                 created.transceiver = peer!!.addTransceiver(created.track, RtpTransceiver.RtpTransceiverInit(
                     RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("caper-screen"), listOf(encoding),
                 ))
+                // Prefer preserving resolution over frame rate so shared text stays legible.
+                created.transceiver?.sender?.let { sender ->
+                    val params = sender.parameters
+                    params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    sender.setParameters(params)
+                }
             } catch (error: Throwable) {
                 endShareLocked()
                 throw error

@@ -823,7 +823,7 @@ pub struct App {
 }
 
 /// Syncs the Win32 title bar's dark/light chrome and caption color with the active theme.
-fn apply_window_theme(hwnd: HWND) {
+pub(crate) fn apply_window_theme(hwnd: HWND) {
     let dark = BOOL::from(!theme::is_light());
     let rgb = theme::blackout();
     // Win32 COLORREF is 0x00BBGGRR.
@@ -854,6 +854,12 @@ impl App {
         self.g.apply_theme();
         text::release_hidden();
         apply_window_theme(self.hwnd);
+        if let Some(view) = &self.own_screen_view {
+            view.refresh_theme();
+        }
+        for view in &self.screen_views {
+            view.refresh_theme();
+        }
         if let Ok(solid) = self.g.surface(1, 1) {
             let _ = gfx::draw(&solid, 1.0, |dc| {
                 unsafe { dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0))) };

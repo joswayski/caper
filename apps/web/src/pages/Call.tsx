@@ -27,6 +27,7 @@ import {
   Mic,
   MicOff,
   Maximize,
+  Minimize,
   Phone,
   PhoneOff,
   ScreenShare,
@@ -305,27 +306,81 @@ function ScreenView({
 }>) {
   const video = useRef<HTMLVideoElement>(null);
   const frame = useRef<HTMLElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [nativeZoom, setNativeZoom] = useState(false);
+  const [resolution, setResolution] = useState<string>("");
+
   useEffect(() => {
-    if (video.current) video.current.srcObject = stream ?? null;
+    const el = video.current;
+    if (!el) return;
+    el.srcObject = stream ?? null;
+    if (!stream) setResolution("");
   }, [stream]);
+
+  useEffect(() => {
+    const onFsChange = () => setFullscreen(document.fullscreenElement === frame.current);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const updateResolution = () => {
+    const el = video.current;
+    if (el && el.videoWidth > 0 && el.videoHeight > 0) {
+      setResolution(`${el.videoWidth}×${el.videoHeight}`);
+    }
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement === frame.current) {
+      void document.exitFullscreen();
+    } else {
+      void frame.current?.requestFullscreen();
+    }
+  };
+
   return (
-    <figure ref={frame} className="screen-view" aria-label={self ? "Your shared screen preview" : `${name}’s screen`}>
-      <video ref={video} autoPlay playsInline muted onDoubleClick={() => void frame.current?.requestFullscreen()} />
+    <figure
+      ref={frame}
+      className={`screen-view${nativeZoom ? " native-zoom" : ""}${!stream ? " waiting" : ""}`}
+      aria-label={self ? "Your shared screen preview" : `${name}’s screen`}
+    >
+      <div className="screen-view-stage" onDoubleClick={toggleFullscreen}>
+        <video ref={video} autoPlay playsInline muted onLoadedMetadata={updateResolution} onResize={updateResolution} />
+      </div>
       {!stream && (
-        <p className="screen-view-waiting">
-          {self ? "Starting your screen preview…" : `Connecting to ${name}’s screen…`}
-        </p>
+        <div className="screen-view-waiting">
+          <span className="screen-view-waiting-icon" aria-hidden="true">
+            <ScreenShare />
+          </span>
+          <p>{self ? "Starting your screen preview…" : `Connecting to ${name}’s screen…`}</p>
+        </div>
       )}
-      <figcaption>
+      <figcaption className="screen-view-dock">
         <span className="live-dot" aria-hidden="true" />
         <strong>{self ? "Your screen" : name}</strong>
+        {resolution && <span className="screen-dock-res">{resolution}</span>}
+        <span className="screen-dock-divider" aria-hidden="true" />
         {self && (
           <Tooltip content={audio ? "Sharing audio" : "Audio off"}>
-            <span className="voice-icon-button" aria-label={audio ? "Sharing audio" : "Audio off"}>
+            <span
+              className={`screen-dock-status${audio ? " active" : ""}`}
+              aria-label={audio ? "Sharing audio" : "Audio off"}
+            >
               {audio ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
             </span>
           </Tooltip>
         )}
+        <Tooltip content={nativeZoom ? "Fit to frame" : "Actual size (1:1)"}>
+          <button
+            type="button"
+            className={`screen-dock-pill${nativeZoom ? " active" : ""}`}
+            aria-pressed={nativeZoom}
+            aria-label={nativeZoom ? "Fit shared screen to frame" : "Show shared screen at actual size"}
+            onClick={() => setNativeZoom((value) => !value)}
+          >
+            {nativeZoom ? "1:1" : "Fit"}
+          </button>
+        </Tooltip>
         {self && onHidePreview && (
           <Tooltip content="Hide preview">
             <button
@@ -338,25 +393,32 @@ function ScreenView({
             </button>
           </Tooltip>
         )}
-        <Tooltip content="Full screen">
+        <Tooltip content={fullscreen ? "Exit full screen" : "Full screen"}>
           <button
             type="button"
             className="voice-icon-button"
-            aria-label={self ? "Show your screen preview full screen" : `Show ${name}’s screen full screen`}
-            onClick={() => void frame.current?.requestFullscreen()}
+            aria-label={
+              fullscreen
+                ? "Exit full screen"
+                : self
+                  ? "Show your screen preview full screen"
+                  : `Show ${name}’s screen full screen`
+            }
+            onClick={toggleFullscreen}
           >
-            <Maximize aria-hidden="true" />
+            {fullscreen ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
           </button>
         </Tooltip>
         {self ? (
-          <button type="button" className="secondary" onClick={onClose}>
-            Stop sharing
+          <button type="button" className="screen-dock-stop" onClick={onClose}>
+            <ScreenShareOff aria-hidden="true" />
+            <span>Stop sharing</span>
           </button>
         ) : (
           <Tooltip content="Stop watching">
             <button
               type="button"
-              className="voice-icon-button"
+              className="voice-icon-button screen-dock-close"
               aria-label={`Stop watching ${name}’s screen`}
               onClick={onClose}
             >

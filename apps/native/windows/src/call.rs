@@ -632,7 +632,9 @@ impl App {
             && let Some((px, py, pw, ph)) = local(VPart::OwnPreview)
         {
             let pr = rect(px, py, px + pw, py + ph);
-            fill_round(dc, pr, RADIUS_ITEM, &g.solid(crate::theme::blackout())?);
+            let card_hover = self.voice_hover == Some(VPart::OwnPreview)
+                || self.voice_hover == Some(VPart::TogglePreview);
+            fill_round(dc, pr, RADIUS_POPOVER, &g.solid(0x090A0C)?);
             if let Some((_, bw, bh, bmp)) = &self.call_ui.preview_bitmap {
                 let scale = (pw / *bw as f32).min(ph / *bh as f32);
                 let dw = (*bw as f32 * scale).round();
@@ -666,73 +668,76 @@ impl App {
                     &g.brushes.muted,
                 );
             }
-            let badge_bg = unsafe { dc.CreateSolidColorBrush(&gfx::color(0x090A0C, 0.78), None)? };
-            // Top-left LIVE + audio pill.
-            let pill_w = 64.0;
-            fill_round(
-                dc,
-                rect(px + 6.0, py + 6.0, px + 6.0 + pill_w, py + 24.0),
-                RADIUS_PILL,
-                &badge_bg,
-            );
-            fill_round(
-                dc,
-                rect(px + 12.0, py + 12.0, px + 18.0, py + 18.0),
-                3.0,
-                &g.solid(crate::theme::voice_green())?,
-            );
-            let live_l = g.layout(&gfx::wide("LIVE"), &g.formats.badge, 32.0)?;
-            let live_m = gfx::metrics(&live_l);
-            text::draw(
-                dc,
-                &live_l,
-                px + 21.0,
-                py + 6.0 + (18.0 - live_m.height) / 2.0,
-                &g.solid(0xF4F4F6)?,
-            );
-            icons::draw(
-                dc,
-                if *has_audio {
-                    Icon::Volume
-                } else {
-                    Icon::VolumeX
-                },
-                rect(px + 50.0, py + 9.0, px + 62.0, py + 21.0),
-                if *has_audio {
-                    crate::theme::voice_green()
-                } else {
-                    0x9C9EA8
-                },
-                1.0,
-            );
 
-            // Top-right Hide preview button.
+            // Top-right Hide preview glass button (subtle at rest, crisp on hover).
             if let Some((tx, ty, tw, th)) = local(VPart::TogglePreview) {
                 let on = self.voice_hover == Some(VPart::TogglePreview);
                 let pill = unsafe {
                     dc.CreateSolidColorBrush(
-                        &gfx::color(0x090A0C, if on { 0.92 } else { 0.72 }),
+                        &gfx::color(
+                            0x121317,
+                            if on {
+                                0.92
+                            } else if card_hover {
+                                0.80
+                            } else {
+                                0.52
+                            },
+                        ),
                         None,
                     )?
                 };
-                fill_round(dc, rect(tx, ty, tx + tw, ty + th), RADIUS_ITEM, &pill);
+                let pill_edge = unsafe {
+                    dc.CreateSolidColorBrush(
+                        &gfx::color(0xFFFFFF, if on { 0.18 } else { 0.10 }),
+                        None,
+                    )?
+                };
+                let tr = rect(tx, ty, tx + tw, ty + th);
+                fill_round(dc, tr, RADIUS_ITEM, &pill);
+                stroke_round(dc, tr, RADIUS_ITEM, &pill_edge);
                 icons::draw(
                     dc,
                     Icon::EyeOff,
                     rect(tx + 5.0, ty + 5.0, tx + tw - 5.0, ty + th - 5.0),
                     0xF4F4F6,
-                    if on { 1.0 } else { 0.85 },
+                    if on {
+                        1.0
+                    } else if card_hover {
+                        0.90
+                    } else {
+                        0.72
+                    },
                 );
             }
 
-            // Bottom overlay bar with source title + pop-out icon.
-            let bar_h = 24.0;
-            let bar_r = rect(px, py + ph - bar_h, px + pw, py + ph);
-            unsafe {
-                dc.PushAxisAlignedClip(&pr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                dc.FillRectangle(&bar_r, &badge_bg);
-                dc.PopAxisAlignedClip();
-            }
+            // Floating translucent bottom pill: live dot, source title, audio state, pop-out.
+            let pill_pad = 6.0;
+            let bar_h = 26.0;
+            let bar_r = rect(
+                px + pill_pad,
+                py + ph - pill_pad - bar_h,
+                px + pw - pill_pad,
+                py + ph - pill_pad,
+            );
+            let dock_bg = unsafe {
+                dc.CreateSolidColorBrush(
+                    &gfx::color(0x121317, if card_hover { 0.90 } else { 0.82 }),
+                    None,
+                )?
+            };
+            let dock_edge = unsafe { dc.CreateSolidColorBrush(&gfx::color(0xFFFFFF, 0.11), None)? };
+            fill_round(dc, bar_r, RADIUS_ITEM, &dock_bg);
+            stroke_round(dc, bar_r, RADIUS_ITEM, &dock_edge);
+
+            let dot_y = bar_r.top + (bar_h - 6.0) / 2.0;
+            fill_round(
+                dc,
+                rect(bar_r.left + 8.0, dot_y, bar_r.left + 14.0, dot_y + 6.0),
+                3.0,
+                &g.solid(crate::theme::voice_green())?,
+            );
+            let right_icons_w = if *has_audio { 38.0 } else { 22.0 };
             let caption = if title.is_empty() {
                 "Your screen"
             } else {
@@ -742,33 +747,56 @@ impl App {
                 g,
                 dc,
                 caption,
-                (px + 8.0, py + ph - bar_h, (pw - 32.0).max(1.0), bar_h),
+                (
+                    bar_r.left + 20.0,
+                    bar_r.top,
+                    (bar_r.right - bar_r.left - 24.0 - right_icons_w).max(1.0),
+                    bar_h,
+                ),
                 0xF4F4F6,
             )?;
+            if *has_audio {
+                icons::draw(
+                    dc,
+                    Icon::Volume,
+                    rect(
+                        bar_r.right - 36.0,
+                        bar_r.top + (bar_h - 12.0) / 2.0,
+                        bar_r.right - 24.0,
+                        bar_r.top + (bar_h + 12.0) / 2.0,
+                    ),
+                    crate::theme::voice_green(),
+                    0.95,
+                );
+            }
             let expand_hover = self.voice_hover == Some(VPart::OwnPreview);
             icons::draw(
                 dc,
                 Icon::Maximize,
                 rect(
-                    px + pw - 20.0,
-                    py + ph - bar_h + 6.0,
-                    px + pw - 8.0,
-                    py + ph - bar_h + 18.0,
+                    bar_r.right - 19.0,
+                    bar_r.top + (bar_h - 12.0) / 2.0,
+                    bar_r.right - 7.0,
+                    bar_r.top + (bar_h + 12.0) / 2.0,
                 ),
                 0xF4F4F6,
-                if expand_hover { 1.0 } else { 0.72 },
+                if expand_hover { 1.0 } else { 0.78 },
             );
 
             let edge = unsafe {
                 dc.CreateSolidColorBrush(
                     &gfx::color(
-                        crate::theme::voice_green(),
-                        if expand_hover { 0.65 } else { 0.35 },
+                        if expand_hover {
+                            crate::theme::voice_green()
+                        } else {
+                            0xFFFFFF
+                        },
+                        if expand_hover { 0.55 } else { 0.10 },
                     ),
                     None,
                 )?
             };
-            stroke_round(dc, pr, RADIUS_ITEM, &edge);
+            stroke_round(dc, pr, RADIUS_POPOVER, &edge);
         }
         if let Some(notice) = &call.share_notice {
             let top = shares_block_y
@@ -2157,8 +2185,12 @@ impl App {
         if let Some(view) = &self.own_screen_view
             && view.closed()
         {
+            let stop_share = view.stop_sharing_requested();
             self.own_screen_view = None;
             self.call_ui.preview_popout = false;
+            if stop_share {
+                live.voice.stop_sharing();
+            }
         }
         if live.voice.share.is_none() || !self.call_ui.preview_popout {
             self.own_screen_view = None;
@@ -2166,7 +2198,13 @@ impl App {
             && let (Some(share), Some(control)) =
                 (live.voice.share.as_ref(), live.voice.screen_control())
         {
-            match crate::screen_view::Viewer::open_self(self.hwnd, control, &share.title) {
+            match crate::screen_view::Viewer::open_self(
+                self.hwnd,
+                &self.g,
+                control,
+                &share.title,
+                share.audio,
+            ) {
                 Ok(view) => self.own_screen_view = Some(view),
                 Err(_) => self.call_ui.preview_popout = false,
             }
@@ -2192,7 +2230,7 @@ impl App {
             let Some(control) = live.voice.screen_control() else {
                 continue;
             };
-            match crate::screen_view::Viewer::open(self.hwnd, control, &id, &name) {
+            match crate::screen_view::Viewer::open(self.hwnd, &self.g, control, &id, &name) {
                 Ok(view) => self.screen_views.push(view),
                 Err(_) => live.voice.unwatch(&id),
             }

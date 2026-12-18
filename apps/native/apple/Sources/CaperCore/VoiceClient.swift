@@ -1151,8 +1151,13 @@ public final class VoiceClient {
             let encoding = RTCRtpEncodingParameters()
             encoding.maxBitrateBps = NSNumber(value: settings.maxBitrateKbps * 1_000)
             encoding.maxFramerate = NSNumber(value: settings.maxFrameRate)
+            encoding.scaleResolutionDownBy = NSNumber(value: 1.0)
             options.sendEncodings = [encoding]
             guard let transceiver = peer.addTransceiver(with: track, init: options) else { throw VoiceError.setup }
+            // Keep full resolution over frame rate so shared text stays sharp.
+            let params = transceiver.sender.parameters
+            params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
+            transceiver.sender.parameters = params
             session.transceiver = transceiver
             let offer = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
             try checkCurrentAttempt(attempt, peer: peer)

@@ -197,8 +197,14 @@ import CaperCore
     }
 }
 
-/// A watched share (or your own live preview) inline: its picture, name, Hide preview (for self), Full screen and Stop.
+/// A watched share (or your own live preview) inline: full-bleed stage with a
+/// floating Obsidian glass control dock centered near the bottom.
 @MainActor private final class NativeScreenViewer: NativeView {
+    private static let stageColor = NSColor(srgbRed: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1)
+    private static let dockColor = NSColor(srgbRed: 18 / 255, green: 19 / 255, blue: 23 / 255, alpha: 0.88)
+    private static let dockInk = NSColor(srgbRed: 244 / 255, green: 244 / 255, blue: 246 / 255, alpha: 1)
+    private static let dockBorder = NSColor.white.withAlphaComponent(0.12)
+
     private let voice: VoiceClient
     private let id: String
     private let isSelf: Bool
@@ -209,6 +215,9 @@ import CaperCore
     private let dot = CALayer()
     private let name = NativeStyle.label("", size: 12, bold: true)
     private let openFullScreen: () -> Void
+    private var hovered = false
+    private var receiving = false
+    private var hoverArea: NSTrackingArea?
     private lazy var hide = NativeButton.icon("Hide preview", symbol: "eye.slash") { [weak self] in self?.onHidePreview?() }
     private lazy var full = NativeButton.icon("Full screen", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.openFullScreen() }
     private lazy var close = NativeButton.icon("Stop watching", symbol: "xmark") { [weak self] in
@@ -219,26 +228,62 @@ import CaperCore
 
     init(voice: VoiceClient, id: String, isSelf: Bool, onHidePreview: (() -> Void)?, openFullScreen: @escaping () -> Void) {
         self.voice = voice; self.id = id; self.isSelf = isSelf; self.onHidePreview = onHidePreview; self.openFullScreen = openFullScreen
-        super.init(NSColor.black)
+        super.init(Self.stageColor)
         layer?.cornerRadius = CaperTheme.Radius.card
+        layer?.borderWidth = 1
         layer?.masksToBounds = true
         waiting.textColor = NSColor.white.withAlphaComponent(0.7); waiting.alignment = .center
-        caption.layer?.backgroundColor = NativeStyle.raised.cgColor
+        caption.layer?.backgroundColor = Self.dockColor.cgColor
+        caption.layer?.cornerRadius = CaperTheme.Radius.popover
+        caption.layer?.borderWidth = 1
+        caption.layer?.borderColor = Self.dockBorder.cgColor
+        name.textColor = Self.dockInk
         dot.backgroundColor = NativeStyle.voiceSessionGreen.cgColor; dot.cornerRadius = 3.5
         caption.layer?.addSublayer(dot)
         hide.isHidden = !isSelf
+        [hide, full, close].forEach { $0.contentTintColor = Self.dockInk }
         [name, hide, full, close].forEach { caption.addSubview($0) }
         [video, waiting, caption].forEach { addSubview($0) }
         full.setAccessibilityIdentifier("screen-view-full-screen-\(id)")
         close.setAccessibilityIdentifier(isSelf ? "screen-share-stop" : "screen-view-close-\(id)")
         // Your own preview's × ends the share; Hide preview only hides it.
         close.toolTip = isSelf ? "Stop sharing" : "Stop watching"
-        video.receivingChanged = { [weak self] receiving in self?.waiting.isHidden = receiving }
+        video.receivingChanged = { [weak self] receiving in
+            guard let self else { return }
+            self.receiving = receiving
+            self.waiting.isHidden = receiving
+            self.updateDockVisibility()
+        }
         if isSelf { video.showOwn(voice: voice) } else { video.show(participantID: id, voice: voice) }
         setAccessibilityElement(true); setAccessibilityRole(.group)
         setAccessibilityIdentifier("screen-view-\(id)")
+        applyTheme()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func applyTheme() {
+        super.applyTheme()
+        layer?.borderColor = NativeStyle.border.cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateDockVisibility() }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateDockVisibility() }
+
+    private func updateDockVisibility() {
+        let visible = hovered || !receiving
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            caption.animator().alphaValue = visible ? 1 : 0
+        }
+    }
 
     func update(name value: String) {
         name.stringValue = value
@@ -246,6 +291,7 @@ import CaperCore
         setAccessibilityLabel(isSelf ? "Your shared screen preview" : "\(value)’s screen")
         full.setAccessibilityLabel(isSelf ? "Show your screen preview full screen" : "Show \(value)’s screen full screen")
         close.setAccessibilityLabel(isSelf ? "Stop sharing" : "Stop watching \(value)’s screen")
+        needsLayout = true
     }
     func detach() {
         if isSelf { video.showOwn(voice: nil) } else { video.show(participantID: nil, voice: nil) }
@@ -257,14 +303,17 @@ import CaperCore
 
     override func layout() {
         super.layout()
-        let captionHeight: CGFloat = 40
-        video.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - captionHeight))
-        waiting.frame = NSRect(x: 12, y: video.frame.midY - 10, width: max(0, bounds.width - 24), height: 20)
-        caption.frame = NSRect(x: 0, y: bounds.height - captionHeight, width: bounds.width, height: captionHeight)
+        video.frame = bounds
+        waiting.frame = NSRect(x: 12, y: bounds.midY - 10, width: max(0, bounds.width - 24), height: 20)
+        let dockHeight: CGFloat = 40
+        let controlsWidth: CGFloat = isSelf ? 104 : 72
+        let textWidth = min(220, ceil(name.fittingSize.width) + 8)
+        let dockWidth = min(max(180, bounds.width - 24), max(controlsWidth + 72, 26 + textWidth + 12 + controlsWidth))
+        caption.frame = NSRect(x: floor((bounds.width - dockWidth) / 2), y: bounds.height - dockHeight - 12, width: dockWidth, height: dockHeight)
         CATransaction.begin(); CATransaction.setDisableActions(true)
         dot.frame = NSRect(x: 12, y: 16.5, width: 7, height: 7)
         CATransaction.commit()
-        close.frame = NSRect(x: caption.bounds.width - 36, y: 6, width: 28, height: 28)
+        close.frame = NSRect(x: caption.bounds.width - 34, y: 6, width: 28, height: 28)
         full.frame = NSRect(x: close.frame.minX - 32, y: 6, width: 28, height: 28)
         var nameRight = full.frame.minX - 8
         if isSelf {
@@ -290,7 +339,7 @@ import CaperCore
         title = isSelf ? "Your screen preview" : "\(name)’s screen"
         isReleasedWhenClosed = false
         collectionBehavior = [.fullScreenPrimary]
-        backgroundColor = .black
+        backgroundColor = NSColor(srgbRed: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1)
         contentView = video
         delegate = self
         if isSelf { video.showOwn(voice: voice) } else { video.show(participantID: participantID, voice: voice) }

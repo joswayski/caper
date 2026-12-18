@@ -43,6 +43,16 @@ impl RtcVideoTrack {
         video_to_media(self.sys_handle.clone())
     }
 
+    pub fn set_content_hint(&self, hint: crate::video_track::VideoContentHint) {
+        let ffi_hint = match hint {
+            crate::video_track::VideoContentHint::None => sys_vt::ffi::ContentHint::None,
+            crate::video_track::VideoContentHint::Fluid => sys_vt::ffi::ContentHint::Fluid,
+            crate::video_track::VideoContentHint::Detailed => sys_vt::ffi::ContentHint::Detailed,
+            crate::video_track::VideoContentHint::Text => sys_vt::ffi::ContentHint::Text,
+        };
+        self.sys_handle.set_content_hint(ffi_hint);
+    }
+
     /// Set the packet trailer handler for this track.
     ///
     /// When set, any `NativeVideoStream` created from this track will

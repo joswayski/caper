@@ -34,9 +34,9 @@ public typealias ScreenVideoBase = UIView
         super.init(frame: .zero)
         #if os(macOS)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.backgroundColor = NSColor(srgbRed: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1).cgColor
         #else
-        backgroundColor = .black
+        backgroundColor = UIColor(red: 9 / 255, green: 10 / 255, blue: 12 / 255, alpha: 1)
         renderer.videoContentMode = .scaleAspectFit
         isUserInteractionEnabled = false
         #endif

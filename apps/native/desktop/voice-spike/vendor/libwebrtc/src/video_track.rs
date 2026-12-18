@@ -22,6 +22,14 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::native::packet_trailer::PacketTrailerHandler;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoContentHint {
+    None,
+    Fluid,
+    Detailed,
+    Text,
+}
+
 #[derive(Clone)]
 pub struct RtcVideoTrack {
     pub(crate) handle: imp_vt::RtcVideoTrack,
@@ -29,6 +37,13 @@ pub struct RtcVideoTrack {
 
 impl RtcVideoTrack {
     media_stream_track!();
+
+    /// Hint the video encoder about the nature of the track's content (e.g.
+    /// `Detailed` or `Text` for sharp screen-share rendering).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_content_hint(&self, hint: VideoContentHint) {
+        self.handle.set_content_hint(hint);
+    }
 
     /// Set the packet trailer handler for this track.
     ///

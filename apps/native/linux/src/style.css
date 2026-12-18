@@ -3549,14 +3549,20 @@ button.space-header .space-name {
 .screen-view {
   border: 1px solid @caper_border;
   border-radius: 16px;
-  background: #000000;
+  background: #090a0c;
+}
+
+.screen-full {
+  background: #090a0c;
 }
 
 .screen-view-caption {
-  padding: 8px 10px;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.62));
-  border-radius: 0 0 16px 16px;
-  color: #ffffff;
+  padding: 6px 10px;
+  background: rgba(18, 19, 23, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 13px;
+  color: #f4f4f6;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
 }
 
 .screen-view-caption button {
@@ -3564,6 +3570,29 @@ button.space-header .space-name {
   min-height: 28px;
   padding: 0 8px;
   border-radius: 8px;
+  color: #f4f4f6;
+}
+
+.screen-view-caption button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.screen-view-caption button.screen-dock-close:hover {
+  background: rgba(229, 83, 75, 0.24);
+  color: #ff7a85;
+}
+
+.screen-view-caption button.screen-dock-stop {
+  background: rgba(229, 83, 75, 0.16);
+  border: 1px solid rgba(229, 83, 75, 0.35);
+  color: #ff7a85;
+  font-weight: 650;
+  padding: 0 10px;
+}
+
+.screen-view-caption button.screen-dock-stop:hover {
+  background: rgba(229, 83, 75, 0.28);
+  border-color: rgba(229, 83, 75, 0.55);
 }
 
 .share-picker-dialog {

@@ -8,14 +8,16 @@ import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -165,7 +167,8 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
 ) {
     val track = overrideTrack ?: remember(participantId, revision) { VoiceCallService.screenVideo(participantId) }
     var full by remember { mutableStateOf(false) }
-    Box(Modifier.entrance(MOTION_BASE, dy = 6.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape).background(Color.Black)
+    val stageBg = Color(0xFF090A0C)
+    Box(Modifier.entrance(MOTION_BASE, dy = 6.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(CardShape).background(stageBg)
         .border(1.dp, Border, CardShape).semantics { contentDescription = if (self) "Your shared screen preview" else "$name’s screen" }) {
         // One surface at a time: full screen takes the video while it is open.
         if (track != null && !full) ScreenSurface(track, Modifier.fillMaxSize())
@@ -176,13 +179,27 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
         )
-        ScreenCaption(name, self = self, full = false, onHidePreview = onHidePreview, toggleFull = { full = true }, close = close, Modifier.align(Alignment.BottomCenter))
+        ScreenCaption(name, self = self, full = false, onHidePreview = onHidePreview, toggleFull = { full = true }, close = close, Modifier.align(Alignment.BottomCenter).padding(10.dp))
     }
     if (full) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).semantics { paneTitle = if (self) "Your screen preview" else "$name’s screen" }) {
+        var showHud by remember { mutableStateOf(true) }
+        Box(
+            Modifier.fillMaxSize().background(stageBg)
+                .clickable(remember { MutableInteractionSource() }, indication = null) { showHud = !showHud }
+                .semantics { paneTitle = if (self) "Your screen preview" else "$name’s screen" },
+        ) {
             if (track != null) ScreenSurface(track, Modifier.fillMaxSize())
-            ScreenCaption(name, self = self, full = true, onHidePreview = null, toggleFull = { full = false }, close = { full = false; close() },
-                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing))
+            if (showHud) {
+                ScreenCaption(
+                    name,
+                    self = self,
+                    full = true,
+                    onHidePreview = null,
+                    toggleFull = { full = false },
+                    close = { full = false; close() },
+                    Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(14.dp),
+                )
+            }
         }
     }
 }
@@ -196,27 +213,32 @@ internal fun screenShareToggleLabel(sharing: Boolean, full: Boolean, maxShares: 
     close: () -> Unit,
     modifier: Modifier,
 ) {
+    val dockShape = RoundedCornerShape(13.dp)
     Row(
-        modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f))))
-            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+        modifier
+            .widthIn(max = 460.dp)
+            .clip(dockShape)
+            .background(Color(0xE0121317))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), dockShape)
+            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(VoiceSessionGreen))
-        Text(name, Modifier.weight(1f), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(Modifier.size(7.dp).clip(CircleShape).background(VoiceSessionGreen))
+        Text(name, Modifier.weight(1f, fill = false).padding(start = 4.dp, end = 4.dp), color = Color(0xFFF4F4F6), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (self && onHidePreview != null) {
-            TextButton(onHidePreview) { Text("Hide", color = Color.White, fontSize = 12.sp) }
+            TextButton(onHidePreview) { Text("Hide", color = Color(0xFFF4F4F6), fontSize = 12.sp) }
         }
         val fullLabel = if (full) "Exit full screen" else "Full screen"
         LabelTooltip(fullLabel) {
-            IconButton(toggleFull, Modifier.size(44.dp)) {
+            IconButton(toggleFull, Modifier.size(40.dp)) {
                 Icon(painterResource(if (full) R.drawable.lucide_minimize else R.drawable.lucide_maximize),
-                    if (full) "Exit full screen" else if (self) "Show your screen preview full screen" else "Show $name’s screen full screen", Modifier.size(18.dp), tint = Color.White)
+                    if (full) "Exit full screen" else if (self) "Show your screen preview full screen" else "Show $name’s screen full screen", Modifier.size(18.dp), tint = Color(0xFFF4F4F6))
             }
         }
         LabelTooltip(if (self) "Stop sharing" else "Stop watching") {
-            IconButton(close, Modifier.size(44.dp)) {
-                Icon(painterResource(R.drawable.lucide_x), if (self) "Stop sharing" else "Stop watching $name’s screen", Modifier.size(18.dp), tint = Color.White)
+            IconButton(close, Modifier.size(40.dp)) {
+                Icon(painterResource(R.drawable.lucide_x), if (self) "Stop sharing" else "Stop watching $name’s screen", Modifier.size(18.dp), tint = Color(0xFFF4F4F6))
             }
         }
     }

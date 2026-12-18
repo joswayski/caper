@@ -134,7 +134,7 @@ fn fill_scaled_bgra(
     src_h: u32,
     dst_w: u32,
     dst_h: u32,
-    sx_lut: &mut Vec<usize>,
+    sx_spans: &mut Vec<(usize, usize)>,
     pixels: &mut [u8],
 ) {
     let (src_w, src_h, dst_w, dst_h) = (
@@ -143,19 +143,62 @@ fn fill_scaled_bgra(
         dst_w as usize,
         dst_h as usize,
     );
-    sx_lut.clear();
-    sx_lut.reserve(dst_w);
+    // Exact 1:1 copy when the source already fits: keeps native text razor-sharp.
+    if dst_w == src_w && dst_h == src_h {
+        for y in 0..dst_h {
+            let src_row = &data[y * stride..y * stride + src_w * 4];
+            let dst_row = &mut pixels[y * dst_w * 4..(y + 1) * dst_w * 4];
+            for (dst_px, src_px) in dst_row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src_row.as_chunks::<4>().0.iter())
+            {
+                dst_px[0] = src_px[0];
+                dst_px[1] = src_px[1];
+                dst_px[2] = src_px[2];
+                dst_px[3] = 0xFF;
+            }
+        }
+        return;
+    }
+    // Area-averaged box downscaling: preserves thin 1px text strokes instead of
+    // dropping rows/columns like nearest-neighbor sampling.
+    sx_spans.clear();
+    sx_spans.reserve(dst_w);
     for x in 0..dst_w {
-        sx_lut.push(((x * src_w) / dst_w) * 4);
+        let sx0 = (x * src_w) / dst_w;
+        let sx1 = (((x + 1) * src_w) / dst_w).max(sx0 + 1).min(src_w);
+        sx_spans.push((sx0, sx1));
     }
     for y in 0..dst_h {
-        let sy = (y * src_h) / dst_h;
-        let src_row = &data[sy * stride..sy * stride + src_w * 4];
+        let sy0 = (y * src_h) / dst_h;
+        let sy1 = (((y + 1) * src_h) / dst_h).max(sy0 + 1).min(src_h);
+        let row_count = sy1 - sy0;
         let dst_row = &mut pixels[y * dst_w * 4..(y + 1) * dst_w * 4];
-        for (dst_px, &s) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(sx_lut.iter()) {
-            dst_px[0] = src_row[s];
-            dst_px[1] = src_row[s + 1];
-            dst_px[2] = src_row[s + 2];
+        for (dst_px, &(sx0, sx1)) in dst_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(sx_spans.iter())
+        {
+            let mut sum_b = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_r = 0u32;
+            for sy in sy0..sy1 {
+                let src_row = &data[sy * stride..sy * stride + src_w * 4];
+                for sx in sx0..sx1 {
+                    let s = sx * 4;
+                    sum_b += u32::from(src_row[s]);
+                    sum_g += u32::from(src_row[s + 1]);
+                    sum_r += u32::from(src_row[s + 2]);
+                }
+            }
+            let count = (row_count * (sx1 - sx0)) as u32;
+            let half = count / 2;
+            dst_px[0] = ((sum_b + half) / count) as u8;
+            dst_px[1] = ((sum_g + half) / count) as u8;
+            dst_px[2] = ((sum_r + half) / count) as u8;
             dst_px[3] = 0xFF;
         }
     }
@@ -172,7 +215,7 @@ pub(crate) fn scale_bgra(
     max_h: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let (dst_w, dst_h) = scaled_dims(data, stride, src_w, src_h, max_w, max_h)?;
-    let mut sx_lut = Vec::with_capacity(dst_w as usize);
+    let mut sx_spans = Vec::with_capacity(dst_w as usize);
     let mut pixels = vec![0u8; dst_w as usize * dst_h as usize * 4];
     fill_scaled_bgra(
         data,
@@ -181,13 +224,13 @@ pub(crate) fn scale_bgra(
         src_h,
         dst_w,
         dst_h,
-        &mut sx_lut,
+        &mut sx_spans,
         &mut pixels,
     );
     Some((dst_w, dst_h, pixels))
 }
 
-/// Downscales a BGRA desktop frame into a pooled `Arc<Vec<u8>>` reusing `sx_lut`
+/// Downscales a BGRA desktop frame into a pooled `Arc<Vec<u8>>` reusing `sx_spans`
 /// and unshared pool slots for zero steady-state allocations.
 #[allow(clippy::too_many_arguments)]
 fn scale_bgra_pooled(
@@ -198,11 +241,11 @@ fn scale_bgra_pooled(
     max_w: u32,
     max_h: u32,
     pool: &mut FramePool,
-    sx_lut: &mut Vec<usize>,
+    sx_spans: &mut Vec<(usize, usize)>,
 ) -> Option<(u32, u32, Arc<Vec<u8>>)> {
     let (dst_w, dst_h) = scaled_dims(data, stride, src_w, src_h, max_w, max_h)?;
     let pixels = pool.fill(dst_w as usize * dst_h as usize * 4, |dst| {
-        fill_scaled_bgra(data, stride, src_w, src_h, dst_w, dst_h, sx_lut, dst);
+        fill_scaled_bgra(data, stride, src_w, src_h, dst_w, dst_h, sx_spans, dst);
     });
     Some((dst_w, dst_h, pixels))
 }
@@ -1011,15 +1054,17 @@ fn capture(
         .unwrap_or_else(Instant::now);
     let mut scratch = None;
     let mut preview_pool = FramePool::default();
-    let mut sx_lut = Vec::new();
+    let mut sx_spans = Vec::new();
+    let preview_max_h = max_height.max(1080);
+    let preview_max_w = (preview_max_h.saturating_mul(16) / 9).max(1920);
     capturer.start_capture(selected, move |result| match result {
         Ok(frame) => {
             let Some(buffer) = i420(&frame, max_height, &mut scratch) else {
                 return;
             };
             video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
-            // Keep a local BGRA preview (~30 fps max, up to 960×540) only while
-            // the UI is actually observing it; skip scaling when preview is hidden.
+            // Keep a sharp local BGRA preview (up to the share's capture cap,
+            // 1:1 lossless for windows that fit) only while the UI observes it.
             if let Some(sink) = &preview
                 && sink.is_observed()
                 && last_preview.elapsed() >= Duration::from_millis(33)
@@ -1028,10 +1073,10 @@ fn capture(
                     frame.stride() as usize,
                     frame.width() as u32,
                     frame.height() as u32,
-                    960,
-                    540,
+                    preview_max_w,
+                    preview_max_h,
                     &mut preview_pool,
-                    &mut sx_lut,
+                    &mut sx_spans,
                 )
             {
                 last_preview = Instant::now();
@@ -1107,6 +1152,25 @@ mod tests {
                 .iter()
                 .all(|px| *px == [10, 20, 30, 0xFF])
         );
+    }
+
+    #[test]
+    fn scale_bgra_preserves_thin_strokes_via_area_averaging() {
+        // 4×2 frame with a 1px vertical white line at x=1 (would be dropped by
+        // nearest-neighbor 2× downscale sampling only x=0,2).
+        let mut src = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            let idx = (y * 4 + 1) * 4;
+            src[idx] = 200;
+            src[idx + 1] = 200;
+            src[idx + 2] = 200;
+            src[idx + 3] = 255;
+        }
+        let (w, h, out) = scale_bgra(&src, 4 * 4, 4, 2, 2, 2).expect("downscaled");
+        assert_eq!((w, h), (2, 2));
+        // Left destination column averages x=0 (0) and x=1 (200) -> 100.
+        assert_eq!(&out[0..4], &[100, 100, 100, 0xFF]);
+        assert_eq!(&out[4..8], &[0, 0, 0, 0xFF]);
     }
 
     #[test]

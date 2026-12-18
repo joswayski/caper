@@ -960,6 +960,8 @@ export class PublicCallClient {
       throw error;
     }
     const [video] = stream.getVideoTracks();
+    // Hint WebRTC encoders to preserve sharp text and UI edges over motion smoothing.
+    if (video && "contentHint" in video) video.contentHint = "detail";
     const [sound] = stream.getAudioTracks();
     // Friends would hear themselves in shared system audio the browser could
     // not filter, so such a share runs without sound.
@@ -985,8 +987,23 @@ export class PublicCallClient {
       const videoSend = pc.addTransceiver(video, {
         direction: "sendonly",
         streams: [stream],
-        sendEncodings: [{ maxBitrate: settings.maxBitrateKbps * 1000, maxFramerate: settings.maxFrameRate }],
+        sendEncodings: [
+          {
+            maxBitrate: settings.maxBitrateKbps * 1000,
+            maxFramerate: settings.maxFrameRate,
+            scaleResolutionDownBy: 1,
+          },
+        ],
       });
+      try {
+        const params = videoSend.sender.getParameters();
+        if (params.degradationPreference !== "maintain-resolution") {
+          params.degradationPreference = "maintain-resolution";
+          await videoSend.sender.setParameters(params);
+        }
+      } catch {
+        // Browsers that don't expose degradationPreference keep their default.
+      }
       const audioSend = audio ? pc.addTransceiver(audio, { direction: "sendonly", streams: [stream] }) : undefined;
       share.transceivers = audioSend ? [videoSend, audioSend] : [videoSend];
       await pc.setLocalDescription(await pc.createOffer());
