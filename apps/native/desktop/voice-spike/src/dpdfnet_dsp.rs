@@ -12,12 +12,12 @@ const BINS: usize = 481;
 const INV_M: f32 = 1.0 / M as f32;
 
 // Radix-5 constants: cos(2*pi/5), sin(2*pi/5), cos(4*pi/5), sin(4*pi/5)
-const C5_1: f32 = 0.309_016_994_374_947_45;
-const S5_1: f32 = 0.951_056_516_295_153_5;
-const C5_2: f32 = -0.809_016_994_374_947_5;
-const S5_2: f32 = 0.587_785_252_292_473_1;
+const C5_1: f32 = 0.309_017;
+const S5_1: f32 = 0.951_056_54;
+const C5_2: f32 = -0.809_017;
+const S5_2: f32 = 0.587_785_24;
 // Radix-3 constant: sqrt(3) / 2
-const S3: f32 = 0.866_025_403_784_438_6;
+const S3: f32 = 0.866_025_4;
 
 struct RealFftTables {
     /// Forward radix-3 twiddles for l=5: [w1_re, w1_im, w2_re, w2_im] per k.

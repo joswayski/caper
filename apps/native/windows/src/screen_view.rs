@@ -7,6 +7,7 @@
 //! frame so narrow windows don't drown in black letterbox bars, and floats an
 //! auto-hiding Obsidian glass control dock over the bottom in both windowed and
 //! full-screen modes.
+use crate::WM_MOUSELEAVE;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::overlay::Rect;

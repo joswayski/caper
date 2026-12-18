@@ -45,12 +45,9 @@ struct IdleCache {
 impl IdleCache {
     fn get() -> &'static Self {
         static CACHE: OnceLock<IdleCache> = OnceLock::new();
-        CACHE.get_or_init(|| {
-            let cache = Self {
-                slot: Mutex::new(None),
-                notify: Condvar::new(),
-            };
-            cache
+        CACHE.get_or_init(|| Self {
+            slot: Mutex::new(None),
+            notify: Condvar::new(),
         })
     }
 
