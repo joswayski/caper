@@ -33,7 +33,7 @@ async fn official_space_offer_join_messages_and_unread() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("official_space_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()

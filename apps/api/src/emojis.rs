@@ -167,10 +167,10 @@ const COLUMNS: &str = "jsonb_build_object('id',e.external_id,'spaceId',s.externa
 
 /// One emoji as the API shows it.
 async fn emoji_json(connection: &mut PgConnection, id: i64) -> Result<Value, ApiError> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
          JOIN public.users u ON u.id=e.created_by WHERE e.id=$1"
-    ))
+    )))
     .bind(id)
     .fetch_one(connection)
     .await
@@ -245,11 +245,11 @@ async fn space_emojis(
     .await
     .map_err(database_error)?
     .ok_or_else(crate::spaces::not_found)?;
-    let emojis: Vec<Value> = sqlx::query_scalar(&format!(
+    let emojis: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.space_emojis e JOIN public.spaces s ON s.id=e.space_id
          JOIN public.users u ON u.id=e.created_by
          WHERE e.space_id=$1 AND e.deleted_at IS NULL ORDER BY e.created_at, e.id"
-    ))
+    )))
     .bind(space_id)
     .fetch_all(pool)
     .await

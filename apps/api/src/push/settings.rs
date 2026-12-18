@@ -178,7 +178,7 @@ async fn save(
         Some(Mute::Until(until)) => (false, Some(*until)),
         None => (false, None),
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO public.notification_overrides (user_id, {scope}, level, muted_until, voice_started, hide_muted_channels)
          VALUES ($1, $2, $4, CASE WHEN $6 THEN 'infinity'::timestamptz ELSE $7 END, $9, $11)
          ON CONFLICT (user_id, {scope}) WHERE {scope} IS NOT NULL DO UPDATE SET
@@ -188,7 +188,7 @@ async fn save(
              hide_muted_channels = CASE WHEN $10 THEN EXCLUDED.hide_muted_channels ELSE notification_overrides.hide_muted_channels END,
              updated_at = now()
          RETURNING {STORED}, voice_started, hide_muted_channels"
-    ))
+    )))
     .bind(user)
     .bind(id)
     .bind(input.level.is_some())

@@ -283,7 +283,7 @@ mod tests {
         let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
         let database = format!("dictation_test_{}", uuid::Uuid::new_v4().simple());
         admin
-            .execute(format!("CREATE DATABASE {database}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .await
             .unwrap();
         let pool = PgPool::connect_with(options.database(&database))
@@ -356,7 +356,7 @@ mod tests {
         let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
         let database = format!("dictation_test_{}", uuid::Uuid::new_v4().simple());
         admin
-            .execute(format!("CREATE DATABASE {database}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .await
             .unwrap();
         let pool = PgPool::connect_with(options.database(&database))

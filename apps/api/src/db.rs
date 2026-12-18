@@ -290,7 +290,7 @@ async fn grant_runtime_access(pool: &PgPool, runtime_role: &str) -> Result<(), S
             "GRANT USAGE ON SEQUENCE public.spaces_id_seq, public.channels_id_seq, public.chat_sessions_id_seq, public.messages_id_seq, public.message_reaction_activity_id_seq, public.message_reactions_id_seq, public.space_members_id_seq, public.channel_members_id_seq, public.channel_joins_id_seq, public.message_pin_activity_id_seq, public.assets_id_seq, public.space_emojis_id_seq, public.space_invite_links_id_seq, public.space_invite_link_uses_id_seq TO {role}"
         ),
     ] {
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(pool)
             .await
             .map_err(|_| "failed to grant database access to the runtime role")?;
@@ -504,11 +504,15 @@ mod tests {
         let database = format!("caper_migration_{}", Uuid::new_v4().simple());
         let runtime_role = format!("caper_runtime_{}", Uuid::new_v4().simple());
         admin
-            .execute(format!(r#"CREATE DATABASE "{database}""#).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"CREATE DATABASE "{database}""#
+            )))
             .await
             .unwrap();
         admin
-            .execute(format!(r#"CREATE ROLE "{runtime_role}""#).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"CREATE ROLE "{runtime_role}""#
+            )))
             .await
             .unwrap();
 
@@ -523,7 +527,9 @@ mod tests {
             .await
             .unwrap();
         setup
-            .execute(format!("CREATE SCHEMA {username_schema}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "CREATE SCHEMA {username_schema}"
+            )))
             .await
             .unwrap();
         setup.execute("CREATE SCHEMA custom").await.unwrap();
@@ -685,7 +691,9 @@ mod tests {
             .await
             .unwrap();
         verify
-            .execute(format!(r#"ALTER DATABASE "{database}" SET search_path TO custom"#).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"ALTER DATABASE "{database}" SET search_path TO custom"#
+            )))
             .await
             .unwrap();
         let ledger_entries: i64 =
@@ -743,11 +751,15 @@ mod tests {
         verify.close().await;
 
         admin
-            .execute(format!(r#"DROP DATABASE "{database}""#).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"DROP DATABASE "{database}""#
+            )))
             .await
             .unwrap();
         admin
-            .execute(format!(r#"DROP ROLE "{runtime_role}""#).as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                r#"DROP ROLE "{runtime_role}""#
+            )))
             .await
             .unwrap();
     }

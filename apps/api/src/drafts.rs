@@ -110,7 +110,7 @@ async fn list(
     Extension(principal): Extension<Principal>,
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
-    let rows: Vec<Listed> = sqlx::query_as(&format!(
+    let rows: Vec<Listed> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT c.external_id, root.external_id, d.text, d.attachment_ids, d.spoiler_ids, d.updated_at
          FROM public.message_drafts d
          JOIN public.channels c ON c.id=d.channel_id
@@ -119,7 +119,7 @@ async fn list(
            AND (d.thread_root_id IS NULL OR root.deleted_at IS NULL)
            AND (d.text<>'' OR cardinality(d.attachment_ids)>0 OR d.updated_at>now()-interval '30 days')
          ORDER BY d.updated_at DESC LIMIT $2"
-    ))
+    )))
     .bind(principal.user.id)
     .bind(LIMIT)
     .fetch_all(pool)
@@ -198,7 +198,7 @@ async fn save(
     let user = principal.user.id;
     let not_found = || ApiError::new(StatusCode::NOT_FOUND, "conversation not found");
     let clearing = input.text.is_empty() && input.attachment_ids.as_ref().is_none_or(Vec::is_empty);
-    let target: Option<(i64, Option<i64>, bool)> = sqlx::query_as(&format!(
+    let target: Option<(i64, Option<i64>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT c.id, root.id,
                 (c.space_id IS NULL OR (p.bits & {}) <> 0) AS can_send
          FROM public.channels c
@@ -225,7 +225,7 @@ async fn save(
              OR (c.space_id IS NULL AND public.direct_group_member(c.id,$1))
          ) AND ($3::text IS NULL OR root.id IS NOT NULL)",
         crate::spaces::permissions::SEND_MESSAGES
-    ))
+    )))
     .bind(user)
     .bind(&input.channel_id)
     .bind(input.thread_root_id.as_deref())

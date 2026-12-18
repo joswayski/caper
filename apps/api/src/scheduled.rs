@@ -260,9 +260,9 @@ async fn one(
     id: &str,
     signer: Option<&CdnSigner>,
 ) -> Result<Value, ApiError> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE sm.user_id=$1 AND sm.external_id=$2"
-    ))
+    )))
     .bind(user)
     .bind(id)
     .fetch_all(pool)
@@ -535,11 +535,11 @@ async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
     let user = principal.user.id;
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{SELECT} WHERE sm.user_id=$1 AND sm.status IN ('pending','failed')
            AND (sm.status = 'failed' OR ({READABLE}))
          ORDER BY sm.send_at, sm.id LIMIT 200"
-    ))
+    )))
     .bind(user)
     .fetch_all(pool)
     .await
@@ -771,9 +771,9 @@ async fn time_zones(
 ) -> Result<Json<Value>, ApiError> {
     let pool = pool(&state)?;
     let user = principal.user.id;
-    let channel_id: i64 = sqlx::query_scalar(&format!(
+    let channel_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT c.id FROM public.channels c WHERE {READABLE} AND c.external_id=$2"
-    ))
+    )))
     .bind(user)
     .bind(&channel)
     .fetch_optional(pool)

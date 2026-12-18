@@ -771,7 +771,7 @@ async fn pins_are_shared_idempotent_authorized_and_transactional() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("pins_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -1160,7 +1160,9 @@ async fn pins_are_shared_idempotent_authorized_and_transactional() {
     );
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }
@@ -1174,7 +1176,7 @@ async fn reactions_are_durable_idempotent_authorized_and_transactional() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("reactions_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -1432,10 +1434,12 @@ async fn reactions_are_durable_idempotent_authorized_and_transactional() {
         json!([{"emoji":"👍","authorIds":["guest-one"]}])
     );
     for table in ["message_reactions", "message_reaction_activity"] {
-        let stored_user: i64 = sqlx::query_scalar(&format!("SELECT user_id FROM public.{table}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let stored_user: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT user_id FROM public.{table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(
             stored_user, reader,
             "{table} must store the user's primary key"
@@ -1758,7 +1762,9 @@ async fn reactions_are_durable_idempotent_authorized_and_transactional() {
     );
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }
@@ -2294,7 +2300,7 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("chat_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -2928,7 +2934,9 @@ async fn durable_account_delivery_replay_handoff_and_demo_retirement() {
     );
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }
@@ -2942,7 +2950,7 @@ async fn account_channels_isolate_sequences_and_gateway_revokes_live_access() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("chat_auth_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -3201,7 +3209,9 @@ async fn account_channels_isolate_sequences_and_gateway_revokes_live_access() {
     server.abort();
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }

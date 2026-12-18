@@ -206,9 +206,9 @@ pub(super) async fn list_links(
         permissions::VIEW_SETTINGS | permissions::CREATE_INVITES | permissions::MANAGE_INVITES,
     )
     .await?;
-    let links: Vec<InviteLink> = sqlx::query_as::<_, LinkRow>(&format!(
+    let links: Vec<InviteLink> = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(format!(
         "{LINK_SELECT} WHERE l.space_id=$1 AND NOT l.vanity AND {LIVE} ORDER BY l.created_at DESC,l.id DESC"
-    ))
+    )))
     .bind(id)
     .fetch_all(pool)
     .await
@@ -240,13 +240,13 @@ pub(super) async fn default_link(
         Some(channel) => Some(selected_channel(&mut tx, space_id, channel).await?),
         None => landing_channel(&mut tx, space_id, None).await?,
     };
-    let existing = sqlx::query_as::<_, LinkRow>(&format!(
+    let existing = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(format!(
         "{LINK_SELECT} WHERE l.space_id=$1 AND {LIVE}
          AND l.id=(SELECT newest.id FROM public.space_invite_links newest
              WHERE newest.space_id=$1 AND newest.channel_id IS NOT DISTINCT FROM $4 AND newest.max_uses=$2
              AND newest.expires_at=newest.created_at+make_interval(secs=>$3::double precision)
              ORDER BY newest.id DESC LIMIT 1)"
-    ))
+    )))
     .bind(space_id)
     .bind(DEFAULT_MAX_USES)
     .bind(DEFAULT_MAX_AGE as f64)
@@ -419,9 +419,9 @@ async fn insert_link(
     channel_id: Option<i64>,
     input: &LinkInput,
 ) -> Result<InviteLink, ApiError> {
-    let active: i64 = sqlx::query_scalar(&format!(
+    let active: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM public.space_invite_links l WHERE l.space_id=$1 AND NOT l.vanity AND {LIVE}"
-    ))
+    )))
     .bind(space_id)
     .fetch_one(&mut **tx)
     .await
@@ -443,11 +443,13 @@ async fn insert_link(
     .execute(&mut **tx)
     .await
     .map_err(|error| constraint_or_database(error, "invite link code collision; try again"))?;
-    let created = sqlx::query_as::<_, LinkRow>(&format!("{LINK_SELECT} WHERE l.code=$1"))
-        .bind(&code)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(database_error)?;
+    let created = sqlx::query_as::<_, LinkRow>(sqlx::AssertSqlSafe(format!(
+        "{LINK_SELECT} WHERE l.code=$1"
+    )))
+    .bind(&code)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(database_error)?;
     Ok(link(created))
 }
 
@@ -525,7 +527,7 @@ pub(crate) async fn preview(
         None => None,
     };
     let row: Option<PreviewRow> =
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT s.name,s.icon_asset,s.official,c.name,u.username,u.display_name,u.avatar_id,u.avatar_asset,
                 EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL),
                 (SELECT count(*) FROM public.space_members sm JOIN public.users mu ON mu.id=sm.user_id
@@ -536,7 +538,7 @@ pub(crate) async fn preview(
              LEFT JOIN public.channels c ON c.id=l.channel_id AND c.deleted_at IS NULL AND NOT c.private
              LEFT JOIN public.space_members sm ON sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL
              WHERE l.code=$1 AND s.deleted_at IS NULL AND NOT s.demo AND (({LIVE}) OR sm.user_id IS NOT NULL)"
-        ))
+        )))
         .bind(&code)
         .bind(user)
         .fetch_optional(pool(&state)?)
@@ -612,15 +614,16 @@ pub(crate) async fn accept(
         .await
         .map_err(database_error)?
         .ok_or_else(invalid_link)?;
-    let live: Option<(i64, Option<i64>, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT l.id,c.id,{LIVE},l.vanity FROM public.space_invite_links l
+    let live: Option<(i64, Option<i64>, bool, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT l.id,c.id,{LIVE},l.vanity FROM public.space_invite_links l
          LEFT JOIN public.channels c ON c.id=l.channel_id AND c.deleted_at IS NULL AND NOT c.private
          WHERE l.code=$1 FOR UPDATE OF l"
-    ))
-    .bind(&code)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(database_error)?;
+        )))
+        .bind(&code)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(database_error)?;
     let (link_id, landing, live, is_vanity) = live.ok_or_else(invalid_link)?;
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
         .bind(space_id).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;

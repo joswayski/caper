@@ -653,13 +653,13 @@ async fn signed_conversation_window(
     }
     const MSG_SELECT: &str = "SELECT m.payload,u.avatar_id,u.display_name,u.external_id,u.avatar_asset,(u.id IS NOT NULL AND EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL)) FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL";
     let mut rows: Vec<MessageRow> = match (root_id, after) {
-        (None, None) => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq DESC LIMIT $3"))
+        (None, None) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq <= $2 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq DESC LIMIT $3")))
             .bind(channel_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (None, Some(after)) => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT $4"))
+        (None, Some(after)) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT $4")))
             .bind(channel_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (Some(root_id), None) => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq <= $3 ORDER BY m.channel_seq DESC LIMIT $4"))
+        (Some(root_id), None) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq <= $3 ORDER BY m.channel_seq DESC LIMIT $4")))
             .bind(channel_id).bind(root_id).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
-        (Some(root_id), Some(after)) => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT $5"))
+        (Some(root_id), Some(after)) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT $5")))
             .bind(channel_id).bind(root_id).bind(after).bind(upper).bind(limit).fetch_all(&mut *tx).await.map_err(database_error)?,
     };
     let page_size = if anchor.is_some() { 31 } else { PAGE as usize };
@@ -672,9 +672,9 @@ async fn signed_conversation_window(
     }
     if let Some(anchor) = anchor {
         let mut following: Vec<MessageRow> = match root_id {
-            None => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT 31"))
+            None => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.channel_seq > $2 AND m.channel_seq <= $3 AND (m.thread_root_id IS NULL OR m.broadcast) ORDER BY m.channel_seq ASC LIMIT 31")))
                 .bind(channel_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
-            Some(root_id) => sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT 31"))
+            Some(root_id) => sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND m.thread_root_id=$2 AND m.thread_root_id IS NOT NULL AND m.channel_seq > $3 AND m.channel_seq <= $4 ORDER BY m.channel_seq ASC LIMIT 31")))
                 .bind(channel_id).bind(root_id).bind(anchor).bind(head).fetch_all(&mut *tx).await.map_err(database_error)?,
         };
         newer = following.len() > 30;
@@ -708,7 +708,7 @@ async fn signed_conversation_window(
     // the first page and live events, so skip rebuilding them per scroll.
     let page = rows.len();
     if before.is_none() && after.is_none() {
-        let pin_rows: Vec<MessageRow> = sqlx::query_as(&format!("{MSG_SELECT} WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100"))
+        let pin_rows: Vec<MessageRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{MSG_SELECT} WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")))
             .bind(channel_id).fetch_all(&mut *tx).await.map_err(database_error)?;
         rows.extend(
             pin_rows
@@ -935,10 +935,10 @@ async fn reactor_list(
     .map_err(database_error)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "message not found"))?;
     let rows: Vec<ReactorRow> = sqlx::query_as(
-        &format!("SELECT r.emoji,u.external_id,u.username,u.display_name,u.avatar_id,u.avatar_asset,{}
+        sqlx::AssertSqlSafe(format!("SELECT r.emoji,u.external_id,u.username,u.display_name,u.avatar_id,u.avatar_asset,{}
          FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL {}
          WHERE r.message_id=$1 AND r.deleted_at IS NULL ORDER BY r.emoji,r.created_at,r.id",
-            crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN),
+            crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN)),
     )
     .bind(message_id)
     .fetch_all(pool)
@@ -2221,9 +2221,9 @@ async fn react(
         }
     }
 
-    let rows: Vec<(String, Vec<String>, Option<Value>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, Vec<String>, Option<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.emoji,array_agg(u.external_id ORDER BY u.external_id),{} FROM public.message_reactions r JOIN public.users u ON u.id=r.user_id AND u.deleted_at IS NULL {} WHERE r.message_id=$1 AND r.deleted_at IS NULL GROUP BY r.emoji,e.id ORDER BY r.emoji",
-        crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN))
+        crate::emojis::REACTION_DETAILS, crate::emojis::REACTION_JOIN)))
         .bind(message_id).fetch_all(&mut *tx).await.map_err(database_error)?;
     // A custom emoji's name and image travel with the snapshot, so every
     // reader can show it without knowing its space.

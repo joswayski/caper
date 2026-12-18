@@ -20,7 +20,7 @@ async fn member_channel(
     let space_id: i64 = sqlx::query_scalar("SELECT id FROM public.spaces WHERE external_id=$1 AND deleted_at IS NULL AND NOT demo FOR UPDATE")
         .bind(space).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     // Administrators (the owner among them) read private channels without a grant.
-    let row: (i64,String,bool,Option<String>,bool) = sqlx::query_as(&format!("SELECT c.id,c.name,c.private,{CHANNEL_CATEGORY},public.space_permissions($1,$3)&$4<>0 FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c"))
+    let row: (i64,String,bool,Option<String>,bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.id,c.name,c.private,{CHANNEL_CATEGORY},public.space_permissions($1,$3)&$4<>0 FROM public.channels c WHERE c.space_id=$1 AND c.external_id=$2 AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$3 AND deleted_at IS NULL) FOR UPDATE OF c")))
         .bind(space_id).bind(channel).bind(user).bind(permissions::ADMINISTRATOR).fetch_optional(&mut **tx).await.map_err(database_error)?.ok_or_else(not_found)?;
     Ok((space_id, row.0, row.1, row.2, row.4, row.3))
 }

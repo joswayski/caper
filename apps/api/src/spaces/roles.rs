@@ -50,9 +50,9 @@ const ROLE_COLUMNS: &str = "id,external_id,name,color,position,permissions,every
 /// A space's roles, highest first with @everyone last. A space created before
 /// roles existed shows @everyone with its default bits.
 pub(super) async fn space_roles(pool: &PgPool, space: i64) -> Result<Vec<Role>, ApiError> {
-    let rows: Vec<RoleRow> = sqlx::query_as(&format!(
+    let rows: Vec<RoleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ROLE_COLUMNS} FROM public.space_roles WHERE space_id=$1 AND deleted_at IS NULL ORDER BY position DESC, id"
-    ))
+    )))
     .bind(space)
     .fetch_all(pool)
     .await
@@ -173,9 +173,9 @@ async fn role_for_update(
     space: i64,
     role: &str,
 ) -> Result<RoleRow, ApiError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {ROLE_COLUMNS} FROM public.space_roles WHERE space_id=$1 AND external_id=$2 AND deleted_at IS NULL FOR UPDATE"
-    ))
+    )))
     .bind(space)
     .bind(role)
     .fetch_optional(&mut **tx)
@@ -299,9 +299,9 @@ pub(super) async fn create_role(
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    let row: RoleRow = sqlx::query_as(&format!(
+    let row: RoleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO public.space_roles(external_id,space_id,name,color,position,permissions) VALUES($1,$2,$3,$4,1,$5) RETURNING {ROLE_COLUMNS}"
-    ))
+    )))
     .bind(random_id(12))
     .bind(space_id)
     .bind(&name)
@@ -366,9 +366,9 @@ pub(super) async fn update_role(
         None => old.5,
     };
     grantable(bits ^ old.5, held)?;
-    let row: RoleRow = sqlx::query_as(&format!(
+    let row: RoleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE public.space_roles SET name=$2,color=$3,permissions=$4 WHERE id=$1 RETURNING {ROLE_COLUMNS}"
-    ))
+    )))
     .bind(old.0)
     .bind(&name)
     .bind(color)
@@ -765,9 +765,9 @@ async fn set_overwrite(
         }
         _ => return Err(not_found()),
     };
-    let old: (i64, i64) = sqlx::query_as(&format!(
+    let old: (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT allow,deny FROM public.channel_overwrites WHERE channel_id=$1 AND {column}=$2 AND deleted_at IS NULL FOR UPDATE"
-    ))
+    )))
     .bind(channel_id)
     .bind(target)
     .fetch_optional(&mut *tx)
@@ -789,7 +789,7 @@ async fn set_overwrite(
                 "UPDATE public.channel_overwrites SET allow=$3,deny=$4,updated_at=now() WHERE channel_id=$1 AND {column}=$2 AND deleted_at IS NULL"
             )
         };
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(channel_id)
             .bind(target)
             .bind(allow)

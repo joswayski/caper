@@ -98,10 +98,10 @@ async fn mark_read(
         } else {
             "direct_reads"
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO public.{table}(channel_id,user_id,seq) VALUES($1,$2,$3)
              ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST({table}.seq,EXCLUDED.seq)"
-        ))
+        )))
         .bind(target.channel_id)
         .bind(user)
         .bind(target.seq)

@@ -350,11 +350,11 @@ pub(super) async fn reconcile(state: &AppState, pool: &PgPool) -> Result<(), ()>
         ("screen_shares", "share_id", &sharing),
         ("screen_share_views", "view_id", &watching),
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.{table} SET ended_at=greatest(started_at, now())
              WHERE ended_at IS NULL AND started_at < to_timestamp($1::float8/1000)
                AND {key} <> ALL($2::uuid[])"
-        ))
+        )))
         .bind(cutoff.millis())
         .bind(ids)
         .execute(pool)

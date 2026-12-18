@@ -5617,11 +5617,11 @@ async fn draft_files_sync_survive_cleanup_and_still_send(pool: PgPool) {
         let pool = pool.clone();
         async move {
             let id = random_id(12);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO public.assets(external_id,owner_id,purpose,channel_id,kind,content_type,filename,byte_size,uploaded_at)
                  SELECT $1,$2,'attachment',id,'image','image/png','shot.png',10,now()-interval '{uploaded_ago}'
                  FROM public.channels WHERE external_id=$3"
-            ))
+            )))
             .bind(&id)
             .bind(owner)
             .bind(&channel)

@@ -275,7 +275,7 @@ pub(crate) async fn session_token_channel_access(
         )
     });
     type SessionChannelRow = (i64, Option<i64>, Option<i64>, Option<i64>);
-    let row: Option<SessionChannelRow> = sqlx::query_as(&SQL)
+    let row: Option<SessionChannelRow> = sqlx::query_as(SQL.as_str())
         .bind(channel)
         .bind(token_hash)
         .bind(false)
@@ -499,7 +499,7 @@ async fn participating_channel_spaces(
             channel_access_sql!().replace("$1", "t.channel")
         )
     });
-    Ok(sqlx::query_as::<_, (String, String)>(&SQL)
+    Ok(sqlx::query_as::<_, (String, String)>(SQL.as_str())
         .bind(channels)
         .bind(user)
         .bind(true)
@@ -527,7 +527,7 @@ pub(crate) async fn accessible_channels(
             channel_access_sql!().replace("$1", "t.channel")
         )
     });
-    Ok(sqlx::query_scalar::<_, String>(&SQL)
+    Ok(sqlx::query_scalar::<_, String>(SQL.as_str())
         .bind(channels)
         .bind(user)
         .bind(false)
@@ -1090,7 +1090,7 @@ async fn get_space(
         // resolve @everyone/role/member overwrites and private grants set-wise
         // with the exact same bitmask formula as `public.channel_permissions`.
         let rows = if (space_bits & permissions::ADMINISTRATOR) != 0 && (space_bits & 1) != 0 {
-            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
+            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(sqlx::AssertSqlSafe(format!(
                 "SELECT c.external_id,s.external_id,c.name,c.private,
                  EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
                  {CHANNEL_CATEGORY},$3::bigint
@@ -1098,7 +1098,7 @@ async fn get_space(
                  JOIN public.spaces s ON s.id=c.space_id
                  WHERE c.space_id=$1 AND c.deleted_at IS NULL
                  ORDER BY c.id",
-            ))
+            )))
             .bind(space_id)
             .bind(user_id)
             .bind(space_bits)
@@ -1106,7 +1106,7 @@ async fn get_space(
             .await
             .map_err(database_error)?
         } else {
-            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
+            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(sqlx::AssertSqlSafe(format!(
                 "WITH space_channels AS (
                      SELECT c.id,c.external_id,c.space_id,c.name,c.private,c.category_id
                      FROM public.channels c
@@ -1170,7 +1170,7 @@ async fn get_space(
                  JOIN public.spaces s ON s.id=c.space_id
                  WHERE c.bits & 1 <> 0
                  ORDER BY c.id",
-            ))
+            )))
             .bind(space_id)
             .bind(user_id)
             .bind(space_bits)
@@ -1642,7 +1642,7 @@ async fn update_channel(
         )
         .await?;
     }
-    let (joined, category_id): (bool, Option<String>) = sqlx::query_as(&format!("SELECT EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL),{CHANNEL_CATEGORY} FROM public.channels c WHERE c.external_id=$1"))
+    let (joined, category_id): (bool, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL),{CHANNEL_CATEGORY} FROM public.channels c WHERE c.external_id=$1")))
         .bind(&channel).bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
     if !input.private {
         sqlx::query("UPDATE public.channel_invitations SET status='revoked',updated_at=now() WHERE channel_id=(SELECT id FROM public.channels WHERE external_id=$1) AND status='pending'")
@@ -2668,13 +2668,13 @@ async fn members(
             .replace('%', "\\%")
             .replace('_', "\\_")
     });
-    Ok(sqlx::query_as::<_,(String,i16,Option<String>,String,String,bool,bool,Vec<String>)>(&format!(
+    Ok(sqlx::query_as::<_,(String,i16,Option<String>,String,String,bool,bool,Vec<String>)>(sqlx::AssertSqlSafe(format!(
         "SELECT u.external_id,u.avatar_id,u.avatar_asset,u.username,u.display_name,s.owner_id=u.id,EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=u.id AND f.deleted_at IS NULL),{}
          FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id JOIN public.spaces s ON s.id=sm.space_id
          WHERE sm.space_id=$1 AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
            AND ($2::text IS NULL OR (u.id<>s.owner_id AND u.username>$2))
            AND ($3::text IS NULL OR u.username LIKE $3||'%' OR lower(u.display_name) LIKE '%'||$3||'%')
-         ORDER BY (s.owner_id=u.id) DESC,u.username,u.id LIMIT $4", roles::member_role_ids("sm.space_id", "u.id")))
+         ORDER BY (s.owner_id=u.id) DESC,u.username,u.id LIMIT $4", roles::member_role_ids("sm.space_id", "u.id"))))
         .bind(space).bind(after).bind(pattern).bind(limit)
         .fetch_all(pool).await.map_err(database_error)?.into_iter()
         .map(|(id,avatar_id,avatar_asset,username,display_name,owner,admin,role_ids)|Member{id,avatar_id,avatar_asset,username,display_name,owner,admin,role_ids}).collect())
@@ -2804,7 +2804,7 @@ mod tests {
         let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
         let database = format!("spaces_category_test_{}", Uuid::new_v4().simple());
         admin
-            .execute(format!("CREATE DATABASE {database}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .await
             .unwrap();
         let pool = PgPoolOptions::new()
@@ -3015,7 +3015,9 @@ mod tests {
 
         pool.close().await;
         admin
-            .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {database} WITH (FORCE)"
+            )))
             .await
             .unwrap();
     }
@@ -3046,7 +3048,7 @@ mod tests {
         let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
         let database = format!("spaces_test_{}", Uuid::new_v4().simple());
         admin
-            .execute(format!("CREATE DATABASE {database}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .await
             .unwrap();
         let pool = PgPoolOptions::new()
@@ -3207,10 +3209,10 @@ mod tests {
             let pool = pool.clone();
             let user = member.user.id;
             async move {
-                sqlx::query_as::<_, (i64, i64)>(&format!(
+                sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
                     "SELECT count(*), count(*) FILTER (WHERE deleted_at IS NULL) FROM public.{table}
                      WHERE {column}=$1 AND user_id=$2"
-                ))
+                )))
                 .bind(scope)
                 .bind(user)
                 .fetch_one(&pool)
@@ -3234,9 +3236,9 @@ mod tests {
         // reviving the old private grant, and removing again keeps every period.
         // Backdate the leave tombstones past the 24-hour re-invite cooldown.
         for table in ["space_invitations", "channel_invitations"] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE public.{table} SET updated_at=now()-interval '25 hours' WHERE user_id=$1"
-            ))
+            )))
             .bind(member.user.id)
             .execute(&pool)
             .await
@@ -3944,7 +3946,9 @@ mod tests {
 
         pool.close().await;
         admin
-            .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {database} WITH (FORCE)"
+            )))
             .await
             .unwrap();
     }
@@ -3959,7 +3963,7 @@ mod tests {
         let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
         let database = format!("spaces_block_test_{}", Uuid::new_v4().simple());
         admin
-            .execute(format!("CREATE DATABASE {database}").as_str())
+            .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .await
             .unwrap();
         let pool = PgPoolOptions::new()
@@ -4178,7 +4182,9 @@ mod tests {
 
         pool.close().await;
         admin
-            .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+            .execute(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE {database} WITH (FORCE)"
+            )))
             .await
             .unwrap();
     }

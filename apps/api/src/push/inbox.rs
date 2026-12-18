@@ -366,7 +366,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 pub(crate) async fn count(pool: &PgPool, user: i64) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(&COUNT_SQL)
+    sqlx::query_scalar(COUNT_SQL.as_str())
         .bind(user)
         .fetch_one(pool)
         .await
@@ -438,7 +438,7 @@ async fn list(
     let pool = pool(&state)?;
     // Run the unread badge total (always Scope::Unread) concurrently with the
     // pruned, branch-limited page query so Scope::All never scans history twice.
-    let sql = &LIST_SQL[usize::from(query.unread)][query.filter.index()];
+    let sql = LIST_SQL[usize::from(query.unread)][query.filter.index()].as_str();
     let (unread_count, mut items_value) = tokio::try_join!(
         count(pool, principal.user.id),
         sqlx::query_scalar::<_, Value>(sql)
@@ -506,7 +506,7 @@ async fn read(
     let (message_ids, reaction_ids) = extract_read_ids(&input.ids);
     // Recheck visibility; opaque IDs from another account cannot acknowledge its
     // activity. Do not advance a channel past other messages the reader never saw.
-    sqlx::query(&READ_SQL)
+    sqlx::query(READ_SQL.as_str())
         .bind(principal.user.id)
         .bind(&input.ids)
         .bind(&message_ids)

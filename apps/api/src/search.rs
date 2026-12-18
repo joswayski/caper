@@ -1467,23 +1467,24 @@ async fn query_postgres_fallback(
     let author_types_opt =
         (!parsed.author_types.is_empty()).then_some(parsed.author_types.as_slice());
 
-    let rows: Vec<(i64, i64, i64, String, DateTime<Utc>)> = sqlx::query_as(&sql)
-        .bind(&channel_ids)
-        .bind(from_user_ids)
-        .bind(parsed.pinned)
-        .bind(parsed.in_thread)
-        .bind(parsed.after)
-        .bind(parsed.before)
-        .bind(like_pattern.as_deref())
-        .bind(mention_user_ext_ids)
-        .bind(has_opt)
-        .bind(author_types_opt)
-        .bind(exclude_from_user_ids)
-        .bind(exclude_has_opt)
-        .bind(limit as i64)
-        .fetch_all(pool)
-        .await
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
+    let rows: Vec<(i64, i64, i64, String, DateTime<Utc>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(&channel_ids)
+            .bind(from_user_ids)
+            .bind(parsed.pinned)
+            .bind(parsed.in_thread)
+            .bind(parsed.after)
+            .bind(parsed.before)
+            .bind(like_pattern.as_deref())
+            .bind(mention_user_ext_ids)
+            .bind(has_opt)
+            .bind(author_types_opt)
+            .bind(exclude_from_user_ids)
+            .bind(exclude_has_opt)
+            .bind(limit as i64)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;
 
     Ok(rows
         .into_iter()

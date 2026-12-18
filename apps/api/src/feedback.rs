@@ -285,14 +285,15 @@ pub(crate) async fn page(
     before: Option<i64>,
     archived: bool,
 ) -> Result<Value, ApiError> {
-    let mut rows: Vec<(i64, Value)> =
-        sqlx::query_as(&format!("{REPORTS} ORDER BY r.id DESC LIMIT $3"))
-            .bind(before)
-            .bind(archived)
-            .bind(PAGE + 1)
-            .fetch_all(pool)
-            .await
-            .map_err(|_| unavailable())?;
+    let mut rows: Vec<(i64, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{REPORTS} ORDER BY r.id DESC LIMIT $3"
+    )))
+    .bind(before)
+    .bind(archived)
+    .bind(PAGE + 1)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| unavailable())?;
     let more = rows.len() > PAGE as usize;
     rows.truncate(PAGE as usize);
     let cursor = more

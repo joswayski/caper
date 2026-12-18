@@ -216,7 +216,7 @@ async fn isolation_and_revocation(shared: bool) {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("media_channel_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -679,7 +679,9 @@ async fn isolation_and_revocation(shared: bool) {
     // Backend shutdown can lag pool closure. This uniquely named loopback
     // database belongs only to this test, like the chat/space test databases.
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }

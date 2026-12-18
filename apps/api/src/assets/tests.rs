@@ -631,7 +631,7 @@ async fn uploads_reserve_quota_verify_bytes_attach_once_and_purge() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("assets_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -1469,7 +1469,9 @@ async fn uploads_reserve_quota_verify_bytes_attach_once_and_purge() {
 
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }
@@ -2089,7 +2091,7 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("pictures_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -2353,9 +2355,9 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
         } else {
             "now()"
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.assets SET {column}={value} WHERE external_id=$1"
-        ))
+        )))
         .bind(&first_id)
         .execute(&pool)
         .await
@@ -2379,9 +2381,9 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
         } else {
             "NULL"
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE public.assets SET {column}={value} WHERE external_id=$1"
-        ))
+        )))
         .bind(&first_id)
         .execute(&pool)
         .await
@@ -2858,7 +2860,9 @@ async fn pictures_apply_on_completion_are_kept_outside_quota_and_sign_on_the_way
 
     drop(pool);
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }
@@ -2873,7 +2877,7 @@ async fn multipart_uploads_assemble_parts_copy_documents_and_abort_on_cancel() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("assets_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -3121,7 +3125,7 @@ async fn voice_messages_store_aac_and_deliver_transcripts() {
     let mut admin = sqlx::PgConnection::connect_with(&options).await.unwrap();
     let database = format!("voice_test_{}", Uuid::new_v4().simple());
     admin
-        .execute(format!("CREATE DATABASE {database}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
         .await
         .unwrap();
     let pool = PgPoolOptions::new()
@@ -3421,7 +3425,9 @@ async fn voice_messages_store_aac_and_deliver_transcripts() {
 
     pool.close().await;
     admin
-        .execute(format!("DROP DATABASE {database} WITH (FORCE)").as_str())
+        .execute(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {database} WITH (FORCE)"
+        )))
         .await
         .unwrap();
 }

@@ -1487,9 +1487,9 @@ async fn complete_inner(
     options: CompletionOptions,
 ) -> Result<Json<Value>, ApiError> {
     let assets = enabled(&state)?;
-    let initial: Row = sqlx::query_as(&format!(
+    let initial: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL"
-    ))
+    )))
     .bind(&asset)
     .bind(principal.user.id)
     .fetch_optional(&assets.pool)
@@ -1515,9 +1515,9 @@ async fn complete_inner(
         .map_err(|_| ApiError::new(StatusCode::CONFLICT, "upload processing; try again shortly"))?
         .map_err(|_| unavailable())?;
     // Re-read after acquiring the per-asset lock in case an earlier caller just finished.
-    let initial: Row = sqlx::query_as(&format!(
+    let initial: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL"
-    ))
+    )))
     .bind(&asset)
     .bind(principal.user.id)
     .fetch_optional(&assets.pool)
@@ -1650,9 +1650,9 @@ async fn complete_inner(
     }
     // Acquire the DB transaction only after R2 I/O and media cleaning finish.
     let mut tx = assets.pool.begin().await.map_err(database_error)?;
-    let Some(mut row): Option<Row> = sqlx::query_as(&format!(
+    let Some(mut row): Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets WHERE external_id=$1 AND owner_id=$2 AND deleted_at IS NULL FOR UPDATE"
-    ))
+    )))
     .bind(&asset)
     .bind(principal.user.id)
     .fetch_optional(&mut *tx)
@@ -1967,11 +1967,11 @@ pub(crate) async fn staged(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets
          WHERE external_id = ANY($1) AND owner_id=$2 AND ($3::bigint IS NULL OR channel_id=$3)
            AND purpose='attachment' AND uploaded_at IS NOT NULL AND message_id IS NULL AND deleted_at IS NULL"
-    ))
+    )))
     .bind(ids)
     .bind(owner)
     .bind(channel)
@@ -2008,13 +2008,13 @@ pub(crate) async fn attach(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets
          WHERE external_id = ANY($1) AND owner_id=$2 AND channel_id=$3 AND purpose='attachment'
            AND uploaded_at IS NOT NULL AND message_id IS NULL AND deleted_at IS NULL
            AND (uploaded_at > now() - interval '24 hours' OR {DRAFTED})
          FOR UPDATE"
-    ))
+    )))
     .bind(ids)
     .bind(owner)
     .bind(channel_id)
@@ -2103,12 +2103,12 @@ pub(crate) async fn restorable(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM public.assets
          WHERE external_id = ANY($1) AND message_id=$2 AND owner_id=$3 AND purpose='attachment'
            AND edit_source_id IS NULL AND deleted_at IS NULL
          FOR UPDATE"
-    ))
+    )))
     .bind(ids)
     .bind(message_id)
     .bind(owner)
@@ -2316,13 +2316,13 @@ pub(crate) async fn edit_sources(
     signer: Option<&CdnSigner>,
 ) -> Result<Vec<Value>, ApiError> {
     let columns: Vec<String> = COLUMNS.split(',').map(|c| format!("s.{c}")).collect();
-    let rows: Vec<SourceRow> = sqlx::query_as(&format!(
+    let rows: Vec<SourceRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.external_id AS attachment_id, a.edit, {}
          FROM public.assets a JOIN public.assets s ON s.id=COALESCE(a.edit_source_id, a.id)
          WHERE a.message_id=$1 AND a.retired_at IS NULL AND a.deleted_at IS NULL
            AND s.deleted_at IS NULL AND a.kind IN ('image','video')",
         columns.join(",")
-    ))
+    )))
     .bind(message_id)
     .fetch_all(pool)
     .await
@@ -2812,7 +2812,7 @@ impl PurgeSweep {
 }
 
 pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         // Abandoned reservations of any kind; completed pictures were applied
         // when they completed and are kept, as are emoji once named (a
         // removed emoji keeps its image for the reactions that used it).
@@ -2822,7 +2822,7 @@ pub(crate) async fn purge(assets: &Assets) -> Result<usize, ()> {
              OR (purpose='attachment' AND uploaded_at < now() - interval '24 hours' AND NOT {DRAFTED})
              OR (purpose='emoji' AND uploaded_at < now() - interval '24 hours'
                  AND NOT EXISTS(SELECT 1 FROM public.space_emojis e WHERE e.asset_id=assets.external_id)))"
-    ))
+    )))
     .execute(&assets.pool)
     .await
     .map_err(|_| ())?;
