@@ -61,7 +61,9 @@ function Player({ block, title }: { block: Extract<EmbedBlock, { type: "player" 
           disabled={state === "loading"}
           aria-label={state === "loading" ? `Loading ${title}` : `Play ${title}`}
         >
-          {block.poster && <img src={block.poster} alt="" loading="lazy" referrerPolicy="no-referrer" />}
+          {block.poster && (
+            <img src={block.poster} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+          )}
           <span className="chat-embed-play" aria-hidden="true">
             {state === "loading" ? <span className="chat-spinner" /> : <Play size={22} fill="currentColor" />}
           </span>
@@ -186,7 +188,7 @@ function EmbedCard({
       case "author":
         return (
           <div key={index} className="chat-embed-author">
-            {block.icon && <img src={block.icon} alt="" loading="lazy" referrerPolicy="no-referrer" />}
+            {block.icon && <img src={block.icon} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />}
             {block.url ? (
               <a href={block.url} {...LINK}>
                 <strong>{block.name}</strong>
@@ -233,7 +235,13 @@ function EmbedCard({
                   onContextMenu?.(event, { kind: "image", url: image.url, name: image.alt || heading })
                 }
               >
-                <img src={image.url} alt={image.alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />
+                <img
+                  src={image.url}
+                  alt={image.alt ?? ""}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                />
               </a>
             ))}
           </div>
@@ -280,6 +288,7 @@ function EmbedCard({
             src={thumbnail.items[0].url}
             alt={thumbnail.items[0].alt ?? ""}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
           />
         </a>
@@ -301,7 +310,7 @@ export function DraftEmbed({ embed, onRemove }: { embed: ChatEmbed; onRemove: ()
   const text = find("text")?.text;
   return (
     <div className="chat-draft-embed" aria-label={`Link preview: ${embed.site.name}: ${title}`} role="group">
-      {image && <img src={image} alt="" referrerPolicy="no-referrer" />}
+      {image && <img src={image} alt="" decoding="async" referrerPolicy="no-referrer" />}
       <div>
         <p className="chat-draft-embed-site">
           {embed.site.name}

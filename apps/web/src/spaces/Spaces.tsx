@@ -239,7 +239,8 @@ const ChannelPermissions = lazy(() =>
 const AuditLog = lazy(() => import("./AuditLog").then((module) => ({ default: module.AuditLog })));
 const LazyQuickSwitcher = lazy(() => import("./QuickSwitcher").then((module) => ({ default: module.QuickSwitcher })));
 const LazyShortcutHelp = lazy(() => import("./QuickSwitcher").then((module) => ({ default: module.ShortcutHelp })));
-const LazySearchDialog = lazy(() => import("./SearchDialog").then((module) => ({ default: module.SearchDialog })));
+const loadSearchDialog = () => import("./SearchDialog");
+const LazySearchDialog = lazy(() => loadSearchDialog().then((module) => ({ default: module.SearchDialog })));
 
 function AddEmojiDialogGate() {
   const request = useAddEmojiRequest();
@@ -4275,13 +4276,16 @@ export default function Spaces({
     }
     // A refreshed list can restore access after an earlier failure.
     clearInaccessible();
-    const controller = new AbortController();
     const cached = directCache.current.peek(conversation.id);
     if (cached?.history) {
+      directCache.current.remember(conversation.id, cached);
       setDirectView({ conversation, ...cached });
+      setPendingDirect(undefined);
       setNavigationOpen(false);
       settleDirectShown();
+      return;
     }
+    const controller = new AbortController();
     setPendingDirect(conversation.id);
     void directCache.current
       .take(conversation.id, controller.signal)
@@ -5614,6 +5618,9 @@ export default function Spaces({
     [],
   );
   const openSearchStable = useCallback(() => setSearchOpen(true), []);
+  const prefetchSearchStable = useCallback(() => {
+    void loadSearchDialog();
+  }, []);
   const openGroupSettingsStable = useCallback(() => chatBridgeRef.current.openGroupSettings(), []);
   const toggleNavigationStable = useCallback(() => setNavigationOpen((open) => !open), []);
   const onVisitSentStable = useCallback(() => chatBridgeRef.current.onVisitSent(), []);
@@ -6640,6 +6647,7 @@ export default function Spaces({
         }}
         headerMenuItems={visitView ? undefined : directMenuItems}
         onOpenSearch={account && !embedded && !visitView ? openSearchStable : undefined}
+        onPrefetchSearch={account && !embedded && !visitView ? prefetchSearchStable : undefined}
         searchOpen={searchOpen}
         onGroupSettings={!visitView && currentGroup ? openGroupSettingsStable : undefined}
         channelActions={

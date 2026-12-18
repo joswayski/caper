@@ -3,7 +3,7 @@ import { Link } from "lucide-react";
 import { linkSegments } from "./links.ts";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
 import { formattedRuns } from "./formatting.ts";
-import { parseMessageBlocks } from "./code.ts";
+import { parseMessageFences } from "./code-blocks.ts";
 import { messageLink } from "./message-links.ts";
 import { useOpenMessageLink } from "./MessageLinkCards.tsx";
 
@@ -11,7 +11,7 @@ import { useOpenMessageLink } from "./MessageLinkCards.tsx";
 export default function LinkedText({ text, formatted = true }: { text: string; formatted?: boolean }) {
   const openMessage = useOpenMessageLink();
   if (formatted) {
-    return parseMessageBlocks(text).map((block) => {
+    return parseMessageFences(text).map((block) => {
       if (block.kind === "code") return <CodeBlockView key={block.start} block={block} />;
       const runs = formattedRuns(block.text);
       return (

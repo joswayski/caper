@@ -47,8 +47,9 @@ export function useTimelineMotion(
     let pinUntil = 0;
     let scrollFrame = 0;
     let near = true;
-    // More than a screen above the live end nothing can glide, so skip the
-    // per-row layout reads that would otherwise run on every scrolled frame.
+    // Away from the live end nothing can glide, so disconnect observers and skip
+    // per-row layout reads as soon as the reader scrolls clear of the bottom.
+    const FAR_DISTANCE = 160;
     let far = false;
     const observed = new Set<HTMLElement>();
     const rows = () => [...scroller.querySelectorAll<HTMLElement>("[data-motion-key]")];
@@ -139,6 +140,7 @@ export function useTimelineMotion(
     resize.observe(scroller);
     const syncObserved = () => {
       const current = new Set(rows());
+      const added: HTMLElement[] = [];
       for (const row of observed) {
         if (!current.has(row)) {
           resize.unobserve(row);
@@ -149,8 +151,10 @@ export function useTimelineMotion(
         if (!observed.has(row)) {
           resize.observe(row);
           observed.add(row);
+          added.push(row);
         }
       }
+      return added;
     };
     const changed = (records?: MutationRecord[]) => {
       if (far) return;
@@ -174,7 +178,19 @@ export function useTimelineMotion(
         })
       )
         return;
-      syncObserved();
+      const added = syncObserved();
+      // Newly observed rows trigger ResizeObserver before paint; avoid a duplicate
+      // synchronous measure() while scrolling unless an arrival or carry is active.
+      if (added.length && records) {
+        const now = performance.now();
+        const active =
+          now < watchUntil ||
+          now < pinUntil ||
+          animations.size > 0 ||
+          added.some((row) => !seen.has(row.dataset.motionKey!) && !!row.querySelector(".chat-message-arrive")) ||
+          Array.from(scroller.querySelectorAll(".chat-embed[data-arrive]")).some((card) => !cards.has(card));
+        if (!active) return;
+      }
       measure();
     };
     const mutations = new MutationObserver(changed);
@@ -198,7 +214,7 @@ export function useTimelineMotion(
     for (const input of inputs) scroller.addEventListener(input, interrupt, { passive: true });
     const scrolled = () => {
       const wasFar = far;
-      far = scroller.scrollHeight - scroller.scrollTop > 2 * scroller.clientHeight;
+      far = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > FAR_DISTANCE;
       if (far && !wasFar) {
         // Coming back measures afresh, so the scroll itself never glides.
         stop();

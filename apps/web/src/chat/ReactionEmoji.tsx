@@ -32,6 +32,7 @@ export default function ReactionEmoji({
         height={size}
         alt={alt}
         loading={lazy ? "lazy" : undefined}
+        decoding="async"
       />
     );
   const label = reactionLabel(emoji, custom);

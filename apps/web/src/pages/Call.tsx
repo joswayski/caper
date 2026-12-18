@@ -734,6 +734,8 @@ interface CallProps {
   headerMenuItems?: ReactNode;
   /** Opens message/media search from the channel header bar. */
   onOpenSearch?: () => void;
+  /** Preloads the search dialog chunk on hover/focus of the search trigger. */
+  onPrefetchSearch?: () => void;
   searchOpen?: boolean;
   /** Opens a group DM's settings from the wide header; phones use `headerMenuItems`. */
   onGroupSettings?: () => void;
@@ -814,6 +816,7 @@ export default function Call({
   channelActions,
   headerMenuItems,
   onOpenSearch,
+  onPrefetchSearch,
   searchOpen,
   onGroupSettings,
   voiceChannels,
@@ -2676,16 +2679,46 @@ export default function Call({
    * its time, everyone in it, and Mute, Deafen and End call in place; tapping it
    * opens Browse. Otherwise it shows the open channel's live room with Join.
    */
-  const voiceStrip = (() => {
+  const voiceStripHelpersRef = useRef({
+    callPeople,
+    rosterFor,
+    callStatusText,
+    onAnotherDevice,
+    liveFace,
+    voiceAction,
+    personName,
+    muteToggle,
+    deafenToggle,
+    cardLeaveControl,
+    connectingSignal,
+  });
+  voiceStripHelpersRef.current = {
+    callPeople,
+    rosterFor,
+    callStatusText,
+    onAnotherDevice,
+    liveFace,
+    voiceAction,
+    personName,
+    muteToggle,
+    deafenToggle,
+    cardLeaveControl,
+    connectingSignal,
+  };
+  const voiceChannelRoster = voiceChannel?.id ? channelRosters[voiceChannel.id] : undefined;
+  const openChannelRoster = channel?.id ? channelRosters[channel.id] : undefined;
+  const openPublicRoster = publicParticipants[mediaRoot];
+  const voiceStrip = useMemo(() => {
     if (!narrow || !onNavigationToggle) return null;
+    const helpers = voiceStripHelpersRef.current;
     if (inCall) {
-      const { people, startedAt } = callPeople();
+      const { people, startedAt } = helpers.callPeople();
       const name = voiceChannelName ?? "general";
       const place = voiceChannel?.direct ? name : `#${name}`;
       const { shown, hidden } = callCardFaces(people, STRIP_FACES);
       const joining = state.phase === "joining";
-      const names = people.map((person) => (person.id === state.selfId ? "You" : personName(person)));
-      const detail = callStatusText() ?? (people.length <= 1 ? "Just you" : liveNames(names));
+      const names = people.map((person) => (person.id === state.selfId ? "You" : helpers.personName(person)));
+      const detail = helpers.callStatusText() ?? (people.length <= 1 ? "Just you" : liveNames(names));
       return (
         // Keyed apart from the Join strip, so its Join never becomes these controls (keeping focus).
         <div key="call" className="voice-strip voice-strip-call" data-phase={state.phase}>
@@ -2698,28 +2731,28 @@ export default function Call({
             <span className="voice-strip-title">
               <span className="live-dot" aria-hidden="true" />
               <strong>{place}</strong>
-              {joining ? connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
+              {joining ? helpers.connectingSignal : startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
             </span>
             <span className="voice-strip-people">
               <span className="live-stack" aria-hidden="true">
-                {shown.map(liveFace)}
+                {shown.map(helpers.liveFace)}
                 {hidden.length > 0 && <span className="live-chip">+{hidden.length}</span>}
               </span>
               <span className="voice-strip-detail">{detail}</span>
             </span>
           </button>
           <div className="voice-strip-actions">
-            {muteToggle}
-            {deafenToggle}
-            {cardLeaveControl}
+            {helpers.muteToggle}
+            {helpers.deafenToggle}
+            {helpers.cardLeaveControl}
           </div>
         </div>
       );
     }
     if (voiceless || !channelJoined) return null;
-    const { people } = rosterFor(channel?.id);
+    const { people } = helpers.rosterFor(channel?.id);
     if (!people.length) return null;
-    const elsewhere = onAnotherDevice(people);
+    const elsewhere = helpers.onAnotherDevice(people);
     return (
       <div key="room" className="voice-strip">
         <p className="voice-strip-open">
@@ -2727,16 +2760,50 @@ export default function Call({
           {/* Your other device's call: the message replaces the count and names. */}
           {!elsewhere && <strong>{people.length} talking</strong>}
           <span className="live-stack" aria-hidden="true">
-            {people.slice(0, 3).map(liveFace)}
+            {people.slice(0, 3).map(helpers.liveFace)}
           </span>
           <span className="voice-strip-detail" data-wrap={elsewhere ? "" : undefined}>
             {elsewhere ? ANOTHER_DEVICE : liveNames(people.map((person) => person.name))}
           </span>
         </p>
-        {voiceAction(channel?.id, "strip")}
+        {helpers.voiceAction(channel?.id, "strip")}
       </div>
     );
-  })();
+  }, [
+    narrow,
+    onNavigationToggle,
+    inCall,
+    voiceChannelName,
+    voiceChannel?.id,
+    voiceChannel?.direct,
+    state.phase,
+    state.selfId,
+    state.participants,
+    state.sessionStartedAt,
+    state.listening,
+    state.muted,
+    state.deafened,
+    state.monitoring,
+    muteTooltip,
+    muteLocked,
+    ringText,
+    publicRoster,
+    voiceChannelRoster,
+    openChannelRoster,
+    openPublicRoster,
+    voiceless,
+    channelJoined,
+    channel?.id,
+    channel?.name,
+    channel?.direct,
+    idle,
+    actionPending,
+    joinBlocked,
+    joinUnavailable,
+    available,
+    voiceChannels,
+    account,
+  ]);
   const { participantById, remoteMicStreamByParticipant, remoteScreenStreamByParticipant } = useMemo(() => {
     const byId = new Map<string, (typeof state.participants)[number]>();
     for (const participant of state.participants) byId.set(participant.id, participant);
@@ -2888,6 +2955,8 @@ export default function Call({
         aria-label={`Search messages, media, and files (${shortcut})`}
         aria-haspopup="dialog"
         aria-expanded={searchOpen ? "true" : undefined}
+        onMouseEnter={onPrefetchSearch}
+        onFocus={onPrefetchSearch}
         onClick={onOpenSearch}
       >
         <Search aria-hidden="true" />
@@ -2897,7 +2966,7 @@ export default function Call({
         <kbd aria-hidden="true">{shortcut}</kbd>
       </button>
     );
-  }, [onOpenSearch, searchOpen, channel?.direct, space?.name]);
+  }, [onOpenSearch, onPrefetchSearch, searchOpen, channel?.direct, space?.name]);
 
   const chatHeaderActions = useMemo(
     () => (

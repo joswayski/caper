@@ -1,4 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ArrowLeft, Bell, BellOff, Check, Send, X } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import AttachmentPicker from "./AttachmentPicker.tsx";
@@ -58,11 +68,631 @@ const MIN_WIDTH = 300;
 const MAX_WIDTH = 600;
 const WIDTH_KEY = "caper:thread-panel-width";
 const NARROW_WIDTH = 440;
+const THREAD_INCREASE_VIEWPORT_BY = { top: 400, bottom: 400 };
+const computeThreadItemKey = (_index: number, message: ChatMessage | PendingChatMessage) => message.clientMessageId;
 /** Phones and tablets: opening a thread to read it must not raise the keyboard (Reply focuses on purpose). */
 const touchLayout = () => window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
 
-const THREAD_VIEWPORT_BY = { top: 400, bottom: 400 };
-const computeThreadItemKey = (_: number, message: ChatMessage | PendingChatMessage) => message.clientMessageId;
+interface ThreadComposerProps {
+  accountId?: string;
+  rootId?: string;
+  channelId?: string;
+  channelName: string;
+  direct: boolean;
+  readOnly: boolean;
+  readOnlyNotice?: string;
+  phase: ChatViewState["phase"];
+  sessionError?: string;
+  sendError?: string;
+  sendRejected?: boolean;
+  pendingSend?: PendingChatMessage;
+  pending?: PendingChatMessage;
+  authorId?: string;
+  threadLoading?: boolean;
+  threadHasNewer?: boolean;
+  client?: ChatClient;
+  mentionPeople?: MentionCandidate[];
+  specialMentions: boolean;
+  replyTo?: ChatReplyReference;
+  attachments?: ComposerAttachments;
+  onSend: (
+    text: string,
+    broadcast: boolean,
+    preview: { suppressEmbeds?: boolean; embeds?: ChatEmbed[] },
+  ) => Promise<unknown>;
+  linkPreviews: boolean;
+  onSendGif?: (gif: ChatGif, query: string, broadcast: boolean) => Promise<unknown>;
+  onReplyChange: (reference?: ChatReplyReference) => void;
+  blockedIds: ReadonlySet<string>;
+  onEditLast?: () => boolean;
+  edit?: ComposerEdit;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  followRef: RefObject<boolean>;
+  frameRef: (element: HTMLDivElement | null) => void;
+}
+
+const ThreadComposer = memo(function ThreadComposer({
+  accountId,
+  rootId,
+  channelId,
+  channelName,
+  direct,
+  readOnly,
+  readOnlyNotice,
+  phase,
+  sessionError,
+  sendError,
+  sendRejected,
+  pendingSend,
+  pending,
+  authorId,
+  threadLoading,
+  threadHasNewer,
+  client,
+  mentionPeople,
+  specialMentions,
+  replyTo,
+  attachments,
+  onSend,
+  linkPreviews,
+  onSendGif,
+  onReplyChange,
+  blockedIds,
+  onEditLast,
+  edit: activeEdit,
+  scrollRef,
+  followRef,
+  frameRef,
+}: ThreadComposerProps) {
+  // Kept in the account's saved drafts, so switching conversations or reloading never drops a reply.
+  const [drafts, setDrafts] = useState<Record<string, ThreadDraft>>(() => readThreadDrafts(accountId));
+  const persistedDrafts = useRef<{ accountId: string | undefined; drafts: Record<string, ThreadDraft> }>({
+    accountId,
+    drafts,
+  });
+  const draftSaveRef = useRef<{ accountId?: string; drafts: Record<string, ThreadDraft>; dirty: boolean }>({
+    accountId,
+    drafts,
+    dirty: false,
+  });
+  const flushThreadDrafts = useCallback(() => {
+    if (!draftSaveRef.current.dirty) return;
+    draftSaveRef.current.dirty = false;
+    persistedDrafts.current = { accountId: draftSaveRef.current.accountId, drafts: draftSaveRef.current.drafts };
+    saveThreadDrafts(draftSaveRef.current.accountId, draftSaveRef.current.drafts);
+  }, []);
+  useEffect(() => {
+    if (draftSaveRef.current.dirty && draftSaveRef.current.accountId !== accountId) flushThreadDrafts();
+    draftSaveRef.current.accountId = accountId;
+    draftSaveRef.current.drafts = drafts;
+    if (persistedDrafts.current.accountId === accountId && persistedDrafts.current.drafts === drafts) {
+      draftSaveRef.current.dirty = false;
+      return;
+    }
+    draftSaveRef.current.dirty = true;
+    const timer = setTimeout(flushThreadDrafts, 300);
+    return () => clearTimeout(timer);
+  }, [accountId, drafts, flushThreadDrafts]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushThreadDrafts();
+    };
+    window.addEventListener("pagehide", flushThreadDrafts);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushThreadDrafts);
+      document.removeEventListener("visibilitychange", onVisibility);
+      flushThreadDrafts();
+    };
+  }, [flushThreadDrafts]);
+  const [validation, setValidation] = useState<string>();
+  const composer = useRef<ComposerInput>(null);
+  const canAttach = !!attachments?.enabled;
+  const editing = !!activeEdit;
+  const editKey = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
+  const [editDraft, setEditDraft] = useState<{ key?: string; text: string }>(() => ({
+    key: editKey,
+    text: activeEdit?.text ?? "",
+  }));
+  const editText = editKey ? (editDraft.key === editKey ? editDraft.text : activeEdit!.text) : "";
+  const draft = rootId ? (drafts[rootId] ?? { text: "", broadcast: false }) : { text: "", broadcast: false };
+  const inputText = activeEdit ? editText : draft.text;
+  const preview = useLinkPreview(linkPreviews && !readOnly && !editing ? draft.text : "");
+  const hasPreview = !!preview.embed;
+  // The card grows the composer; a reader at the latest reply stays there.
+  useLayoutEffect(() => {
+    if (followRef.current && scrollRef.current && !threadHasNewer)
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [hasPreview, followRef, scrollRef, threadHasNewer]);
+  // Start at one line like the channel composer, growing for typed or wrapped text.
+  const baseHeightRef = useRef(0);
+  const sizedFor = useRef<string>(undefined);
+  const resizeComposer = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    const input = composer.current;
+    if (!input) return;
+    baseHeightRef.current = 0;
+    const key = `${rootId}:${readOnly}:${threadHasNewer}`;
+    const resizeInput = () => {
+      const sameContext = sizedFor.current === key;
+      const height = input.offsetHeight;
+      const clientHeight = input.clientHeight;
+      const scrollHeight = input.scrollHeight;
+      const border = height - clientHeight;
+      if (!sameContext) baseHeightRef.current = 0;
+      // Single-line typing that does not overflow needs no style writes or reflow.
+      if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
+        return;
+      const before = sameContext ? input.style.height : undefined;
+      sizedFor.current = key;
+      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
+      if (sameContext && scrollHeight > clientHeight) {
+        input.style.height = `${scrollHeight + border}px`;
+        if (input.offsetHeight !== height && followRef.current && scrollRef.current && !threadHasNewer)
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        return;
+      }
+      const form = input.closest("form");
+      if (form) form.style.minHeight = `${form.offsetHeight}px`;
+      input.style.height = "0px";
+      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
+      if (form) form.style.minHeight = "";
+      if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
+      // Most keystrokes keep the height; only a new line moves the replies above.
+      if (input.style.height !== before && followRef.current && scrollRef.current && !threadHasNewer)
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    };
+    resizeComposer.current = resizeInput;
+    resizeInput();
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      resizeInput();
+    });
+    observer.observe(input);
+    return () => {
+      observer.disconnect();
+      if (resizeComposer.current === resizeInput) resizeComposer.current = undefined;
+    };
+  }, [rootId, readOnly, threadHasNewer, followRef, scrollRef]);
+  useLayoutEffect(() => {
+    resizeComposer.current?.();
+  }, [inputText]);
+  const update = (change: Partial<typeof draft>) => {
+    if (rootId) {
+      const next = { ...draft, ...change, ...(channelId ? { channelId } : {}) };
+      const synced = change.text !== undefined && !!channelId && !!accountId;
+      // The text syncs to the account's other devices; "also send to channel" stays here.
+      if (synced) editThreadDraft(accountId, channelId, rootId, next);
+      setDrafts((current) => {
+        const updated = { ...current, [rootId]: next };
+        if (synced) persistedDrafts.current = { accountId, drafts: updated };
+        return updated;
+      });
+    }
+    setValidation(undefined);
+  };
+  // Replies typed on another device: every root is kept current (this map is
+  // saved whole), and the open one shows it with the cursor at the end.
+  const cursorToEnd = useRef(false);
+  const openRoot = useRef(rootId);
+  openRoot.current = rootId;
+  useEffect(() => {
+    if (!accountId) return;
+    return watchServerDrafts((applied) => {
+      const root = applied.threadRootId;
+      if (applied.accountId !== accountId || !root) return;
+      setDrafts((current) => {
+        if ((current[root]?.text ?? "") === applied.text) return current;
+        if (root === openRoot.current) cursorToEnd.current = true;
+        const updated = {
+          ...current,
+          [root]: { text: applied.text, broadcast: current[root]?.broadcast ?? false, channelId: applied.channelId },
+        };
+        persistedDrafts.current = { accountId, drafts: updated };
+        return updated;
+      });
+    });
+  }, [accountId]);
+  useLayoutEffect(() => {
+    if (!cursorToEnd.current) return;
+    cursorToEnd.current = false;
+    composer.current?.setSelectionRange(draft.text.length, draft.text.length);
+  }, [draft.text]);
+  useLayoutEffect(() => {
+    if (!editKey) return;
+    const input = composer.current;
+    if (!input) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    input.scrollTop = input.scrollHeight;
+  }, [editKey]);
+  useEffect(() => {
+    setValidation(undefined);
+    if (rootId && !touchLayout()) composer.current?.focus();
+  }, [rootId]);
+  useEffect(() => {
+    if (rootId && !threadLoading && !touchLayout()) composer.current?.focus();
+  }, [rootId, threadLoading]);
+  // Leaving a thread saves what is still waiting for typing to stop.
+  useEffect(() => () => flushDraftSync(), [rootId]);
+  // Before paint, as the channel composer does, so a sent reply never shows in
+  // both the pending row and the box.
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const root = pending.threadRootId!;
+    // "Also send to channel" applies to one reply, so it resets with the draft.
+    const cleared = { text: "", broadcast: false };
+    // Sending clears the synced reply too, at once.
+    if (drafts[root]?.text && drafts[root].text === pending.text && channelId)
+      editThreadDraft(accountId, channelId, root, cleared);
+    setDrafts((current) => {
+      const old = current[root] ?? cleared;
+      return old.text === pending.text ? { ...current, [root]: cleared } : current;
+    });
+  }, [pending?.clientMessageId]);
+  const chooseEmoji = (emoji: string) => {
+    const input = composer.current;
+    const start = input?.selectionStart ?? inputText.length;
+    if (!input?.replaceText(start, input.selectionEnd, emoji)) {
+      setValidation("Messages must be 4,000 characters or fewer.");
+    }
+  };
+  const suggestions = useComposerSuggestions({
+    id: "chat-thread",
+    draft: inputText,
+    input: composer,
+    people: mentionPeople,
+    specialMentions,
+    onTooLong: () => setValidation("Messages must be 4,000 characters or fewer."),
+  });
+  const threadVoice = attachments?.voice;
+  const sending = !!pendingSend && !sendError;
+  const queued = useQueuedSubmit(sending, !!pendingSend && !sending);
+  const count = inputText.length < COUNTER_START ? inputText.length : countCodePoints(inputText);
+  const editCanSave = activeEdit
+    ? !activeEdit.saving &&
+      !activeEdit.hasFailedUpload &&
+      (Boolean(editText.trim()) || activeEdit.hasMedia) &&
+      count <= 4_000
+    : false;
+  const blocked = !!pendingSend && !pending;
+  /** Send shows only with something to send: text, files, a voice message or a reply to retry. */
+  const sendable = editing ? editCanSave : !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
+  const submit = async (overrideText?: string) => {
+    if (activeEdit) {
+      if (activeEdit.saving || !editCanSave) return;
+      setValidation(undefined);
+      await activeEdit.onSave(editText);
+      return;
+    }
+    if (!client || readOnly || blocked || sending || sendRejected || phase !== "ready" || threadLoading) return;
+    try {
+      if (pending && scrollRef.current) {
+        followRef.current = true;
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+      const submitted = overrideText ?? pending?.text ?? draft.text;
+      await onSend(submitted, pending?.broadcast ?? draft.broadcast, {
+        suppressEmbeds: preview.removed(submitted),
+        embeds: preview.embed && submitted === draft.text ? [preview.embed] : undefined,
+      });
+    } catch (error) {
+      setValidation(error instanceof Error ? error.message : "Reply could not be sent.");
+    }
+  };
+  const voice = useVoiceRecorder({
+    voice: threadVoice
+      ? editing
+        ? threadVoice
+        : {
+            ...threadVoice,
+            // A voice reply follows the "Also send to" choice like a typed one.
+            onRecorded: (recording) => threadVoice.onRecorded(recording, { broadcast: draft.broadcast }),
+            onSendVoice: (recording) =>
+              (threadVoice.onSendVoice ?? threadVoice.onRecorded)(recording, { broadcast: draft.broadcast }),
+          }
+      : undefined,
+    disabled:
+      !canAttach ||
+      readOnly ||
+      phase !== "ready" ||
+      !!threadLoading ||
+      !!activeEdit?.saving ||
+      (!editing && !!pendingSend) ||
+      !client,
+    hasDraft: !!inputText.trim(),
+    returnFocus: composer,
+    onSendText: editing ? undefined : (text) => void submit(text),
+  });
+  queued.submit.current = () => void submit();
+  return (
+    <div className="chat-composer chat-thread-composer" ref={frameRef}>
+      {readOnly ? (
+        <p className="chat-thread-readonly">
+          {readOnlyNotice ?? (direct ? "You can’t reply in this conversation." : "Join the channel to reply.")}
+        </p>
+      ) : (
+        <>
+          {sessionError && (
+            <p className="chat-inline-error" role="alert">
+              {sessionError}{" "}
+              <button type="button" onClick={() => client?.retrySession()}>
+                Reconnect
+              </button>
+            </p>
+          )}
+          {activeEdit?.error && (
+            <div className="chat-inline-error chat-edit-error" role="alert">
+              <span>{activeEdit.error}</span>{" "}
+              <button type="button" disabled={activeEdit.saving} onClick={() => void activeEdit.onReload()}>
+                Discard draft and load latest
+              </button>
+            </div>
+          )}
+          {(validation ?? attachments?.error) && (
+            <p className="chat-inline-error" role="alert">
+              {validation ?? attachments?.error}
+            </p>
+          )}
+          {pending && sendError && (
+            <p className="chat-inline-error" role="alert">
+              {sendRejected ? "Not sent." : "May not have sent."} {sendError}{" "}
+              {sendRejected ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!!draft.text}
+                    onClick={() => {
+                      const broadcast = pending.broadcast ?? false;
+                      onReplyChange(pending.replyTo);
+                      const text = client?.discardRejected();
+                      if (text !== undefined) update({ text, broadcast });
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button type="button" onClick={() => client?.discardRejected()}>
+                    Dismiss
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" onClick={() => void submit()}>
+                    Retry send
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = client?.dismissPending();
+                      if (text && !draft.text) update({ text });
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </>
+              )}
+            </p>
+          )}
+          {blocked && sendError && (
+            <p className="chat-inline-error">Confirm or dismiss the pending message before sending a reply.</p>
+          )}
+          {voice.notice}
+          {attachments?.sendWaiting && <UploadWaitNotice editing={editing} />}
+          <div
+            className="chat-composer-shell chat-thread-composer-shell"
+            data-reply={editing || replyTo ? "true" : undefined}
+            data-editing={editing ? "true" : undefined}
+          >
+            {activeEdit ? (
+              <EditDraftBanner edit={activeEdit} />
+            ) : (
+              replyTo && (
+                <ReplyDraft
+                  reference={replyTo}
+                  hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== authorId}
+                  onCancel={() => onReplyChange(undefined)}
+                />
+              )
+            )}
+            {(attachments || activeEdit?.gif) && (
+              <DraftAttachments
+                drafts={attachments?.drafts ?? []}
+                gif={activeEdit?.gif}
+                onRemoveGif={activeEdit?.saving ? undefined : activeEdit?.onRemoveGif}
+                onRemove={activeEdit?.saving ? undefined : attachments?.onRemove}
+                onRetry={attachments?.onRetry}
+                onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments?.onToggleSpoiler}
+                editing={attachments?.editing}
+              />
+            )}
+            {voice.voicePill ?? (
+              <form
+                className="chat-thread-send-row"
+                data-attach={!!attachments || undefined}
+                data-voice={!!attachments?.voice || undefined}
+                data-dictating={voice.dictating}
+                data-send={sendable || editing || undefined}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
+                  if (document.activeElement instanceof HTMLButtonElement) composer.current?.focus();
+                  void submit();
+                }}
+              >
+                {!editing && (
+                  <label className="chat-thread-broadcast">
+                    <input
+                      type="checkbox"
+                      checked={pending?.broadcast ?? draft.broadcast}
+                      disabled={!!pending}
+                      onChange={(event) => update({ broadcast: event.target.checked })}
+                    />
+                    <span>
+                      Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
+                    </span>
+                  </label>
+                )}
+                {attachments && (
+                  <AttachmentPicker
+                    title={
+                      !canAttach
+                        ? (attachments.disabledReason ?? "Checking file uploads…")
+                        : attachments.drafts.length >= MAX_ATTACHMENTS
+                          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+                          : "Attach files"
+                    }
+                    disabled={!canAttach || !!activeEdit?.saving || !!voice.dictating}
+                    count={attachments.drafts.length}
+                    onAdd={attachments.onAdd}
+                    onVoiceNote={voice.startVoiceNote}
+                    voiceNoteDisabled={!!attachments.voice?.blockedReason || !!voice.active}
+                    voiceNoteReason={attachments.voice?.blockedReason}
+                  />
+                )}
+                <span id="chat-thread-reply-label" className="sr-only">
+                  {editing ? "Edit message" : "Reply to thread"}
+                </span>
+                {suggestions.popup}
+                <MentionTextarea
+                  key={rootId}
+                  ref={composer}
+                  id="chat-thread-reply"
+                  aria-labelledby="chat-thread-reply-label"
+                  people={mentionPeople}
+                  specialMentions={specialMentions}
+                  rows={1}
+                  value={inputText}
+                  placeholder={voice.dictating === "empty" ? "" : editing ? "Edit message" : "Reply to thread…"}
+                  enterKeyHint={editing ? "done" : "send"}
+                  aria-describedby="chat-thread-composer-hint"
+                  {...suggestions.textarea}
+                  // Typing can start while history loads; submit still waits for it.
+                  disabled={phase !== "ready" || !!activeEdit?.saving}
+                  onValueChange={(value, input) => {
+                    // Echo of a value set from outside (another thread or device): not an edit.
+                    if (value === inputText) return;
+                    if (activeEdit) {
+                      setEditDraft({ key: editKey, text: value });
+                      suggestions.change(input);
+                      setValidation(undefined);
+                      return;
+                    }
+                    update({ text: value });
+                    queued.cancel();
+                    suggestions.change(input);
+                  }}
+                  onBlur={suggestions.blur}
+                  onPaste={(event) => {
+                    if (event.clipboardData.files.length && canAttach && !activeEdit?.saving) {
+                      event.preventDefault();
+                      attachments.onAdd([...event.clipboardData.files]);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (suggestions.keyDown(event)) return;
+                    if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                      if (activeEdit) {
+                        event.preventDefault();
+                        if (!activeEdit.saving) activeEdit.onCancel();
+                        return;
+                      }
+                      if (replyTo) {
+                        event.preventDefault();
+                        onReplyChange(undefined);
+                        return;
+                      }
+                    }
+                    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      if (activeEdit) void submit();
+                      else if (sending) queued.queue();
+                      else void submit();
+                    }
+                    if (!editing && editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
+                      event.preventDefault();
+                  }}
+                />
+                <span id="chat-thread-composer-hint" className="sr-only">
+                  Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape closes
+                  suggestions. Enter to send. Shift+Enter for a new line. Up in an empty reply edits your last one.
+                </span>
+                {voice.inline ?? (
+                  <div className="chat-thread-tools">
+                    <EmojiButton
+                      disabled={phase !== "ready" || !!threadLoading || !!activeEdit?.saving}
+                      onSelect={chooseEmoji}
+                      returnFocus={composer}
+                      gifDisabled={
+                        editing ? !!activeEdit.saving : !client || readOnly || !!pendingSend || !!sendRejected
+                      }
+                      onSendGif={
+                        editing
+                          ? activeEdit.onSelectGif
+                          : onSendGif
+                            ? (gif, query) => {
+                                setValidation(undefined);
+                                onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
+                                  setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
+                                );
+                              }
+                            : undefined
+                      }
+                    />
+                    {voice.button}
+                  </div>
+                )}
+                {editing ? (
+                  <button
+                    type="submit"
+                    className="chat-composer-save"
+                    disabled={activeEdit.saving || !editCanSave || phase !== "ready" || attachments?.sendWaiting}
+                    aria-label="Save changes"
+                    title="Save changes (Enter)"
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    <Check size={18} aria-hidden="true" />
+                  </button>
+                ) : (
+                  sendable &&
+                  !voice.dictating && (
+                    <button
+                      type="submit"
+                      disabled={
+                        sending ||
+                        blocked ||
+                        sendRejected ||
+                        phase !== "ready" ||
+                        threadLoading ||
+                        attachments?.sendWaiting
+                      }
+                      aria-label="Send reply"
+                      // Keep the keyboard open: tapping send must not blur the draft.
+                      onMouseDown={(event) => event.preventDefault()}
+                    >
+                      <Send size={18} />
+                    </button>
+                  )
+                )}
+                {count >= COUNTER_START && (
+                  <small className="chat-counter" style={{ color: counterColor(count) }}>
+                    {count.toLocaleString()} / 4,000
+                  </small>
+                )}
+                {preview.embed && (
+                  <div className="chat-composer-preview">
+                    <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
+                  </div>
+                )}
+              </form>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+});
 
 function ThreadPanel({
   accountId,
@@ -130,49 +760,6 @@ function ThreadPanel({
   edit?: ComposerEdit;
   onClose: () => void;
 }) {
-  // Kept in the account's saved drafts, so switching conversations or reloading never drops a reply.
-  const [drafts, setDrafts] = useState<Record<string, ThreadDraft>>(() => readThreadDrafts(accountId));
-  const persistedDrafts = useRef<{ accountId: string | undefined; drafts: Record<string, ThreadDraft> }>({
-    accountId,
-    drafts,
-  });
-  const draftSaveRef = useRef<{ accountId?: string; drafts: Record<string, ThreadDraft>; dirty: boolean }>({
-    accountId,
-    drafts,
-    dirty: false,
-  });
-  const flushThreadDrafts = useCallback(() => {
-    if (!draftSaveRef.current.dirty) return;
-    draftSaveRef.current.dirty = false;
-    persistedDrafts.current = { accountId: draftSaveRef.current.accountId, drafts: draftSaveRef.current.drafts };
-    saveThreadDrafts(draftSaveRef.current.accountId, draftSaveRef.current.drafts);
-  }, []);
-  useEffect(() => {
-    if (draftSaveRef.current.dirty && draftSaveRef.current.accountId !== accountId) flushThreadDrafts();
-    draftSaveRef.current.accountId = accountId;
-    draftSaveRef.current.drafts = drafts;
-    if (persistedDrafts.current.accountId === accountId && persistedDrafts.current.drafts === drafts) {
-      draftSaveRef.current.dirty = false;
-      return;
-    }
-    draftSaveRef.current.dirty = true;
-    const timer = setTimeout(flushThreadDrafts, 300);
-    return () => clearTimeout(timer);
-  }, [accountId, drafts, flushThreadDrafts]);
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushThreadDrafts();
-    };
-    window.addEventListener("pagehide", flushThreadDrafts);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", flushThreadDrafts);
-      document.removeEventListener("visibilitychange", onVisibility);
-      flushThreadDrafts();
-    };
-  }, [flushThreadDrafts]);
-  const [validation, setValidation] = useState<string>();
-  const composer = useRef<ComposerInput>(null);
   const keyboardDismiss = useTimelineKeyboardDismiss("chat-thread-reply");
   const canAttach = !!attachments?.enabled;
   const dragDepth = useRef(0);
@@ -311,139 +898,6 @@ function ThreadPanel({
     if (next.length === previous.length && next.every((message, index) => message === previous[index])) return previous;
     return (previousReplies.current = next);
   }, [state.messages, rootId, windowStart, windowEnd]);
-  const editing = !!activeEdit;
-  const draft = rootId ? (drafts[rootId] ?? { text: "", broadcast: false }) : { text: "", broadcast: false };
-  const inputText = activeEdit ? activeEdit.text : draft.text;
-  const preview = useLinkPreview(linkPreviews && !readOnly && !editing ? draft.text : "");
-  const hasPreview = !!preview.embed;
-  // The card grows the composer; a reader at the latest reply stays there.
-  useLayoutEffect(() => {
-    if (follow.current && scroll.current && !state.thread?.hasNewer)
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [hasPreview]);
-  // Start at one line like the channel composer, growing for typed or wrapped text.
-  const baseHeightRef = useRef(0);
-  const sizedFor = useRef<string>(undefined);
-  const resizeComposer = useRef<() => void>(undefined);
-  useLayoutEffect(() => {
-    const input = composer.current;
-    if (!input) return;
-    baseHeightRef.current = 0;
-    const key = `${rootId}:${readOnly}:${state.thread?.hasNewer}`;
-    const resizeInput = () => {
-      const sameContext = sizedFor.current === key;
-      const height = input.offsetHeight;
-      const clientHeight = input.clientHeight;
-      const scrollHeight = input.scrollHeight;
-      const border = height - clientHeight;
-      if (!sameContext) baseHeightRef.current = 0;
-      // Single-line typing that does not overflow needs no style writes or reflow.
-      if (sameContext && scrollHeight <= clientHeight && baseHeightRef.current > 0 && height <= baseHeightRef.current)
-        return;
-      const before = sameContext ? input.style.height : undefined;
-      sizedFor.current = key;
-      // Growing drafts already expose their needed scrollHeight without collapsing to 0px.
-      if (sameContext && scrollHeight > clientHeight) {
-        input.style.height = `${scrollHeight + border}px`;
-        if (input.offsetHeight !== height && follow.current && scroll.current && !state.thread?.hasNewer)
-          scroll.current.scrollTop = scroll.current.scrollHeight;
-        return;
-      }
-      const form = input.closest("form");
-      if (form) form.style.minHeight = `${form.offsetHeight}px`;
-      input.style.height = "0px";
-      input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`;
-      if (form) form.style.minHeight = "";
-      if (input.value === "" && input.offsetHeight > 0) baseHeightRef.current = input.offsetHeight;
-      // Most keystrokes keep the height; only a new line moves the replies above.
-      if (input.style.height !== before && follow.current && scroll.current && !state.thread?.hasNewer)
-        scroll.current.scrollTop = scroll.current.scrollHeight;
-    };
-    resizeComposer.current = resizeInput;
-    resizeInput();
-    let width = input.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return;
-      width = input.clientWidth;
-      resizeInput();
-    });
-    observer.observe(input);
-    return () => {
-      observer.disconnect();
-      if (resizeComposer.current === resizeInput) resizeComposer.current = undefined;
-    };
-  }, [rootId, readOnly, state.thread?.hasNewer]);
-  useLayoutEffect(() => {
-    resizeComposer.current?.();
-  }, [inputText]);
-  const channelId = state.channelId;
-  const update = (change: Partial<typeof draft>) => {
-    if (rootId) {
-      const next = { ...draft, ...change, ...(channelId ? { channelId } : {}) };
-      const synced = change.text !== undefined && !!channelId && !!accountId;
-      // The text syncs to the account's other devices; "also send to channel" stays here.
-      if (synced) editThreadDraft(accountId, channelId, rootId, next);
-      setDrafts((current) => {
-        const updated = { ...current, [rootId]: next };
-        if (synced) persistedDrafts.current = { accountId, drafts: updated };
-        return updated;
-      });
-    }
-    setValidation(undefined);
-  };
-  // Replies typed on another device: every root is kept current (this map is
-  // saved whole), and the open one shows it with the cursor at the end.
-  const cursorToEnd = useRef(false);
-  const openRoot = useRef(rootId);
-  openRoot.current = rootId;
-  useEffect(() => {
-    if (!accountId) return;
-    return watchServerDrafts((applied) => {
-      const root = applied.threadRootId;
-      if (applied.accountId !== accountId || !root) return;
-      setDrafts((current) => {
-        if ((current[root]?.text ?? "") === applied.text) return current;
-        if (root === openRoot.current) cursorToEnd.current = true;
-        const updated = {
-          ...current,
-          [root]: { text: applied.text, broadcast: current[root]?.broadcast ?? false, channelId: applied.channelId },
-        };
-        persistedDrafts.current = { accountId, drafts: updated };
-        return updated;
-      });
-    });
-  }, [accountId]);
-  useLayoutEffect(() => {
-    if (!cursorToEnd.current) return;
-    cursorToEnd.current = false;
-    composer.current?.setSelectionRange(draft.text.length, draft.text.length);
-  }, [draft.text]);
-  const editFocusId = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
-  useLayoutEffect(() => {
-    if (!editFocusId) return;
-    const input = composer.current;
-    if (!input) return;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-    input.scrollTop = input.scrollHeight;
-  }, [editFocusId]);
-  // Leaving a thread saves what is still waiting for typing to stop.
-  useEffect(() => () => flushDraftSync(), [rootId]);
-  const chooseEmoji = (emoji: string) => {
-    const input = composer.current;
-    const start = input?.selectionStart ?? inputText.length;
-    if (!input?.replaceText(start, input.selectionEnd, emoji)) {
-      setValidation("Messages must be 4,000 characters or fewer.");
-    }
-  };
-  const suggestions = useComposerSuggestions({
-    id: "chat-thread",
-    draft: inputText,
-    input: composer,
-    people: mentionPeople,
-    specialMentions,
-    onTooLong: () => setValidation("Messages must be 4,000 characters or fewer."),
-  });
   useEffect(() => {
     const query = window.matchMedia("(max-width: 760px)");
     const change = () => setMobile(query.matches);
@@ -488,14 +942,12 @@ function ThreadPanel({
   const activeEditRef = useRef(activeEdit);
   activeEditRef.current = activeEdit;
   useEffect(() => {
-    setValidation(undefined);
     endDrop();
     if (!rootId) return;
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     olderAnchor.current = undefined;
     // A cached "go to message" page keeps the reader at that reply.
     follow.current = !state.thread?.focusMessageId;
-    if (!touchLayout()) composer.current?.focus();
     const escape = (event: KeyboardEvent) => {
       // Escape closes the innermost layer first: an active edit or reply cancels before
       // closing the thread, and a menu/popover/dialog over the thread keeps it open.
@@ -522,24 +974,6 @@ function ThreadPanel({
       if (returnFocus.current?.isConnected) returnFocus.current.focus();
     };
   }, [rootId, onClose]);
-  useEffect(() => {
-    if (rootId && !state.thread?.loading && !touchLayout()) composer.current?.focus();
-  }, [rootId, state.thread?.loading]);
-  // Before paint, as the channel composer does, so a sent reply never shows in
-  // both the pending row and the box.
-  useLayoutEffect(() => {
-    if (!pending) return;
-    const root = pending.threadRootId!;
-    // "Also send to channel" applies to one reply, so it resets with the draft.
-    const cleared = { text: "", broadcast: false };
-    // Sending clears the synced reply too, at once.
-    if (drafts[root]?.text && drafts[root].text === pending.text && channelId)
-      editThreadDraft(accountId, channelId, root, cleared);
-    setDrafts((current) => {
-      const old = current[root] ?? cleared;
-      return old.text === pending.text ? { ...current, [root]: cleared } : current;
-    });
-  }, [pending?.clientMessageId]);
   useEffect(() => {
     if (!state.thread?.focusMessageId) follow.current = true;
   }, [state.thread?.focusMessageId]);
@@ -682,73 +1116,11 @@ function ThreadPanel({
       renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1]),
     );
   }, [virtualizeReplies, replyRows, renderMessage]);
-  const renderThreadItem = useCallback(
+  const virtuosoItemContent = useCallback(
     (index: number, message: ChatMessage | PendingChatMessage) =>
       renderMessage(index + 1, message, true, replyRows[index - 1], replyRows[index + 1]),
     [renderMessage, replyRows],
   );
-  const threadVoice = attachments?.voice;
-  const sending = !!state.pendingSend && !state.sendError;
-  const queued = useQueuedSubmit(sending, !!state.pendingSend && !sending);
-  const count = inputText.length < COUNTER_START ? inputText.length : countCodePoints(inputText);
-  const blocked = !!state.pendingSend && !pending;
-  /** Send shows only with something to send: text, files, a voice message or a reply to retry. */
-  const sendable = editing ? !!activeEdit.canSave : !!pending || !!draft.text.trim() || !!attachments?.drafts.length;
-  const submit = async (overrideText?: string) => {
-    if (activeEdit) {
-      if (activeEdit.saving || !activeEdit.canSave) return;
-      setValidation(undefined);
-      await activeEdit.onSave();
-      return;
-    }
-    if (
-      !client ||
-      readOnly ||
-      blocked ||
-      sending ||
-      state.sendRejected ||
-      state.phase !== "ready" ||
-      state.thread?.loading
-    )
-      return;
-    try {
-      if (pending && scroll.current) {
-        follow.current = true;
-        scroll.current.scrollTop = scroll.current.scrollHeight;
-      }
-      const submitted = overrideText ?? pending?.text ?? draft.text;
-      await onSend(submitted, pending?.broadcast ?? draft.broadcast, {
-        suppressEmbeds: preview.removed(submitted),
-        embeds: preview.embed && submitted === draft.text ? [preview.embed] : undefined,
-      });
-    } catch (error) {
-      setValidation(error instanceof Error ? error.message : "Reply could not be sent.");
-    }
-  };
-  const voice = useVoiceRecorder({
-    voice: threadVoice
-      ? editing
-        ? threadVoice
-        : {
-            ...threadVoice,
-            // A voice reply follows the "Also send to" choice like a typed one.
-            onRecorded: (recording) => threadVoice.onRecorded(recording, { broadcast: draft.broadcast }),
-            onSendVoice: (recording) =>
-              (threadVoice.onSendVoice ?? threadVoice.onRecorded)(recording, { broadcast: draft.broadcast }),
-          }
-      : undefined,
-    disabled:
-      !canAttach ||
-      readOnly ||
-      state.phase !== "ready" ||
-      !!state.thread?.loading ||
-      !!activeEdit?.saving ||
-      (!editing && !!state.pendingSend) ||
-      !client,
-    hasDraft: !!inputText.trim(),
-    returnFocus: composer,
-    onSendText: editing ? undefined : (text) => void submit(text),
-  });
   const subChannelId = state.channelId;
   const subRootId = state.thread?.rootId;
   const subKey = accountId && subChannelId && subRootId ? `${subChannelId}:${subRootId}` : undefined;
@@ -792,7 +1164,6 @@ function ThreadPanel({
     return () => clearTimeout(timer);
   }, [loadingInitial, subRootId, expectedReplies]);
   const showSkeleton = loadingInitial && expectedReplies > 0 && skeletonRootId === subRootId;
-  queued.submit.current = () => void submit();
   if (!state.thread) return null;
   return (
     <aside
@@ -1067,8 +1438,8 @@ function ThreadPanel({
               data={replyRows}
               computeItemKey={computeThreadItemKey}
               defaultItemHeight={68}
-              increaseViewportBy={THREAD_VIEWPORT_BY}
-              itemContent={renderThreadItem}
+              increaseViewportBy={THREAD_INCREASE_VIEWPORT_BY}
+              itemContent={virtuosoItemContent}
             />
           ) : (
             renderedReplies
@@ -1105,294 +1476,39 @@ function ThreadPanel({
           }}
         />
       )}
-      <div className="chat-composer chat-thread-composer" ref={setComposerFrame}>
-        {readOnly ? (
-          <p className="chat-thread-readonly">
-            {readOnlyNotice ?? (direct ? "You can’t reply in this conversation." : "Join the channel to reply.")}
-          </p>
-        ) : (
-          <>
-            {state.sessionError && (
-              <p className="chat-inline-error" role="alert">
-                {state.sessionError}{" "}
-                <button type="button" onClick={() => client?.retrySession()}>
-                  Reconnect
-                </button>
-              </p>
-            )}
-            {activeEdit?.error && (
-              <div className="chat-inline-error chat-edit-error" role="alert">
-                <span>{activeEdit.error}</span>{" "}
-                <button type="button" disabled={activeEdit.saving} onClick={() => void activeEdit.onReload()}>
-                  Discard draft and load latest
-                </button>
-              </div>
-            )}
-            {(validation ?? attachments?.error) && (
-              <p className="chat-inline-error" role="alert">
-                {validation ?? attachments?.error}
-              </p>
-            )}
-            {pending && state.sendError && (
-              <p className="chat-inline-error" role="alert">
-                {state.sendRejected ? "Not sent." : "May not have sent."} {state.sendError}{" "}
-                {state.sendRejected ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={!!draft.text}
-                      onClick={() => {
-                        const broadcast = pending.broadcast ?? false;
-                        onReplyChange(pending.replyTo);
-                        const text = client?.discardRejected();
-                        if (text !== undefined) update({ text, broadcast });
-                      }}
-                    >
-                      Edit
-                    </button>
-                    <button type="button" onClick={() => client?.discardRejected()}>
-                      Dismiss
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button type="button" onClick={() => void submit()}>
-                      Retry send
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const text = client?.dismissPending();
-                        if (text && !draft.text) update({ text });
-                      }}
-                    >
-                      Dismiss
-                    </button>
-                  </>
-                )}
-              </p>
-            )}
-            {blocked && state.sendError && (
-              <p className="chat-inline-error">Confirm or dismiss the pending message before sending a reply.</p>
-            )}
-            {voice.notice}
-            {attachments?.sendWaiting && <UploadWaitNotice editing={editing} />}
-            <div
-              className="chat-composer-shell chat-thread-composer-shell"
-              data-reply={editing || replyTo ? "true" : undefined}
-              data-editing={editing ? "true" : undefined}
-            >
-              {activeEdit ? (
-                <EditDraftBanner edit={activeEdit} />
-              ) : (
-                replyTo && (
-                  <ReplyDraft
-                    reference={replyTo}
-                    hidden={blockedIds.has(replyTo.author.id) && replyTo.author.id !== state.author?.id}
-                    onCancel={() => onReplyChange(undefined)}
-                  />
-                )
-              )}
-              {(attachments || activeEdit?.gif) && (
-                <DraftAttachments
-                  drafts={attachments?.drafts ?? []}
-                  gif={activeEdit?.gif}
-                  onRemoveGif={activeEdit?.saving ? undefined : activeEdit?.onRemoveGif}
-                  onRemove={activeEdit?.saving ? undefined : attachments?.onRemove}
-                  onRetry={attachments?.onRetry}
-                  onToggleSpoiler={sending || activeEdit?.saving ? undefined : attachments?.onToggleSpoiler}
-                  editing={attachments?.editing}
-                />
-              )}
-              {voice.voicePill ?? (
-                <form
-                  className="chat-thread-send-row"
-                  data-attach={!!attachments || undefined}
-                  data-voice={!!attachments?.voice || undefined}
-                  data-dictating={voice.dictating}
-                  data-send={sendable || editing || undefined}
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    // Send leaves once the draft clears: keep a keyboard user's focus in the draft.
-                    if (document.activeElement instanceof HTMLButtonElement) composer.current?.focus();
-                    void submit();
-                  }}
-                >
-                  {!editing && (
-                    <label className="chat-thread-broadcast">
-                      <input
-                        type="checkbox"
-                        checked={pending?.broadcast ?? draft.broadcast}
-                        disabled={!!pending}
-                        onChange={(event) => update({ broadcast: event.target.checked })}
-                      />
-                      <span>
-                        Also send to <strong>{direct ? channelName : `#${channelName}`}</strong>
-                      </span>
-                    </label>
-                  )}
-                  {attachments && (
-                    <AttachmentPicker
-                      title={
-                        !canAttach
-                          ? (attachments.disabledReason ?? "Checking file uploads…")
-                          : attachments.drafts.length >= MAX_ATTACHMENTS
-                            ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-                            : "Attach files"
-                      }
-                      disabled={!canAttach || !!activeEdit?.saving || !!voice.dictating}
-                      count={attachments.drafts.length}
-                      onAdd={attachments.onAdd}
-                      onVoiceNote={voice.startVoiceNote}
-                      voiceNoteDisabled={!!attachments.voice?.blockedReason || !!voice.active}
-                      voiceNoteReason={attachments.voice?.blockedReason}
-                    />
-                  )}
-                  <span id="chat-thread-reply-label" className="sr-only">
-                    {editing ? "Edit message" : "Reply to thread"}
-                  </span>
-                  {suggestions.popup}
-                  <MentionTextarea
-                    key={rootId}
-                    ref={composer}
-                    id="chat-thread-reply"
-                    aria-labelledby="chat-thread-reply-label"
-                    people={mentionPeople}
-                    specialMentions={specialMentions}
-                    rows={1}
-                    value={inputText}
-                    placeholder={voice.dictating === "empty" ? "" : editing ? "Edit message" : "Reply to thread…"}
-                    enterKeyHint={editing ? "done" : "send"}
-                    aria-describedby="chat-thread-composer-hint"
-                    {...suggestions.textarea}
-                    // Typing can start while history loads; submit still waits for it.
-                    disabled={state.phase !== "ready" || !!activeEdit?.saving}
-                    onValueChange={(value, input) => {
-                      // Echo of a value set from outside (another thread or device): not an edit.
-                      if (value === inputText) return;
-                      if (activeEdit) {
-                        activeEdit.onChange(value);
-                        suggestions.change(input);
-                        setValidation(undefined);
-                        return;
-                      }
-                      update({ text: value });
-                      queued.cancel();
-                      suggestions.change(input);
-                    }}
-                    onBlur={suggestions.blur}
-                    onPaste={(event) => {
-                      if (event.clipboardData.files.length && canAttach && !activeEdit?.saving) {
-                        event.preventDefault();
-                        attachments.onAdd([...event.clipboardData.files]);
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (suggestions.keyDown(event)) return;
-                      if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                        if (activeEdit) {
-                          event.preventDefault();
-                          if (!activeEdit.saving) activeEdit.onCancel();
-                          return;
-                        }
-                        if (replyTo) {
-                          event.preventDefault();
-                          onReplyChange(undefined);
-                          return;
-                        }
-                      }
-                      if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                        event.preventDefault();
-                        if (activeEdit) void submit();
-                        else if (sending) queued.queue();
-                        else void submit();
-                      }
-                      if (!editing && editLastKey(event, draft.text, !!attachments?.drafts.length) && onEditLast?.())
-                        event.preventDefault();
-                    }}
-                  />
-                  <span id="chat-thread-composer-hint" className="sr-only">
-                    Type : to find emoji or @ to mention someone. Up and Down choose; Enter or Tab inserts; Escape
-                    closes suggestions. Enter to send. Shift+Enter for a new line. Up in an empty reply edits your last
-                    one.
-                  </span>
-                  {voice.inline ?? (
-                    <div className="chat-thread-tools">
-                      <EmojiButton
-                        disabled={state.phase !== "ready" || state.thread.loading || !!activeEdit?.saving}
-                        onSelect={chooseEmoji}
-                        returnFocus={composer}
-                        gifDisabled={
-                          editing
-                            ? !!activeEdit.saving
-                            : !client || readOnly || !!state.pendingSend || state.sendRejected
-                        }
-                        onSendGif={
-                          editing
-                            ? activeEdit.onSelectGif
-                            : onSendGif
-                              ? (gif, query) => {
-                                  setValidation(undefined);
-                                  onSendGif(gif, query, draft.broadcast).catch((error: unknown) =>
-                                    setValidation(error instanceof Error ? error.message : "GIF could not be sent."),
-                                  );
-                                }
-                              : undefined
-                        }
-                      />
-                      {voice.button}
-                    </div>
-                  )}
-                  {editing ? (
-                    <button
-                      type="submit"
-                      className="chat-composer-save"
-                      disabled={
-                        activeEdit.saving || !activeEdit.canSave || state.phase !== "ready" || attachments?.sendWaiting
-                      }
-                      aria-label="Save changes"
-                      title="Save changes (Enter)"
-                      onMouseDown={(event) => event.preventDefault()}
-                    >
-                      <Check size={18} aria-hidden="true" />
-                    </button>
-                  ) : (
-                    sendable &&
-                    !voice.dictating && (
-                      <button
-                        type="submit"
-                        disabled={
-                          sending ||
-                          blocked ||
-                          state.sendRejected ||
-                          state.phase !== "ready" ||
-                          state.thread.loading ||
-                          attachments?.sendWaiting
-                        }
-                        aria-label="Send reply"
-                        // Keep the keyboard open: tapping send must not blur the draft.
-                        onMouseDown={(event) => event.preventDefault()}
-                      >
-                        <Send size={18} />
-                      </button>
-                    )
-                  )}
-                  {count >= COUNTER_START && (
-                    <small className="chat-counter" style={{ color: counterColor(count) }}>
-                      {count.toLocaleString()} / 4,000
-                    </small>
-                  )}
-                  {preview.embed && (
-                    <div className="chat-composer-preview">
-                      <DraftEmbed embed={preview.embed} onRemove={preview.remove} />
-                    </div>
-                  )}
-                </form>
-              )}
-            </div>
-          </>
-        )}
-      </div>
+      <ThreadComposer
+        accountId={accountId}
+        rootId={rootId}
+        channelId={state.channelId}
+        channelName={channelName}
+        direct={direct}
+        readOnly={readOnly}
+        readOnlyNotice={readOnlyNotice}
+        phase={state.phase}
+        sessionError={state.sessionError}
+        sendError={state.sendError}
+        sendRejected={state.sendRejected}
+        pendingSend={state.pendingSend}
+        pending={pending}
+        authorId={state.author?.id}
+        threadLoading={state.thread.loading}
+        threadHasNewer={state.thread.hasNewer}
+        client={client}
+        mentionPeople={mentionPeople}
+        specialMentions={specialMentions}
+        replyTo={replyTo}
+        attachments={attachments}
+        onSend={onSend}
+        linkPreviews={linkPreviews}
+        onSendGif={onSendGif}
+        onReplyChange={onReplyChange}
+        blockedIds={blockedIds}
+        onEditLast={onEditLast}
+        edit={activeEdit}
+        scrollRef={scroll}
+        followRef={follow}
+        frameRef={setComposerFrame}
+      />
     </aside>
   );
 }

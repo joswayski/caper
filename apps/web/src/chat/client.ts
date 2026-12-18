@@ -1,7 +1,7 @@
 import { CHAT_SESSION_KEY } from "../account/client.ts";
 import { customOf } from "./custom-emoji.ts";
 import { unreadChanged } from "../account/app-badge";
-import { getProfiles, withAuthorProfile, withMessageAuthors } from "../account/profiles.ts";
+import { getProfiles, withAuthorProfile, withMessageAuthors, type Profiles } from "../account/profiles.ts";
 import { ChatConnection } from "./connection.ts";
 import { cancelUpload, type AttachmentUpload } from "./uploads.ts";
 import type { ChatGif } from "./klipy.ts";
@@ -129,14 +129,24 @@ function processingIds(messages: ChatMessage[]) {
   return ids;
 }
 
+const projectedMessages = new WeakMap<
+  ChatMessage,
+  { profiles: Profiles; selfId?: string; selfName?: string; projected: ChatMessage }
+>();
+
 /** Authors with their live profile updates (`refreshProfiles` keeps them current). */
 function withLatestAuthors(messages: ChatMessage[]) {
   const profiles = getProfiles();
-  return profiles.size
-    ? messages.map((message) =>
-        withMessageAuthors(message, (author) => withAuthorProfile(author, profiles.get(author.id))),
-      )
-    : messages;
+  if (!profiles.size) return messages;
+  const author = (value: ChatAuthor) => withAuthorProfile(value, profiles.get(value.id));
+  return sameOrMapped(messages, (message) => {
+    const cached = projectedMessages.get(message);
+    if (cached && cached.profiles === profiles && cached.selfId === undefined && cached.selfName === undefined)
+      return cached.projected;
+    const projected = withMessageAuthors(message, author);
+    projectedMessages.set(message, { profiles, selfId: undefined, selfName: undefined, projected });
+    return projected;
+  });
 }
 
 export function initialChatView(history?: GeneralChatHistory, error?: string, author?: ChatAuthor): ChatViewState {
@@ -2110,13 +2120,22 @@ export class ChatClient {
     const profiles = getProfiles();
     const self = own && !own.isGuest ? own : undefined;
     if (self || profiles.size) {
+      const selfId = self?.id;
+      const selfName = self?.name;
       const author = (value: ChatAuthor) =>
         self && value.id === self.id
           ? value.name === self.name
             ? value
             : { ...value, name: self.name }
           : withAuthorProfile(value, profiles.get(value.id));
-      const message = (value: ChatMessage) => withMessageAuthors(value, author);
+      const message = (value: ChatMessage) => {
+        const cached = projectedMessages.get(value);
+        if (cached && cached.profiles === profiles && cached.selfId === selfId && cached.selfName === selfName)
+          return cached.projected;
+        const projected = withMessageAuthors(value, author);
+        projectedMessages.set(value, { profiles, selfId, selfName, projected });
+        return projected;
+      };
       change = {
         ...change,
         ...(change.author ? { author: author(change.author) } : {}),

@@ -17,6 +17,7 @@ import {
 import { detectLanguage, highlightCode, languageFromTag, parseMessageBlocks } from "../chat/code.ts";
 import { linkSegments } from "../chat/links.ts";
 import LinkedText from "../chat/LinkedText.tsx";
+import { preloadCodeHighlighter } from "../chat/FormattedText.tsx";
 import { MessageText } from "../chat/MessageRow.tsx";
 
 const shared = JSON.parse(
@@ -246,7 +247,8 @@ test("sent emphasis composes with safe links and never interprets HTML", () => {
   assert.equal(document.querySelector("strong a")?.getAttribute("href"), "https://example.com/a_b_c");
 });
 
-test("inline code and fenced code blocks suppress links and mentions and highlight syntax", () => {
+test("inline code and fenced code blocks suppress links and mentions and highlight syntax", async () => {
+  await preloadCodeHighlighter();
   const html = renderToStaticMarkup(
     <MessageText
       text={"Use `https://example.com @alice`:\n```rust\npub fn hi() {}\n```"}

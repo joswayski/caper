@@ -44,7 +44,8 @@ export interface ComposerEdit {
   text: string;
   saving: boolean;
   error?: string;
-  canSave: boolean;
+  hasFailedUpload: boolean;
+  hasMedia: boolean;
   /** Existing reply target of the message being edited (read-only context). */
   replyTo?: ChatReplyReference;
   replyHidden?: boolean;
@@ -54,8 +55,7 @@ export interface ComposerEdit {
   onRemoveGif?: () => void;
   onJumpToMessage?: () => void;
   onJumpToReply?: (reference: ChatReplyReference) => void;
-  onChange: (text: string) => void;
-  onSave: () => Promise<void>;
+  onSave: (text: string) => Promise<void>;
   onReload: () => Promise<void>;
   onCancel: () => void;
 }
@@ -339,8 +339,14 @@ const Composer = memo(function Composer({
   linkPreviews = false,
 }: ComposerProps) {
   const editing = !!activeEdit;
+  const editKey = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
+  const [editInput, setEditInput] = useState<{ key?: string; text: string }>(() => ({
+    key: editKey,
+    text: activeEdit?.text ?? "",
+  }));
+  const editText = editKey ? (editInput.key === editKey ? editInput.text : activeEdit!.text) : "";
   const [draft, setDraft] = useState(() => (draftKey ? readDraft(draftKey) : ""));
-  const value = activeEdit ? activeEdit.text : draft;
+  const value = activeEdit ? editText : draft;
   const [validationError, setValidationError] = useState<string>();
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const sendHoldTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -407,7 +413,7 @@ const Composer = memo(function Composer({
     cursorToEnd.current = false;
     composerRef.current?.setSelectionRange(draft.length, draft.length);
   }, [draft]);
-  const editFocusId = activeEdit ? `${activeEdit.messageId}:${activeEdit.focusKey}` : undefined;
+  const editFocusId = editKey;
   useLayoutEffect(() => {
     if (!editFocusId) return;
     const input = composerRef.current;
@@ -484,11 +490,19 @@ const Composer = memo(function Composer({
     if (shownPreview.current !== hasPreview) onPreviewChange?.();
     shownPreview.current = hasPreview;
   }, [hasPreview]);
+  // UTF-16 length is always >= code-point count, so short drafts never reach COUNTER_START.
+  const characterCount = value.length < COUNTER_START ? value.length : countCodePoints(value);
+  const editCanSave = activeEdit
+    ? !activeEdit.saving &&
+      !activeEdit.hasFailedUpload &&
+      (Boolean(editText.trim()) || activeEdit.hasMedia) &&
+      characterCount <= 4_000
+    : false;
   const submit = async (overrideText?: string) => {
     if (activeEdit) {
-      if (activeEdit.saving || !activeEdit.canSave) return;
+      if (activeEdit.saving || !editCanSave) return;
       setValidationError(undefined);
-      await activeEdit.onSave();
+      await activeEdit.onSave(editText);
       return;
     }
     if (!identityReady || sending || sendRejected || pendingSend?.threadRootId) return;
@@ -525,11 +539,9 @@ const Composer = memo(function Composer({
       setValidationError("Messages must be 4,000 characters or fewer.");
     }
   };
-  // UTF-16 length is always >= code-point count, so short drafts never reach COUNTER_START.
-  const characterCount = value.length < COUNTER_START ? value.length : countCodePoints(value);
   /** Send shows only with something to send: text, files, a voice message or a send to retry. */
   const sendable = editing
-    ? !!activeEdit.canSave
+    ? editCanSave
     : !!draft.trim() || !!attachments?.drafts.length || !!(pendingSend && !pendingSend.threadRootId);
   const showsSchedule = !editing && !!onSchedule;
   const schedulable =
@@ -681,7 +693,7 @@ const Composer = memo(function Composer({
                 // device): not an edit, so no save and no typing indicator.
                 if (nextValue === value) return;
                 if (activeEdit) {
-                  activeEdit.onChange(nextValue);
+                  setEditInput({ key: editKey, text: nextValue });
                   suggestions.change(input);
                   setValidationError(undefined);
                   return;
@@ -753,7 +765,7 @@ const Composer = memo(function Composer({
                     className="chat-composer-send chat-composer-save"
                     aria-label="Save changes"
                     title="Save changes (Enter)"
-                    disabled={disabled || activeEdit.saving || !activeEdit.canSave || attachments?.sendWaiting}
+                    disabled={disabled || activeEdit.saving || !editCanSave || attachments?.sendWaiting}
                     onMouseDown={(event) => event.preventDefault()}
                   >
                     <Check size={16} aria-hidden="true" />

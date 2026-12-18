@@ -1693,7 +1693,7 @@ export function SearchDialog({
                       <div className="search-hit-media">
                         {emojiThumb && (
                           <div className="search-hit-thumb search-hit-thumb--emoji" data-matched="true">
-                            <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" />
+                            <img src={emojiThumb.url} alt={emojiThumb.title} loading="lazy" decoding="async" />
                           </div>
                         )}
                         {visualAttachments.slice(0, 4).map((att) => {
@@ -1705,18 +1705,18 @@ export function SearchDialog({
                               className="search-hit-thumb"
                               data-matched={hit.matchedAssetId === att.id ? "true" : undefined}
                             >
-                              <img src={src} alt={att.name} loading="lazy" />
+                              <img src={src} alt={att.name} loading="lazy" decoding="async" />
                             </div>
                           );
                         })}
                         {gif && (
                           <div className="search-hit-thumb">
-                            <img src={gif.url} alt={gif.title} loading="lazy" />
+                            <img src={gif.url} alt={gif.title} loading="lazy" decoding="async" />
                           </div>
                         )}
                         {embedThumb && (
                           <div className="search-hit-thumb">
-                            <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" />
+                            <img src={embedThumb.url} alt={embedThumb.title} loading="lazy" decoding="async" />
                           </div>
                         )}
                         {fileAttachments.slice(0, 3).map((att) => (

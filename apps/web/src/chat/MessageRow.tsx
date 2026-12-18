@@ -23,7 +23,7 @@ import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
 import { formattedRuns } from "./formatting.ts";
-import { parseMessageBlocks } from "./code.ts";
+import { parseMessageFences } from "./code-blocks.ts";
 import {
   attachmentsOf,
   type ChatAttachment,
@@ -157,7 +157,7 @@ export const MessageText = memo(function MessageText({
   mentionNames?: ReadonlyMap<string, string>;
   actions?: Pick<RowActions, "openMention">;
 }) {
-  return parseMessageBlocks(text).map((messageBlock) => {
+  return parseMessageFences(text).map((messageBlock) => {
     if (messageBlock.kind === "code") return <CodeBlockView key={messageBlock.start} block={messageBlock} />;
     const runs = formattedRuns(messageBlock.text);
     // Keep mentions out of inline code spans while preserving character offsets.
@@ -986,7 +986,7 @@ const MessageTools = memo(function MessageTools({
               aria-pressed={mine}
               onClick={() => void actions.react(message.id, emoji, !mine)}
             >
-              {tools && <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" />}
+              {tools && <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" decoding="async" />}
             </button>
           );
         })}

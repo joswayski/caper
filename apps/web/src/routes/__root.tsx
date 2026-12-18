@@ -2,7 +2,6 @@ import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-r
 import { Suspense, lazy, useEffect, type ReactNode } from "react";
 import DailyIconProvider from "../components/DailyIconProvider";
 import HoverTips from "../components/HoverTips";
-const StatusPage = lazy(() => import("../components/StatusPage"));
 import { membersWidthScript, sidebarWidthScript } from "../layout-scripts";
 import { applyTheme, loadSavedTheme, themeInitScript } from "../theme/themes";
 import { labelApiRequests } from "../client-label";
@@ -95,6 +94,8 @@ function RootComponent() {
     </RootDocument>
   );
 }
+
+const StatusPage = lazy(() => import("../components/StatusPage"));
 
 function NotFound() {
   return (

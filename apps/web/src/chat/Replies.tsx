@@ -113,7 +113,7 @@ function ReplyVisualTile({
   const content = (
     <>
       {source && !failed ? (
-        <img src={source} alt={label} loading="lazy" onError={() => setFailed(true)} />
+        <img src={source} alt={label} loading="lazy" decoding="async" onError={() => setFailed(true)} />
       ) : file.spoiler ? (
         <span className="chat-reply-thumb-fallback">
           <EyeOff size={15} aria-hidden="true" />
@@ -186,7 +186,14 @@ function ReplyGifTile({
     >
       {preview && !failed ? (
         gif.still ? (
-          <img src={gif.still} alt={label} loading="lazy" referrerPolicy="origin" onError={() => setFailed(true)} />
+          <img
+            src={gif.still}
+            alt={label}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="origin"
+            onError={() => setFailed(true)}
+          />
         ) : (
           <GifImage
             src={preview}
@@ -342,6 +349,7 @@ function ReplyMediaShelf({ reference, hidden }: { reference: ChatReplyReference;
                     src={summary.image}
                     alt=""
                     loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                   />
                 )}

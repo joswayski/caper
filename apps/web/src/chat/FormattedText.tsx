@@ -1,7 +1,27 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import type { FormattedRun } from "./formatting.ts";
-import { highlightCode, languageDisplayNames, type MessageBlock } from "./code.ts";
+import { languageDisplayNames, type CodeLanguage, type RawCodeBlock, type TokenSpan } from "./code-blocks.ts";
+
+interface CodeHighlighterModule {
+  detectLanguage: (code: string) => CodeLanguage;
+  highlightCode: (code: string, language: CodeLanguage) => TokenSpan[];
+}
+
+let highlighterModule: CodeHighlighterModule | undefined;
+let highlighterPromise: Promise<CodeHighlighterModule> | undefined;
+
+export function preloadCodeHighlighter(): Promise<CodeHighlighterModule> {
+  if (highlighterModule) return Promise.resolve(highlighterModule);
+  highlighterPromise ??= import("./code.ts").then((module) => {
+    highlighterModule = {
+      detectLanguage: module.detectLanguage,
+      highlightCode: module.highlightCode,
+    };
+    return highlighterModule;
+  });
+  return highlighterPromise;
+}
 
 /** Hidden until activated; its links and mentions cannot be reached before then. */
 function Spoiler({ children }: { children: ReactNode }) {
@@ -52,13 +72,32 @@ export function QuoteBlock({ quote, children }: { quote: boolean; children: Reac
 }
 
 /** Fenced code block card with language badge, copy button, and syntax highlighting. */
-export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: "code" }> }) {
+export function CodeBlockView({ block }: { block: RawCodeBlock }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  const tokens = useMemo(() => highlightCode(block.code, block.language), [block.code, block.language]);
-  const label = languageDisplayNames[block.language];
+  const [highlighter, setHighlighter] = useState<CodeHighlighterModule | undefined>(() => highlighterModule);
+  useEffect(() => {
+    if (highlighter || block.language === "plain") return;
+    let active = true;
+    void preloadCodeHighlighter().then((module) => {
+      if (active) setHighlighter(module);
+    });
+    return () => {
+      active = false;
+    };
+  }, [highlighter, block.language]);
+
+  const language: CodeLanguage = useMemo(
+    () => block.language ?? (highlighter ? highlighter.detectLanguage(block.code) : "plain"),
+    [block.language, block.code, highlighter],
+  );
+  const tokens = useMemo(
+    () => (highlighter && language !== "plain" ? highlighter.highlightCode(block.code, language) : undefined),
+    [highlighter, block.code, language],
+  );
+  const label = languageDisplayNames[language];
 
   const copy = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
@@ -74,7 +113,7 @@ export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: 
   };
 
   return (
-    <div className="chat-code-block" data-language={block.language}>
+    <div className="chat-code-block" data-language={language}>
       <div className="chat-code-header">
         <span className="chat-code-lang">{label}</span>
         <button
@@ -92,16 +131,18 @@ export function CodeBlockView({ block }: { block: Extract<MessageBlock, { kind: 
       </div>
       <pre className="chat-code-pre">
         <code>
-          {tokens.map((span) => {
-            const slice = block.code.slice(span.start, span.end);
-            return span.kind === "plain" ? (
-              <Fragment key={span.start}>{slice}</Fragment>
-            ) : (
-              <span key={span.start} className={`tok-${span.kind}`}>
-                {slice}
-              </span>
-            );
-          })}
+          {tokens
+            ? tokens.map((span) => {
+                const slice = block.code.slice(span.start, span.end);
+                return span.kind === "plain" ? (
+                  <Fragment key={span.start}>{slice}</Fragment>
+                ) : (
+                  <span key={span.start} className={`tok-${span.kind}`}>
+                    {slice}
+                  </span>
+                );
+              })
+            : block.code}
         </code>
       </pre>
     </div>

@@ -41,7 +41,6 @@ import MessageActions, {
   type MessageActionTarget,
 } from "./MessageActions.tsx";
 import type { ReactorsTarget } from "./ReactorsPanel.tsx";
-import ThreadPanel from "./ThreadPanel.tsx";
 import { lastEditableMessage } from "./edits.ts";
 import MessageSkeleton from "./MessageSkeleton.tsx";
 import MessageGif from "./MessageGif.tsx";
@@ -124,6 +123,15 @@ import {
   subscribeScheduled,
 } from "./scheduled.ts";
 
+type ThreadPanelComponent = typeof import("./ThreadPanel.tsx").default;
+let loadedThreadPanel: ThreadPanelComponent | undefined;
+let threadPanelPromise: Promise<{ default: ThreadPanelComponent }> | undefined;
+const loadThreadPanel = () =>
+  (threadPanelPromise ??= import("./ThreadPanel.tsx").then((module) => {
+    loadedThreadPanel = module.default;
+    return module;
+  }));
+const LazyThreadPanel = lazy(loadThreadPanel);
 const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 const ReactorsPanel = lazy(() => import("./ReactorsPanel.tsx"));
 const DeleteMessage = lazy(() => import("./DeleteMessage.tsx"));
@@ -266,6 +274,7 @@ function HistoryFooter({ context }: { context?: HistoryContext }) {
 
 const listComponents = { Header: HistoryHeader, List: MessageList, Footer: HistoryFooter };
 const INCREASE_VIEWPORT_BY = { top: 250, bottom: 150 };
+const EMPTY_BLOCKED_RUNS = new Map<string, BlockedRun>();
 const computeMessageItemKey = (_index: number, message: ChatMessage | PendingChatMessage) =>
   `${message.author?.id ?? "pending"}:${message.clientMessageId}`;
 // Computed border-box sizes retain subpixels without the homepage window's
@@ -620,6 +629,8 @@ function Chat({
   const [markedUnread, setMarkedUnread] = useState<{ channelId: string; rootId?: string; messageId: string }>();
   const firstVisibleRowRef = useRef(0);
   const [unreadAboveViewport, setUnreadAboveViewport] = useState(false);
+  const editFocusSeq = useRef(0);
+  const nextEditFocusKey = () => (editFocusSeq.current = Math.max(Date.now(), editFocusSeq.current + 1));
   const [dismissedUnreadKey, setDismissedUnreadKey] = useState<string>();
   const [scrollTarget, setScrollTarget] = useState<string>();
   const [listWindow, setListWindow] = useState(0);
@@ -778,9 +789,16 @@ function Chat({
     } else open();
   };
   const prefetchThread = (rootId: string) => {
+    void loadThreadPanel();
     void clientRef.current?.prefetchThread(rootId);
     if (accountId && state.channelId) void prefetchThreadSubscription(state.channelId, rootId);
   };
+  // Warm the code-split ThreadPanel chunk after the timeline is ready so
+  // tapping "Reply in thread" on touch devices can mount and focus synchronously
+  // inside the tap gesture (required for iOS keyboard activation).
+  useEffect(() => {
+    if (state.phase === "ready") void loadThreadPanel();
+  }, [state.phase]);
   const closeThread = useCallback(() => clientRef.current?.closeThread(), []);
   const showReactors = (messageId: string, emoji: string, anchor: HTMLElement) => {
     const drawer = isTouchLayout();
@@ -883,7 +901,7 @@ function Chat({
     setEditSession({
       message: target,
       target: destination,
-      focusKey: Date.now(),
+      focusKey: nextEditFocusKey(),
       text: target.content.text,
       attachments: attachmentsOf(target).map(existingEditDraft),
       gif: gifOf(target.content),
@@ -1961,13 +1979,13 @@ function Chat({
     );
   };
 
-  const saveEdit = async () => {
+  const saveEdit = async (submittedText?: string) => {
     const session = latestEdit.current;
     const client = clientRef.current;
     if (!session || !client || session.saving) return;
+    const text = submittedText ?? session.text;
     const hasGif = !!session.gif;
-    if ((!session.text.trim() && session.attachments.length === 0 && !hasGif) || countCodePoints(session.text) > 4_000)
-      return;
+    if ((!text.trim() && session.attachments.length === 0 && !hasGif) || countCodePoints(text) > 4_000) return;
     const newItems = session.attachments.filter((item) => !item.key.startsWith("existing:"));
     if (newItems.some((item) => item.error)) {
       setEditSession((current) =>
@@ -2014,7 +2032,7 @@ function Chat({
       const gifPatch: ChatGif | null | undefined = gifChanged ? (afterUpload.gif ?? null) : undefined;
       await client.editMessage(
         afterUpload.message.id,
-        afterUpload.text,
+        text,
         afterUpload.message.revision ?? 1,
         attachmentsChanged ? nextAttachments : undefined,
         gifPatch,
@@ -2053,7 +2071,7 @@ function Chat({
       setEditSession({
         message: latest,
         target: session.target,
-        focusKey: Date.now(),
+        focusKey: nextEditFocusKey(),
         text: latest.content.text,
         attachments: attachmentsOf(latest).map(existingEditDraft),
         gif: gifOf(latest.content),
@@ -2310,7 +2328,7 @@ function Chat({
   const channelRuns = useMemo(() => blockedRuns(messages, blockedIds, ownId), [messages, blockedIds, ownId]);
   const threadRootId = state.thread?.rootId;
   const threadRuns = useMemo(() => {
-    if (!threadRootId || !blockedIds.size) return new Map<string, BlockedRun>();
+    if (!threadRootId || !blockedIds.size) return EMPTY_BLOCKED_RUNS;
     const root = state.messages.find((message) => message.id === threadRootId);
     return new Map([
       ...blockedRuns(root ? [root] : [], blockedIds, ownId),
@@ -3005,67 +3023,69 @@ function Chat({
       blockedReason,
     };
   };
-  const buildComposerEdit = (session: typeof editSession): ComposerEdit | undefined => {
-    if (!session) return undefined;
-    const hasGif = !!session.gif;
-    const count = session.text.length < 3000 ? session.text.length : countCodePoints(session.text);
-    const hasFailedUpload = session.attachments.some((item) => !item.key.startsWith("existing:") && !!item.error);
-    const replyTo = session.message.replyTo;
-    const replyHidden = !!replyTo && blockedIds.has(replyTo.author.id) && replyTo.author.id !== viewerId;
-    return {
-      messageId: session.message.id,
-      focusKey: session.focusKey,
-      text: session.text,
-      saving: session.saving,
-      error: session.error,
-      replyTo,
-      replyHidden,
-      gif: session.gif,
-      onSelectGif:
-        signedIn && canSend && access.attach
-          ? (gif, query) =>
-              setEditSession((current) =>
-                current && current.message.id === session.message.id
-                  ? { ...current, gif, gifQuery: query, error: undefined }
-                  : current,
-              )
-          : undefined,
-      onRemoveGif: () =>
-        setEditSession((current) =>
-          current && current.message.id === session.message.id
-            ? { ...current, gif: undefined, gifQuery: undefined }
-            : current,
-        ),
-      onJumpToMessage: () => {
-        void goToMessage({
-          id: session.message.id,
-          channelId: session.message.channelId,
-          threadRootId: session.message.threadRootId,
-        });
-      },
-      onJumpToReply: (reference) => {
-        void goToMessage({
-          id: reference.id,
-          channelId: session.message.channelId,
-          threadRootId: reference.threadRootId,
-        });
-      },
-      canSave:
-        !session.saving &&
-        !hasFailedUpload &&
-        (Boolean(session.text.trim()) || session.attachments.length > 0 || hasGif) &&
-        count <= 4_000,
-      onChange: (text) =>
-        setEditSession((current) =>
-          current && current.message.id === session.message.id ? { ...current, text } : current,
-        ),
-      onSave: saveEdit,
-      onReload: reloadEdit,
-      onCancel: cancelEdit,
-    };
-  };
-  const channelEdit = buildComposerEdit(channelEditing);
-  const threadEdit = buildComposerEdit(threadEditing);
+  const editActions = useLatestActions({
+    onSave: saveEdit,
+    onReload: reloadEdit,
+    onCancel: cancelEdit,
+    onJumpToMessage: (message: ChatMessage) => {
+      void goToMessage({
+        id: message.id,
+        channelId: message.channelId,
+        threadRootId: message.threadRootId,
+      });
+    },
+    onJumpToReply: (channelId: string, reference: ChatReplyReference) => {
+      void goToMessage({
+        id: reference.id,
+        channelId,
+        threadRootId: reference.threadRootId,
+      });
+    },
+  });
+  const buildComposerEdit = useCallback(
+    (session: typeof editSession): ComposerEdit | undefined => {
+      if (!session) return undefined;
+      const hasMedia = session.attachments.length > 0 || !!session.gif;
+      const hasFailedUpload = session.attachments.some((item) => !item.key.startsWith("existing:") && !!item.error);
+      const replyTo = session.message.replyTo;
+      const replyHidden = !!replyTo && blockedIds.has(replyTo.author.id) && replyTo.author.id !== viewerId;
+      return {
+        messageId: session.message.id,
+        focusKey: session.focusKey,
+        text: session.text,
+        saving: session.saving,
+        error: session.error,
+        hasFailedUpload,
+        hasMedia,
+        replyTo,
+        replyHidden,
+        gif: session.gif,
+        onSelectGif:
+          signedIn && canSend && access.attach
+            ? (gif, query) =>
+                setEditSession((current) =>
+                  current && current.message.id === session.message.id
+                    ? { ...current, gif, gifQuery: query, error: undefined }
+                    : current,
+                )
+            : undefined,
+        onRemoveGif: () =>
+          setEditSession((current) =>
+            current && current.message.id === session.message.id
+              ? { ...current, gif: undefined, gifQuery: undefined }
+              : current,
+          ),
+        onJumpToMessage: () => editActions.onJumpToMessage(session.message),
+        onJumpToReply: (reference) => editActions.onJumpToReply(session.message.channelId, reference),
+        onSave: editActions.onSave,
+        onReload: editActions.onReload,
+        onCancel: editActions.onCancel,
+      };
+    },
+    [blockedIds, viewerId, signedIn, canSend, access.attach, editActions],
+  );
+  const channelEdit = useMemo(() => buildComposerEdit(channelEditing), [buildComposerEdit, channelEditing]);
+  const threadEdit = useMemo(() => buildComposerEdit(threadEditing), [buildComposerEdit, threadEditing]);
   const channelAttachmentsActive =
     (signedIn && access.attach) || (channelEditing ? channelEditing.attachments.length > 0 : channelDrafts.length > 0);
   const channelAttachmentsDisabledReason = !access.attach
@@ -4055,75 +4075,81 @@ function Chat({
             </div>
           )}
         </section>
-        {state.thread && (
-          <ThreadPanel
-            accountId={accountId}
-            state={state}
-            onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
-            edit={threadEdit}
-            client={clientRef.current}
-            channelName={channelName}
-            direct={direct}
-            readOnly={!canSend}
-            readOnlyNotice={readOnly ? undefined : SEND_DENIED}
-            readActive={readActive}
-            mentionPeople={mentionPeople}
-            specialMentions={!direct}
-            replyTo={replyTargets[state.thread.rootId]}
-            onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
-            linkPreviews={signedIn}
-            onSendGif={
-              signedIn && canSend && access.attach
-                ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-                : undefined
-            }
-            attachments={
-              (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
-                ? threadEditing
-                  ? {
-                      enabled: canAttach && !state.thread.loading,
-                      disabledReason: !access.attach
-                        ? "You can’t attach files in this channel."
-                        : compression === null || state.phase === "error" || readOnly || !signedIn
-                          ? "File uploads are unavailable"
-                          : "Checking file uploads…",
-                      drafts: threadEditing.attachments,
-                      error: threadEditing.attachError,
-                      sendWaiting: !!threadEditing.waiting,
-                      onAdd: addEditFiles,
-                      onRemove: removeEditAttachment,
-                      onRetry: retryEditAttachment,
-                      onToggleSpoiler: toggleEditSpoiler,
-                      voice: editVoiceFor(threadEditing),
-                    }
-                  : {
-                      enabled: canAttach && !state.thread.loading,
-                      disabledReason: !access.attach
-                        ? "You can’t attach files in this channel."
-                        : compression === null || state.phase === "error" || readOnly || !signedIn
-                          ? "File uploads are unavailable"
-                          : "Checking file uploads…",
-                      drafts: threadDrafts,
-                      error: attachErrors[state.thread.rootId],
-                      sendWaiting: !!uploadWaiting[state.thread.rootId],
-                      onAdd: (files) => addFiles(files, state.thread?.rootId),
-                      onRemove: removeDraft,
-                      onRetry: retryUpload,
-                      onToggleSpoiler: toggleSpoiler,
-                      editing: state.pendingSend ? undefined : draftEditing,
-                      voice: voiceFor(state.thread.rootId),
-                    }
-                : undefined
-            }
-            onReplyChange={(reference) => {
-              if (state.thread) setReplyTarget(state.thread.rootId, reference);
-            }}
-            blockedIds={blockedIds}
-            renderMessage={renderMessage}
-            arrivals={arrivals.current}
-            onClose={closeThread}
-          />
-        )}
+        {state.thread &&
+          (() => {
+            const ThreadPanelView = loadedThreadPanel ?? LazyThreadPanel;
+            const panel = (
+              <ThreadPanelView
+                accountId={accountId}
+                state={state}
+                onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+                edit={threadEdit}
+                client={clientRef.current}
+                channelName={channelName}
+                direct={direct}
+                readOnly={!canSend}
+                readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+                readActive={readActive}
+                mentionPeople={mentionPeople}
+                specialMentions={!direct}
+                replyTo={replyTargets[state.thread.rootId]}
+                onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
+                linkPreviews={signedIn}
+                onSendGif={
+                  signedIn && canSend && access.attach
+                    ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
+                    : undefined
+                }
+                attachments={
+                  (signedIn && access.attach) ||
+                  (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
+                    ? threadEditing
+                      ? {
+                          enabled: canAttach && !state.thread.loading,
+                          disabledReason: !access.attach
+                            ? "You can’t attach files in this channel."
+                            : compression === null || state.phase === "error" || readOnly || !signedIn
+                              ? "File uploads are unavailable"
+                              : "Checking file uploads…",
+                          drafts: threadEditing.attachments,
+                          error: threadEditing.attachError,
+                          sendWaiting: !!threadEditing.waiting,
+                          onAdd: addEditFiles,
+                          onRemove: removeEditAttachment,
+                          onRetry: retryEditAttachment,
+                          onToggleSpoiler: toggleEditSpoiler,
+                          voice: editVoiceFor(threadEditing),
+                        }
+                      : {
+                          enabled: canAttach && !state.thread.loading,
+                          disabledReason: !access.attach
+                            ? "You can’t attach files in this channel."
+                            : compression === null || state.phase === "error" || readOnly || !signedIn
+                              ? "File uploads are unavailable"
+                              : "Checking file uploads…",
+                          drafts: threadDrafts,
+                          error: attachErrors[state.thread.rootId],
+                          sendWaiting: !!uploadWaiting[state.thread.rootId],
+                          onAdd: (files) => addFiles(files, state.thread?.rootId),
+                          onRemove: removeDraft,
+                          onRetry: retryUpload,
+                          onToggleSpoiler: toggleSpoiler,
+                          editing: state.pendingSend ? undefined : draftEditing,
+                          voice: voiceFor(state.thread.rootId),
+                        }
+                    : undefined
+                }
+                onReplyChange={(reference) => {
+                  if (state.thread) setReplyTarget(state.thread.rootId, reference);
+                }}
+                blockedIds={blockedIds}
+                renderMessage={renderMessage}
+                arrivals={arrivals.current}
+                onClose={closeThread}
+              />
+            );
+            return loadedThreadPanel ? panel : <LazyBoundary resetKey={state.thread.rootId}>{panel}</LazyBoundary>;
+          })()}
         {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
           <LazyBoundary resetKey={deleteMessage.id}>
             <DeleteMessage

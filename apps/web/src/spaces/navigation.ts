@@ -183,31 +183,6 @@ export async function prepareSpaceLanding(
       initialSelection.channelId,
       !requested && saved?.spaceId === spaceId ? saved.channelId : undefined,
     );
-    // Start only a bounded set of recent inline images/posters. Never wait for
-    // media, download video/audio originals, or activate a chat session/socket.
-    if (typeof Image !== "undefined") {
-      const urls = new Set<string>();
-      for (const message of initialView.history?.messages.slice(-8) ?? []) {
-        for (const attachment of attachmentsOf(message)) {
-          if (attachment.spoiler) continue;
-          const view = attachmentView(attachment);
-          const url =
-            view === "image"
-              ? attachment.contentType === "image/gif"
-                ? attachment.url
-                : (attachment.previewUrl ?? attachment.url)
-              : ["video", "animated"].includes(view)
-                ? attachment.previewUrl
-                : undefined;
-          if (url) urls.add(url);
-        }
-      }
-      for (const url of [...urls].slice(-4)) {
-        const image = new Image();
-        image.src = url;
-        void image.decode().catch(() => undefined);
-      }
-    }
     return { initialSelection: { spaceId, channelId: initialView.channelId }, initialView };
   } catch (error) {
     return { initialSelection, initialSpaceError: friendlyError(error) };
