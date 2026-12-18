@@ -44,6 +44,9 @@ pub(crate) enum Mention {
 /// Mentions in first-appearance order without duplicates. `everyone`/`here`
 /// are only special where `specials` is true (space channels).
 pub(crate) fn parse(text: &str, specials: bool) -> Vec<Mention> {
+    if !text.contains('@') && (!specials || !text.contains('#')) {
+        return Vec::new();
+    }
     // Resolve the names readers see, including **@alice** and _@user_name_,
     // while keeping `@mentions` inside inline code or code blocks inert.
     // Stored text remains unchanged so edits and old clients retain the source.

@@ -1274,6 +1274,8 @@ final class ComposerFormatBar: UIView {
 
     /// The selection's styles while text is selected; nil hides the bar.
     func show(_ styles: MessageStyle?) {
+        let shown = styles != nil
+        if !shown && isHidden { return }
         for (button, item) in buttons {
             let pressed = styles?.contains(item.style) ?? false
             // As web and Android: muted, or pressed in the accent at 28%.
@@ -1281,7 +1283,6 @@ final class ComposerFormatBar: UIView {
             button.backgroundColor = pressed ? UIKitStyle.terracotta.withAlphaComponent(0.28) : .clear
             button.accessibilityTraits = pressed ? [.button, .selected] : .button
         }
-        let shown = styles != nil
         guard shown == isHidden else { return }
         isHidden = !shown
         // A 4-point gap above the composer box.

@@ -824,13 +824,65 @@ async fn resolve_allowed_channels(
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "spaceId is required"))?;
             sqlx::query_as(
-                "SELECT c.id, c.external_id, c.name, s.id, s.external_id, s.name
-                 FROM public.channels c
-                 JOIN public.spaces s ON s.id = c.space_id
-                 WHERE s.external_id = $1
-                   AND s.deleted_at IS NULL
-                   AND c.deleted_at IS NULL
-                   AND public.can_view_channel(c.id, $2)",
+                "WITH target_spaces AS MATERIALIZED (
+                     SELECT s.id, s.external_id, s.name, public.space_permissions(s.id, $2) AS space_bits
+                     FROM public.spaces s
+                     WHERE s.external_id = $1 AND s.deleted_at IS NULL
+                       AND (s.owner_id = $2 OR EXISTS (
+                           SELECT 1 FROM public.space_members sm
+                           WHERE sm.space_id = s.id AND sm.user_id = $2 AND sm.deleted_at IS NULL
+                       ))
+                 ), space_channels AS MATERIALIZED (
+                     SELECT c.id, c.external_id, c.name, c.private,
+                            s.id AS space_id, s.external_id AS space_ext, s.name AS space_name, s.space_bits
+                     FROM target_spaces s
+                     JOIN public.channels c ON c.space_id = s.id AND c.deleted_at IS NULL
+                 ), my_roles AS (
+                     SELECT mr.role_id
+                     FROM public.space_member_roles mr
+                     JOIN target_spaces s ON s.id = mr.space_id
+                     JOIN public.space_roles r ON r.id = mr.role_id AND NOT r.everyone AND r.deleted_at IS NULL
+                     WHERE mr.user_id = $2 AND mr.deleted_at IS NULL
+                 ), everyone_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     JOIN public.space_roles r ON r.id = o.role_id AND r.everyone AND r.deleted_at IS NULL
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), role_ow AS (
+                     SELECT o.channel_id, COALESCE(bit_or(o.allow), 0::bigint) AS allow, COALESCE(bit_or(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     JOIN my_roles mr ON mr.role_id = o.role_id
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), member_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     WHERE o.user_id = $2 AND o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), private_grants AS (
+                     SELECT DISTINCT cm.channel_id
+                     FROM public.channel_members cm
+                     JOIN space_channels c ON c.id = cm.channel_id AND c.private
+                     WHERE cm.user_id = $2 AND cm.deleted_at IS NULL
+                 )
+                 SELECT c.id, c.external_id, c.name, c.space_id, c.space_ext, c.space_name
+                 FROM space_channels c
+                 LEFT JOIN everyone_ow e ON e.channel_id = c.id
+                 LEFT JOIN role_ow ro ON ro.channel_id = c.id
+                 LEFT JOIN member_ow mo ON mo.channel_id = c.id
+                 LEFT JOIN private_grants pg ON pg.channel_id = c.id
+                 WHERE (c.space_bits & 65536::bigint) <> 0
+                    OR (((((((((c.space_bits & ~(COALESCE(e.deny, 0::bigint) | CASE WHEN c.private THEN 1::bigint ELSE 0::bigint END))
+                                | COALESCE(e.allow, 0::bigint))
+                               & ~COALESCE(ro.deny, 0::bigint))
+                              | COALESCE(ro.allow, 0::bigint))
+                             & ~COALESCE(mo.deny, 0::bigint))
+                            | COALESCE(mo.allow, 0::bigint))
+                           | CASE WHEN pg.channel_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END) & 1::bigint) <> 0)",
             )
             .bind(space_ext)
             .bind(user_id)
@@ -839,13 +891,62 @@ async fn resolve_allowed_channels(
             .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?
         } else {
             sqlx::query_as(
-                "SELECT c.id, c.external_id, c.name, s.id, s.external_id, s.name
-                 FROM public.channels c
-                 JOIN public.spaces s ON s.id = c.space_id
-                 JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
-                 WHERE s.deleted_at IS NULL
-                   AND c.deleted_at IS NULL
-                   AND public.can_view_channel(c.id, $1)",
+                "WITH target_spaces AS MATERIALIZED (
+                     SELECT s.id, s.external_id, s.name, public.space_permissions(s.id, $1) AS space_bits
+                     FROM public.spaces s
+                     JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
+                     WHERE s.deleted_at IS NULL
+                 ), space_channels AS MATERIALIZED (
+                     SELECT c.id, c.external_id, c.name, c.private,
+                            s.id AS space_id, s.external_id AS space_ext, s.name AS space_name, s.space_bits
+                     FROM target_spaces s
+                     JOIN public.channels c ON c.space_id = s.id AND c.deleted_at IS NULL
+                 ), my_roles AS (
+                     SELECT mr.role_id
+                     FROM public.space_member_roles mr
+                     JOIN target_spaces s ON s.id = mr.space_id
+                     JOIN public.space_roles r ON r.id = mr.role_id AND NOT r.everyone AND r.deleted_at IS NULL
+                     WHERE mr.user_id = $1 AND mr.deleted_at IS NULL
+                 ), everyone_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     JOIN public.space_roles r ON r.id = o.role_id AND r.everyone AND r.deleted_at IS NULL
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), role_ow AS (
+                     SELECT o.channel_id, COALESCE(bit_or(o.allow), 0::bigint) AS allow, COALESCE(bit_or(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     JOIN my_roles mr ON mr.role_id = o.role_id
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), member_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0::bigint) AS allow, COALESCE(max(o.deny), 0::bigint) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id = o.channel_id
+                     WHERE o.user_id = $1 AND o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), private_grants AS (
+                     SELECT DISTINCT cm.channel_id
+                     FROM public.channel_members cm
+                     JOIN space_channels c ON c.id = cm.channel_id AND c.private
+                     WHERE cm.user_id = $1 AND cm.deleted_at IS NULL
+                 )
+                 SELECT c.id, c.external_id, c.name, c.space_id, c.space_ext, c.space_name
+                 FROM space_channels c
+                 LEFT JOIN everyone_ow e ON e.channel_id = c.id
+                 LEFT JOIN role_ow ro ON ro.channel_id = c.id
+                 LEFT JOIN member_ow mo ON mo.channel_id = c.id
+                 LEFT JOIN private_grants pg ON pg.channel_id = c.id
+                 WHERE (c.space_bits & 65536::bigint) <> 0
+                    OR (((((((((c.space_bits & ~(COALESCE(e.deny, 0::bigint) | CASE WHEN c.private THEN 1::bigint ELSE 0::bigint END))
+                                | COALESCE(e.allow, 0::bigint))
+                               & ~COALESCE(ro.deny, 0::bigint))
+                              | COALESCE(ro.allow, 0::bigint))
+                             & ~COALESCE(mo.deny, 0::bigint))
+                            | COALESCE(mo.allow, 0::bigint))
+                           | CASE WHEN pg.channel_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END) & 1::bigint) <> 0)",
             )
             .bind(user_id)
             .fetch_all(pool)
@@ -1976,9 +2077,12 @@ async fn search_custom_emojis(
         .filter(|s| !s.is_empty());
 
     // Overlap candidate fetch with query embedding (when query length >= 2),
-    // and record telemetry asynchronously so the HTTP response never waits on it.
+    // skip transferring ~3 MB of unused embedding arrays otherwise, and record
+    // telemetry asynchronously so the HTTP response never waits on it.
+    let need_embeddings = q.chars().count() >= 2 && search.embedder.is_some();
     let candidates_fut = sqlx::query_as::<_, EmojiCandidateRow>(
-        "SELECT e.external_id, s.external_id, e.name, e.search_embedding
+        "SELECT e.external_id, s.external_id, e.name,
+                CASE WHEN $3 THEN e.search_embedding END
          FROM public.space_emojis e
          JOIN public.spaces s ON s.id = e.space_id AND s.deleted_at IS NULL AND NOT s.demo
          JOIN public.space_members sm ON sm.space_id = s.id AND sm.user_id = $1 AND sm.deleted_at IS NULL
@@ -1989,11 +2093,10 @@ async fn search_custom_emojis(
     )
     .bind(principal.user.id)
     .bind(preferred_space)
+    .bind(need_embeddings)
     .fetch_all(&search.pool);
     let embed_fut = async {
-        if q.chars().count() >= 2
-            && let Some(embedder) = &search.embedder
-        {
+        if need_embeddings && let Some(embedder) = &search.embedder {
             let (vec, calls) = embedder
                 .embed_text(q, true, json!({"kind": "emoji_search"}))
                 .await;

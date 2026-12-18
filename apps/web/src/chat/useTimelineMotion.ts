@@ -87,7 +87,8 @@ export function useTimelineMotion(
         const offset = shift(row);
         const top = (row.getBoundingClientRect().top - bounds.top) / scale - offset;
         next.set(key, top);
-        if (!seen.has(key) && row.querySelector(".chat-message-arrive")) arriving = true;
+        if (!seen.has(key) && (row.dataset.motionArrive !== undefined || row.querySelector(".chat-message-arrive")))
+          arriving = true;
         seen.add(key);
         // Use a retained row, never the incoming row's independent entrance.
         if (delta === undefined && positions.has(key)) {
@@ -104,7 +105,11 @@ export function useTimelineMotion(
         until = now + duration;
         // Confirmation can remeasure a pending row after its entrance ends.
         // Keep observing it without running animation frames while at rest.
-        watchUntil = now + (current.some((row) => row.querySelector(".chat-message-pending")) ? ARRIVAL_MS : duration);
+        watchUntil =
+          now +
+          (current.some((row) => row.dataset.motionPending !== undefined || row.querySelector(".chat-message-pending"))
+            ? ARRIVAL_MS
+            : duration);
       }
       if (now < watchUntil && delta !== undefined && Math.abs(delta) > 0.25) {
         const from = carried + delta;
@@ -172,7 +177,7 @@ export function useTimelineMotion(
         records.every((record) => {
           if (
             record.target instanceof Element &&
-            record.target.closest(".chat-message-tools, .chat-reactions-menu") !== null
+            record.target.closest(".chat-message-tools, .chat-reactions-menu, .caper-picture, .chat-code-pre") !== null
           )
             return true;
           const isTooltipNode = (node: Node) => node instanceof Element && node.classList.contains("top-layer-tooltip");
@@ -193,7 +198,11 @@ export function useTimelineMotion(
           now < watchUntil ||
           now < pinUntil ||
           animations.size > 0 ||
-          added.some((row) => !seen.has(row.dataset.motionKey!) && !!row.querySelector(".chat-message-arrive")) ||
+          added.some(
+            (row) =>
+              !seen.has(row.dataset.motionKey!) &&
+              (row.dataset.motionArrive !== undefined || !!row.querySelector(".chat-message-arrive")),
+          ) ||
           Array.from(scroller.querySelectorAll(".chat-embed[data-arrive]")).some((card) => !cards.has(card));
         if (!active) return;
       }

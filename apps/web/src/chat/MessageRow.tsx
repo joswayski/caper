@@ -603,7 +603,11 @@ function MessageRowView({
     const line = callLine(message, call, viewerId);
     const when = hydrated ? timeLabel(message.createdAt, timeFormatter) : "";
     return (
-      <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
+      <div
+        data-motion-key={message.clientMessageId}
+        data-motion-arrive={arriving ? "" : undefined}
+        className={groupStart ? "chat-message-group-start" : undefined}
+      >
         {divider && (
           <div className="chat-date-divider">
             <time dateTime={message.createdAt}>{divider}</time>
@@ -633,7 +637,12 @@ function MessageRowView({
     );
   }
   return (
-    <div data-motion-key={message.clientMessageId} className={groupStart ? "chat-message-group-start" : undefined}>
+    <div
+      data-motion-key={message.clientMessageId}
+      data-motion-arrive={arriving ? "" : undefined}
+      data-motion-pending={pending ? "" : undefined}
+      className={groupStart ? "chat-message-group-start" : undefined}
+    >
       {divider && (!run || run.first === message.clientMessageId) && (
         <div className="chat-date-divider">
           <time dateTime={message.createdAt}>{divider}</time>

@@ -493,7 +493,7 @@ impl App {
             let now = statuses.get(id).copied().unwrap_or(Presence::Unknown);
             changed |= std::mem::replace(&mut person.presence, now) != now;
         }
-        if changed {
+        if changed && self.members_w() > 0.0 {
             self.dirty.members = true;
             self.need = true;
         }
@@ -889,7 +889,7 @@ impl App {
             s.hover = hover;
             changed = true;
         }
-        if changed {
+        if changed && self.members_w() > 0.0 {
             self.dirty.members = true;
             self.need = true;
         }

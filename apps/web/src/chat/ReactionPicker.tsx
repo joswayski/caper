@@ -196,7 +196,7 @@ export default function ReactionPicker({
           title={entry.name}
           onClick={() => onSelect(entry.emoji)}
         >
-          <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" />
+          <img src={emojiAsset(entry.code)} alt={entry.name} width={26} height={26} loading="eager" decoding="async" />
         </button>
       ),
     [onSelect],

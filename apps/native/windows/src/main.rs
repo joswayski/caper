@@ -7620,7 +7620,7 @@ impl App {
                 Ok(())
             })?;
         }
-        if d.members {
+        if d.members && self.members.surface.is_some() {
             avatars::take_due();
             let mw = self.member_width();
             let (hover, layouts) = (self.hover_member, &self.member_layouts);

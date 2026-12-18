@@ -1575,8 +1575,8 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
     // Custom pictures leave every frame with freshly signed URLs.
     let signer = state.chat.cdn.clone();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = queue.recv().await {
-            let message = match frame {
+        let encode = |frame: OutFrame| -> Message {
+            match frame {
                 OutFrame::Json(event) => Message::Text(
                     crate::pictures::sign_frame(event, signer.as_deref())
                         .to_string()
@@ -1591,11 +1591,34 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                     text.push('}');
                     Message::Text(text.into())
                 }
-            };
-            if !matches!(
-                tokio::time::timeout(SEND_TIMEOUT, sink.send(message)).await,
+            }
+        };
+        while let Some(first) = queue.recv().await {
+            let mut batch_ok = matches!(
+                tokio::time::timeout(SEND_TIMEOUT, sink.feed(encode(first))).await,
                 Ok(Ok(()))
-            ) {
+            );
+            if !batch_ok {
+                break;
+            }
+            for _ in 0..31 {
+                let Ok(next) = queue.try_recv() else {
+                    break;
+                };
+                if !matches!(
+                    tokio::time::timeout(SEND_TIMEOUT, sink.feed(encode(next))).await,
+                    Ok(Ok(()))
+                ) {
+                    batch_ok = false;
+                    break;
+                }
+            }
+            if !batch_ok
+                || !matches!(
+                    tokio::time::timeout(SEND_TIMEOUT, sink.flush()).await,
+                    Ok(Ok(()))
+                )
+            {
                 break;
             }
         }

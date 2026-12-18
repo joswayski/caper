@@ -1561,6 +1561,7 @@ final class DayDividerCell: UICollectionViewCell {
 final class ThreadLinkButton: UIControl {
     private let faces = UIStackView()
     private let label = UILabel()
+    private var currentLink: ThreadLink?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1590,6 +1591,8 @@ final class ThreadLinkButton: UIControl {
     override func accessibilityActivate() -> Bool { sendActions(for: .touchUpInside); return true }
 
     func configure(_ link: ThreadLink) {
+        guard link != currentLink else { return }
+        currentLink = link
         faces.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let text = NSMutableAttributedString()
         let medium = UIKitStyle.font(11, .medium)

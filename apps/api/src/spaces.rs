@@ -1261,47 +1261,84 @@ async fn get_space(
             return Ok::<serde_json::Map<String, Value>, ApiError>(serde_json::Map::new());
         }
         let rows = sqlx::query_as::<_, (String, Vec<String>)>(
-            "SELECT c.external_id, ARRAY(
-                 SELECT u.external_id FROM public.space_members sm JOIN public.users u ON u.id=sm.user_id
-                 WHERE sm.space_id=c.space_id AND sm.deleted_at IS NULL AND u.deleted_at IS NULL
-                   AND (
-                       u.id = s.owner_id
-                       OR EXISTS (
-                           SELECT 1 FROM public.channel_members cm
-                           WHERE cm.channel_id=c.id AND cm.user_id=u.id AND cm.deleted_at IS NULL
-                       )
-                       OR EXISTS (
-                           SELECT 1 FROM public.channel_overwrites o
-                           WHERE o.channel_id=c.id AND o.user_id=u.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
-                       )
-                       OR EXISTS (
-                           SELECT 1 FROM public.space_member_roles mr
-                           JOIN public.space_roles r ON r.id=mr.role_id AND r.deleted_at IS NULL
-                           WHERE mr.space_id=c.space_id AND mr.user_id=u.id AND mr.deleted_at IS NULL
-                             AND (
-                                 r.permissions & 65536 <> 0
-                                 OR EXISTS (
-                                     SELECT 1 FROM public.channel_overwrites o
-                                     WHERE o.channel_id=c.id AND o.role_id=r.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
-                                 )
-                             )
-                       )
-                       OR EXISTS (
-                           SELECT 1 FROM public.space_roles er
-                           WHERE er.space_id=c.space_id AND er.everyone AND er.deleted_at IS NULL
-                             AND (
-                                 er.permissions & 65536 <> 0
-                                 OR EXISTS (
-                                     SELECT 1 FROM public.channel_overwrites o
-                                     WHERE o.channel_id=c.id AND o.role_id=er.id AND o.deleted_at IS NULL AND o.allow & 1 <> 0
-                                 )
-                             )
-                       )
-                   )
-                   AND public.can_view_channel(c.id,u.id)
-                 ORDER BY u.id)
-             FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
-             WHERE c.space_id=$1 AND c.external_id=ANY($2) AND c.private AND c.deleted_at IS NULL",
+            "WITH target_channels AS MATERIALIZED (
+                 SELECT c.id, c.external_id, c.space_id, s.owner_id
+                 FROM public.channels c
+                 JOIN public.spaces s ON s.id = c.space_id
+                 WHERE c.space_id = $1 AND c.external_id = ANY($2) AND c.private AND c.deleted_at IS NULL
+             ), everyone_role AS MATERIALIZED (
+                 SELECT COALESCE(
+                     (SELECT r.permissions FROM public.space_roles r
+                      WHERE r.space_id = $1 AND r.everyone AND r.deleted_at IS NULL),
+                     33555391::bigint
+                 ) AS perms
+             ), everyone_ow AS MATERIALIZED (
+                 SELECT o.channel_id,
+                        COALESCE(max(o.allow), 0::bigint) AS allow,
+                        COALESCE(max(o.deny), 0::bigint) AS deny
+                 FROM public.channel_overwrites o
+                 JOIN target_channels c ON c.id = o.channel_id
+                 JOIN public.space_roles r ON r.id = o.role_id AND r.everyone AND r.deleted_at IS NULL
+                 WHERE o.deleted_at IS NULL
+                 GROUP BY o.channel_id
+             ), space_users AS MATERIALIZED (
+                 SELECT u.id, u.external_id
+                 FROM public.space_members sm
+                 JOIN public.users u ON u.id = sm.user_id AND u.deleted_at IS NULL
+                 WHERE sm.space_id = $1 AND sm.deleted_at IS NULL
+             ), user_space_bits AS MATERIALIZED (
+                 SELECT su.id AS user_id,
+                        er.perms | COALESCE(bit_or(r.permissions), 0::bigint) AS base_bits
+                 FROM space_users su
+                 CROSS JOIN everyone_role er
+                 LEFT JOIN public.space_member_roles mr
+                   ON mr.space_id = $1 AND mr.user_id = su.id AND mr.deleted_at IS NULL
+                 LEFT JOIN public.space_roles r ON r.id = mr.role_id AND r.deleted_at IS NULL
+                 GROUP BY su.id, er.perms
+             ), role_ow AS MATERIALIZED (
+                 SELECT o.channel_id, mr.user_id,
+                        COALESCE(bit_or(o.allow), 0::bigint) AS allow,
+                        COALESCE(bit_or(o.deny), 0::bigint) AS deny
+                 FROM public.channel_overwrites o
+                 JOIN target_channels c ON c.id = o.channel_id
+                 JOIN public.space_roles r ON r.id = o.role_id AND NOT r.everyone AND r.deleted_at IS NULL
+                 JOIN public.space_member_roles mr
+                   ON mr.space_id = $1 AND mr.role_id = o.role_id AND mr.deleted_at IS NULL
+                 WHERE o.deleted_at IS NULL
+                 GROUP BY o.channel_id, mr.user_id
+             ), member_ow AS MATERIALIZED (
+                 SELECT o.channel_id, o.user_id,
+                        COALESCE(max(o.allow), 0::bigint) AS allow,
+                        COALESCE(max(o.deny), 0::bigint) AS deny
+                 FROM public.channel_overwrites o
+                 JOIN target_channels c ON c.id = o.channel_id
+                 WHERE o.user_id IS NOT NULL AND o.deleted_at IS NULL
+                 GROUP BY o.channel_id, o.user_id
+             ), private_grants AS MATERIALIZED (
+                 SELECT cm.channel_id, cm.user_id
+                 FROM public.channel_members cm
+                 JOIN target_channels c ON c.id = cm.channel_id
+                 WHERE cm.deleted_at IS NULL
+             )
+             SELECT c.external_id, ARRAY(
+                 SELECT su.external_id
+                 FROM space_users su
+                 JOIN user_space_bits usb ON usb.user_id = su.id
+                 LEFT JOIN everyone_ow eow ON eow.channel_id = c.id
+                 LEFT JOIN role_ow ro ON ro.channel_id = c.id AND ro.user_id = su.id
+                 LEFT JOIN member_ow mow ON mow.channel_id = c.id AND mow.user_id = su.id
+                 LEFT JOIN private_grants pg ON pg.channel_id = c.id AND pg.user_id = su.id
+                 WHERE su.id = c.owner_id
+                    OR (usb.base_bits & 65536::bigint) <> 0
+                    OR (((((((((usb.base_bits & ~(COALESCE(eow.deny, 0::bigint) | 1::bigint))
+                               | COALESCE(eow.allow, 0::bigint))
+                              & ~COALESCE(ro.deny, 0::bigint))
+                             | COALESCE(ro.allow, 0::bigint))
+                            & ~COALESCE(mow.deny, 0::bigint))
+                           | COALESCE(mow.allow, 0::bigint))
+                          | CASE WHEN pg.user_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END) & 1::bigint) <> 0)
+                 ORDER BY su.id)
+             FROM target_channels c",
         )
         .bind(space_id)
         .bind(&private_channels)

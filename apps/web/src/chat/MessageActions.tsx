@@ -225,7 +225,7 @@ export default function MessageActions({
                       aria-pressed={mine}
                       onClick={() => react(emoji, !mine)}
                     >
-                      <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" />
+                      <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" decoding="async" />
                     </button>
                   );
                 })}
