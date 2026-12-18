@@ -312,9 +312,12 @@ public final class VoiceClient {
         #if os(macOS)
         true
         #else
-        broadcastExtension != nil && BroadcastFrames.socketPath != nil
+        broadcastAvailable
         #endif
     }
+    #if os(iOS)
+    private static let broadcastAvailable = broadcastExtension != nil && BroadcastFrames.socketPath != nil
+    #endif
 
     /// The broadcast upload extension's bundle ID, which the system picker offers.
     public static var broadcastExtension: String? {
