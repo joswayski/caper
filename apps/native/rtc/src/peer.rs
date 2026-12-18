@@ -42,6 +42,9 @@ pub struct PeerConfig {
     /// Starting estimate for bandwidth estimation; `None` turns BWE off
     /// (audio-only connections need none).
     pub bwe_start: Option<Bitrate>,
+    /// The host candidate's address; `None` uses the default route's.
+    /// Tests pin loopback here.
+    pub host_ip: Option<IpAddr>,
 }
 
 #[derive(Debug)]
@@ -227,7 +230,10 @@ impl Peer {
 
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         let port = socket.local_addr()?.port();
-        let host = default_ip().map(|ip| SocketAddr::new(ip, port));
+        let host = config
+            .host_ip
+            .or_else(default_ip)
+            .map(|ip| SocketAddr::new(ip, port));
         if !config.relay_only
             && let Some(host) = host
             && let Ok(candidate) = Candidate::host(host, "udp")
@@ -576,6 +582,7 @@ impl Inner {
     }
 
     fn on_event(&mut self, event: Event) {
+        tracing::trace!(host = ?self.host, ?event, "str0m event");
         let send = |e| {
             let _ = self.events.send(e);
         };
