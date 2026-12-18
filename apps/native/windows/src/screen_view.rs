@@ -220,7 +220,7 @@ fn dock_layout(
 ) -> DockLayout {
     let gap = 6.0;
     let pad_x = 12.0;
-    let max_dock_w = (cw - 32.0).max(260.0).min(660.0);
+    let max_dock_w = (cw - 32.0).clamp(260.0, 660.0);
 
     // Right-hand controls width.
     let mut right_w = ZOOM_BTN_W + gap + ICON_BTN_W + gap + ICON_BTN_W;
