@@ -211,6 +211,11 @@ pub enum Update {
     /// The notification inbox's rows, filters or unread count changed, or
     /// it closed to open one of its notifications.
     Inbox,
+    /// The inbox's reply dialog sent (`true`: its field clears), reacted
+    /// or failed.
+    InboxReply(bool),
+    /// Manage space's icon uploaded, was removed or failed.
+    SpaceIcon,
     /// Another space's channels loaded for the open quick switcher.
     Switcher,
     Search,
@@ -867,6 +872,10 @@ pub struct Live {
     search_history: Vec<caper_client::search::SearchHistoryItem>,
     /// The notification inbox, as every client keeps it.
     pub activity: caper_client::activity::Inbox,
+    /// The inbox row being answered in its reply dialog (`inbox_reply`).
+    pub activity_reply: Option<crate::inbox_reply::Reply>,
+    /// Manage space's icon change (`space_icon`).
+    pub space_icon: crate::space_icon::IconState,
     /// Where an opened notification points: its navigation, the message
     /// and its thread's root, shown once that navigation loads.
     focus: Option<(u64, String, Option<String>)>,
@@ -1267,6 +1276,8 @@ impl Live {
             scheduled: Default::default(),
             schedule_pending: None,
             activity: Default::default(),
+            activity_reply: None,
+            space_icon: Default::default(),
             focus: None,
             rosters: HashMap::new(),
             voice_spaces: HashSet::new(),
@@ -5332,6 +5343,11 @@ impl Live {
     }
 
     pub fn close_activity(&mut self) {
+        // A row's reply dialog keeps the rows for the way back.
+        if self.activity_reply.is_some() {
+            self.activity.shown = false;
+            return;
+        }
         // Filters' loaded windows are forgotten, as on Linux and web.
         self.activity.close();
     }
@@ -5683,6 +5699,146 @@ impl Live {
                 items: group.items,
             });
         }
+    }
+
+    /// Whether you can write to `item`'s conversation: it takes replies and
+    /// is not a blocked DM or an unanswered request.
+    pub fn activity_writable(&self, item: &caper_client::activity::Item) -> bool {
+        item.can_reply()
+            && !self.directs.iter().any(|d| {
+                Some(&d.id) == item.conversation_id.as_ref()
+                    && (d.blocked || d.status == core::DirectStatus::Incoming)
+            })
+    }
+
+    /// The newest item of the inbox's shown row `k`, when it can be answered.
+    pub fn activity_row_item(&self, k: usize) -> Option<caper_client::activity::Item> {
+        let group = self.activity.visible_groups().into_iter().nth(k)?;
+        let item = group.newest().clone();
+        self.activity_writable(&item).then_some(item)
+    }
+
+    /// Sends the reply dialog's `text` to its row's conversation, as Linux's
+    /// inline reply: a thread reply stays in the thread, others quote the
+    /// original. An uncertain failure retries with the same message id.
+    pub fn send_activity_reply(&mut self, text: String) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let writable = self
+            .activity_reply
+            .as_ref()
+            .is_some_and(|r| self.activity_writable(&r.item));
+        let Some(r) = self.activity_reply.as_mut() else {
+            return;
+        };
+        if r.sending || !writable || text.trim().is_empty() {
+            return;
+        }
+        if text.chars().count() > 4_000 {
+            r.error = Some("Messages can be at most 4,000 characters.".into());
+            return;
+        }
+        r.sending = true;
+        r.error = None;
+        r.status = Some("Sending\u{2026}".into());
+        let retrying = r.retry_id.is_some();
+        let client_id = r
+            .retry_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        self.worker.send(Command::SendActivity {
+            epoch: self.account_epoch,
+            item: r.item.clone(),
+            token,
+            send: Box::new(caper_client::profile_dm::Send {
+                person: r.item.draft_key(),
+                username: r.item.actor_name.clone(),
+                name: self.account_name.clone(),
+                client_id,
+                text,
+                files: Vec::new(),
+                settings: self.uploads.clone(),
+                cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                retrying,
+                open_only: false,
+                voice_only: false,
+                gif: None,
+                direct: None,
+            }),
+            gif: None,
+        });
+    }
+
+    /// Reacts to the reply dialog's row with `emoji`.
+    pub fn react_activity_reply(&mut self, emoji: String) {
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        let Some(r) = self.activity_reply.as_mut() else {
+            return;
+        };
+        if r.reacting {
+            return;
+        }
+        r.reacting = true;
+        r.error = None;
+        r.status = None;
+        self.activity.reaction_request += 1;
+        self.worker.send(Command::ReactActivity {
+            epoch: self.account_epoch,
+            request: self.activity.reaction_request,
+            item: r.item.clone(),
+            token,
+            name: self.account_name.clone(),
+            emoji,
+        });
+    }
+
+    /// Manage space's icon: uploads the picture at `path`, or removes the
+    /// icon (`None`).
+    pub fn change_space_icon(&self, space: String, path: Option<std::path::PathBuf>) -> bool {
+        let Some(token) = self.token.clone() else {
+            return false;
+        };
+        self.worker.send(Command::Picture {
+            epoch: self.account_epoch,
+            token,
+            target: caper_client::pictures::Target::SpaceIcon(space),
+            path,
+            // Pictures show their first frame here.
+            animate: false,
+            edit: None,
+            scratch: None,
+        });
+        true
+    }
+
+    /// A space's icon changed: the open space and the rail show it.
+    fn space_icon_applied(&mut self, space: &core::Space, out: &mut Vec<Update>) {
+        if let Some(d) = self.detail.as_mut().filter(|d| d.space.id == space.id) {
+            d.space.icon_asset.clone_from(&space.icon_asset);
+            d.space.icon_url.clone_from(&space.icon_url);
+        }
+        let Some(spaces) = self.spaces.as_mut() else {
+            return;
+        };
+        let Some(s) = spaces.spaces.iter_mut().find(|s| s.id == space.id) else {
+            return;
+        };
+        s.icon_asset.clone_from(&space.icon_asset);
+        s.icon_url.clone_from(&space.icon_url);
+        let ui_spaces = spaces
+            .spaces
+            .iter()
+            .map(|s| model::Space {
+                name: s.name.clone(),
+                icon: crate::avatars::Avatar::icon(s),
+                official: s.official,
+            })
+            .collect();
+        let ids = spaces.spaces.iter().map(|s| s.id.clone()).collect();
+        out.push(Update::Spaces(Box::new((ui_spaces, ids))));
     }
 
     /// egui's `open_activity_item`: the inbox closes over the notification's
@@ -6707,6 +6863,28 @@ impl Live {
             .find(|s| s.id == *space)
             .and_then(|s| s.icon())
             .and_then(|i| i.url.map(str::to_owned))
+    }
+
+    /// Space `id`'s icon as Manage space shows it: the avatar, whether it
+    /// is an uploaded icon, and the initial shown without one.
+    pub fn space_icon_view(&self, id: &str) -> Option<(crate::avatars::Avatar, bool, String)> {
+        let space = self
+            .detail
+            .as_ref()
+            .map(|d| &d.space)
+            .filter(|s| s.id == id)
+            .or_else(|| self.spaces.as_ref()?.spaces.iter().find(|s| s.id == id))?;
+        let initial = space
+            .name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default();
+        Some((
+            crate::avatars::Avatar::icon(space),
+            space.icon_asset.is_some(),
+            initial,
+        ))
     }
 
     /// Whether a menu offers Space settings or Channel settings: the open
@@ -8002,6 +8180,7 @@ impl Live {
                     description: group.summary(),
                     body: item.body.clone(),
                     place: item.place(),
+                    answerable: self.activity_writable(item),
                 })
                 .collect(),
             loading: a.loading,
@@ -10266,6 +10445,87 @@ impl Live {
                     }
                     out.push(Update::Drafts);
                 }
+            }
+            // The reply dialog's send: a sent text clears its field; a
+            // failure keeps it, and an uncertain one retries with the same id.
+            Event::ActivitySent {
+                epoch,
+                send,
+                result,
+            } if epoch == self.account_epoch => {
+                let Some(r) = self
+                    .activity_reply
+                    .as_mut()
+                    .filter(|r| r.item.draft_key() == send.person)
+                else {
+                    return;
+                };
+                r.sending = false;
+                r.status = None;
+                let sent = result.is_ok();
+                match result {
+                    Ok(()) => {
+                        r.retry_id = None;
+                        r.error = None;
+                        r.status = Some("Reply sent".into());
+                    }
+                    Err(error) => {
+                        r.error = Some(error.message);
+                        r.retry_id = error.uncertain.then(|| send.client_id.clone());
+                    }
+                }
+                out.push(Update::InboxReply(sent));
+            }
+            Event::ActivityReacted {
+                epoch,
+                request,
+                result,
+            } if epoch == self.account_epoch => {
+                if request != self.activity.reaction_request {
+                    return;
+                }
+                if let Some(r) = self.activity_reply.as_mut() {
+                    r.reacting = false;
+                    match result {
+                        Ok(()) => r.status = Some("Reaction added".into()),
+                        Err(error) => r.error = Some(error),
+                    }
+                    out.push(Update::InboxReply(false));
+                }
+            }
+            Event::Picture {
+                epoch,
+                target: caper_client::pictures::Target::SpaceIcon(space),
+                result,
+            } if epoch == self.account_epoch => {
+                let icon = &mut self.space_icon;
+                if icon.space.as_deref() == Some(space.as_str()) {
+                    icon.busy = None;
+                }
+                match result {
+                    Ok(changed) => {
+                        // The uploaded picture shows at once, before any fetch.
+                        if let Some((asset, frames)) = changed.local
+                            && let Some((image, _)) = frames.into_iter().next()
+                        {
+                            let key = format!("space-icon-{asset}");
+                            crate::avatars::local(key.clone(), image);
+                            crate::avatars::save_local(&key, &asset);
+                            crate::avatars::forget_local(&key);
+                        }
+                        if let caper_client::pictures::Applied::Space(s) = changed.applied {
+                            self.space_icon_applied(&s, out);
+                        }
+                    }
+                    Err(failure) => {
+                        let icon = &mut self.space_icon;
+                        icon.unavailable |= failure.unavailable;
+                        if icon.space.as_deref() == Some(space.as_str()) {
+                            icon.error = Some(failure.message);
+                        }
+                    }
+                }
+                out.push(Update::SpaceIcon);
             }
             Event::Emoji { epoch, outcome } if epoch == self.account_epoch => {
                 if let caper_client::custom_emoji::Outcome::Catalog(Ok(spaces)) = &outcome {

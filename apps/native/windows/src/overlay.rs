@@ -403,6 +403,8 @@ pub enum Kind {
     Roles,
     /// Settings' Typing status (`typing_settings`).
     TypingStatus,
+    /// An inbox row's Reply and React (`inbox_reply`).
+    InboxReply,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -502,6 +504,8 @@ pub enum Part {
     /// slots).
     EmojiForm(u8),
     SpaceEmoji(u16),
+    /// Manage space's Space icon (`space_icon`).
+    SpaceIcon(u8),
     /// Schedule message's and the scheduled list's own parts
     /// (`schedule`'s slots).
     Schedule(u16),
@@ -581,6 +585,7 @@ impl Part {
             Self::Schedule(k) => 180_000 + k as usize,
             Self::EmojiForm(k) => 250_000 + k as usize,
             Self::SpaceEmoji(k) => 260_000 + k as usize,
+            Self::SpaceIcon(k) => 270_000 + k as usize,
             Self::Roles(k) => 300_000 + k as usize,
             Self::TypingEmoji(k) => 310_000 + k as usize,
             Self::SearchControl(k) => 320_000 + k as usize,
@@ -732,6 +737,8 @@ pub struct Dialog {
     pub official: Option<Box<core::OfficialSpace>>,
     /// Typing status's draft beyond its word (`Kind::TypingStatus`).
     pub typing: Option<Box<crate::typing_settings::Draft>>,
+    /// The inbox reply's row as shown (`Kind::InboxReply`).
+    pub inbox: Option<Box<crate::inbox_reply::View>>,
     /// A confirmation's keyboard focus, Cancel or its action: Cancel
     /// first, as web's dialog autofocuses it.
     pub button: Option<Part>,
@@ -847,6 +854,7 @@ impl Dialog {
             category_choice: None,
             official: None,
             typing: None,
+            inbox: None,
             button: matches!(
                 kind,
                 Kind::Delete | Kind::Block | Kind::LeaveSpace | Kind::LeaveChannel
@@ -870,6 +878,7 @@ impl Dialog {
             Kind::ForwardConversation => "Forwarded conversation".into(),
             Kind::Official => "Welcome to Caper".into(),
             Kind::TypingStatus => "Typing status".into(),
+            Kind::InboxReply => self.inbox_title(),
             Kind::Schedule => self.schedule_name(Part::Title),
             Kind::Roles => self.roles_name(Part::Title),
             Kind::Delete => "Delete message?".into(),
@@ -926,6 +935,7 @@ impl Dialog {
             Kind::JoinInvite | Kind::Invitation => self.invite_note(),
             Kind::Category => self.category_note(),
             Kind::TypingStatus => crate::typing_settings::NOTE.into(),
+            Kind::InboxReply => self.inbox_note(),
             Kind::AddEmoji => String::new(),
             Kind::CreateSpace | Kind::CreateChannel | Kind::Profile | Kind::Reactions | Kind::Forward | Kind::ForwardConversation | Kind::Official => String::new(),
             Kind::Schedule | Kind::Roles => String::new(),
@@ -1167,6 +1177,8 @@ impl Dialog {
             (Kind::Roles, _) => "Save role",
             (Kind::TypingStatus, false) => "Save",
             (Kind::TypingStatus, true) => "Saving\u{2026}",
+            (Kind::InboxReply, false) => "Send",
+            (Kind::InboxReply, true) => "Sending\u{2026}",
         }
     }
 
@@ -1185,6 +1197,9 @@ impl Dialog {
         }
         if self.kind == Kind::TypingStatus {
             return self.typing_part_enabled(part);
+        }
+        if self.kind == Kind::InboxReply {
+            return self.inbox_part_enabled(part);
         }
         match part {
             Part::Primary => {
@@ -1211,6 +1226,7 @@ impl Dialog {
                         Kind::Schedule => self.schedule_enabled(part),
                         Kind::Roles => self.roles_enabled(part),
                         Kind::TypingStatus => self.typing_changed(),
+                        Kind::InboxReply => self.inbox_part_enabled(part),
                     }
             }
             Part::Copy
@@ -1262,6 +1278,7 @@ impl Dialog {
             Part::Schedule(_) => self.schedule.is_some() && self.schedule_enabled(part),
             Part::EmojiForm(k) => self.emoji_form_enabled(k),
             Part::SpaceEmoji(k) => self.space_emoji_enabled(k),
+            Part::SpaceIcon(k) => self.space_icon_enabled(k),
             Part::TypingEmoji(_) | Part::SearchControl(_) => !self.busy,
             Part::Title
             | Part::Note
@@ -1476,6 +1493,9 @@ impl Dialog {
         if self.kind == Kind::TypingStatus {
             y = self.relayout_typing(g, inner, y, &mut parts)?;
         }
+        if self.kind == Kind::InboxReply {
+            y = self.relayout_inbox_reply(g, inner, y, &mut parts)?;
+        }
         if self.kind == Kind::JoinInvite {
             y += 12.0;
             if self.invite.is_some() {
@@ -1668,7 +1688,8 @@ impl Dialog {
                 | Kind::CreateChannel
                 | Kind::Category
                 | Kind::AddEmoji
-                | Kind::TypingStatus => (fh - LINE) / 2.0,
+                | Kind::TypingStatus
+                | Kind::InboxReply => (fh - LINE) / 2.0,
                 _ => FIELD_PAD_Y,
             };
             // Create a channel's field starts after its # or lock, Add
@@ -1733,6 +1754,11 @@ impl Dialog {
                 let (x, y, pw, ph) = (*x, *y, *pw, *ph);
                 if self.kind == Kind::TypingStatus
                     && self.draw_typing_part(g, dc, *part, (x, y, pw, ph))?
+                {
+                    continue;
+                }
+                if self.kind == Kind::InboxReply
+                    && self.draw_inbox_part(g, dc, *part, (x, y, pw, ph))?
                 {
                     continue;
                 }
@@ -1933,6 +1959,7 @@ impl Dialog {
             Kind::CreateChannel => Some("project-updates"),
             Kind::Category => Some("Projects"),
             Kind::TypingStatus => Some("typing"),
+            Kind::InboxReply => self.inbox_placeholder(),
             Kind::AddEmoji => Some(caper_client::custom_emoji::NAME_PLACEHOLDER),
             Kind::InvitePeople if self.settings_group().is_some() => Some("Add by username"),
             Kind::InvitePeople => Some("Exact username"),
@@ -2751,6 +2778,7 @@ impl App {
                 | Kind::Forward
                 | Kind::Roles
                 | Kind::TypingStatus
+                | Kind::InboxReply
         );
         self.dialog = Some(d);
         if editing {
@@ -2808,6 +2836,14 @@ impl App {
             if matches!(d.kind, Kind::Profile | Kind::TypingStatus) {
                 self.settings_back = None;
             }
+            // Closed some other way than back to the inbox: the row's
+            // reply state goes too.
+            if d.kind == Kind::InboxReply
+                && let Some(live) = &mut self.live
+                && live.activity_reply.take().is_some()
+            {
+                live.close_activity();
+            }
             // Closing the review is Later; the dock stays.
             if d.kind == Kind::Update {
                 self.updates.dismiss();
@@ -2836,6 +2872,13 @@ impl App {
             .is_some_and(|d| d.kind == Kind::AddEmoji)
         {
             return self.close_add_emoji();
+        }
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(|d| d.kind == Kind::InboxReply)
+        {
+            return self.close_inbox_reply();
         }
         let back = self
             .dialog
@@ -3006,6 +3049,9 @@ impl App {
         }
         if d.kind == Kind::TypingStatus {
             return self.typing_status_activate(part);
+        }
+        if d.kind == Kind::InboxReply {
+            return self.inbox_reply_activate(part);
         }
         // Join space and Not now answer the offer; closing it doesn't.
         if d.kind == Kind::Official && matches!(part, Part::Primary | Part::Cancel) {
@@ -3254,6 +3300,7 @@ impl App {
             | Part::CategoryLabel
             | Part::EmojiForm(_)
             | Part::SpaceEmoji(_)
+            | Part::SpaceIcon(_)
             | Part::Schedule(_)
             | Part::Roles(_)
             | Part::TypingEmoji(_) => {}
@@ -3892,6 +3939,7 @@ impl App {
                                     | Kind::Category
                                     | Kind::AddEmoji
                                     | Kind::TypingStatus
+                                    | Kind::InboxReply
                             ) =>
                     {
                         self.dialog_activate(Part::Primary)
@@ -3960,6 +4008,7 @@ impl App {
                         | Kind::InvitePeople
                         | Kind::Roles
                         | Kind::TypingStatus
+                        | Kind::InboxReply
                 ) && d.field.focused
                     && !d.busy
                     && !ctrl

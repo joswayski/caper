@@ -142,6 +142,8 @@ pub struct InvitePeople {
     /// Manage space's Emoji section (`space_emoji`; `numbers[EMOJI]` holds
     /// a rename's draft).
     pub emoji: crate::space_emoji::Section,
+    /// Manage space's Space icon, for those who may manage the space.
+    pub icon: Option<crate::space_icon::Shown>,
     /// Your space bits, whether you own the space, your rank and account,
     /// and the space as last read: what Manage space and Channel settings
     /// offer (`space_settings`). A group's or a test's has every bit.
@@ -217,6 +219,7 @@ impl InvitePeople {
             join_pending: false,
             join_error: None,
             emoji: Default::default(),
+            icon: None,
             bits: caper_client::permissions::ALL,
             owner: true,
             rank: i64::MAX,
@@ -861,6 +864,10 @@ impl Dialog {
         }
         let body_top = y;
         let channel = ip.channel().is_some();
+        if ip.icon.is_some() {
+            // Manage space's icon first, as on Linux and web.
+            y = self.relayout_space_icon(g, inner, y, &mut parts)? + 22.0;
+        }
         if ip.manage.is_some() {
             // Manage space's name, or the channel's name and privacy.
             y = self.relayout_manage_head(g, inner, y, &mut parts)? + 22.0;
@@ -1407,6 +1414,7 @@ impl Dialog {
                 self.button(g, dc, part, self.primary_label(), (x, y, w, h), tone)?;
             }
             Part::SpaceEmoji(k) => self.draw_space_emoji_part(g, dc, k, (x, y, w, h))?,
+            Part::SpaceIcon(k) => self.draw_space_icon_part(g, dc, k, (x, y, w, h))?,
             _ if part.custom() || matches!(part, Part::LinkRow(_)) => {
                 self.draw_custom_part(g, dc, part, (x, y, w, h))?
             }
@@ -1488,6 +1496,9 @@ impl App {
     pub(crate) fn invite_people_activate(&mut self, part: Part) {
         if let Part::SpaceEmoji(k) = part {
             return self.space_emoji_activate(k);
+        }
+        if let Part::SpaceIcon(k) = part {
+            return self.space_icon_activate(k);
         }
         // Roles, the audit log, a channel's permissions or a member's roles
         // open their own card.

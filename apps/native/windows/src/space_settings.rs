@@ -1377,6 +1377,7 @@ impl crate::App {
         }
         self.open_dialog(d);
         self.load_space_emoji();
+        self.load_space_icon();
     }
 
     /// Group DM `id`'s Group settings (`leave`: only its Leave group

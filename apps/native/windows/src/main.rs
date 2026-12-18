@@ -32,6 +32,7 @@ mod files;
 mod forward;
 mod gifs;
 mod glow;
+mod inbox_reply;
 mod invite_people;
 mod invites;
 mod jump;
@@ -51,6 +52,7 @@ mod screen_view;
 mod settings;
 mod share_picker;
 mod space_emoji;
+mod space_icon;
 mod space_order;
 mod space_settings;
 mod squishy;
@@ -1343,6 +1345,7 @@ impl App {
         self.show_official();
         self.poll_profile_editor();
         self.poll_add_emoji();
+        self.poll_space_icon();
         self.poll_attachment_editor();
         self.poll_roles_color();
         self.poll_viewer();
@@ -1814,6 +1817,8 @@ impl App {
                     }
                 }
                 live::Update::Inbox => self.inbox_changed(),
+                live::Update::InboxReply(clear) => self.inbox_reply_changed(clear),
+                live::Update::SpaceIcon => self.space_icon_changed(),
                 live::Update::Switcher => self.switcher_changed(),
                 live::Update::Search => self.search_changed(),
                 live::Update::SearchHistory => self.search_history_changed(),
@@ -2843,6 +2848,7 @@ impl App {
                             | overlay::Kind::Category
                             | overlay::Kind::InvitePeople
                             | overlay::Kind::TypingStatus
+                            | overlay::Kind::InboxReply
                     )
             });
         }
