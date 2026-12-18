@@ -506,17 +506,17 @@ async fn signed_conversation_window(
         .map_err(database_error)?;
     let (channel_id, head, space_id, member, space_ext, space_title, channel_lower) =
         access.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    // Space channels already have their metadata from the access query above.
-    // DMs resolve their peer or group title in one lightweight query.
-    let (space, space_name, channel_name, group): (String, String, String, bool) = if let (
-        Some(_),
-        Some(space_ext),
-        Some(space_title),
-    ) =
-        (space_id, space_ext, space_title)
+    // Thread windows omit space/channel metadata, and space channels already
+    // selected their metadata above, so only DM/group channel windows query it.
+    let (space, space_name, channel_name, group): (String, String, String, bool) = if root.is_some()
+    {
+        (String::new(), String::new(), String::new(), false)
+    } else if let (Some(_), Some(space_ext), Some(space_title)) = (space_id, space_ext, space_title)
     {
         (space_ext, space_title, channel_lower, false)
     } else {
+        // A visited DM is named after both people in it (one for personal notes);
+        // a group by its name or its other members.
         sqlx::query_as(
                 "SELECT '', 'Direct messages',u.display_name,false FROM public.direct_conversations d JOIN public.users u ON u.id=CASE WHEN d.low_user_id=$2 THEN d.high_user_id ELSE d.low_user_id END WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id) AND u.deleted_at IS NULL
                  UNION ALL SELECT '', 'Direct messages',CASE WHEN d.low_user_id=d.high_user_id THEN lo.display_name
@@ -597,14 +597,12 @@ async fn signed_conversation_window(
         .into_iter()
         .map(|(payload, avatar, name)| enrich_author(payload, avatar, name.as_deref()))
         .collect();
-    forwarding::hydrate(&mut tx, &mut rows).await?;
     if let Some((_, root, avatar, name)) = thread_root {
-        let mut roots = vec![enrich_author(root, avatar, name.as_deref())];
-        forwarding::hydrate(&mut tx, &mut roots).await?;
+        rows.push(enrich_author(root, avatar, name.as_deref()));
+        forwarding::hydrate(&mut tx, &mut rows).await?;
         // Release the channel lock and connection before signing: delivery
         // reads assets on another pooled connection.
         drop(tx);
-        rows.append(&mut roots);
         deliver(pool, cdn, &mut rows).await?;
         let root = rows.pop().unwrap_or_default();
         let mut window = json!({"root":root,"messages":rows,"cursor":head.to_string(),"hasMore":more,"hasNewer":newer});
@@ -617,20 +615,19 @@ async fn signed_conversation_window(
     // channel lock also makes their revisions consistent with this cursor.
     // Older pages only extend the timeline; every client keeps the pins from
     // the first page and live events, so skip rebuilding them per scroll.
-    let mut pins: Vec<Value> = Vec::new();
-    if before.is_none() && after.is_none() {
-        let rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")
-            .bind(channel_id).fetch_all(&mut *tx).await.map_err(database_error)?;
-        pins = rows
-            .into_iter()
-            .map(|(payload, avatar, name)| enrich_author(payload, avatar, name.as_deref()))
-            .collect();
-        forwarding::hydrate(&mut tx, &mut pins).await?;
-    }
-    drop(tx);
-    // One asset lookup for the page and its pins, without holding the lock.
     let page = rows.len();
-    rows.append(&mut pins);
+    if before.is_none() && after.is_none() {
+        let pin_rows: Vec<(Value, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,u.avatar_id,u.display_name FROM public.messages m LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.channel_id=$1 AND jsonb_typeof(m.payload->'pin')='object' ORDER BY (m.payload->>'pinSeq')::bigint DESC LIMIT 100")
+            .bind(channel_id).fetch_all(&mut *tx).await.map_err(database_error)?;
+        rows.extend(
+            pin_rows
+                .into_iter()
+                .map(|(payload, avatar, name)| enrich_author(payload, avatar, name.as_deref())),
+        );
+    }
+    // One forward hydration and one asset lookup for the page and its pins.
+    forwarding::hydrate(&mut tx, &mut rows).await?;
+    drop(tx);
     deliver(pool, cdn, &mut rows).await?;
     let pins = rows.split_off(page);
     let mut channel_identity = json!({"id":channel,"name":channel_name});
@@ -1031,7 +1028,10 @@ pub(crate) async fn authorize_sender(
     token: &str,
 ) -> Result<Sender, ApiError> {
     sqlx::query_as(
-        "SELECT s.id, COALESCE(u.external_id, s.external_id), COALESCE(u.display_name, s.name), s.user_id, u.avatar_id, u.avatar_asset FROM public.chat_sessions s LEFT JOIN public.users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND (s.user_id IS NULL OR (u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL AND EXISTS (SELECT 1 FROM public.account_sessions a WHERE a.token_hash = s.account_session_hash AND a.user_id = s.user_id AND a.revoked_at IS NULL AND a.expires_at > now())))")
+        "SELECT s.id, COALESCE(u.external_id, s.external_id), COALESCE(u.display_name, s.name), s.user_id, u.avatar_id, u.avatar_asset
+         FROM public.chat_sessions s LEFT JOIN public.users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.expires_at > now()
+           AND (s.user_id IS NULL OR (u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL AND EXISTS (SELECT 1 FROM public.account_sessions a WHERE a.token_hash = s.account_session_hash AND a.user_id = s.user_id AND a.revoked_at IS NULL AND a.expires_at > now())))")
         .bind(Sha256::digest(token.as_bytes()).as_slice()).fetch_optional(connection).await.map_err(database_error)?
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "guest session expired"))
 }
@@ -1346,7 +1346,7 @@ pub(crate) async fn send_message_with_gif(
 }
 
 /// Who a message is written as: chat session, author ID, display name,
-/// account, avatar and custom picture.
+/// account, avatar, and custom picture.
 pub(crate) type Sender = (
     i64,
     String,
@@ -1681,31 +1681,67 @@ pub(crate) async fn send_as(
         let thread = thread_root.as_ref().map_or(message_id, |row| row.0);
         crate::feedback::record(&mut *tx, message_id, channel_id, thread, reporter).await?;
     }
-    // Notifications are decided later from this outbox row; edits never add one.
-    if user_id.is_some() {
-        crate::push::enqueue(&mut *tx, message_id)
-            .await
-            .map_err(database_error)?;
-    }
+    // Combine the trailing notification enqueue, DM read cursor advance, outbox
+    // event insert, and channel head update into one round trip under the lock.
+    let event_payload = json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":&payload});
     let advances_direct_read = space_id.is_none() && (thread_root.is_none() || broadcast);
     if let (Some(user), true) = (user_id, advances_direct_read) {
         // Only for its members: a feedback-team visitor keeps no read marker.
         // Non-broadcast DM thread replies must not advance the main DM's read cursor.
-        sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
-                .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
+        sqlx::query(
+            "WITH nj AS (
+                 INSERT INTO public.notification_jobs (message_id) VALUES ($5)
+             ), dr AS (
+                 INSERT INTO public.direct_reads (channel_id,user_id,seq)
+                 SELECT $1,$4,$2
+                 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $4 IN (d.low_user_id,d.high_user_id))
+                    OR public.direct_group_member($1,$4)
+                 ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)
+             ), ev AS (
+                 INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)
+             )
+             UPDATE public.channels SET last_seq = $2 WHERE id = $1",
+        )
+        .bind(channel_id)
+        .bind(seq)
+        .bind(&event_payload)
+        .bind(user)
+        .bind(message_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        crate::push::wake();
+    } else if user_id.is_some() {
+        sqlx::query(
+            "WITH nj AS (
+                 INSERT INTO public.notification_jobs (message_id) VALUES ($4)
+             ), ev AS (
+                 INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)
+             )
+             UPDATE public.channels SET last_seq = $2 WHERE id = $1",
+        )
+        .bind(channel_id)
+        .bind(seq)
+        .bind(&event_payload)
+        .bind(message_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+        crate::push::wake();
+    } else {
+        sqlx::query(
+            "WITH ev AS (
+                 INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)
+             )
+             UPDATE public.channels SET last_seq = $2 WHERE id = $1",
+        )
+        .bind(channel_id)
+        .bind(seq)
+        .bind(&event_payload)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     }
-    sqlx::query(
-        "WITH event AS (
-             INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)
-         )
-         UPDATE public.channels SET last_seq = $2 WHERE id = $1",
-    )
-    .bind(channel_id)
-    .bind(seq)
-    .bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload}))
-    .execute(&mut *tx)
-    .await
-    .map_err(database_error)?;
     // Sending in a DM (or broadcasting a DM thread reply) read it up to here:
     // the sender's phones follow.
     let read_by = user_id.filter(|_| advances_direct_read);
@@ -2405,8 +2441,8 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         channels.push(channel);
         seqs.push(seq);
     }
-    // Run read-only enrichment lookups concurrently off the locked transaction
-    // so `FOR UPDATE` row locks are held for fewer round-trips.
+    // Enrich people, reply attachments, and retired assets concurrently on the
+    // pool (matching `chat::deliver` and `gateway::replay`).
     if assets::has_reply_references(&events) {
         let (pictures, replies) = tokio::try_join!(
             crate::pictures::load_people(&chat.pool, &events),
@@ -2415,19 +2451,19 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         .map_err(|_| ())?;
         crate::pictures::apply_people(&mut events, &pictures);
         assets::apply_reply_attachments(&mut events, &replies);
+        // An event committed before a later edit replaced its files never hands
+        // them out, including to gateways that do not conceal replays yet.
         assets::conceal_retired(&chat.pool, &mut events)
             .await
             .map_err(|_| ())?;
     } else {
-        let (pictures, retired) =
-            tokio::try_join!(crate::pictures::load_people(&chat.pool, &events), async {
-                assets::load_deleted(&chat.pool, &events)
-                    .await
-                    .map_err(|_| sqlx::Error::Protocol("asset lookup failed".into()))
-            },)
-            .map_err(|_| ())?;
+        let (pictures, retired) = tokio::try_join!(
+            crate::pictures::load_people(&chat.pool, &events),
+            assets::load_retired(&chat.pool, &events),
+        )
+        .map_err(|_| ())?;
         crate::pictures::apply_people(&mut events, &pictures);
-        assets::apply_deleted(&mut events, &retired);
+        assets::apply_retired(&mut events, &retired);
     }
     for event in events {
         let topic = format!("{TOPIC}:{}", event["channelId"].as_str().ok_or(())?);

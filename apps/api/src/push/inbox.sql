@@ -63,6 +63,15 @@ FROM public.thread_subscriptions ts
 JOIN public.messages root ON root.id=ts.thread_root_id
 WHERE ts.user_id=$1 AND ts.state='following' AND root.channel_id IN (SELECT id FROM visible WHERE joined)
 
+-- section: me
+SELECT external_id FROM public.users WHERE id=$1
+
+-- section: my_roles
+SELECT smr.space_id, sr.external_id
+FROM public.space_member_roles smr
+JOIN public.space_roles sr ON sr.id=smr.role_id
+WHERE smr.user_id=$1 AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
+
 -- section: message_activity
 SELECT 'm:' || m.id AS id,
     CASE WHEN mention.mentioned THEN 'mention' WHEN m.thread_root_id IS NOT NULL THEN 'reply' ELSE 'message' END AS kind,
@@ -73,23 +82,22 @@ SELECT 'm:' || m.id AS id,
 FROM visible v
 {messages}
 JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
+LEFT JOIN me ON true
 LEFT JOIN public.thread_reads tr ON tr.thread_root_id=m.thread_root_id AND tr.user_id=$1
 LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=m.thread_root_id AND ts.user_id=$1
 CROSS JOIN LATERAL (SELECT COALESCE(m.forward_source_id IS NULL AND (
     (m.payload->'content'->'mentions' IS NOT NULL AND (
-        m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',(SELECT external_id FROM public.users WHERE id=$1)))
+        m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',me.external_id))
         OR (v.space_id IS NOT NULL AND EXISTS(
-            SELECT 1 FROM public.space_member_roles smr
-            JOIN public.space_roles sr ON sr.id=smr.role_id
-            WHERE smr.space_id=v.space_id AND smr.user_id=$1
-              AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
-              AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',sr.external_id))
+            SELECT 1 FROM my_roles mr
+            WHERE mr.space_id=v.space_id
+              AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id))
         ))
         OR (v.joined AND (m.thread_root_id IS NULL OR m.broadcast) AND (
             m.payload->'content'->'mentions' @> '[{"type":"everyone"}]'::jsonb
             OR m.payload->'content'->'mentions' @> '[{"type":"here"}]'::jsonb))
     ))
-    OR m.payload->'replyTo'->'author'->>'id'=(SELECT external_id FROM public.users WHERE id=$1)),false) AS mentioned) mention
+    OR m.payload->'replyTo'->'author'->>'id'=me.external_id),false) AS mentioned) mention
 CROSS JOIN LATERAL (SELECT m.thread_root_id IS NOT NULL AND v.joined AND COALESCE(ts.state, 'default') <> 'muted' AND (
     ts.state = 'following'
     OR EXISTS(SELECT 1 FROM public.messages p

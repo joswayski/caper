@@ -727,17 +727,20 @@ async fn resolve_users(
 ) -> Result<Vec<(i64, String)>, ApiError> {
     let lowered: Vec<String> = selectors.iter().map(|s| s.to_ascii_lowercase()).collect();
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, external_id
-         FROM public.users
-         WHERE deleted_at IS NULL
-           AND (
-               lower(external_id) = ANY($1)
-               OR lower(username) = ANY($1)
-               OR lower(display_name) = ANY($1)
-           )
+        "SELECT id, external_id FROM (
+             SELECT id, external_id FROM public.users
+             WHERE deleted_at IS NULL AND username = ANY($1)
+             UNION
+             SELECT id, external_id FROM public.users
+             WHERE deleted_at IS NULL AND external_id = ANY($2)
+             UNION
+             SELECT id, external_id FROM public.users
+             WHERE deleted_at IS NULL AND display_name IS NOT NULL AND lower(display_name) = ANY($1)
+         ) matched
          LIMIT 50",
     )
     .bind(&lowered)
+    .bind(selectors)
     .fetch_all(pool)
     .await
     .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "search unavailable"))?;

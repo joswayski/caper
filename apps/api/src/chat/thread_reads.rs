@@ -20,23 +20,33 @@ async fn user(pool: &PgPool, headers: &HeaderMap) -> Result<i64, ApiError> {
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))
 }
 
+async fn session_channel_access(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    channel: &str,
+) -> Result<(i64, i64), ApiError> {
+    let token = account_token(headers)
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))?;
+    let hash = Sha256::digest(token.as_bytes());
+    let (user, access) =
+        crate::spaces::session_token_channel_access(pool, hash.as_slice(), channel)
+            .await
+            .map_err(|error| match error.status {
+                StatusCode::NOT_FOUND => ApiError::new(StatusCode::NOT_FOUND, "channel not found"),
+                _ => error,
+            })?;
+    Ok((user, access.id))
+}
+
 async fn list(
     State(state): State<AppState>,
     Path(channel): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = &enabled(&state)?.pool;
-    let user = user(pool, &headers).await?;
-    // The same read access the channel lock checks, without holding the
-    // channel against senders for the whole aggregation: a summary needs no
-    // cursor consistent with history.
-    let channel = crate::spaces::channel_access(pool, &channel, Some(user))
-        .await
-        .map_err(|error| match error.status {
-            StatusCode::NOT_FOUND => ApiError::new(StatusCode::NOT_FOUND, "channel not found"),
-            _ => error,
-        })?
-        .id;
+    // Resolve the session and check read access in one round trip, without
+    // holding the channel against senders for the whole aggregation.
+    let (user, channel) = session_channel_access(pool, &headers, &channel).await?;
     // Only threads the reader started or replied in count, so start from the
     // reader's own messages in this channel (a root is its own thread) rather
     // than every reply the channel ever had. Each thread then reads its
@@ -157,14 +167,7 @@ async fn get_subscription(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let pool = &enabled(&state)?.pool;
-    let user = user(pool, &headers).await?;
-    let channel_id = crate::spaces::channel_access(pool, &channel, Some(user))
-        .await
-        .map_err(|error| match error.status {
-            StatusCode::NOT_FOUND => ApiError::new(StatusCode::NOT_FOUND, "channel not found"),
-            _ => error,
-        })?
-        .id;
+    let (user, channel_id) = session_channel_access(pool, &headers, &channel).await?;
     let row: Option<(Option<String>, bool)> = sqlx::query_as(
         "SELECT ts.state,
                 (EXISTS(SELECT 1 FROM public.messages p

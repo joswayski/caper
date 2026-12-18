@@ -20,6 +20,8 @@ struct Sections {
     visible: &'static str,
     visible_dms: &'static str,
     my_threads: &'static str,
+    me: &'static str,
+    my_roles: &'static str,
     message_activity: &'static str,
     mine: &'static str,
     reaction_activity: &'static str,
@@ -42,6 +44,8 @@ fn sections() -> Sections {
         visible: section("visible"),
         visible_dms: section("visible_dms"),
         my_threads: section("my_threads"),
+        me: section("me"),
+        my_roles: section("my_roles"),
         message_activity: section("message_activity"),
         mine: section("mine"),
         reaction_activity: section("reaction_activity"),
@@ -93,6 +97,8 @@ fn sources(scope: Scope) -> String {
     if scope == Scope::Unread {
         ctes.push(format!("my_threads AS (\n{}\n)", s.my_threads));
     }
+    ctes.push(format!("me AS MATERIALIZED (\n{}\n)", s.me));
+    ctes.push(format!("my_roles AS MATERIALIZED (\n{}\n)", s.my_roles));
     ctes.push(format!(
         "message_activity AS (\n{}\n)",
         s.message_activity
@@ -151,6 +157,8 @@ fn list_sql(unread: bool, filter: Filter) -> String {
         ctes.push(format!("my_threads AS (\n{}\n)", s.my_threads));
     }
     if needs_messages {
+        ctes.push(format!("me AS MATERIALIZED (\n{}\n)", s.me));
+        ctes.push(format!("my_roles AS MATERIALIZED (\n{}\n)", s.my_roles));
         let messages = if unread {
             UNREAD_MESSAGES
         } else {

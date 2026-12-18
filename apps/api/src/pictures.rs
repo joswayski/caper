@@ -778,9 +778,9 @@ pub(crate) fn apply_people(values: &mut [Value], people: &People) {
     }
 }
 
-/// `enrich_people` without its query, for a payload whose only person is `id`
-/// and whose current state the caller already read. Returns false, leaving
-/// `value` untouched, when it names anyone else.
+/// `load_people` + `apply_people` without its query, for a payload whose only
+/// person is `id` and whose current state the caller already read. Returns
+/// false, leaving `value` untouched, when it names anyone else.
 pub(crate) fn enrich_known(value: &mut Value, id: &str, current: Current) -> bool {
     let mut others = false;
     people(value, &mut |found| others |= found != id);

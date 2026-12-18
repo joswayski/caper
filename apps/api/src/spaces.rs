@@ -255,6 +255,47 @@ pub(crate) async fn session_channel_access_info(
     Ok((row.0, access))
 }
 
+/// Resolves an account session token and checks read access to `channel` in one
+/// round trip, returning `(user_id, channel_access)`. Returns `401 unauthorized`
+/// when the session is invalid and `404` when the channel is not accessible.
+pub(crate) async fn session_token_channel_access(
+    pool: &PgPool,
+    token_hash: &[u8],
+    channel: &str,
+) -> Result<(i64, ChannelAccess), ApiError> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT u.id, access.id, access.last_seq, access.space_id
+             FROM public.account_sessions a
+             JOIN public.users u ON u.id = a.user_id
+             LEFT JOIN LATERAL ({}) AS access(id, last_seq, space_id) ON true
+             WHERE a.token_hash = $2 AND a.revoked_at IS NULL AND a.expires_at > now()
+               AND u.deleted_at IS NULL AND u.username IS NOT NULL AND u.display_name IS NOT NULL",
+            channel_access_sql!().replace("$2", "u.id")
+        )
+    });
+    type SessionChannelRow = (i64, Option<i64>, Option<i64>, Option<i64>);
+    let row: Option<SessionChannelRow> = sqlx::query_as(&SQL)
+        .bind(channel)
+        .bind(token_hash)
+        .bind(false)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    let Some((user_id, id, last_seq, space_id)) = row else {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized"));
+    };
+    let access = id
+        .zip(last_seq)
+        .map(|(id, last_seq)| ChannelAccess {
+            id,
+            last_seq,
+            space_id,
+        })
+        .ok_or_else(not_found)?;
+    Ok((user_id, access))
+}
+
 /// `session_channel_access_info` for many (session, user) pairs at once, in
 /// one round trip: a durable chat event rechecks every subscriber on a pod.
 /// The results follow the order of `subscribers`.
@@ -987,24 +1028,103 @@ async fn get_space(
     .map_err(database_error)?
     .ok_or_else(not_found)?;
     let space_id = row.0;
+    let space_bits = row.7;
     let user_id = principal.user.id;
     let channels_fut = async {
-        let rows = sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
-            "SELECT c.external_id,s.external_id,c.name,c.private,
-             EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
-             {CHANNEL_CATEGORY},p.bits
-             FROM public.channels c
-             JOIN public.spaces s ON s.id=c.space_id
-             -- OFFSET 0 keeps the planner from calling the function twice per row.
-             CROSS JOIN LATERAL (SELECT public.channel_permissions(c.id,$2) AS bits OFFSET 0) p
-             WHERE c.space_id=$1 AND c.deleted_at IS NULL AND p.bits&1<>0
-             ORDER BY c.id",
-        ))
-        .bind(space_id)
-        .bind(user_id)
-        .fetch_all(pool)
-        .await
-        .map_err(database_error)?;
+        // Reuse the space permissions already computed above instead of calling
+        // `public.channel_permissions()` (and `space_permissions()`) per channel.
+        // Administrators hold every channel permission directly; non-admins
+        // resolve @everyone/role/member overwrites and private grants set-wise
+        // with the exact same bitmask formula as `public.channel_permissions`.
+        let rows = if (space_bits & permissions::ADMINISTRATOR) != 0 && (space_bits & 1) != 0 {
+            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
+                "SELECT c.external_id,s.external_id,c.name,c.private,
+                 EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
+                 {CHANNEL_CATEGORY},$3::bigint
+                 FROM public.channels c
+                 JOIN public.spaces s ON s.id=c.space_id
+                 WHERE c.space_id=$1 AND c.deleted_at IS NULL
+                 ORDER BY c.id",
+            ))
+            .bind(space_id)
+            .bind(user_id)
+            .bind(space_bits)
+            .fetch_all(pool)
+            .await
+            .map_err(database_error)?
+        } else {
+            sqlx::query_as::<_, (String, String, String, bool, bool, Option<String>, i64)>(&format!(
+                "WITH space_channels AS (
+                     SELECT c.id,c.external_id,c.space_id,c.name,c.private,c.category_id
+                     FROM public.channels c
+                     WHERE c.space_id=$1 AND c.deleted_at IS NULL
+                 ), my_roles AS (
+                     SELECT mr.role_id
+                     FROM public.space_member_roles mr
+                     JOIN public.space_roles r ON r.id=mr.role_id AND NOT r.everyone AND r.deleted_at IS NULL
+                     WHERE mr.space_id=$1 AND mr.user_id=$2 AND mr.deleted_at IS NULL
+                 ), everyone_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0) AS allow, COALESCE(max(o.deny), 0) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id=o.channel_id
+                     JOIN public.space_roles r ON r.id=o.role_id AND r.everyone AND r.deleted_at IS NULL
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), role_ow AS (
+                     SELECT o.channel_id, COALESCE(bit_or(o.allow), 0) AS allow, COALESCE(bit_or(o.deny), 0) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id=o.channel_id
+                     JOIN my_roles mr ON mr.role_id=o.role_id
+                     WHERE o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), member_ow AS (
+                     SELECT o.channel_id, COALESCE(max(o.allow), 0) AS allow, COALESCE(max(o.deny), 0) AS deny
+                     FROM public.channel_overwrites o
+                     JOIN space_channels c ON c.id=o.channel_id
+                     WHERE o.user_id=$2 AND o.deleted_at IS NULL
+                     GROUP BY o.channel_id
+                 ), private_grants AS (
+                     SELECT DISTINCT cm.channel_id
+                     FROM public.channel_members cm
+                     JOIN space_channels c ON c.id=cm.channel_id AND c.private
+                     WHERE cm.user_id=$2 AND cm.deleted_at IS NULL
+                 ), resolved AS (
+                     SELECT c.id,c.external_id,c.space_id,c.name,c.private,c.category_id,
+                            CASE
+                                WHEN f.bits & 1 = 0 THEN 0::bigint
+                                WHEN f.bits & 2 = 0 THEN f.bits & ~20::bigint
+                                ELSE f.bits
+                            END AS bits
+                     FROM space_channels c
+                     LEFT JOIN everyone_ow e ON e.channel_id=c.id
+                     LEFT JOIN role_ow ro ON ro.channel_id=c.id
+                     LEFT JOIN member_ow mo ON mo.channel_id=c.id
+                     LEFT JOIN private_grants pg ON pg.channel_id=c.id
+                     CROSS JOIN LATERAL (
+                         SELECT ((((( $3::bigint & ~(COALESCE(e.deny, 0) | CASE WHEN c.private THEN 1::bigint ELSE 0::bigint END))
+                                    | COALESCE(e.allow, 0))
+                                   & ~COALESCE(ro.deny, 0))
+                                  | COALESCE(ro.allow, 0))
+                                 & ~COALESCE(mo.deny, 0))
+                                | COALESCE(mo.allow, 0)
+                                | CASE WHEN pg.channel_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END AS bits
+                     ) f
+                 )
+                 SELECT c.external_id,s.external_id,c.name,c.private,
+                 EXISTS(SELECT 1 FROM public.channel_joins WHERE channel_id=c.id AND user_id=$2 AND deleted_at IS NULL),
+                 {CHANNEL_CATEGORY},c.bits
+                 FROM resolved c
+                 JOIN public.spaces s ON s.id=c.space_id
+                 WHERE c.bits & 1 <> 0
+                 ORDER BY c.id",
+            ))
+            .bind(space_id)
+            .bind(user_id)
+            .bind(space_bits)
+            .fetch_all(pool)
+            .await
+            .map_err(database_error)?
+        };
         Ok::<Vec<Channel>, ApiError>(
             rows.into_iter()
                 .map(

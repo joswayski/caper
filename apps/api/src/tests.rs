@@ -4439,3 +4439,164 @@ async fn caper_squishes_track_global_and_per_account_totals(pool: sqlx::PgPool) 
         ])
     );
 }
+
+#[tokio::test]
+async fn compression_layer_runs_after_picture_signing_and_skips_sse() {
+    let picture = "a".repeat(crate::pictures::ID_LENGTH);
+    let picture_for_route = picture.clone();
+    let test_routes = Router::new()
+        .route(
+            "/_test/picture",
+            get(move || {
+                let picture = picture_for_route.clone();
+                async move {
+                    // Exceed the 1 KiB compression threshold so gzip/br activates.
+                    Json(json!({
+                        "account": {"id": "me", "avatarId": 1, "avatarAsset": picture},
+                        "padding": "0123456789abcdef".repeat(80),
+                    }))
+                }
+            }),
+        )
+        .route("/_test/small", get(|| async { Json(json!({"ok": true})) }))
+        .route(
+            "/_test/sse",
+            get(|| async {
+                Sse::new(stream::iter([Ok::<_, std::convert::Infallible>(
+                    Event::default().data("hello".repeat(256)),
+                )]))
+            }),
+        );
+
+    let lazy_pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1/unused").unwrap();
+    let lazy_broker = redis::Client::open("redis://127.0.0.1/").unwrap();
+    let mut chat = crate::chat::Chat::new(lazy_pool, lazy_broker);
+    chat.cdn = Some(Arc::new(crate::assets::CdnSigner::new(
+        "https://cdn.test".into(),
+        vec![7; 32],
+    )));
+    let mut signed_state = AppState::new(Config::test(false), Arc::new(Mock::new()));
+    signed_state.chat = Some(chat);
+
+    let unsigned_state = AppState::new(Config::test(false), Arc::new(Mock::new()));
+
+    let signed_app = app_router(signed_state, test_routes.clone());
+    let unsigned_app = app_router(unsigned_state, test_routes);
+
+    // 1. Uncompressed response gets picture URLs signed by `sign_picture_urls`.
+    let plain = signed_app
+        .clone()
+        .oneshot(Request::get("/_test/picture").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), StatusCode::OK);
+    assert!(plain.headers().get("content-encoding").is_none());
+    let plain_body: Value =
+        serde_json::from_slice(&to_bytes(plain.into_body(), 65536).await.unwrap()).unwrap();
+    assert!(
+        plain_body["account"]["avatarUrl"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://cdn.test/assets/")),
+        "expected signed avatarUrl in {plain_body}"
+    );
+
+    // 2. Gzip response compresses AFTER `sign_picture_urls` signs the uncompressed body.
+    let gzip_signed = signed_app
+        .clone()
+        .oneshot(
+            Request::get("/_test/picture")
+                .header("accept-encoding", "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gzip_signed.status(), StatusCode::OK);
+    assert_eq!(
+        gzip_signed
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let gzip_signed_bytes = to_bytes(gzip_signed.into_body(), 65536).await.unwrap();
+    assert_eq!(&gzip_signed_bytes[..2], &[0x1f, 0x8b]);
+
+    let gzip_unsigned = unsigned_app
+        .oneshot(
+            Request::get("/_test/picture")
+                .header("accept-encoding", "gzip")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let gzip_unsigned_bytes = to_bytes(gzip_unsigned.into_body(), 65536).await.unwrap();
+    // Adding the signed avatarUrl changes the compressed payload length (proving
+    // `sign_picture_urls` saw the uncompressed JSON before gzip ran).
+    assert!(
+        gzip_signed_bytes.len() > gzip_unsigned_bytes.len(),
+        "signed gzip ({}) should include signed avatarUrl compared to unsigned gzip ({})",
+        gzip_signed_bytes.len(),
+        gzip_unsigned_bytes.len()
+    );
+
+    // 3. Brotli compression works when requested on payloads > 1 KiB.
+    let br_response = signed_app
+        .clone()
+        .oneshot(
+            Request::get("/api/limits")
+                .header("accept-encoding", "br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(br_response.status(), StatusCode::OK);
+    assert_eq!(
+        br_response
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("br")
+    );
+
+    // 4. Small responses (<= 1 KiB) skip compression.
+    let small = signed_app
+        .clone()
+        .oneshot(
+            Request::get("/_test/small")
+                .header("accept-encoding", "gzip, br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(small.status(), StatusCode::OK);
+    assert!(
+        small.headers().get("content-encoding").is_none(),
+        "small responses (<= 1 KiB) should not be compressed"
+    );
+
+    // 5. SSE (`text/event-stream`) must remain uncompressed.
+    let sse = signed_app
+        .oneshot(
+            Request::get("/_test/sse")
+                .header("accept-encoding", "gzip, br")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse.status(), StatusCode::OK);
+    assert!(
+        sse.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("text/event-stream"))
+    );
+    assert!(
+        sse.headers().get("content-encoding").is_none(),
+        "SSE responses must not be compressed"
+    );
+}
