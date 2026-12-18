@@ -54,7 +54,7 @@ impl ProcessedVoice {
         }
     }
 
-    /// RNNoise alone: unit tests run without the ONNX Runtime library.
+    /// RNNoise alone, which keeps unit tests fast.
     #[cfg(test)]
     pub(crate) fn rnnoise() -> Self {
         Self {
@@ -72,8 +72,8 @@ impl ProcessedVoice {
         self.diagnostics
     }
 
-    /// Resets recurrent denoiser and contour state so an already-loaded ONNX
-    /// session can be reused on a new clip or gain without reloading the model.
+    /// Resets recurrent denoiser and contour state so an already-compiled
+    /// model can be reused on a new clip or gain without reloading the model.
     pub fn reset(&mut self) {
         self.contour = VoiceProcessor::default();
         self.lag_debt_us = 0;

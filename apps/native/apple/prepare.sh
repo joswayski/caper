@@ -19,61 +19,10 @@ for file in Figtree-Regular.ttf Figtree-Medium.ttf Figtree-Bold.ttf Figtree-Blac
 done
 cp "$REPO/shared/fonts/OFL.txt" "$FONT_RESOURCES/Fonts-OFL.txt"
 
-# Native CPU inference runs from the app bundle, never a runtime network fetch.
-# Keep the exact ORT headers and macOS binaries from the same release: Microsoft's
-# 1.23.2 NuGet package, whose arm64 and x86_64 dylibs are joined into one
-# universal library. The license and notices are the copies vendored for web.
-ORT_NAME=onnxruntime-osx-universal2-1.23.2
-ORT_DIR="$ROOT/.build/$ORT_NAME"
-ORT_ARCHIVE="$ROOT/.build/microsoft.ml.onnxruntime.1.23.2.nupkg"
-ORT_SHA=25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a
-ORT_NOTICES="$REPO/apps/web/public/audio/dpdfnet8-v2"
-if [[ ! -f "$ORT_DIR/lib/libonnxruntime.1.23.2.dylib" ]]; then
-  mkdir -p "$ROOT/.build"
-  curl -fLsS --retry 6 --retry-delay 5 --retry-all-errors 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg' -o "$ORT_ARCHIVE"
-  echo "$ORT_SHA  $ORT_ARCHIVE" | shasum -a 256 -c -
-  rm -rf "$ORT_DIR" "$ORT_DIR.unpack"
-  unzip -q "$ORT_ARCHIVE" 'runtimes/osx-*/native/libonnxruntime.dylib' 'build/native/include/*' -d "$ORT_DIR.unpack"
-  echo "d306d2bc768540766c7ed8a1e0ff05d2870c77a934ebeee4a7bafa1b732ef299  $ORT_DIR.unpack/runtimes/osx-arm64/native/libonnxruntime.dylib" | shasum -a 256 -c -
-  echo "8c9c78de65ea3786f987c0d980e9c1b13a3a5fbc6b3e2965ba05b450e6e4c054  $ORT_DIR.unpack/runtimes/osx-x64/native/libonnxruntime.dylib" | shasum -a 256 -c -
-  mkdir -p "$ORT_DIR/lib"
-  mv "$ORT_DIR.unpack/build/native/include" "$ORT_DIR/include"
-  lipo -create "$ORT_DIR.unpack/runtimes/osx-arm64/native/libonnxruntime.dylib" \
-    "$ORT_DIR.unpack/runtimes/osx-x64/native/libonnxruntime.dylib" -output "$ORT_DIR/lib/libonnxruntime.1.23.2.dylib"
-  rm -rf "$ORT_DIR.unpack"
-fi
-cp "$ORT_NOTICES/ORT-LICENSE" "$ORT_DIR/LICENSE"
-cp "$ORT_NOTICES/ORT-ThirdPartyNotices.txt" "$ORT_DIR/ThirdPartyNotices.txt"
-test -f "$ORT_DIR/include/onnxruntime_cxx_api.h"
-test -f "$ORT_DIR/LICENSE"
-test -f "$ORT_DIR/ThirdPartyNotices.txt"
+# Native CPU inference runs from the app bundle, never a runtime network fetch:
+# the DPDFNet model below and Caper's own engine in CaperMobile.xcframework.
 test "$(shasum -a 256 "$REPO/apps/web/public/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx" | cut -d ' ' -f 1)" = \
   7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631
-
-# iOS uses the static XCFramework (arm64 device, arm64/x86_64 simulator) from
-# the same pinned 1.23.2 NuGet package as macOS; Microsoft's former
-# download.onnxruntime.ai pod archive host no longer serves it. Headers come
-# from the framework itself, so they always match its binaries.
-IOS_ORT="$ROOT/.build/onnxruntime-ios-1.23.2"
-if [[ ! -f "$IOS_ORT/onnxruntime.xcframework/Info.plist" ]]; then
-  mkdir -p "$ROOT/.build"
-  if ! echo "$ORT_SHA  $ORT_ARCHIVE" | shasum -a 256 -c - >/dev/null 2>&1; then
-    curl -fLsS --retry 6 --retry-delay 5 --retry-all-errors 'https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg' -o "$ORT_ARCHIVE"
-    echo "$ORT_SHA  $ORT_ARCHIVE" | shasum -a 256 -c -
-  fi
-  rm -rf "$IOS_ORT" "$IOS_ORT.unpack"
-  unzip -q "$ORT_ARCHIVE" 'runtimes/ios/native/onnxruntime.xcframework.zip' -d "$IOS_ORT.unpack"
-  echo "60cd467b88cbe61142dd3f9f6c1e5f4e1d88e3c48a943335aea7587324d48bb6  $IOS_ORT.unpack/runtimes/ios/native/onnxruntime.xcframework.zip" | shasum -a 256 -c -
-  mkdir -p "$IOS_ORT"
-  unzip -q "$IOS_ORT.unpack/runtimes/ios/native/onnxruntime.xcframework.zip" -d "$IOS_ORT"
-  cp -R "$IOS_ORT/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/Headers" "$IOS_ORT/Headers"
-  rm -rf "$IOS_ORT.unpack"
-fi
-test -f "$IOS_ORT/Headers/onnxruntime_cxx_api.h"
-test -f "$IOS_ORT/onnxruntime.xcframework/ios-arm64/onnxruntime.framework/onnxruntime"
-test -f "$IOS_ORT/onnxruntime.xcframework/ios-arm64_x86_64-simulator/onnxruntime.framework/onnxruntime"
-cp "$ORT_NOTICES/ORT-LICENSE" "$IOS_ORT/LICENSE"
-cp "$ORT_NOTICES/ORT-ThirdPartyNotices.txt" "$IOS_ORT/ThirdPartyNotices.txt"
 
 # The native RNNoise fallback is built from exact upstream C sources and its
 # matching model. Neither engine downloads code or weights when the app runs.

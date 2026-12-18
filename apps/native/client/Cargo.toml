@@ -33,7 +33,8 @@ keyring = { version = "3.6.3", default-features = false }
 libwebp-sys = { version = "=0.14.4", default-features = false, features = ["std"] }
 libwebrtc = { path = "../desktop/voice-spike/vendor/libwebrtc" }
 nnnoiseless = { version = "=0.5.2", default-features = false }
-ort = { version = "=2.0.0-rc.11", default-features = false, features = ["load-dynamic"] }
+# DPDFNet inference without ONNX Runtime (../denoise).
+caper-denoise = { path = "../denoise" }
 png = "0.18"
 rav1e = { version = "=0.8.1", default-features = false, features = ["threading"] }
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }

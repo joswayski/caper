@@ -18,8 +18,7 @@ class LinuxInstallTests(unittest.TestCase):
             installer = Path(__file__).resolve().parents[1] / "apps/native/linux/install.sh"
             shutil.copy(installer, stage / "install.sh")
             (stage / "lib/caper-linux").write_text('#!/bin/sh\nprintf launched > "$LAUNCH_MARKER"\n')
-            for name in ("ffmpeg", "libonnxruntime.so.1.23.2"):
-                (stage / "lib" / name).touch()
+            (stage / "lib/ffmpeg").touch()
             (stage / "share/chat.caper.linux.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
             (stage / "share/chat.caper.linux.desktop").write_text(
                 "[Desktop Entry]\nType=Application\nName=Caper test\nExec=caper-linux\n"

@@ -1871,7 +1871,7 @@ export default function Call({
   }, [keepWarm, mediaRoot]);
   useEffect(() => () => stopVoiceWarm(), []);
   /** The pointer or focus is on Join itself: also initialize the noise model.
-   * It holds about 110 MB, so it is not kept while nobody is joining. */
+   * It holds about 60 MB, so it is not kept while nobody is joining. */
   const prepareJoin = (channelId?: string) => {
     if (available === true && engaged) clientRef.current?.prepareMicrophone();
     prepareChannel(channelId);

@@ -21,6 +21,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 jni = ["dep:jni-sys"]
 
 [dependencies]
+# DPDFNet noise suppression without ONNX Runtime (src/denoise.rs).
+caper-denoise = { path = "../denoise" }
 jni-sys = { version = "=0.3.0", optional = true }
 # shared/messages/formatting.rs derives Deserialize for its contract tests.
 serde = { version = "1.0", features = ["derive"] }

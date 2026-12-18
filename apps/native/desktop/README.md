@@ -73,10 +73,6 @@ Only the `caper-web-player` helper (beside the app in the archive,
 `/usr/lib/caper-desktop/` in the `.deb`) links GTK 3 and WebKitGTK; `build.sh`
 fails if `caper-desktop` does.
 
-Linux packages carry the native ONNX Runtime and its licenses. Windows also
-stages the four Microsoft-signed app-local VC++ DLLs that ONNX Runtime imports,
-taken from the active Visual Studio toolchain (not hash-pinned).
-
 Run the unpacked binary, or `sudo apt install ./Caper-linux-x64.deb`. The
 production endpoint is `https://caper.chat`; development may use
 `--api-url http://localhost:PORT` or `CAPER_API_URL`. Plain HTTP is rejected
@@ -86,7 +82,8 @@ for non-loopback hosts.
 
 Live input and local comparison run gain → bundled DPDFNet-8 HR (or RNNoise) →
 voice contour. Natural replay is post-gain/post-denoise; enhanced replay adds
-the contour. The model and native ONNX Runtime 1.23.2 match the web assets. The
+the contour. The model is the web's asset, run by Caper's own engine
+(`apps/native/denoise`), which every client shares. The
 contour approximates the browser filters/compressor, not bit-for-bit Web Audio.
 Playback gain uses WebRTC's software track volume, not system volume. A missing
 saved device fails explicitly rather than opening another microphone.

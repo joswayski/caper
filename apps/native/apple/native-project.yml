@@ -13,10 +13,6 @@ targets:
       - target: CaperCoreMacOS
       - target: CaperRTCBridge
         embed: true
-      - framework: .build/onnxruntime-osx-universal2-1.23.2/lib/libonnxruntime.1.23.2.dylib
-        link: false
-        embed: true
-        codeSign: true
       - package: WebRTC
         product: WebRTC
     info:
@@ -53,10 +49,6 @@ targets:
     dependencies:
       - target: CaperCoreMacOS
       - target: CaperRTCBridge
-      - framework: .build/onnxruntime-osx-universal2-1.23.2/lib/libonnxruntime.1.23.2.dylib
-        link: false
-        embed: true
-        codeSign: true
       - package: WebRTC
         product: WebRTC
     settings:

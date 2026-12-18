@@ -4250,15 +4250,16 @@ A 502 without that header may come from ingress or an older image.
 
 ## Join startup and preparation
 
-The enabled channel screen downloads the DPDFNet-8 model and runtime (about
-27 MB) into the browser's HTTP cache (`<link rel="prefetch">`; where prefetch is
+The enabled channel screen downloads the DPDFNet-8 model and engine (about
+15 MB) into the browser's HTTP cache (`<link rel="prefetch">`; where prefetch is
 unsupported, a fetch whose body is read and dropped). Nothing is compiled or kept
 in the page. The homepage does not start this work.
 
 One DPDFNet-8 worker starts when someone reaches for a capture: the pointer or
-keyboard focus on a Join button, or on the composer's microphone. It initializes
-ONNX inference from the cached files, runs a synthetic warm-up, then starts its
-live state fresh. An initialized worker holds about 110 MB, so one that no
+keyboard focus on a Join button, or on the composer's microphone. It loads the
+engine and model from the cached files, runs four silent warm-up hops (the
+browser optimizes the engine's code over its first few), then resets to a fresh
+live state. An initialized worker holds about 60 MB, so one that no
 capture takes stops 30 seconds after the last such request (`SPARE_IDLE_MS`), as
 does the one prepared after leaving a call. Preparation never requests
 microphone permission, captures audio, creates an AudioContext, provisions an SFU
@@ -4514,11 +4515,42 @@ noise suppression off) → input gain → 48 kHz mono DPDFNet → voice processi
 MediaStream track → WebRTC Opus sender → Cloudflare SFU. There is no external
 denoising API, license server, per-minute inference fee or raw-audio upload.
 
-The model and runtime (~27 MB) are vendored and served from `/audio/dpdfnet8-v2/`,
-versioned and cached as immutable, included by the web build. License notices,
-provenance and checksums are in the adjacent README. A test checks the shipped
-runtime's size, SHA-256 and WASM validity. Changed `/audio` assets must use new
-file names.
+The model (14.9 MB) is vendored in `/audio/dpdfnet8-v2/` and the engine (0.24 MB
+of WebAssembly with SIMD, plus its worker) in `/audio/dpdfnet-engine-v1/`, both
+versioned, cached as immutable and included by the web build. License notices,
+provenance, checksums and the engine's rebuild command are in the adjacent
+READMEs. Changed `/audio` assets must use new file names.
+
+### One DPDFNet engine on every client
+
+Every client runs the DPDFNet models on Caper's own inference engine,
+`apps/native/denoise` (Rust, no dependencies): the desktop apps link it through
+the client crate, Android and iOS/macOS through `apps/native/mobile`'s
+`CaperDpdfnet*` C functions, and the web as `dpdfnet-engine-v1/caper_denoise.wasm`.
+No client ships ONNX Runtime. The engine parses the unchanged ONNX files, compiles
+the graph once into a fixed list of kernels over preallocated buffers (only the
+operators these two models use; any other model is rejected at load) and wraps it
+in the 48 kHz streaming STFT. A hop allocates nothing. Compiling takes about
+40 ms on a desktop and holds about 30 MB; each capture gets its own recurrent
+state. Desktop keeps the compiled model for a minute after the last capture ends,
+so channel switches and the mic test reuse it; Android and Apple compile per
+capture and free it with the capture, and each web worker owns one. Kernels are
+plain Rust that compilers vectorize for SSE, AVX2 (chosen at run time on x86-64)
+and WebAssembly SIMD, with explicit NEON for the matrix products on AArch64;
+32-bit ARM runs them on scalar VFP because Rust has no stable ARM32 NEON yet.
+
+Output must stay within half a 16-bit step of ONNX Runtime 1.23.2 (CPU, one
+thread, all graph optimizations) on every sample: capture leaves the device as
+16-bit PCM and then Opus, so a smaller difference moves a sent sample by at most
+one 16-bit step, if at all.
+`cargo test` in `apps/native/denoise` checks both models against ONNX Runtime's
+output for a VoiceBank+DEMAND clip of speech in noise (`tests/data`, regenerated
+by `tests/data/reference.py` in the locked `audio` uv group), and the web test
+checks the shipped WebAssembly against the same reference. CI fails when the
+committed WebAssembly differs from a fresh build. `examples/parity.rs` denoises
+raw PCM and reports per-hop timing, and `examples/nodes.rs` dumps any
+intermediate tensor for comparison with ONNX Runtime when a model changes;
+`CAPER_DENOISE_BASELINE=1` forces the non-AVX2 path on x86-64.
 
 ### iPhone and iPad audio routes
 
@@ -4553,7 +4585,7 @@ and follows the silent switch. Every microphone capture sets `"auto"` before
 | DeepFilterNet gentle | 12 dB limit, retaining about 25% original amplitude; more voice **and noise** return. |
 | DeepFilterNet strong | Original 40 dB limit, retaining about 1% original amplitude. |
 | RNNoise | Independent lightweight 48 kHz neural model, 3.6 MB same-origin download. No VAD gating. |
-| DPDFNet-8 HR (default) | 48 kHz model; approximately 27 MB model/runtime download. Worker-based ONNX inference; substantially heavier than RNNoise. |
+| DPDFNet-8 HR (default) | 48 kHz model; approximately 15 MB model/engine download. Worker-based inference on Caper's engine; substantially heavier than RNNoise. |
 | Browser suppression | Built-in baseline retained internally; support varies by browser/device. |
 | Off | No requested noise suppression. |
 
@@ -4564,9 +4596,8 @@ the shared adapter lives at `/audio/noise-v1/`.
 
 DPDFNet-8 HR is the only in-channel filter offered. Changing a device clears the
 old mic-test recording and disables recording during initialization. Use
-`node scripts/vendor-dpdfnet.mjs 8` (or `2`) to reproduce models, metadata and
-licenses; offline authoring needs uv 0.12.23 and runs ONNX metadata export in the
-locked `audio` dependency group. The active status appears only after the processor
+`node scripts/vendor-dpdfnet.mjs 8` (or `2`) to reproduce the models and their
+license. The active status appears only after the processor
 acknowledges initialization.
 
 Recovery order is DPDFNet-8 HR → DPDFNet-2 HR → RNNoise, for initialization
@@ -4577,7 +4608,7 @@ shared across startup and runtime; sustained backlog advances immediately.
 DPDFNet initialization is bounded to 60 seconds per attempt, RNNoise worklet
 readiness to 15 seconds (asset download 30 seconds). DPDFNet-2 HR uses the same
 48 kHz framing/DSP with its own 10.5 MB model, loaded only on fallback and reusing
-the ONNX runtime (provenance in `apps/web/public/audio/dpdfnet2-v1/README.md`). A
+the engine (provenance in `apps/web/public/audio/dpdfnet2-v1/README.md`). A
 downgrade lasts for the current capture. If every local engine fails to
 initialize, capture rejects without publishing raw audio; if fallback and browser
 suppression both fail at runtime, the status reports bypassed audio.
@@ -4606,16 +4637,16 @@ buffering; an eight-hop backlog terminates inference and starts fallback. No
 inference runs inside the AudioWorklet callback.
 
 DPDFNet provenance, checksums, licenses and reproduction are in
-`apps/web/public/audio/dpdfnet8-v2/README.md` (CEVA code/weights Apache-2.0; ONNX
-Runtime MIT). Following [upstream DPDFNet](https://github.com/ceva-ip/DPDFNet),
+`apps/web/public/audio/dpdfnet8-v2/README.md` (CEVA code/weights Apache-2.0).
+Following [upstream DPDFNet](https://github.com/ceva-ip/DPDFNet),
 keep the 960-point unnormalized FFT, 480-sample hop, Vorbis window and
 metadata-initialized recurrent normalization; do not normalize again outside the
 model or add a gate/AGC. `node scripts/test-noise-fallback.mjs <vite-url>` injects
 startup failures and stalls through the whole fallback chain;
 `node scripts/test-mic-playback.mjs <vite-url>` covers the mic-test recorder.
 
-Native clients implement their own audio and noise processing; see
-[native acceptance](#native-distribution-and-acceptance).
+Native clients implement their own audio capture and fallback around the shared
+engine; see [native acceptance](#native-distribution-and-acceptance).
 
 ## Cost and acceptance
 

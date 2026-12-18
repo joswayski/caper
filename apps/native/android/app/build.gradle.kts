@@ -51,6 +51,7 @@ val rustJniLibs = layout.buildDirectory.dir("rust-jniLibs")
 val rustHost = layout.buildDirectory.dir("rust-host")
 val rustInputs = files(
     mobileCrate.resolve("src"), mobileCrate.resolve("Cargo.toml"), mobileCrate.resolve("Cargo.lock"),
+    rootProject.file("../denoise/src"), rootProject.file("../denoise/Cargo.toml"),
     rootProject.file("../../../shared/messages"), rootProject.file("../../../shared/media"), rootProject.file("../client/src/names.rs")
 )
 
@@ -131,13 +132,11 @@ android {
             layout.buildDirectory.dir("generated/caper-fonts/assets").get().asFile.path,
             layout.buildDirectory.dir("native-inputs/assets").get().asFile.path
         )
-        jniLibs.directories += layout.buildDirectory.dir("native-inputs/ort/jni").get().asFile.path
         jniLibs.directories += rustJniLibs.get().asFile.path
         res.directories += layout.buildDirectory.dir("generated/caper-fonts/res").get().asFile.path
     }
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
-    packaging.jniLibs.pickFirsts += "**/libonnxruntime.so"
     packaging.resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -170,9 +169,11 @@ tasks.withType<Test>().configureEach {
 
 tasks.configureEach {
     if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildRustAndroid)
+    // libcaper_audio.so links libcaper_mobile.so (DPDFNet).
+    if (name.startsWith("configureCMake") || name.startsWith("buildCMake")) dependsOn(buildRustAndroid)
     if (name.startsWith("configureCMake") || name.startsWith("merge") && name.endsWith("Assets")) {
         doFirst {
-            check(file("build/native-inputs/ort/headers/onnxruntime_cxx_api.h").isFile) { "Run prepare-audio.sh before Gradle." }
+            check(file("build/native-inputs/rnnoise/src/rnnoise_data.c").isFile) { "Run prepare-audio.sh before Gradle." }
             check(file("build/native-inputs/avif/lib/arm64-v8a/libaom.a").isFile) { "Run prepare-audio.sh (which runs prepare-avif.sh) before Gradle." }
         }
     }

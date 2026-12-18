@@ -8,19 +8,19 @@ interface PreparedWorker {
 }
 
 /** How long an initialized worker nobody took stays alive after the last
- * request for it. It holds about 110 MB of the page's memory, and starting
+ * request for it. It holds about 60 MB of the page's memory, and starting
  * another from the HTTP cache takes a fraction of a second. */
 export const SPARE_IDLE_MS = 30_000;
 
 const prefetched = new Set<string>();
 
-/** Downloads the model and runtime (about 27 MB, immutable) into the browser's
+/** Downloads the engine and model (about 15 MB, immutable) into the browser's
  * HTTP cache without compiling or keeping them, once per page, so a later
  * preparation only initializes. Best effort: a failure means that preparation
  * downloads them itself. */
 export function prefetchDpdfnet() {
   if (typeof document === "undefined") return;
-  for (const url of ["/audio/dpdfnet8-v2/ort-wasm-simd-threaded.wasm", "/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx"]) {
+  for (const url of ["/audio/dpdfnet-engine-v1/caper_denoise.wasm", "/audio/dpdfnet8-v2/dpdfnet8_48khz_hr.onnx"]) {
     if (prefetched.has(url)) continue;
     prefetched.add(url);
     const link = document.createElement("link");
@@ -84,7 +84,7 @@ export class DpdfnetPreparation {
 
   /** Moves an existing prepared (or in-flight) worker out of this instance so
    * another client (e.g. after switching voice channel before join) can take
-   * ownership without terminating and recompiling the 27 MB WASM+ONNX runtime. */
+   * ownership without terminating and recompiling the engine and model. */
   detach(): PreparedWorker | undefined {
     const prepared = this.prepared;
     clearTimeout(this.idle);
@@ -122,13 +122,10 @@ export class DpdfnetPreparation {
 
   private get(): PreparedWorker {
     if (this.prepared) return this.prepared;
-    const worker = new Worker(
-      this.profile === 8 ? "/audio/dpdfnet8-v2/worker-v2.js" : "/audio/dpdfnet2-v1/worker-v2.js",
-      {
-        type: "module",
-        name: `caper-dpdfnet${this.profile}`,
-      },
-    );
+    const worker = new Worker(`/audio/dpdfnet-engine-v1/worker.js?model=${this.profile}`, {
+      type: "module",
+      name: `caper-dpdfnet${this.profile}`,
+    });
     let resolve!: () => void;
     let reject!: (error: Error) => void;
     const ready = new Promise<void>((yes, no) => {

@@ -651,8 +651,8 @@ pub struct MicTest {
     /// Gain percent used to produce `sample.natural`, so strength-only changes
     /// can skip neural denoising and re-apply only the fast voice contour.
     natural_gain_percent: Option<u16>,
-    /// Reusable denoiser session kept alive across gain changes so ONNX is
-    /// never reloaded from memory while tweaking sliders.
+    /// Reusable denoiser kept alive across gain changes so the model is
+    /// never set up again while tweaking sliders.
     processor: Option<ProcessedVoice>,
     cancel_on_drop: bool,
 }
@@ -1189,7 +1189,7 @@ impl MicTest {
         }
         self.control.set_live_recording(true)?;
         // Stream-denoise hops in parallel while recording so clicking Stop
-        // produces the comparison in ~10 ms instead of running full ONNX
+        // produces the comparison in ~10 ms instead of running full neural
         // inference offline after recording ends.
         let (stream_tx, stream_rx) = std::sync::mpsc::channel::<StreamChunk>();
         let reused_processor = self.processor.take();
@@ -2169,7 +2169,7 @@ mod tests {
                 (voice * 7_000.0) as i16
             })
             .collect();
-        // RNNoise stands in for DPDFNet-8: tests have no ONNX Runtime.
+        // RNNoise stands in for DPDFNet-8 to keep the test fast.
         let mut call = ProcessedVoice::rnnoise();
         let published: Vec<i16> = speech
             .chunks(FRAME)

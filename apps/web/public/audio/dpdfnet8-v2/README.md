@@ -1,23 +1,20 @@
-# DPDFNet-8 48 kHz HR runtime
+# DPDFNet-8 48 kHz HR
 
 CEVA Apache-2.0 model, pinned Hugging Face revision
 `dd6818d00f50c836fed43a6243ebe49116de5964`.
 SHA-256: `7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631`.
-Size: 14,857,107 bytes. Reproduce with `node scripts/vendor-dpdfnet.mjs 8`
-(Python `onnx` required). Metadata is exported from this model.
-
-The ONNX Runtime 1.23.2 WASM, DSP and worklet are vendored alongside the model.
-Runtime WASM: 11,905,541 bytes; SHA-256
-`45eaee27761ad883742a8d4b8fce1538d60ce43b51adf1726fafccc59b8c1a15`.
-Use binary-safe copies when moving WASM or ONNX files; never round-trip through
-text. Asset directories are immutable once served: a changed file gets a new
+Size: 14,857,107 bytes. Reproduce with `node scripts/vendor-dpdfnet.mjs 8`.
+Use binary-safe copies when moving ONNX files; never round-trip through text.
+Asset directories are immutable once served: a changed file gets a new
 directory version.
 
-Processing uses 48 kHz, a 960-point FFT, 480-sample hops, a Vorbis window,
-normalization initialization, and bounded-backlog bypass when the device cannot
-sustain real-time inference. Voice-page preparation initializes one unused
-worker for exclusive handoff to microphone capture. No paid API or inference
-service.
+Caper's own engine runs it (`../dpdfnet-engine-v1/`, the same code as the
+native clients); the recurrent-state initialization comes from the model's
+own metadata. The worklet here frames 48 kHz audio into 480-sample hops for
+the worker, keeps a three-hop startup reserve and bypasses on a bounded
+backlog when the device cannot sustain real-time inference. Voice-page
+preparation initializes one unused worker for exclusive handoff to microphone
+capture. No paid API or inference service.
 
 DPDFNet-8 is the preferred microphone filter. On startup failure, runtime
 failure or overload it falls back to DPDFNet-2 HR (`../dpdfnet2-v1/`), then
