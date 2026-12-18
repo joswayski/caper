@@ -543,6 +543,18 @@ async fn block_state(
     Ok((you_blocked, they_blocked || limited, pending_for_you))
 }
 
+pub(crate) fn check_interaction(
+    you_blocked: bool,
+    they_blocked: bool,
+    limited: bool,
+    reviewer: bool,
+) -> Result<(), ApiError> {
+    if limited && reviewer {
+        return Err(review_account_limited());
+    }
+    refuse_blocked(you_blocked, they_blocked || limited)
+}
+
 fn refuse_blocked(you_blocked: bool, they_blocked: bool) -> Result<(), ApiError> {
     if you_blocked {
         return Err(blocked_by_you());

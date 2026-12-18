@@ -197,24 +197,27 @@ pub(super) async fn expand_pending(workers: &Workers) -> Result<bool, ()> {
     if jobs.is_empty() {
         return Ok(false);
     }
-    for (job, message, attempts) in jobs {
-        if expand(workers, job, message, attempts).await.is_err() {
-            let delay = super::delivery::backoff(attempts);
-            let _ = sqlx::query(
-                "UPDATE public.notification_jobs SET locked_at=NULL, available_at=now()+make_interval(secs => $2)
-                 WHERE id=$1",
-            )
-            .bind(job)
-            .bind(delay.as_secs_f64())
-            .execute(&workers.pool)
-            .await;
-            tracing::warn!(
-                event_name = "notification_job_retry",
-                attempts,
-                "notification job will retry"
-            );
-        }
-    }
+    use futures_util::{StreamExt, stream};
+    stream::iter(jobs)
+        .for_each_concurrent(4, |(job, message, attempts)| async move {
+            if expand(workers, job, message, attempts).await.is_err() {
+                let delay = super::delivery::backoff(attempts);
+                let _ = sqlx::query(
+                    "UPDATE public.notification_jobs SET locked_at=NULL, available_at=now()+make_interval(secs => $2)
+                     WHERE id=$1",
+                )
+                .bind(job)
+                .bind(delay.as_secs_f64())
+                .execute(&workers.pool)
+                .await;
+                tracing::warn!(
+                    event_name = "notification_job_retry",
+                    attempts,
+                    "notification job will retry"
+                );
+            }
+        })
+        .await;
     workers.deliveries.notify_one();
     Ok(true)
 }
@@ -349,8 +352,51 @@ async fn resolve(
     // conversations that asked for them; they are also candidates there. Channels: every reader except
     // the author and anyone who blocked them; readers who haven't joined
     // hear only about messages that @mention them by name.
+    let mentions = Mentions::from(source.mentions.as_ref());
+    let need_roles = source.space_id.is_some() && !mentions.roles.is_empty();
     let candidates: Vec<Candidate> = sqlx::query_as(
-        "WITH members AS (
+        "WITH ch AS MATERIALIZED (
+             SELECT c.id, c.space_id, c.private, s.owner_id,
+                    COALESCE((SELECT r.permissions FROM public.space_roles r
+                              WHERE r.space_id = c.space_id AND r.everyone AND r.deleted_at IS NULL), 33555391::bigint) AS everyone_perms,
+                    COALESCE((SELECT max(o.allow) FROM public.channel_overwrites o
+                              JOIN public.space_roles r ON r.id = o.role_id AND r.everyone AND r.deleted_at IS NULL
+                              WHERE o.channel_id = c.id AND o.deleted_at IS NULL), 0::bigint) AS e_allow,
+                    COALESCE((SELECT max(o.deny) FROM public.channel_overwrites o
+                              JOIN public.space_roles r ON r.id = o.role_id AND r.everyone AND r.deleted_at IS NULL
+                              WHERE o.channel_id = c.id AND o.deleted_at IS NULL), 0::bigint) AS e_deny
+             FROM public.channels c
+             JOIN public.spaces s ON s.id = c.space_id
+             WHERE $2::bigint IS NOT NULL AND c.id = $1
+             LIMIT 1
+         ), member_roles AS (
+             SELECT mr.user_id,
+                    COALESCE(bit_or(r.permissions), 0::bigint) AS role_perms,
+                    COALESCE(bit_or(CASE WHEN NOT r.everyone THEN o.allow END), 0::bigint) AS ro_allow,
+                    COALESCE(bit_or(CASE WHEN NOT r.everyone THEN o.deny END), 0::bigint) AS ro_deny
+             FROM ch
+             JOIN public.space_member_roles mr ON mr.space_id = ch.space_id AND mr.deleted_at IS NULL
+             JOIN public.space_roles r ON r.id = mr.role_id AND r.deleted_at IS NULL
+             LEFT JOIN public.channel_overwrites o ON o.channel_id = ch.id AND o.role_id = mr.role_id AND o.deleted_at IS NULL
+             GROUP BY mr.user_id
+         ), member_ow AS (
+             SELECT o.user_id,
+                    COALESCE(max(o.allow), 0::bigint) AS allow,
+                    COALESCE(max(o.deny), 0::bigint) AS deny
+             FROM ch
+             JOIN public.channel_overwrites o ON o.channel_id = ch.id AND o.deleted_at IS NULL AND o.user_id IS NOT NULL
+             GROUP BY o.user_id
+         ), private_grants AS (
+             SELECT DISTINCT cm.user_id
+             FROM ch
+             JOIN public.channel_members cm ON cm.channel_id = ch.id AND cm.deleted_at IS NULL
+             WHERE ch.private
+         ), thread_authors AS MATERIALIZED (
+             SELECT DISTINCT p.user_id
+             FROM public.messages p
+             WHERE $4::bigint IS NOT NULL AND p.user_id IS NOT NULL
+               AND (p.id = $4 OR p.thread_root_id = $4)
+         ), members AS (
              SELECT u.id, true AS joined, false AS blocked FROM public.direct_conversations d
              JOIN public.users u ON u.id = CASE WHEN d.low_user_id=$3 THEN d.high_user_id ELSE d.low_user_id END
              WHERE $2::bigint IS NULL AND d.channel_id=$1 AND d.low_user_id<>d.high_user_id
@@ -377,15 +423,26 @@ async fn resolve(
                    WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL)
              UNION ALL
              SELECT u.id, EXISTS(SELECT 1 FROM public.channel_joins cj
-                 WHERE cj.channel_id=c.id AND cj.user_id=u.id AND cj.deleted_at IS NULL) AS joined,
+                 WHERE cj.channel_id=ch.id AND cj.user_id=u.id AND cj.deleted_at IS NULL) AS joined,
                  EXISTS(SELECT 1 FROM public.user_blocks b
                      WHERE b.blocker_id=u.id AND b.blocked_id=$3 AND b.deleted_at IS NULL) AS blocked
-             FROM public.channels c
-             JOIN public.spaces s ON s.id=c.space_id
-             JOIN public.space_members sm ON sm.space_id=s.id AND sm.deleted_at IS NULL
+             FROM ch
+             JOIN public.space_members sm ON sm.space_id=ch.space_id AND sm.deleted_at IS NULL
              JOIN public.users u ON u.id=sm.user_id
-             WHERE $2::bigint IS NOT NULL AND c.id=$1 AND u.deleted_at IS NULL AND u.id<>$3
-               AND public.can_view_channel(c.id,u.id)),
+             LEFT JOIN member_roles mr ON mr.user_id=u.id
+             LEFT JOIN member_ow mo ON mo.user_id=u.id
+             LEFT JOIN private_grants pg ON pg.user_id=u.id
+             WHERE u.deleted_at IS NULL AND u.id<>$3
+               AND (ch.owner_id = u.id
+                    OR ((ch.everyone_perms | COALESCE(mr.role_perms, 0::bigint)) & 65536::bigint) <> 0
+                    OR (((((((ch.everyone_perms | COALESCE(mr.role_perms, 0::bigint))
+                              & ~(ch.e_deny | CASE WHEN ch.private THEN 1::bigint ELSE 0::bigint END))
+                             | ch.e_allow)
+                            & ~COALESCE(mr.ro_deny, 0::bigint))
+                           | COALESCE(mr.ro_allow, 0::bigint))
+                          & ~COALESCE(mo.deny, 0::bigint))
+                         | COALESCE(mo.allow, 0::bigint)
+                         | CASE WHEN pg.user_id IS NOT NULL THEN 1::bigint ELSE 0::bigint END) & 1::bigint <> 0)),
          visitors AS (
              SELECT t.user_id AS id, false AS joined, false AS blocked FROM public.feedback_team t
              JOIN public.users u ON u.id=t.user_id
@@ -399,17 +456,16 @@ async fn resolve(
          SELECT u.id, u.external_id, candidates.joined,
                 COALESCE($4::bigint IS NOT NULL AND COALESCE(ts.state, 'default') <> 'muted' AND (
                     ts.state = 'following'
-                    OR EXISTS(SELECT 1 FROM public.messages p
-                              WHERE (p.id=$4 OR p.thread_root_id=$4) AND p.user_id=u.id)
+                    OR ta.user_id IS NOT NULL
                 ), false) AS thread_subscribed,
                 COALESCE($4::bigint IS NOT NULL AND ts.state = 'muted', false) AS thread_muted,
-                ARRAY(
+                CASE WHEN $5 THEN ARRAY(
                     SELECT sr.external_id
                     FROM public.space_member_roles smr
                     JOIN public.space_roles sr ON sr.id=smr.role_id
-                    WHERE $2::bigint IS NOT NULL AND smr.space_id=$2 AND smr.user_id=u.id
+                    WHERE smr.space_id=$2 AND smr.user_id=u.id
                       AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
-                ) AS role_ids,
+                ) ELSE ARRAY[]::text[] END AS role_ids,
                 candidates.visitor, candidates.blocked,
                 EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL) AS team,
                 ns.default_level AS account_level,
@@ -418,6 +474,7 @@ async fn resolve(
                 co.level AS channel_level, COALESCE(co.muted_until > now(), false) AS channel_muted,
                 so.level AS space_level, COALESCE(so.muted_until > now(), false) AS space_muted
          FROM candidates JOIN public.users u ON u.id=candidates.id
+         LEFT JOIN thread_authors ta ON ta.user_id=u.id
          LEFT JOIN public.thread_subscriptions ts ON ts.thread_root_id=$4 AND ts.user_id=u.id
          LEFT JOIN public.notification_settings ns ON ns.user_id=u.id
          LEFT JOIN public.notification_overrides co ON co.user_id=u.id AND co.channel_id=$1
@@ -428,11 +485,11 @@ async fn resolve(
     .bind(source.space_id)
     .bind(source.author)
     .bind(source.thread_root_id)
+    .bind(need_roles)
     .fetch_all(&workers.pool)
     .await
     .map_err(|_| ())?;
     let audience = candidates.iter().filter(|c| !c.visitor).count() as i64;
-    let mentions = Mentions::from(source.mentions.as_ref());
     let mut recipients = Vec::new();
     let mut held = Vec::new();
     let mut here = Vec::new();

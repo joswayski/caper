@@ -738,22 +738,27 @@ pub(crate) struct Current {
 /// Current state per account ID, from [`load_people`].
 pub(crate) type People = std::collections::HashMap<String, Current>;
 
-/// Loads every existing account referenced in `values` with its current
-/// custom picture (`avatarAsset`) and ADMIN status, without mutating
-/// `values`, so callers can run it concurrently with independent attachment
-/// lookups.
-pub(crate) async fn load_people<'e>(
+/// Loads every existing account referenced in `values` that is not already in
+/// `known`, inserting their current `avatarAsset` and ADMIN status into
+/// `known`. When callers pre-populate `known` from a `LEFT JOIN public.users`
+/// they already executed, this skips the DB round trip entirely in the common
+/// case where no secondary person (`replyTo`, `thread.participants`, `pin`,
+/// `forward`) is missing.
+pub(crate) async fn load_missing_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     values: &[Value],
-) -> Result<People, sqlx::Error> {
+    known: &mut People,
+) -> Result<(), sqlx::Error> {
     let mut ids = std::collections::HashSet::new();
     for value in values {
         people(value, &mut |id| {
-            ids.insert(id.to_owned());
+            if !known.contains_key(id) {
+                ids.insert(id.to_owned());
+            }
         });
     }
     if ids.is_empty() {
-        return Ok(People::new());
+        return Ok(());
     }
     let ids: Vec<String> = ids.into_iter().collect();
     let rows: Vec<(String, Option<String>, bool)> = sqlx::query_as(
@@ -765,10 +770,24 @@ pub(crate) async fn load_people<'e>(
     .bind(&ids)
     .fetch_all(executor)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, asset, admin)| (id, Current { asset, admin }))
-        .collect())
+    known.reserve(rows.len());
+    for (id, asset, admin) in rows {
+        known.insert(id, Current { asset, admin });
+    }
+    Ok(())
+}
+
+/// Loads every existing account referenced in `values` with its current
+/// custom picture (`avatarAsset`) and ADMIN status, without mutating
+/// `values`, so callers can run it concurrently with independent attachment
+/// lookups.
+pub(crate) async fn load_people<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    values: &[Value],
+) -> Result<People, sqlx::Error> {
+    let mut known = People::new();
+    load_missing_people(executor, values, &mut known).await?;
+    Ok(known)
 }
 
 /// Applies the map returned by [`load_people`] to `values`.
@@ -877,20 +896,6 @@ pub(crate) fn mentioned(bytes: &[u8]) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Signed;
 
-/// Zero-allocation equivalent of `mentioned(&serde_json::to_vec(value))`:
-/// true when any object key or string value is a picture asset key.
-fn mentioned_in_value(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => map.iter().any(|(key, val)| {
-            matches!(key.as_str(), "avatarAsset" | "iconAsset" | "emojiAsset")
-                || mentioned_in_value(val)
-        }),
-        Value::Array(items) => items.iter().any(mentioned_in_value),
-        Value::String(s) => matches!(s.as_str(), "avatarAsset" | "iconAsset" | "emojiAsset"),
-        _ => false,
-    }
-}
-
 /// Exactly what `sign_picture_urls` makes of `Json(value)`, without buffering
 /// and reparsing the body: for handlers that send large pages.
 pub(crate) fn signed_json(
@@ -898,9 +903,7 @@ pub(crate) fn signed_json(
     signer: Option<&CdnSigner>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if let Some(signer) = signer
-        && mentioned_in_value(&value)
-    {
+    if let Some(signer) = signer {
         sign(&mut value, signer, chrono::Utc::now().timestamp());
     }
     let bytes = serde_json::to_vec(&value).expect("JSON values serialize");
@@ -918,7 +921,7 @@ pub(crate) fn signed_json(
 /// Adds a signed `avatarUrl`/`iconUrl`/`emojiUrl` beside every
 /// `avatarAsset`/`iconAsset`/`emojiAsset`. Returns whether `value` changed.
 pub(crate) fn sign(value: &mut Value, signer: &CdnSigner, now: i64) -> bool {
-    let mut cache = std::collections::HashMap::<String, String>::new();
+    let mut cache: Option<std::collections::HashMap<String, String>> = None;
     sign_cached(value, signer, now, &mut cache)
 }
 
@@ -926,7 +929,7 @@ fn sign_cached(
     value: &mut Value,
     signer: &CdnSigner,
     now: i64,
-    cache: &mut std::collections::HashMap<String, String>,
+    cache: &mut Option<std::collections::HashMap<String, String>>,
 ) -> bool {
     let mut changed = false;
     match value {
@@ -938,11 +941,12 @@ fn sign_cached(
             ] {
                 match object.get(asset).and_then(Value::as_str) {
                     Some(id) if valid_id(id) => {
-                        let signed = if let Some(cached) = cache.get(id) {
+                        let map = cache.get_or_insert_with(std::collections::HashMap::new);
+                        let signed = if let Some(cached) = map.get(id) {
                             cached.clone()
                         } else {
                             let computed = signer.url(&original_key(id), now);
-                            cache.insert(id.to_owned(), computed.clone());
+                            map.insert(id.to_owned(), computed.clone());
                             computed
                         };
                         object.insert(url.into(), Value::String(signed));

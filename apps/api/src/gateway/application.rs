@@ -266,7 +266,8 @@ impl Drop for Enrolled<'_> {
 }
 
 struct PersonFeed {
-    value: watch::Sender<Value>,
+    /// Pre-serialized JSON for this person's presence status (`None` until first read).
+    value: watch::Sender<Option<Arc<str>>>,
 }
 
 struct NotificationFeed {
@@ -631,7 +632,7 @@ impl Application {
                 .entry(id.into())
                 .or_insert_with(|| {
                     Arc::new(PersonFeed {
-                        value: watch::channel(Value::Null).0,
+                        value: watch::channel(None).0,
                     })
                 })
                 .clone();
@@ -703,7 +704,6 @@ impl Application {
 
     fn profiles(&self, user: i64) -> Arc<ProfileFeed> {
         let mut feeds = self.profiles.lock().unwrap();
-        feeds.retain(|_, feed| Arc::strong_count(feed) > 1);
         feeds
             .entry(user)
             .or_insert_with(|| {
@@ -841,11 +841,12 @@ impl Application {
             if let Some(id) = value["userId"].as_str()
                 && let Some(feed) = feeds.get(id)
             {
+                let encoded: Arc<str> = value.to_string().into();
                 let changed = feed.value.send_if_modified(|old| {
-                    if *old == value {
+                    if old.as_deref() == Some(&*encoded) {
                         false
                     } else {
-                        *old = value.clone();
+                        *old = Some(encoded.clone());
                         true
                     }
                 });
@@ -856,13 +857,104 @@ impl Application {
         }
     }
 
-    pub(super) fn dispatch(&self, mut event: Value, signer: Option<&crate::assets::CdnSigner>) {
+    /// Dispatches a raw Valkey pub/sub payload, using the topic channel suffix
+    /// to skip JSON parsing when no local subscriber is listening, and avoiding
+    /// `Value` round-trips for ephemeral frames without picture assets.
+    pub(super) fn dispatch_raw(
+        &self,
+        topic: &str,
+        text: &str,
+        signer: Option<&crate::assets::CdnSigner>,
+    ) {
+        let typing_channel = topic
+            .strip_prefix(chat::TYPING_TOPIC)
+            .and_then(|rest| rest.strip_prefix(':'));
+        let event_channel = if typing_channel.is_none() {
+            topic
+                .strip_prefix(chat::TOPIC)
+                .and_then(|rest| rest.strip_prefix(':'))
+        } else {
+            None
+        };
+        let Some(channel_id) = typing_channel.or(event_channel) else {
+            // Legacy untagged topic fallback (rolling deploys from older API pods).
+            if let Ok(event) = serde_json::from_str::<Value>(text) {
+                self.dispatch(event, signer);
+            }
+            return;
+        };
+        let Some(feed) = self.channels.lock().unwrap().get(channel_id).cloned() else {
+            return;
+        };
+        if typing_channel.is_some() {
+            if feed.ephemeral_events.receiver_count() == 0 {
+                return;
+            }
+            if signer.is_none() || !crate::pictures::mentioned(text.as_bytes()) {
+                let _ = feed.ephemeral_events.send(ChannelEvent {
+                    is_embeds: false,
+                    seq: None,
+                    json: Arc::from(text),
+                    access: Arc::default(),
+                });
+                return;
+            }
+        } else {
+            let durable_subs = feed.events.receiver_count();
+            let ephemeral_subs = feed.ephemeral_events.receiver_count();
+            if durable_subs == 0 && ephemeral_subs == 0 {
+                return;
+            }
+            #[derive(Deserialize)]
+            struct EventHeader<'a> {
+                #[serde(rename = "type")]
+                kind: &'a str,
+            }
+            if let Ok(header) = serde_json::from_str::<EventHeader<'_>>(text) {
+                let is_ephemeral = matches!(
+                    header.kind,
+                    "typing.updated" | "attachment.progress" | "message.embeds"
+                );
+                if is_ephemeral {
+                    if ephemeral_subs == 0 {
+                        return;
+                    }
+                    if signer.is_none() || !crate::pictures::mentioned(text.as_bytes()) {
+                        let _ = feed.ephemeral_events.send(ChannelEvent {
+                            is_embeds: header.kind == "message.embeds",
+                            seq: None,
+                            json: Arc::from(text),
+                            access: Arc::default(),
+                        });
+                        return;
+                    }
+                } else if durable_subs == 0 {
+                    return;
+                }
+            }
+        }
+        if let Ok(event) = serde_json::from_str::<Value>(text) {
+            self.dispatch_to_feed(feed, event, signer);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn dispatch(&self, event: Value, signer: Option<&crate::assets::CdnSigner>) {
         let Some(feed) = event["channelId"]
             .as_str()
             .and_then(|id| self.channels.lock().unwrap().get(id).cloned())
         else {
             return;
         };
+        self.dispatch_to_feed(feed, event, signer);
+    }
+
+    fn dispatch_to_feed(
+        &self,
+        feed: Arc<ChannelFeed>,
+        mut event: Value,
+        signer: Option<&crate::assets::CdnSigner>,
+    ) {
         let ephemeral = chat::ephemeral(&event);
         if (ephemeral && feed.ephemeral_events.receiver_count() == 0)
             || (!ephemeral && feed.events.receiver_count() == 0)
@@ -1093,7 +1185,7 @@ impl Application {
                         let feeds = self.people.lock().unwrap();
                         for id in chunk {
                             if let Some(feed) = feeds.get(id) {
-                                feed.value.send_replace(Value::Null);
+                                feed.value.send_replace(None);
                             }
                         }
                     }
@@ -1399,7 +1491,7 @@ enum OutFrame {
     /// Pre-serialized static frame (e.g. heartbeat) avoiding per-tick allocation.
     Static(&'static str),
     PreSignedEvent {
-        id: String,
+        prefix: Arc<str>,
         event_json: Arc<str>,
     },
 }
@@ -1464,12 +1556,9 @@ async fn serve(socket: WebSocket, state: Gateway, mut identity: Identity) {
                 ),
                 OutFrame::RawJson(event) => Message::Text(event.to_string().into()),
                 OutFrame::Static(text) => Message::Text(text.into()),
-                OutFrame::PreSignedEvent { id, event_json } => {
-                    let id_json = serde_json::to_string(&id).expect("string serializes");
-                    let mut text = String::with_capacity(28 + id_json.len() + event_json.len());
-                    text.push_str(r#"{"type":"event","id":"#);
-                    text.push_str(&id_json);
-                    text.push_str(r#","event":"#);
+                OutFrame::PreSignedEvent { prefix, event_json } => {
+                    let mut text = String::with_capacity(prefix.len() + event_json.len() + 1);
+                    text.push_str(&prefix);
                     text.push_str(&event_json);
                     text.push('}');
                     Message::Text(text.into())
@@ -1740,15 +1829,24 @@ fn presence_snapshot(members: Value) -> Value {
     Value::Object(snapshot)
 }
 
+fn event_prefix(id: &str) -> Arc<str> {
+    let id_json = serde_json::to_string(id).expect("string serializes");
+    let mut prefix = String::with_capacity(27 + id_json.len());
+    prefix.push_str(r#"{"type":"event","id":"#);
+    prefix.push_str(&id_json);
+    prefix.push_str(r#","event":"#);
+    Arc::from(prefix)
+}
+
 async fn pre_signed_event(
     out: &mpsc::Sender<OutFrame>,
-    id: &str,
+    prefix: &Arc<str>,
     event_json: Arc<str>,
 ) -> Result<(), ApiError> {
     send_frame(
         out,
         OutFrame::PreSignedEvent {
-            id: id.to_owned(),
+            prefix: prefix.clone(),
             event_json,
         },
     )
@@ -1782,11 +1880,12 @@ async fn profile_subscription(
     let feed = state.application.profiles(user);
     let mut events = feed.events.subscribe();
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     subscribed(out, &sub.id).await?;
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok(update) => pre_signed_event(out, &sub.id, update).await?,
+                Ok(update) => pre_signed_event(out, &prefix, update).await?,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     raw_event(out, &sub.id, json!({"type":"resync_required"})).await?;
                 }
@@ -2063,6 +2162,7 @@ async fn chat_subscription(
     let enrolled = feed.enroll(identity);
     let mut check = delayed_interval(Duration::from_secs(10));
     let mut after = chat::cursor(sub.after.as_deref().unwrap_or("0"))?;
+    let prefix = event_prefix(&sub.id);
     replay(state, identity, sub, access, out, &mut after).await?;
     subscribed(out, &sub.id).await?;
     loop {
@@ -2077,7 +2177,7 @@ async fn chat_subscription(
                     checked = at;
                     if let Some(seq) = payload.seq {
                         if seq == after + 1 {
-                            pre_signed_event(out, &sub.id, payload.json).await?;
+                            pre_signed_event(out, &prefix, payload.json).await?;
                             after = seq;
                         } else if seq > after {
                             replay(state, identity, sub, access, out, &mut after).await?;
@@ -2104,7 +2204,7 @@ async fn chat_subscription(
                         checked = at;
                     }
                     if sub.embeds || !payload.is_embeds {
-                        pre_signed_event(out, &sub.id, payload.json).await?;
+                        pre_signed_event(out, &prefix, payload.json).await?;
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -2167,6 +2267,7 @@ async fn media_subscription(
         .application
         .watch_room(&channel, &room, session.clone());
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     let mut revision = None;
     // A read that failed before this subscription began is waited out.
     let mut started = false;
@@ -2201,7 +2302,7 @@ async fn media_subscription(
                         let signed = crate::pictures::sign_frame(value, state.chat.cdn.as_deref());
                         Arc::from(signed.to_string())
                     });
-                    pre_signed_event(out, &sub.id, json.clone()).await?;
+                    pre_signed_event(out, &prefix, json.clone()).await?;
                 } else {
                     let mut value = crate::presence_snapshot(registry, identity.user);
                     value["type"] = json!("snapshot");
@@ -2253,6 +2354,7 @@ async fn presence_subscription(
     let mut last: Option<[u8; 32]> = None;
     let mut timer = delayed_interval(Duration::from_secs(10));
     let mut auth = identity.auth.clone();
+    let prefix = event_prefix(&sub.id);
     // Transient (503) failures retry every two seconds for `PRESENCE_GRACE`,
     // keeping the last snapshot on screen; denials end the subscription now.
     let mut failing: Option<tokio::time::Instant> = None;
@@ -2364,7 +2466,7 @@ async fn presence_subscription(
                     let missing: Vec<String> = ids
                         .iter()
                         .zip(&feeds)
-                        .filter(|(_, feed)| feed.value.borrow().is_null())
+                        .filter(|(_, feed)| feed.value.borrow().is_none())
                         .map(|(id, _)| id.clone())
                         .collect();
                     for chunk in missing.chunks(100) {
@@ -2375,23 +2477,31 @@ async fn presence_subscription(
                 }
             }
             if dirty || last.is_none() {
-                let values: Vec<Value> = feeds
-                    .iter()
-                    .map(|feed| feed.value.borrow().clone())
-                    .collect();
-                if values.iter().any(Value::is_null) {
-                    return Err(chat::unavailable());
+                let encoded: Vec<Arc<str>> = {
+                    let mut out_items = Vec::with_capacity(feeds.len());
+                    for feed in &feeds {
+                        let Some(item) = feed.value.borrow().clone() else {
+                            return Err(chat::unavailable());
+                        };
+                        out_items.push(item);
+                    }
+                    out_items
+                };
+                // Stitch pre-serialized member JSON once for both digest and frame,
+                // avoiding O(members) `Value` clones and re-serialization per viewer.
+                let total_len: usize = encoded.iter().map(|s| s.len() + 1).sum();
+                let mut snapshot = String::with_capacity(total_len + 32);
+                snapshot.push_str("{\"members\":[");
+                for (i, item) in encoded.iter().enumerate() {
+                    if i > 0 {
+                        snapshot.push(',');
+                    }
+                    snapshot.push_str(item);
                 }
-                // Keys serialize sorted, so equal snapshots serialize equally.
-                // Serialize once for both the digest check and the outbound frame.
-                let members_json = serde_json::to_string(&values).expect("presence values serialize");
-                let digest: [u8; 32] = Sha256::digest(members_json.as_bytes()).into();
+                snapshot.push_str("],\"type\":\"snapshot\"}");
+                let digest: [u8; 32] = Sha256::digest(snapshot.as_bytes()).into();
                 if last != Some(digest) {
-                    let mut snapshot = String::with_capacity(members_json.len() + 30);
-                    snapshot.push_str("{\"members\":");
-                    snapshot.push_str(&members_json);
-                    snapshot.push_str(",\"type\":\"snapshot\"}");
-                    pre_signed_event(out, &sub.id, Arc::from(snapshot)).await?;
+                    pre_signed_event(out, &prefix, Arc::from(snapshot)).await?;
                     if last.is_none() {
                         subscribed(out, &sub.id).await?;
                     }
@@ -2502,8 +2612,45 @@ async fn execute(
             crate::spaces::channel_participation(&state.chat.pool, channel, identity.user).await?;
         }
     }
-    // Typing pulses are disposable: authorize and publish them, but never retain
-    // a receipt for every keystroke burst. Only media commands need replay safety.
+    // Typing pulses are disposable and high-frequency: dispatch directly into
+    // `chat::publish_typing` without cloning headers, serializing/reparsing
+    // JSON, or constructing a synthetic HTTP request through `axum::Router`.
+    if operation.is_none() {
+        let channel = command
+            .channel_id
+            .as_deref()
+            .filter(|id| valid_id(id))
+            .ok_or_else(invalid)?;
+        let token = match &command.chat_token {
+            Some(token) => {
+                let _ = token
+                    .parse::<axum::http::HeaderValue>()
+                    .map_err(|_| invalid())?;
+                if token.len() > 128 {
+                    return Err(ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "guest session required",
+                    ));
+                }
+                token.as_str()
+            }
+            None => chat::sender_token(&identity.headers)?,
+        };
+        let Ok(input) = serde_json::from_value::<chat::TypingInput>(command.body.clone()) else {
+            return Ok((
+                StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
+                json!({"error": "invalid request"}),
+            ));
+        };
+        return match chat::publish_typing(&state.chat, channel, token, input.typing).await {
+            Ok(()) => Ok((StatusCode::NO_CONTENT.as_u16(), Value::Null)),
+            Err(error) => Ok((
+                error.status.as_u16(),
+                json!({"error": error.message, "code": error.code}),
+            )),
+        };
+    }
+    // Only media commands need replay safety via Valkey receipts.
     let receipt = if operation.is_some() {
         // Binding to credentials prevents another account from retrieving cached
         // capability-bearing results, even if it learns a request UUID.

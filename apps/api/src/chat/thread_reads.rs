@@ -14,12 +14,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-async fn user(pool: &PgPool, headers: &HeaderMap) -> Result<i64, ApiError> {
-    request_user(pool, headers)
-        .await?
-        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "sign in required"))
-}
-
 async fn session_channel_access(
     pool: &PgPool,
     headers: &HeaderMap,
@@ -107,10 +101,9 @@ async fn read(
     Json(input): Json<ReadInput>,
 ) -> Result<StatusCode, ApiError> {
     let pool = &enabled(&state)?.pool;
-    let user = user(pool, &headers).await?;
     let seq = cursor(&input.seq)?;
+    let (user, channel_id) = session_channel_access(pool, &headers, &channel).await?;
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let (channel_id, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
     let target: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT root.id,LEAST($3,COALESCE((SELECT max(reply.channel_seq)
                 FROM public.messages reply WHERE reply.thread_root_id=root.id),0)),
@@ -205,38 +198,32 @@ async fn set_subscription(
         ));
     }
     let pool = &enabled(&state)?.pool;
-    let user = user(pool, &headers).await?;
-    let mut tx = pool.begin().await.map_err(database_error)?;
-    let (channel_id, _, _) = editing::locked_channel(&mut tx, &channel, Some(user), false).await?;
-    let row: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT root.id,
-                (EXISTS(SELECT 1 FROM public.messages p
-                        WHERE (p.id=root.id OR p.thread_root_id=root.id) AND p.user_id=$3)) AS participating
-         FROM public.messages root
-         WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL",
+    let (user, channel_id) = session_channel_access(pool, &headers, &channel).await?;
+    let participating: Option<bool> = sqlx::query_scalar(
+        "WITH target AS (
+             SELECT root.id,
+                    (EXISTS(SELECT 1 FROM public.messages p
+                            WHERE (p.id=root.id OR p.thread_root_id=root.id) AND p.user_id=$3)) AS participating
+             FROM public.messages root
+             WHERE root.channel_id=$1 AND root.external_id=$2 AND root.thread_root_id IS NULL
+         ), upserted AS (
+             INSERT INTO public.thread_subscriptions(thread_root_id, user_id, state, updated_at)
+             SELECT id, $3, $4, now() FROM target
+             ON CONFLICT (thread_root_id, user_id)
+             DO UPDATE SET state = EXCLUDED.state, updated_at = now()
+         )
+         SELECT participating FROM target",
     )
     .bind(channel_id)
     .bind(&root)
     .bind(user)
-    .fetch_optional(&mut *tx)
+    .bind(&input.state)
+    .fetch_optional(pool)
     .await
     .map_err(database_error)?;
-    let Some((root_id, participating)) = row else {
+    let Some(participating) = participating else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "thread not found"));
     };
-    sqlx::query(
-        "INSERT INTO public.thread_subscriptions(thread_root_id, user_id, state, updated_at)
-         VALUES($1, $2, $3, now())
-         ON CONFLICT (thread_root_id, user_id)
-         DO UPDATE SET state = EXCLUDED.state, updated_at = now()",
-    )
-    .bind(root_id)
-    .bind(user)
-    .bind(&input.state)
-    .execute(&mut *tx)
-    .await
-    .map_err(database_error)?;
-    tx.commit().await.map_err(database_error)?;
     crate::push::badge::request(pool, state.chat.as_ref(), user).await;
     Ok(Json(json!({
         "state": input.state,

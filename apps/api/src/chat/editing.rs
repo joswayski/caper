@@ -71,58 +71,65 @@ pub(super) async fn locked_channel(
     user: Option<i64>,
     writing: bool,
 ) -> Result<(i64, i64, bool), ApiError> {
-    let (id, head, direct, _) = locked_channel_permissions(tx, channel, user, writing).await?;
+    let (id, head, direct, _, _) = locked_channel_permissions(tx, channel, user, writing).await?;
     Ok((id, head, direct))
 }
 
-/// [`locked_channel`] with the account's channel bits, read in its access
-/// check (`permissions::holds`).
+/// [`locked_channel`] with the channel's `space_id` and the account's channel
+/// bits, read in its access check (`permissions::holds`).
 pub(super) async fn locked_channel_permissions(
     tx: &mut Transaction<'_, Postgres>,
     channel: &str,
     user: Option<i64>,
     writing: bool,
-) -> Result<(i64, i64, bool, Option<i64>), ApiError> {
+) -> Result<(i64, i64, bool, Option<i64>, Option<i64>), ApiError> {
     // Shared for writers too: the channel lock below orders this channel, and
     // membership changes still wait for (and block) every holder.
     let space = lock_channel_space(&mut *tx, channel).await?;
-    // Lock first; a subsequent statement gets the post-wait permissions snapshot.
-    let row: Option<(i64, i64)> = sqlx::query_as(if writing {
-        "SELECT id,last_seq FROM public.channels WHERE external_id=$1 FOR UPDATE"
-    } else {
-        "SELECT id,last_seq FROM public.channels WHERE external_id=$1 FOR SHARE"
-    })
-    .bind(channel)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(database_error)?;
-    let row = row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
-    let allowed: Option<Option<i64>> = sqlx::query_scalar(
-        "SELECT NULLIF(p.bits,0)
+    // Lock channel and check post-wait permissions in one statement (matching
+    // `send_as` and `react`), using the fresh READ COMMITTED snapshot after the
+    // space lock above was granted.
+    let sql = if writing {
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
-         WHERE c.id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
+         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
            AND ((s.deleted_at IS NULL AND NOT s.demo
                  AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
                  AND p.bits&1<>0
-                 AND (NOT $3 OR EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL)))
+                 AND EXISTS(SELECT 1 FROM public.channel_joins cj WHERE cj.channel_id=c.id AND cj.user_id=$2 AND cj.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
                     JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
                     WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
                 OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
-                OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))",
-    )
-    .bind(row.0)
-    .bind(user)
-    .bind(writing)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(database_error)?;
-    let Some(bits) = allowed else {
+                OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
+         FOR UPDATE OF c"
+    } else {
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
+         FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
+         CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
+         WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
+           AND ((s.deleted_at IS NULL AND NOT s.demo
+                 AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$2 AND sm.deleted_at IS NULL)
+                 AND p.bits&1<>0)
+                OR (c.space_id IS NULL AND EXISTS(SELECT 1 FROM public.direct_conversations d
+                    JOIN public.users lo ON lo.id=d.low_user_id JOIN public.users hi ON hi.id=d.high_user_id
+                    WHERE d.channel_id=c.id AND $2 IN (d.low_user_id,d.high_user_id) AND lo.deleted_at IS NULL AND hi.deleted_at IS NULL))
+                OR (c.space_id IS NULL AND public.direct_group_member(c.id,$2))
+                OR ((s.id IS NULL OR (s.deleted_at IS NULL AND NOT s.demo)) AND public.feedback_access(c.id,$2)))
+         FOR SHARE OF c"
+    };
+    let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(sql)
+        .bind(channel)
+        .bind(user)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(database_error)?;
+    let Some((id, head, bits)) = row else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "channel not found"));
     };
     // A channel never moves between a space and DMs, so the unlocked read holds.
-    Ok((row.0, row.1, space.is_none(), bits))
+    Ok((id, head, space.is_none(), space, bits))
 }
 
 /// A text-only edit, as clients sent before files could be edited.
@@ -175,7 +182,7 @@ async fn persist_edit_with(
     let (_, _, name, user, avatar, _) = authorize_sender(&mut tx, token).await?;
     // The editor is the author, so their session already carries the current name.
     let current_name = user.map(|_| name.as_str());
-    let (channel_id, head, direct, bits) =
+    let (channel_id, head, direct, space_id, bits) =
         locked_channel_permissions(&mut tx, channel, user, true).await?;
     permissions::require(bits, permissions::SEND_MESSAGES)?;
     if let (true, Some(user)) = (direct, user) {
@@ -318,16 +325,6 @@ async fn persist_edit_with(
     } else {
         found.retain(|mention| *mention != Mention::Feedback);
     }
-    let space_id: Option<i64> = if direct {
-        None
-    } else {
-        sqlx::query_scalar("SELECT space_id FROM public.channels WHERE id=$1")
-            .bind(channel_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(database_error)?
-            .flatten()
-    };
     let mut content = with_mentions(&mut tx, content, &found, space_id, Some(owner)).await?;
     crate::embeds::carry_over(&payload["content"], &mut content);
     let now = Utc::now();
@@ -340,31 +337,60 @@ async fn persist_edit_with(
         // newer than the files they have.
         payload["attachmentsSeq"] = payload["editSeq"].clone();
     }
-    sqlx::query("INSERT INTO public.message_versions(message_id,revision,content,created_at) VALUES($1,$2,$3,$4)")
-        .bind(message_id).bind(revision + 1).bind(&payload["content"]).bind(now)
-        .execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("UPDATE public.messages SET payload=$2 WHERE id=$1")
+    let event = json!({"type":"message.edited","schemaVersion":1,"channelId":channel,"seq":(head + 1).to_string(),"message":payload});
+    if let Some(plan) = &plan {
+        sqlx::query(
+            "WITH ver AS (
+                 INSERT INTO public.message_versions(message_id,revision,content,created_at)
+                 VALUES($1,$2,$3,$4)
+             )
+             UPDATE public.messages SET payload=$5 WHERE id=$1",
+        )
         .bind(message_id)
+        .bind(revision + 1)
+        .bind(&payload["content"])
+        .bind(now)
         .bind(&payload)
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-    if gif_changed && next_gif.is_some() {
-        permissions::require(bits, permissions::ATTACH_FILES)?;
-    }
-    if let Some(plan) = &plan {
         record_files(&mut tx, plan, message_id).await?;
-    }
-    sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)")
-        .bind(channel_id).bind(head + 1)
-        .bind(json!({"type":"message.edited","schemaVersion":1,"channelId":channel,"seq":(head + 1).to_string(),"message":payload}))
-        .execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
+        sqlx::query(
+            "WITH ev AS (
+                 INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)
+             )
+             UPDATE public.channels SET last_seq=$2 WHERE id=$1",
+        )
         .bind(channel_id)
         .bind(head + 1)
+        .bind(&event)
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    } else {
+        sqlx::query(
+            "WITH ver AS (
+                 INSERT INTO public.message_versions(message_id,revision,content,created_at)
+                 VALUES($1,$2,$3,$4)
+             ), msg AS (
+                 UPDATE public.messages SET payload=$5 WHERE id=$1
+             ), ev AS (
+                 INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($6,$7,$8)
+             )
+             UPDATE public.channels SET last_seq=$7 WHERE id=$6",
+        )
+        .bind(message_id)
+        .bind(revision + 1)
+        .bind(&payload["content"])
+        .bind(now)
+        .bind(&payload)
+        .bind(channel_id)
+        .bind(head + 1)
+        .bind(&event)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
+    }
     tx.commit().await.map_err(database_error)?;
     Ok(enrich_author(payload, avatar, current_name))
 }
@@ -553,7 +579,7 @@ pub(super) async fn message(
     State(state): State<AppState>,
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let user = request_user(&chat.pool, &headers).await?;
     let mut tx = chat.pool.begin().await.map_err(database_error)?;
@@ -569,7 +595,7 @@ pub(super) async fn message(
     drop(tx);
     deliver(&chat.pool, chat.cdn.as_deref(), &mut messages).await?;
     let [message] = messages;
-    Ok(Json(message))
+    Ok(crate::pictures::signed_json(message, chat.cdn.as_deref()))
 }
 
 /// A versions page without URLs, as other readers see it or the author does

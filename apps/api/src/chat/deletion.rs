@@ -13,12 +13,15 @@ pub(super) async fn delete(
     State(state): State<AppState>,
     Path((channel, message)): Path<(String, String)>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     let chat = enabled(&state)?;
     let result = persist_delete(&chat.pool, &channel, &message, sender_token(&headers)?).await?;
     chat.wake.notify_one();
     retract_live(chat, &channel, &message).await;
-    Ok(Json(with_pictures(&chat.pool, result).await))
+    Ok(crate::pictures::signed_json(
+        with_pictures(&chat.pool, result).await,
+        chat.cdn.as_deref(),
+    ))
 }
 
 /// Running clients close the notification they showed for the message.
@@ -98,7 +101,7 @@ pub(super) async fn persist_delete(
             .map_err(database_error)?;
     }
     // Unlike edits, a block never stops people removing their own messages.
-    let (channel_id, head, _, bits) =
+    let (channel_id, head, _, _, bits) =
         locked_channel_permissions(&mut tx, channel, user, true).await?;
     let row = sqlx::query_as::<
         _,
