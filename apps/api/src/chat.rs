@@ -2486,10 +2486,30 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
     // Acquire a live broker connection BEFORE claiming rows with `FOR UPDATE`,
     // so a Valkey outage never opens a DB transaction or holds row locks, while
     // leaving `published_at IS NULL` for at-least-once retry once Valkey returns.
+    // On outage, still project any pending forwards so Postgres replay stays
+    // fresh before returning `Err(())`.
     let (conn_gen, mut connection) =
         match tokio::time::timeout(BROKER_TIMEOUT, chat.broker_connection()).await {
             Ok(Ok(pair)) => pair,
             _ => {
+                if let Ok(pending) = sqlx::query_scalar::<_, Value>(
+                    "SELECT e.payload FROM public.channel_events e
+                     WHERE e.published_at IS NULL ORDER BY e.channel_id, e.seq LIMIT 64",
+                )
+                .fetch_all(&chat.pool)
+                .await
+                {
+                    let targets = forwarding::event_targets(&pending);
+                    if !targets.is_empty()
+                        && let Ok(mut project_tx) = chat.pool.begin().await
+                        && matches!(
+                            forwarding::project_sources(&mut project_tx, &targets).await,
+                            Ok(true)
+                        )
+                    {
+                        let _ = project_tx.commit().await;
+                    }
+                }
                 chat.discard_broker_connection(None).await;
                 return Err(());
             }
