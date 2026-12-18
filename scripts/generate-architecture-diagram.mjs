@@ -236,7 +236,7 @@ const DATA_ROW = (R1 + R2) / 2;
 const zones = [
   { name: "CLIENTS", x: -2, y: 0, w: 7.6, d: 22.4, accent: "#F1EDE4" },
   { name: "CLOUDFLARE · EDGE", x: 7.8, y: 0, w: 11.6, d: 22.4, accent: "#D9734F" },
-  { name: "AWS · K3S", x: 20.6, y: 0, w: 9.2, d: 22.4, accent: "#8FAA66" },
+  { name: "AWS · CLUSTER", x: 20.6, y: 0, w: 9.2, d: 22.4, accent: "#8FAA66" },
   { name: "DATA", x: P - 4.2, y: 0, w: 8.4, d: R2 + 3.8, accent: "#9AA0A4" },
   { name: "THIRD-PARTY SERVICES", x: -2, y: -10.4, w: 34.2, d: 6.4, accent: "#8DB8DC", above: true },
 ];

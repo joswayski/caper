@@ -52,11 +52,17 @@ jobs:
           else
             printf 'exists=false\n' >> "$GITHUB_OUTPUT"
           fi
+      - name: Check S3 BuildKit cache
+        id: s3cache
+        if: steps.existing.outputs.exists != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if aws s3api list-objects-v2 --bucket production-valerio-ci-build-cache --prefix "caper/" --max-keys 1 >/dev/null 2>&1; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
       # GitHub-hosted runners start empty, so they build in a BuildKit container
-      # backed by GitHub's layer cache. Self-hosted runners use their own Docker
-      # daemon, whose layer cache stays on the machine. Images come from
-      # Google's Docker Hub mirror: Docker Hub refuses GitHub-hosted runners'
-      # built-in login at times, which fails the build before it starts.
+      # backed by S3 (when provisioned) or GitHub's layer cache.
       - if: steps.existing.outputs.exists != 'true' && runner.environment == 'github-hosted'
         uses: docker/setup-buildx-action@v3
         with:
@@ -70,8 +76,8 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: caper-api:test
-          cache-from: ${{ runner.environment == 'github-hosted' && 'type=gha,scope=api' || '' }}
-          cache-to: ${{ runner.environment == 'github-hosted' && 'type=gha,scope=api,mode=max' || '' }}
+          cache-from: ${{ steps.s3cache.outputs.ready == 'true' && 'type=s3,region=us-east-1,bucket=production-valerio-ci-build-cache,prefix=caper/buildkit,name=api' || (runner.environment == 'github-hosted' && 'type=gha,scope=api' || '') }}
+          cache-to: ${{ steps.s3cache.outputs.ready == 'true' && 'type=s3,region=us-east-1,bucket=production-valerio-ci-build-cache,prefix=caper/buildkit,name=api,mode=max' || (runner.environment == 'github-hosted' && 'type=gha,scope=api,mode=max' || '') }}
       - name: Verify public health, protected accounts, and retired demo routes
         if: steps.existing.outputs.exists != 'true'
         run: |

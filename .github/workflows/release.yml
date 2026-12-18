@@ -687,6 +687,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: ${{ matrix.stage == 'checks' && '0' || '' }}
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -702,6 +703,10 @@ jobs:
           # Packaging uses the same key as native.yml's desktop job, so releases
           # reuse its cache. The checks keep their debug builds in their own.
           cache-key: ${{ matrix.stage == 'checks' && 'release-checks' || matrix.target == 'windows-x64' && 'windows-target-triple' || '' }}
+      - uses: ./.github/actions/setup-sccache
+        with:
+          repo-prefix: caper
+          role-arn: arn:aws:iam::395451633568:role/production-caper-ci-cache
       - name: Linux native build dependencies
         if: runner.os == 'Linux'
         run: |
