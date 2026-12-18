@@ -24,9 +24,11 @@ struct ThemeSpans {
     is_light: bool,
 }
 
+type SpoilerWash = (u16, u16, u16);
+
 thread_local! {
     static CACHED_THEME_SPANS: RefCell<Option<(String, ThemeSpans)>> = const { RefCell::new(None) };
-    static CACHED_SPOILER_WASH: RefCell<Option<(String, (u16, u16, u16))>> = const { RefCell::new(None) };
+    static CACHED_SPOILER_WASH: RefCell<Option<(String, SpoilerWash)>> = const { RefCell::new(None) };
 }
 
 fn theme_spans() -> ThemeSpans {
