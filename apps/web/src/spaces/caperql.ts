@@ -867,6 +867,7 @@ export function fuzzyWordMatches(term: string, textLower: string, words: readonl
 export interface EvaluableSearchDoc {
   author: string;
   authorHandle: string;
+  isSelf?: boolean;
   space: string;
   channel: string;
   hasTags: readonly string[];
@@ -1005,6 +1006,10 @@ export function evaluateCaperQL(ast: CaperQLNode | null, doc: EvaluableSearchDoc
         switch (p.kind) {
           case "from": {
             const needle = p.value.toLowerCase();
+            if (needle === "me") {
+              const ok = Boolean(doc.isSelf) || doc.authorHandle.toLowerCase() === "me";
+              return { matched: ok, score: ok ? 2 : 0 };
+            }
             const ok = doc.authorHandle.toLowerCase().includes(needle) || doc.author.toLowerCase().includes(needle);
             return { matched: ok, score: ok ? 2 : 0 };
           }

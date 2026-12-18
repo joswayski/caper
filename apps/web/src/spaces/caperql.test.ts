@@ -15,6 +15,7 @@ function makeDoc(partial: Partial<EvaluableSearchDoc> & { snippet: string }): Ev
   return {
     author: partial.author ?? "Ron",
     authorHandle: partial.authorHandle ?? "ron",
+    isSelf: partial.isSelf,
     space: partial.space ?? "Parks & Rec",
     channel: partial.channel ?? "#jjs-diner",
     hasTags: partial.hasTags ?? [],
@@ -111,5 +112,13 @@ describe("CaperQL parser, evaluator, and typo hints", () => {
     expect(spans.some((s) => s.kind === "operator" && s.text === "OR")).toBe(true);
     expect(spans.some((s) => s.kind === "neg" && s.text === "-")).toBe(true);
     expect(spans.some((s) => s.kind === "typo" && s.text === "form:")).toBe(true);
+  });
+
+  it("matches from:me strictly against isSelf without matching substrings like Kramer", () => {
+    const parsed = parseCaperQL("from:me");
+    const kramerDoc = makeDoc({ author: "Kramer", authorHandle: "kramer", isSelf: false, snippet: "yeehaw" });
+    const myDoc = makeDoc({ author: "You", authorHandle: "you", isSelf: true, snippet: "tomato soup" });
+    expect(evaluateCaperQL(parsed.ast, kramerDoc).matched).toBe(false);
+    expect(evaluateCaperQL(parsed.ast, myDoc).matched).toBe(true);
   });
 });

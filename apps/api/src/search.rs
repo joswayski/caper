@@ -33,6 +33,7 @@ use std::{
 use tokio::sync::Notify;
 
 pub(crate) mod chunker;
+pub(crate) mod demo;
 pub(crate) mod query;
 pub(crate) mod turbopuffer;
 pub(crate) mod video;
@@ -61,6 +62,7 @@ pub(crate) struct Search {
     cdn: Option<Arc<CdnSigner>>,
     wake: Arc<Notify>,
     rate: Arc<Mutex<HashMap<i64, (Instant, u32)>>>,
+    demo: Arc<demo::DemoSandbox>,
 }
 
 impl Search {
@@ -81,10 +83,13 @@ impl Search {
             cdn,
             wake: Arc::new(Notify::new()),
             rate: Arc::new(Mutex::new(HashMap::new())),
+            demo: Arc::new(demo::DemoSandbox::default()),
         }))
     }
 
     pub(crate) fn spawn_worker_if_enabled(&self, assets: Option<Assets>, ai: Option<Ai>) {
+        // Always run the lightweight 1-hour demo expiry sweep when search is active.
+        self.demo.spawn_cleanup_task(self.clone());
         let Some(turbopuffer) = self.turbopuffer.clone() else {
             return;
         };
@@ -132,6 +137,10 @@ impl Search {
         entry.1 += 1;
         true
     }
+}
+
+pub(crate) fn demo_routes() -> Router<AppState> {
+    demo::routes()
 }
 
 pub(crate) fn routes() -> Router<AppState> {

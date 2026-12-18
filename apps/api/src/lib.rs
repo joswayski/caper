@@ -1405,6 +1405,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(updates::routes())
         .merge(whats_new::routes())
         .merge(stats::routes())
+        .merge(search::demo_routes())
         .merge(limits::routes())
         .merge(public_api::routes())
         .merge(protected)

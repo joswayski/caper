@@ -30,6 +30,7 @@ import LiveWindow from "../components/LiveWindow";
 import Wordmark from "../components/Wordmark";
 import { liveRestScript } from "../components/liveMotion";
 import type { LatestChange } from "../release-highlights";
+import HomeShowcase from "./HomeShowcase";
 import {
   desktopRelease,
   detectDownloadPlatform,
@@ -144,6 +145,8 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
       </section>
       {/* Runs during parsing, once the hero it measures is complete. */}
       <script dangerouslySetInnerHTML={{ __html: liveRestScript }} suppressHydrationWarning />
+
+      <HomeShowcase />
 
       <section className="latest-changes shell" aria-labelledby="latest-changes-heading">
         <h2 id="latest-changes-heading">Latest changes</h2>

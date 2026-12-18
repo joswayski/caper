@@ -216,12 +216,16 @@ function calloutForMood(mood: SquishyMood, pokes: number): string {
   }
 }
 
+export type SquishyIdleStyle = "bounce" | "sway" | "breathe" | "waddle" | "buzz" | "tilt";
+
 export interface SquishyCaperState {
   elapsed: number;
   reducedMotion: boolean;
   error: boolean;
   /** False for loading indicators, whose idle play never rests. */
   restsWhenIdle: boolean;
+  /** Distinct idle choreography so sibling platform Capers don't all do the same hop. */
+  idleStyle: SquishyIdleStyle;
   /** `elapsed` at the last touch, hover or reaction. */
   activeAt: number;
 
@@ -275,12 +279,14 @@ export function createSquishyState(options?: {
   reducedMotion?: boolean;
   error?: boolean;
   restsWhenIdle?: boolean;
+  idleStyle?: SquishyIdleStyle;
 }): SquishyCaperState {
   return {
     elapsed: 0,
     reducedMotion: options?.reducedMotion ?? false,
     error: options?.error ?? false,
     restsWhenIdle: options?.restsWhenIdle ?? true,
+    idleStyle: options?.idleStyle ?? "bounce",
     activeAt: 0,
     pressed: false,
     hovering: false,
@@ -642,6 +648,29 @@ export function crouchSquishy(state: SquishyCaperState): void {
   spawnParticles(state, 5, "star");
 }
 
+const NUDGE_MOODS: readonly SquishyMood[] = ["happy", "giggle", "surprised", "yay", "wink", "starry"];
+
+/** Physical jelly bounce + glance when a network message hits a Caper mascot (silent, no poke inflation). */
+export function nudgeSquishy(state: SquishyCaperState, dirX = 0, dirY = 0, strength = 1): void {
+  state.activeAt = state.elapsed;
+  const clamped = Math.max(0.4, Math.min(1.6, strength));
+  if (!state.pressed && state.mood !== "dizzy") {
+    const idx = Math.abs(Math.floor(state.elapsed * 7 + dirX * 3 + dirY * 5)) % NUDGE_MOODS.length;
+    state.mood = clamped >= 1.2 ? "yay" : (NUDGE_MOODS[idx] ?? "happy");
+    state.moodTimer = Math.max(state.moodTimer, 0.55 + clamped * 0.22);
+  }
+  if (state.reducedMotion) return;
+  state.squishV += 5.8 * clamped;
+  state.pullVx += dirX * 4.4 * clamped;
+  state.pullVy += dirY * 4.4 * clamped;
+  state.spinV += dirX * 2.2 * clamped;
+  state.lookX = Math.max(-1, Math.min(1, dirX * 0.95));
+  state.lookY = Math.max(-1, Math.min(1, dirY * 0.95));
+  if (clamped >= 1.15) {
+    spawnParticles(state, 3, "star");
+  }
+}
+
 function pickReducedMotionMood(pokes: number): SquishyMood {
   const cycle: SquishyMood[] = [
     "happy",
@@ -800,45 +829,97 @@ function stepSub(state: SquishyCaperState, dt: number): void {
   state.squishV += ((squishTarget - state.squish) * squishK - state.squishV * squishC) * dt;
   state.squish = clamp(state.squish + state.squishV * dt, -0.65, 0.72);
 
-  // Playful tilt & spin spring (subtly leans toward cursor on hover or left/right while sneaky-peeking)
+  // Subtle, distinct tilt & spin spring per platform
+  const style = state.idleStyle;
+  const t = state.elapsed;
+  let idleSpin = (sneaky?.lean ?? 0) * ramp;
+  if (style === "sway") {
+    // Mac: calm, buoyant apple rock
+    idleSpin = (Math.sin(t * 1.45) * 0.1 + Math.sin(t * 0.72) * 0.03) * ramp;
+  } else if (style === "breathe") {
+    // Windows: subtle grounded tilt
+    idleSpin = Math.sin(t * 1.1) * 0.035 * ramp;
+  } else if (style === "waddle") {
+    // Linux: cozy, gentle penguin waddle
+    idleSpin = Math.sin(t * 2.7) * 0.13 * ramp;
+  } else if (style === "buzz") {
+    // iPhone: poised, with a gentle notification buzz every 3.4s
+    const cycle = t % 3.4;
+    const buzzing = cycle < 0.42 ? Math.sin((cycle / 0.42) * Math.PI) : 0;
+    idleSpin = Math.sin(t * 48) * 0.095 * buzzing * ramp;
+  } else if (style === "tilt") {
+    // Android: gentle curious head-tilt left-hold-right
+    const wave = Math.sin(t * 1.15);
+    idleSpin = Math.tanh(wave * 2.2) * 0.15 * ramp;
+  }
+
   const spinTarget = state.pressed
     ? clamp(state.pullX * 0.28, -0.35, 0.35)
     : state.hovering && !state.error
       ? clamp(state.hoverX * 0.045, -0.06, 0.06)
-      : (sneaky?.lean ?? 0) * ramp;
-  const spinK = state.pressed ? 180 : 125;
-  const spinC = state.pressed ? 18 : 8.4;
+      : idleSpin;
+  const spinK = state.pressed ? 180 : style === "buzz" ? 340 : 145;
+  const spinC = state.pressed ? 18 : style === "buzz" ? 13 : 8.6;
   state.spinV += ((spinTarget - state.spin) * spinK - state.spinV * spinC) * dt;
   state.spin = clamp(state.spin + state.spinV * dt, -Math.PI * 3, Math.PI * 3);
 
-  // Gentle rhythmic idle hop (fades in after 220ms; pauses while grabbed or worried)
+  // Idle vertical & squish choreography (5 unmistakably different motions!)
   if (!state.pressed && !state.error && ramp > 0) {
-    state.hopPhase += dt * 4.35;
-    const rawWave = Math.sin(state.hopPhase);
-    const bounce = Math.max(0, rawWave);
-    // Crisp soft landing squish on the negative half of the wave
-    const landSquish = Math.max(0, -rawWave);
-    const targetHopY = -bounce * bounce * 0.24 * ramp;
-    const targetIdleSquish = (landSquish * 0.14 - bounce * 0.09) * ramp;
-    const blend = Math.min(1, dt * 12);
+    let targetHopY = 0;
+    let targetIdleSquish = 0;
+
+    if (style === "bounce") {
+      state.hopPhase += dt * 4.35;
+      const rawWave = Math.sin(state.hopPhase);
+      const bounce = Math.max(0, rawWave);
+      const landSquish = Math.max(0, -rawWave);
+      targetHopY = -bounce * bounce * 0.24 * ramp;
+      targetIdleSquish = (landSquish * 0.14 - bounce * 0.09) * ramp;
+
+      state.ambientSparkleTimer -= dt;
+      if (state.ambientSparkleTimer <= 0) {
+        state.ambientSparkleTimer = 1.05 + ((state.nextId * 23) % 5) * 0.14;
+        if (state.particles.length < 4) {
+          spawnAmbientSparkle(state);
+        }
+      }
+    } else if (style === "sway") {
+      // Mac: slow, buoyant hover-rock
+      targetHopY = -(0.5 + 0.5 * Math.sin(t * 1.45 - Math.PI / 2)) * 0.055 * ramp;
+      targetIdleSquish = Math.sin(t * 1.45) * 0.045 * ramp;
+    } else if (style === "breathe") {
+      // Windows: subtle grounded breathing pulse
+      const pulse = Math.sin(t * 1.9);
+      targetHopY = 0;
+      targetIdleSquish = pulse * 0.055 * ramp;
+    } else if (style === "waddle") {
+      // Linux: cozy little penguin step
+      const step = Math.abs(Math.sin(t * 2.7));
+      targetHopY = -step * 0.065 * ramp;
+      targetIdleSquish = (0.04 - step * 0.055) * ramp;
+    } else if (style === "buzz") {
+      // iPhone: still until a gentle notification lift every 3.4s
+      const cycle = t % 3.4;
+      const ping = cycle < 0.46 ? Math.sin((cycle / 0.46) * Math.PI) : 0;
+      targetHopY = -ping * 0.095 * ramp;
+      targetIdleSquish = -ping * 0.055 * ramp;
+    } else if (style === "tilt") {
+      // Android: subtle curious stretch on head tilt
+      const curiosity = Math.abs(Math.sin(t * 1.15));
+      targetHopY = -curiosity * 0.05 * ramp;
+      targetIdleSquish = (0.03 - curiosity * 0.06) * ramp;
+    }
+
+    const blend = Math.min(1, dt * 13);
     state.hopY += (targetHopY - state.hopY) * blend;
     state.idleSquish += (targetIdleSquish - state.idleSquish) * blend;
-
-    // Occasional gentle ambient bubble/star sparkle while idling so loaders feel playful even before clicking
-    state.ambientSparkleTimer -= dt;
-    if (state.ambientSparkleTimer <= 0) {
-      state.ambientSparkleTimer = 1.05 + ((state.nextId * 23) % 5) * 0.14;
-      if (state.particles.length < 4) {
-        spawnAmbientSparkle(state);
-      }
-    }
   } else {
     const blend = Math.min(1, dt * 14);
     state.hopY += (0 - state.hopY) * blend;
     state.idleSquish += (0 - state.idleSquish) * blend;
   }
 
-  // Smooth eye gaze tracking (tracks pointer when hovering/dragging, sneaky left-right peek when idle)
+  // Smooth eye gaze tracking (custom idle gaze per platform!)
   let targetLookX = 0;
   let targetLookY = 0;
   if (state.pressed) {
@@ -847,9 +928,31 @@ function stepSub(state: SquishyCaperState, dt: number): void {
   } else if (state.hovering) {
     targetLookX = clamp(state.hoverX * 0.72, -1.25, 1.25);
     targetLookY = clamp(state.hoverY * 0.65, -1.0, 1.0);
-  } else if (sneaky && ramp > 0) {
-    targetLookX = sneaky.lookX * ramp;
-    targetLookY = sneaky.lookY * ramp;
+  } else if (ramp > 0) {
+    if (style === "buzz") {
+      // iPhone glances softly up at its expanding Dynamic Island on each notification
+      const cycle = t % 3.4;
+      const lookingUp = cycle < 1.15 ? Math.sin((cycle / 1.15) * Math.PI) : 0;
+      targetLookX = Math.sin(t * 0.8) * 0.18 * ramp;
+      targetLookY = -lookingUp * 0.62 * ramp;
+    } else if (style === "tilt") {
+      // Android glances gently left & right in sync with its tilt
+      targetLookX = Math.tanh(Math.sin(t * 1.15) * 2.2) * 0.55 * ramp;
+      targetLookY = -0.1 * ramp;
+    } else if (style === "waddle") {
+      targetLookX = Math.sin(t * 1.35) * 0.42 * ramp;
+      targetLookY = Math.cos(t * 2.7) * 0.1 * ramp;
+    } else if (style === "sway") {
+      targetLookX = Math.sin(t * 1.45) * 0.35 * ramp;
+      targetLookY = -0.05 * ramp;
+    } else if (style === "breathe") {
+      // Windows scans calmly around the 4 quadrants
+      targetLookX = Math.cos(t * 1.15) * 0.36 * ramp;
+      targetLookY = Math.sin(t * 1.15) * 0.26 * ramp;
+    } else if (sneaky) {
+      targetLookX = sneaky.lookX * ramp;
+      targetLookY = sneaky.lookY * ramp;
+    }
   }
   const gazeBlend = Math.min(1, dt * 14);
   state.lookX += (targetLookX - state.lookX) * gazeBlend;

@@ -26,7 +26,7 @@ pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
 pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
 pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.68;
 
-fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
+pub(crate) fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
     match doc_kind.unwrap_or("message") {
         "emoji" => MAX_EMOJI_SEMANTIC_DISTANCE,
         "image" | "video" | "embed_image" => MAX_VISUAL_SEMANTIC_DISTANCE,
@@ -110,6 +110,46 @@ pub(crate) struct NamespaceQuery<'a> {
     pub filters: Value,
     pub sort: SortMode,
     pub limit: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct DemoSearchRow {
+    pub id: String,
+    pub item_id: String,
+    pub session_id: String,
+    pub doc_kind: String,
+    pub text: String,
+    pub expires_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vector: Option<Vec<f32>>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DemoRawHit {
+    pub item_id: String,
+    pub score: f64,
+    pub matched_by: MatchSource,
+}
+
+#[derive(Deserialize)]
+struct DemoQueryRow {
+    #[serde(rename = "$dist")]
+    dist: Option<f64>,
+    item_id: Option<String>,
+    doc_kind: Option<String>,
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DemoSingleQueryResponse {
+    #[serde(default)]
+    rows: Vec<DemoQueryRow>,
+}
+
+#[derive(Deserialize)]
+struct DemoMultiQueryResponse {
+    #[serde(default)]
+    results: Vec<DemoSingleQueryResponse>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +251,140 @@ impl TurbopufferClient {
             Some(id) => self.space_namespace(id),
             None => self.dm_namespace(),
         }
+    }
+
+    /// Dedicated ephemeral namespace for homepage demo uploads (auto-deleted after 1 hour).
+    pub(crate) fn demo_sandbox_namespace(&self) -> String {
+        format!("{}-demo-sandbox", self.namespace_prefix)
+    }
+
+    pub(crate) async fn upsert_demo_doc(&self, row: &DemoSearchRow) -> Result<(), String> {
+        let namespace = self.demo_sandbox_namespace();
+        let mut payload = json!({
+            "upsert_rows": [row],
+            "schema": demo_namespace_schema(),
+        });
+        if row.vector.is_some() {
+            payload["distance_metric"] = json!("cosine_distance");
+        }
+        let status = self.post_write(&namespace, &payload).await?;
+        if !status.is_success() {
+            return Err(format!("turbopuffer demo upsert failed ({status})"));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn query_demo_session(
+        &self,
+        session_id: &str,
+        now_ms: i64,
+        text_query: Option<&str>,
+        query_vector: Option<&[f32]>,
+        limit: usize,
+    ) -> Result<Vec<DemoRawHit>, String> {
+        let namespace = self.demo_sandbox_namespace();
+        let filters = json!([
+            "And",
+            [
+                ["session_id", "Eq", session_id],
+                ["expires_at", "Gt", now_ms]
+            ]
+        ]);
+        let include = json!(["item_id", "doc_kind", "text"]);
+        let top_k = limit.clamp(1, 24);
+        let text = text_query.map(str::trim).filter(|s| !s.is_empty());
+        let vector = query_vector.filter(|v| !v.is_empty());
+
+        match (text, vector) {
+            (Some(q), Some(vec)) => {
+                let body = json!({
+                    "queries": [
+                        {
+                            "rank_by": ["text", "BM25", q],
+                            "filters": filters,
+                            "top_k": top_k,
+                            "include_attributes": include,
+                        },
+                        {
+                            "rank_by": ["vector", "ANN", vec],
+                            "filters": filters,
+                            "top_k": top_k,
+                            "include_attributes": include,
+                        }
+                    ]
+                });
+                let Some(bytes) = self.post_query_raw(&namespace, &body).await? else {
+                    return Ok(Vec::new());
+                };
+                let parsed: DemoMultiQueryResponse = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid turbopuffer demo multi_query response: {e}"))?;
+                let bm25_rows = parsed
+                    .results
+                    .first()
+                    .map(|r| r.rows.as_slice())
+                    .unwrap_or(&[]);
+                let ann_rows = parsed
+                    .results
+                    .get(1)
+                    .map(|r| r.rows.as_slice())
+                    .unwrap_or(&[]);
+                Ok(fuse_demo_hits(bm25_rows, ann_rows))
+            }
+            (None, Some(vec)) => {
+                let body = json!({
+                    "rank_by": ["vector", "ANN", vec],
+                    "filters": filters,
+                    "top_k": top_k,
+                    "include_attributes": include,
+                });
+                let Some(bytes) = self.post_query_raw(&namespace, &body).await? else {
+                    return Ok(Vec::new());
+                };
+                let parsed: DemoSingleQueryResponse = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid turbopuffer demo query response: {e}"))?;
+                Ok(fuse_demo_hits(&[], &parsed.rows))
+            }
+            (Some(q), None) => {
+                let body = json!({
+                    "rank_by": ["text", "BM25", q],
+                    "filters": filters,
+                    "top_k": top_k,
+                    "include_attributes": include,
+                });
+                let Some(bytes) = self.post_query_raw(&namespace, &body).await? else {
+                    return Ok(Vec::new());
+                };
+                let parsed: DemoSingleQueryResponse = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("invalid turbopuffer demo query response: {e}"))?;
+                Ok(fuse_demo_hits(&parsed.rows, &[]))
+            }
+            (None, None) => Ok(Vec::new()),
+        }
+    }
+
+    /// Permanently deletes all homepage demo rows whose 1-hour TTL has elapsed.
+    pub(crate) async fn delete_demo_expired(&self, now_ms: i64) -> Result<(), String> {
+        let namespace = self.demo_sandbox_namespace();
+        let payload = json!({
+            "delete_by_filter": ["expires_at", "Lte", now_ms],
+        });
+        let status = self.post_write(&namespace, &payload).await?;
+        if status == reqwest::StatusCode::NOT_FOUND || status.is_success() {
+            return Ok(());
+        }
+        Err(format!("turbopuffer demo expire sweep failed ({status})"))
+    }
+
+    pub(crate) async fn delete_demo_session(&self, session_id: &str) -> Result<(), String> {
+        let namespace = self.demo_sandbox_namespace();
+        let payload = json!({
+            "delete_by_filter": ["session_id", "Eq", session_id],
+        });
+        let status = self.post_write(&namespace, &payload).await?;
+        if status == reqwest::StatusCode::NOT_FOUND || status.is_success() {
+            return Ok(());
+        }
+        Err(format!("turbopuffer demo session delete failed ({status})"))
     }
 
     /// Replaces all Turbopuffer documents for `message_id` (primary message row,
@@ -489,6 +663,65 @@ fn default_prefix(environment: &RuntimeEnvironment) -> String {
         Some("staging" | "stage") => "caper-staging".into(),
         _ => "caper-dev".into(),
     }
+}
+
+fn demo_namespace_schema() -> Value {
+    json!({
+        "item_id": { "type": "string", "filterable": true },
+        "session_id": { "type": "string", "filterable": true },
+        "doc_kind": { "type": "string", "filterable": true },
+        "expires_at": { "type": "int", "filterable": true },
+        "text": {
+            "type": "string",
+            "full_text_search": {
+                "tokenizer": "word_v4",
+                "stemming": true,
+                "remove_stopwords": true
+            }
+        }
+    })
+}
+
+fn fuse_demo_hits(bm25_rows: &[DemoQueryRow], ann_rows: &[DemoQueryRow]) -> Vec<DemoRawHit> {
+    let mut best: HashMap<String, DemoRawHit> = HashMap::new();
+    for (idx, row) in bm25_rows.iter().enumerate() {
+        let Some(item_id) = row.item_id.as_deref() else {
+            continue;
+        };
+        let score = 1.0 / (idx as f64 + 1.0);
+        best.entry(item_id.to_owned())
+            .and_modify(|h| {
+                h.score += score;
+            })
+            .or_insert_with(|| DemoRawHit {
+                item_id: item_id.to_owned(),
+                score,
+                matched_by: MatchSource::Keyword,
+            });
+    }
+    for row in ann_rows {
+        let Some(item_id) = row.item_id.as_deref() else {
+            continue;
+        };
+        let limit = semantic_distance_limit(row.doc_kind.as_deref(), row.text.as_deref());
+        let Some(dist) = row.dist.filter(|d| *d <= limit) else {
+            continue;
+        };
+        let sim = (1.0 - dist).max(0.0);
+        best.entry(item_id.to_owned())
+            .and_modify(|h| {
+                h.score += sim;
+                h.matched_by = MatchSource::Hybrid;
+            })
+            .or_insert_with(|| DemoRawHit {
+                item_id: item_id.to_owned(),
+                score: sim,
+                matched_by: MatchSource::Semantic,
+            });
+    }
+    let mut out: Vec<DemoRawHit> = best.into_values().collect();
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out
 }
 
 fn namespace_schema() -> Value {

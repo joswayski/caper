@@ -504,3 +504,35 @@ test("dizzy recovery blends smoothly back into idle instead of snapping", () => 
   const idleBlush = squishyBlushOpacity(state);
   expect(idleBlush).toBeLessThan(0.45);
 });
+
+test("trackWindowPointer animates and tracks pointer even when document.hasFocus() is false", async () => {
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const origHasFocus = document.hasFocus;
+  const origRaf = window.requestAnimationFrame;
+  const scheduled: FrameRequestCallback[] = [];
+  document.hasFocus = () => false;
+  window.requestAnimationFrame = (cb) => {
+    scheduled.push(cb);
+    return scheduled.length;
+  };
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(<SquishyCaper size={168} trackWindowPointer muted />);
+    });
+    expect(scheduled.length).toBeGreaterThan(0);
+    await act(async () => {
+      root.unmount();
+    });
+  } finally {
+    document.hasFocus = origHasFocus;
+    window.requestAnimationFrame = origRaf;
+    container.remove();
+  }
+});
