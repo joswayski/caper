@@ -9,7 +9,7 @@ use crate::formatting::{BOLD, CODE, ITALIC, QUOTE, SPOILER, STRIKETHROUGH, UNDER
 use caper_client::formatting::code::{self, Language, MessageBlock, TokenKind};
 use caper_client::model::Mention;
 use gtk::{gdk, glib, pango, prelude::*};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -292,6 +292,44 @@ impl Body {
             .collect()
     }
 
+    /// The hidden spoiler at byte `at` of block `block`'s label text.
+    fn hidden_spoiler_at(
+        &self,
+        block: usize,
+        at: usize,
+        revealed: &BTreeSet<usize>,
+    ) -> Option<usize> {
+        let Some(Block::Text { pieces, .. }) = self.0.get(block) else {
+            return None;
+        };
+        // A label's text is its pieces' text in order: markup only wraps it.
+        let mut end = 0;
+        for piece in pieces {
+            end += piece.text.len();
+            if at < end {
+                return piece.spoiler.filter(|index| !revealed.contains(index));
+            }
+        }
+        None
+    }
+
+    /// The bytes of block `block`'s label text that spoiler `index` covers.
+    fn spoiler_range(&self, block: usize, index: usize) -> Option<Range<usize>> {
+        let Some(Block::Text { pieces, .. }) = self.0.get(block) else {
+            return None;
+        };
+        let mut range: Option<Range<usize>> = None;
+        let mut at = 0;
+        for piece in pieces {
+            let end = at + piece.text.len();
+            if piece.spoiler == Some(index) {
+                range = Some(range.map_or(at..end, |range| range.start..end));
+            }
+            at = end;
+        }
+        range
+    }
+
     /// The text a screen reader reads, each hidden spoiler named as its
     /// button.
     pub fn plain(&self) -> String {
@@ -414,8 +452,14 @@ fn markup(pieces: &[Piece], revealed: &BTreeSet<usize>) -> String {
                 } else if let Some(person) = &piece.pill {
                     if let Some(id) = person {
                         out.push_str(&format!(
-                            "<a href=\"{PERSON}{}\">",
-                            glib::markup_escape_text(id)
+                            "<a href=\"{PERSON}{}\"{}>",
+                            glib::markup_escape_text(id),
+                            // Accent pills darken under the pointer (style.css).
+                            if piece.pill_color.is_none() {
+                                " class=\"mention\""
+                            } else {
+                                ""
+                            }
                         ));
                         close.push("</a>");
                     }
@@ -484,6 +528,8 @@ struct Shown {
     revealed: RefCell<BTreeSet<usize>>,
     labels: RefCell<Vec<gtk::Label>>,
     link: RefCell<Option<LinkHandler>>,
+    /// The hidden spoiler under the pointer.
+    hovered: Cell<Option<usize>>,
 }
 
 impl Shown {
@@ -492,7 +538,73 @@ impl Shown {
         for (label, (_, markup)) in self.labels.borrow().iter().zip(blocks) {
             label.set_markup(&markup);
         }
+        self.paint_hover();
     }
+
+    /// The spoiler under the pointer, at byte `at` of block `block`'s label.
+    fn hover(&self, block: usize, at: Option<usize>) {
+        // Leave a selection as it is while the pointer drags across a spoiler.
+        if self
+            .labels
+            .borrow()
+            .iter()
+            .any(|label| label.selection_bounds().is_some())
+        {
+            return;
+        }
+        let hovered = at.and_then(|at| {
+            self.body
+                .borrow()
+                .hidden_spoiler_at(block, at, &self.revealed.borrow())
+        });
+        if self.hovered.replace(hovered) != hovered {
+            self.paint_hover();
+        }
+    }
+
+    /// As web's `.chat-text-spoiler[role="button"]:hover`: the hovered hidden
+    /// spoiler's wash lightens toward the text colour. The wash is Pango
+    /// markup, which CSS can't recolour, so the label's own attributes
+    /// (drawn over its markup) carry it; its links stay as they are.
+    fn paint_hover(&self) {
+        let body = self.body.borrow();
+        let wash = spoiler_hover_wash();
+        for (block, label) in self.labels.borrow().iter().enumerate() {
+            let range = self
+                .hovered
+                .get()
+                .filter(|index| !self.revealed.borrow().contains(index))
+                .and_then(|index| body.spoiler_range(block, index));
+            let Some(range) = range else {
+                label.set_attributes(None);
+                continue;
+            };
+            let attrs = pango::AttrList::new();
+            let mut background = pango::AttrColor::new_background(wash.0, wash.1, wash.2);
+            background.set_start_index(range.start as u32);
+            background.set_end_index(range.end as u32);
+            attrs.insert(background);
+            // The hidden text keeps matching its wash.
+            let mut foreground = pango::AttrColor::new_foreground(wash.0, wash.1, wash.2);
+            foreground.set_start_index(range.start as u32);
+            foreground.set_end_index(range.end as u32);
+            attrs.insert(foreground);
+            label.set_attributes(Some(&attrs));
+        }
+    }
+}
+
+/// A hovered hidden spoiler's wash: web's
+/// `color-mix(in srgb, var(--border-solid) 82%, var(--text))`.
+fn spoiler_hover_wash() -> (u16, u16, u16) {
+    let theme = crate::settings::active_theme();
+    let rgb = |hex: &str| {
+        let rgba = gdk::RGBA::parse(hex).unwrap_or(gdk::RGBA::BLACK);
+        [rgba.red(), rgba.green(), rgba.blue()]
+    };
+    let (border, text) = (rgb(&theme.borders.default), rgb(&theme.text.primary));
+    let mix = |i: usize| ((border[i] * 0.82 + text[i] * 0.18) * 65535.0).round() as u16;
+    (mix(0), mix(1), mix(2))
 }
 
 /// A message body's labels: one per block, quote blocks with a bar, and fenced
@@ -602,6 +714,7 @@ impl View {
                         if let Some(index) = uri.strip_prefix(SPOILER_LINK) {
                             if let Ok(index) = index.parse() {
                                 shown.revealed.borrow_mut().insert(index);
+                                shown.hovered.set(None);
                                 // Not inside the label's own link handling.
                                 glib::idle_add_local_once(move || shown.render());
                             }
@@ -610,11 +723,36 @@ impl View {
                         let link = shown.link.borrow().clone();
                         link.map_or(glib::Propagation::Proceed, |link| link(label, uri))
                     });
+                    let motion = gtk::EventControllerMotion::new();
+                    let block = labels.len();
+                    let shown = Rc::downgrade(&self.shown);
+                    motion.connect_motion(move |motion, x, y| {
+                        let (Some(shown), Some(label)) = (
+                            shown.upgrade(),
+                            motion.widget().and_downcast::<gtk::Label>(),
+                        ) else {
+                            return;
+                        };
+                        let (left, top) = label.layout_offsets();
+                        let (inside, at, _) = label.layout().xy_to_index(
+                            ((x - f64::from(left)) * f64::from(pango::SCALE)) as i32,
+                            ((y - f64::from(top)) * f64::from(pango::SCALE)) as i32,
+                        );
+                        shown.hover(block, inside.then_some(at as usize));
+                    });
+                    let shown = Rc::downgrade(&self.shown);
+                    motion.connect_leave(move |_| {
+                        if let Some(shown) = shown.upgrade() {
+                            shown.hover(block, None);
+                        }
+                    });
+                    label.add_controller(motion);
                     self.root.append(&label);
                     labels.push(label);
                 }
             }
         }
+        self.shown.hovered.set(None);
         self.shown.labels.replace(labels);
         self.shown.render();
     }
@@ -686,7 +824,7 @@ mod tests {
         assert_eq!(
             message(text, &[user("maya")]),
             format!(
-                "hi <a href=\"{PERSON}id\"><span {mention}>@Maya</span></a> and @nobody, <b>see </b><a href=\"{PERSON}id\"><span {mention}><b>@maya</b></span></a> <b>@maya</b>"
+                "hi <a href=\"{PERSON}id\" class=\"mention\"><span {mention}>@Maya</span></a> and @nobody, <b>see </b><a href=\"{PERSON}id\" class=\"mention\"><span {mention}><b>@maya</b></span></a> <b>@maya</b>"
             )
         );
         assert_eq!(
@@ -700,7 +838,7 @@ mod tests {
         let mention = theme_spans().mention;
         let markup = message("@maya www.caper.chat", &[user("maya")]);
         assert!(markup.starts_with(&format!(
-            "<a href=\"{PERSON}id\"><span {mention}>@maya</span></a> <a href=\""
+            "<a href=\"{PERSON}id\" class=\"mention\"><span {mention}>@maya</span></a> <a href=\""
         )));
         assert!(markup.ends_with(&format!("<span {URL_PILL}>www.caper.chat</span></a>")));
     }
@@ -732,7 +870,7 @@ mod tests {
             spans.revealed, spans.revealed
         )));
         assert!(revealed.contains(&format!(
-            "<span {}><a href=\"{PERSON}id\"><span {}>@maya</span></a></span>",
+            "<span {}><a href=\"{PERSON}id\" class=\"mention\"><span {}>@maya</span></a></span>",
             spans.revealed, spans.mention
         )));
         assert!(revealed.contains(&format!(
@@ -740,6 +878,16 @@ mod tests {
         )));
         assert!(revealed.ends_with(&format!(" d {}e</span></a>", hidden(1))));
         assert_eq!(body.plain(), format!("a {SPOILER_NAME} d {SPOILER_NAME}"));
+        // Hover finds a spoiler by its byte in the label's text ("a b c
+        // www.caper.chat @maya d e"), and paints its whole run.
+        let none = BTreeSet::new();
+        assert_eq!(body.hidden_spoiler_at(0, 0, &none), None);
+        assert_eq!(body.hidden_spoiler_at(0, 26, &none), None);
+        assert_eq!(body.hidden_spoiler_at(0, 2, &none), Some(0));
+        assert_eq!(body.hidden_spoiler_at(0, 29, &none), Some(1));
+        assert_eq!(body.hidden_spoiler_at(0, 2, &BTreeSet::from([0])), None);
+        assert_eq!(body.spoiler_range(0, 0), Some(2..26));
+        assert_eq!(body.spoiler_range(0, 1), Some(29..30));
     }
 
     /// Consecutive quoted lines are one block, which takes the line break on

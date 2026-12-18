@@ -2380,6 +2380,26 @@ enum PendingAction { case retry, edit, dismiss }
         openMention?(hit.0, self, hit.1)
     }
 
+    // A link under the pointer takes the theme's hover colour, as on web.
+    private var linkHoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let linkHoverArea { removeTrackingArea(linkHoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+        addTrackingArea(area); linkHoverArea = area
+    }
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let link = caperLink(at: convert(event.locationInWindow, from: nil))
+        // "Joined the space" names are links styled as names, not web links.
+        let url = (link?.value as? URL) ?? (link?.value as? String).flatMap(URL.init(string:))
+        setHoveredLink(url?.scheme == Self.joinScheme ? nil : link?.range)
+    }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        setHoveredLink(nil)
+    }
+
     private func person(at point: NSPoint) -> (MessageMention, NSRect)? {
         guard let layoutManager, let textContainer, !string.isEmpty else { return nil }
         let origin = textContainerOrigin

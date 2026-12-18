@@ -330,6 +330,8 @@ import AppKit
     private let badge = NSImageView()
     private let length = AppKitKit.label("", size: 11, weight: .bold, color: .white, wraps: false)
     private let open = AppKitMediaHitTarget()
+    /// The plate behind a hidden spoiler's label, as the SwiftUI cover's badge.
+    private let spoilerPlate = CALayer()
     private let hide: AppKitKitButton
     private var file: ChatAttachment?
     private var revealed = false
@@ -343,6 +345,8 @@ import AppKit
         open.contextMenu = { [weak self] event in self?.showMediaMenu(for: event) ?? false }
         layer?.backgroundColor = AppKitKit.surface.cgColor; layer?.borderWidth = 1; layer?.borderColor = AppKitKit.border.cgColor
         layer?.addSublayer(media.image); layer?.addSublayer(media.video); text.alignment = .center
+        spoilerPlate.cornerRadius = CaperTheme.Radius.control; spoilerPlate.borderWidth = 1; layer?.addSublayer(spoilerPlate)
+        open.hoverChanged = { [weak self] _ in self?.paintHover() }
         // Fixed black and white: they sit over a picture, not over themed chrome.
         badge.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .bold))
@@ -406,11 +410,25 @@ import AppKit
         length.stringValue = NativeSentFiles.duration(file.durationMs) ?? ""; length.isHidden = badge.isHidden || length.stringValue.isEmpty
         layer?.backgroundColor = voice == nil ? AppKitKit.surface.cgColor : nil; layer?.borderWidth = voice == nil ? 1 : 0
         hide.isHidden = !file.spoiler || !revealed
+        spoilerPlate.isHidden = !file.spoiler || revealed || voice != nil
         open.isEnabled = file.spoiler && !revealed || (!file.unavailable && file.status == .ready && file.url != nil)
         open.setAccessibilityLabel(file.spoiler && !revealed ? "Reveal spoiler attachment" : file.kind == .audio ? "\(media.playing ? "Pause" : "Play") \(file.name)" : "Open \(file.name)")
         open.setAccessibilityValue(text.stringValue)
         open.setAccessibilityIdentifier("attachment-\(file.id)"); text.setAccessibilityElement(false)
-        needsLayout = true
+        paintHover(); needsLayout = true
+    }
+    /// As web: a file card's edge brightens under the pointer (`a.chat-file:hover`),
+    /// and so does a hidden spoiler's label plate (`.chat-spoiler:hover .chat-spoiler-label`).
+    private func paintHover() {
+        guard let file else { return }
+        let lit = open.isHovered && open.isEnabled && !open.isHidden
+        let hiddenSpoiler = file.spoiler && !revealed
+        let card = !hiddenSpoiler && file.kind != .image && file.kind != .video
+        CATransaction.begin(); CATransaction.setAnimationDuration(CaperAccessibility.reduceMotion ? 0 : 0.14)
+        layer?.borderColor = (lit && card ? AppKitKit.muted : AppKitKit.border).cgColor
+        spoilerPlate.backgroundColor = CaperThemeStore.frameColor.withAlphaComponent(lit ? 0.98 : 0.9).cgColor
+        spoilerPlate.borderColor = (lit ? AppKitKit.muted : AppKitKit.border).cgColor
+        CATransaction.commit()
     }
     override func layout() {
         super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -418,6 +436,11 @@ import AppKit
         voice?.frame = bounds
         open.frame = bounds; text.preferredMaxLayoutWidth = max(1, bounds.width - 20)
         text.frame = NSRect(x: 10, y: (bounds.height - text.fittingSize.height) / 2, width: max(1, bounds.width - 20), height: text.fittingSize.height)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        // The label's own width: a wrapping field's fitting width can be its whole line.
+        let label = NSSize(width: ceil(text.attributedStringValue.size().width), height: text.fittingSize.height)
+        spoilerPlate.frame = NSRect(x: bounds.midX - label.width / 2 - 10, y: bounds.midY - label.height / 2 - 7, width: label.width + 20, height: label.height + 14)
+        CATransaction.commit()
         badge.frame = NSRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)
         let lengthWidth = length.fittingSize.width + 10
         length.frame = NSRect(x: bounds.width - lengthWidth - 6, y: bounds.height - 24, width: lengthWidth, height: 18)

@@ -65,6 +65,33 @@ import AppKit
         }
         super.mouseDown(with: event)
     }
+
+    /// A link under the pointer takes the link-hover colour, as on web. Card
+    /// links (web's `.chat-embed a`) keep their colour and underline instead.
+    var underlinesHoveredLink = false
+    private var linkHoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let linkHoverArea { removeTrackingArea(linkHoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+        addTrackingArea(area); linkHoverArea = area
+    }
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        hoverLink(caperLink(at: convert(event.locationInWindow, from: nil))?.range)
+    }
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        hoverLink(nil)
+    }
+    private func hoverLink(_ range: NSRange?) {
+        guard underlinesHoveredLink else { setHoveredLink(range); return }
+        // A card link is the view's only link, so its link attributes are its own.
+        var attributes = linkTextAttributes ?? [:]
+        guard (attributes[.underlineStyle] != nil) != (range != nil) else { return }
+        attributes[.underlineStyle] = range == nil ? nil : NSUnderlineStyle.single.rawValue
+        linkTextAttributes = attributes; needsDisplay = true
+    }
 }
 #elseif os(iOS)
 import UIKit

@@ -2406,6 +2406,23 @@ button.tile.spoiler {
   border: 1px solid @caper_border;
 }
 
+/* A hidden spoiler's label, as web's `.chat-spoiler-label`: it brightens
+   under the pointer while the cover itself stays put. */
+button.tile.spoiler:hover {
+  background: @caper_surface_raised;
+}
+
+button.tile.spoiler .pill {
+  border: 1px solid @caper_border;
+  border-radius: 8px;
+  background: @caper_blackout;
+}
+
+button.tile.spoiler:hover .pill {
+  border-color: @caper_text_muted;
+  background: @caper_surface_raised;
+}
+
 button.tile.sticker,
 button.tile.gif {
   background: transparent;
@@ -4831,11 +4848,20 @@ popover.format-popover > contents {
 }
 
 /* A hidden spoiler's link (`markup`): its text stays the colour of its
-   #34383B wash, without a link's underline. */
+   #34383B wash, without a link's underline. Under the pointer the wash
+   lightens (markup.rs `paint_hover`), as web. */
 label.body link.spoiler,
 label.body link.spoiler:hover {
   color: @caper_border;
   text-decoration: none;
+}
+
+/* A person's mention pill darkens under the pointer, as web's
+   `.chat-mention-person:hover` (24% to 32% accent). GTK paints a hovered
+   link's background under its text, so 12% under the markup's 22% wash
+   makes about 31%. */
+label.body link.mention:hover {
+  background-color: alpha(@caper_terracotta, 0.12);
 }
 
 /* A quote block in a message: web's 3 px bar and 12 px indent. */

@@ -356,6 +356,7 @@ private final class ThemeSnapshotBox: @unchecked Sendable {
     public nonisolated static let messageColor = dynamicNSColor(\.text.message, fallback: NSColor(srgbRed: 230/255, green: 229/255, blue: 224/255, alpha: 1))
     public nonisolated static let mutedColor = dynamicNSColor(\.text.muted, fallback: NSColor(srgbRed: 154/255, green: 153/255, blue: 162/255, alpha: 1))
     public nonisolated static let linkColor = dynamicNSColor(\.text.link, fallback: NSColor(srgbRed: 124/255, green: 199/255, blue: 255/255, alpha: 1))
+    public nonisolated static let linkHoverColor = dynamicNSColor(\.text.linkHover, fallback: NSColor(srgbRed: 163/255, green: 211/255, blue: 255/255, alpha: 1))
     public nonisolated static let actionColor = dynamicNSColor(\.action.primary, fallback: NSColor(srgbRed: 244/255, green: 243/255, blue: 239/255, alpha: 1))
     public nonisolated static let actionHoverColor = dynamicNSColor(\.action.primaryHover, fallback: .white)
     public nonisolated static let actionPressColor = dynamicNSColor(\.action.primaryPress, fallback: NSColor(srgbRed: 223/255, green: 221/255, blue: 214/255, alpha: 1))
