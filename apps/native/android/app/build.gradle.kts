@@ -77,7 +77,14 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The Play bundle carries native symbols so Android vitals can show
         // readable stack traces for crashes in WebRTC or the audio pipeline.
-        ndk { debugSymbolLevel = "FULL" }
+        ndk {
+            debugSymbolLevel = "FULL"
+            // -PcaperPhoneApk builds the direct-download APK for phones without
+            // Google Play, which are all ARM. The Play bundle keeps x86 and x86_64
+            // (Chromebooks) and Play delivers each device only its own ABI.
+            // packaging excludes can't do this: pickFirsts below overrides them.
+            if (providers.gradleProperty("caperPhoneApk").isPresent) abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
         buildConfigField("boolean", "ENABLE_NATIVE_VOICE", "true")
         buildConfigField("boolean", "FIREBASE_ENABLED", firebaseEnabled.toString())
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
@@ -105,13 +112,6 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (releaseSigningAvailable) signingConfigs.getByName("release") else null
         }
-    }
-
-    // -PcaperPhoneApk builds the direct-download APK for phones without Google
-    // Play, which are all ARM. The Play bundle keeps x86 and x86_64 (Chromebooks)
-    // and Play delivers each device only its own ABI.
-    if (providers.gradleProperty("caperPhoneApk").isPresent) {
-        packaging { jniLibs { excludes += listOf("**/x86/*.so", "**/x86_64/*.so") } }
     }
 
     buildFeatures {
