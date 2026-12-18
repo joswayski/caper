@@ -3325,7 +3325,7 @@ button.chat-mention-card-avatar {
   opacity: 1;
   transition: opacity var(--motion-hover) var(--ease-hover);
 }
-.chat-panel:has(> .chat-typing:is([data-visible="true"], :has(> [data-visible="true"]))) > .chat-composer::before {
+.chat-typing:is([data-visible="true"], :has(> [data-visible="true"])) + .chat-composer::before {
   inset: 0;
   -webkit-mask-image: none;
   mask-image: none;
@@ -3963,7 +3963,7 @@ button.chat-mention-card-avatar {
   background: var(--surface);
   box-shadow: 0 12px 40px rgb(0 0 0 / 35%);
 }
-html:has(.chat-attach-overlay) {
+html[data-attach-overlay] {
   /* Scroll is locked while open; don't reserve a strip beside the drawer. */
   scrollbar-gutter: auto;
 }

@@ -1215,6 +1215,37 @@ impl SpaceDetail {
         roles
     }
 
+    /// Pre-indexed map of colored non-`@everyone` role IDs to `(position, color)`
+    /// so callers coloring many members resolve each member in O(member_roles)
+    /// instead of scanning every space role per member.
+    pub fn member_color_map(&self) -> std::collections::HashMap<&str, (i64, u32)> {
+        self.roles
+            .iter()
+            .filter_map(|role| {
+                (!role.everyone)
+                    .then_some(role.color)
+                    .flatten()
+                    .map(|color| (role.id.as_str(), (role.position, color)))
+            })
+            .collect()
+    }
+
+    /// Resolves a member's highest colored role using [`Self::member_color_map`].
+    pub fn member_color_with(
+        colors: &std::collections::HashMap<&str, (i64, u32)>,
+        member: &Member,
+    ) -> Option<u32> {
+        if colors.is_empty() || member.role_ids.is_empty() {
+            return None;
+        }
+        member
+            .role_ids
+            .iter()
+            .filter_map(|id| colors.get(id.as_str()).copied())
+            .max_by_key(|(position, _)| *position)
+            .map(|(_, color)| color)
+    }
+
     /// The color of a member's highest colored role, for their name.
     pub fn member_color(&self, member: &Member) -> Option<u32> {
         self.roles
@@ -2893,6 +2924,8 @@ pub struct Timeline {
     unseen_embeds: std::collections::VecDeque<EmbedsUpdate>,
     forward_updates: BTreeMap<String, Message>,
     pinned: BTreeMap<u64, Message>,
+    /// Secondary index (`message.id -> pin_seq`) so `merge()` avoids O(pins) scans.
+    pinned_by_id: std::collections::HashMap<String, u64>,
     thread_summaries: BTreeMap<String, ThreadSummary>,
     /// Parents whose last reply was deleted, by that deletion's sequence, so
     /// an older copy of a reply cannot bring its summary back.
@@ -3014,6 +3047,7 @@ impl Timeline {
         self.unseen_embeds.clear();
         self.forward_updates.clear();
         self.pinned.clear();
+        self.pinned_by_id.clear();
         self.thread_summaries.clear();
         self.emptied_threads.clear();
         self.edits.clear();
@@ -3255,6 +3289,7 @@ impl Timeline {
     pub fn reset_pins(&mut self, messages: Vec<Message>) -> Result<(), String> {
         self.pin_snapshot_cursor = self.cursor;
         self.pinned.clear();
+        self.pinned_by_id.clear();
         for message in messages {
             self.merge_pin_message(message)?;
         }
@@ -3559,7 +3594,9 @@ impl Timeline {
         if let Some(loaded) = self.messages.get_mut(&sequence(&message.seq)?) {
             overlay_reactions(loaded, &message);
         }
-        self.pinned.retain(|_, item| item.id != message.id);
+        if let Some(old_rev) = self.pinned_by_id.remove(&message.id) {
+            self.pinned.remove(&old_rev);
+        }
         if message.pin.is_some() {
             let revision = message
                 .pin_seq
@@ -3567,7 +3604,14 @@ impl Timeline {
                 .map(sequence)
                 .transpose()?
                 .unwrap_or(0);
-            self.pinned.insert(revision, message);
+            if let Some(prev) = self.pinned.insert(revision, message)
+                && self.pinned_by_id.get(&prev.id) == Some(&revision)
+            {
+                self.pinned_by_id.remove(&prev.id);
+            }
+            if let Some(inserted) = self.pinned.get(&revision) {
+                self.pinned_by_id.insert(inserted.id.clone(), revision);
+            }
         }
         Ok(())
     }
@@ -3708,7 +3752,11 @@ impl Timeline {
                 message.attachments_seq = Some(update.seq);
             }
         }
-        if let Some(pinned) = self.pinned.values().find(|item| item.id == message.id) {
+        if let Some(pinned) = self
+            .pinned_by_id
+            .get(&message.id)
+            .and_then(|key| self.pinned.get(key))
+        {
             overlay_reactions(&mut message, pinned);
         }
         self.merge_forward(&message);
@@ -3735,7 +3783,11 @@ impl Timeline {
                 .unwrap_or(0)
                 <= self.pin_snapshot_cursor
         {
-            if let Some(snapshot) = self.pinned.values().find(|pin| pin.id == message.id) {
+            if let Some(snapshot) = self
+                .pinned_by_id
+                .get(&message.id)
+                .and_then(|key| self.pinned.get(key))
+            {
                 message.pin.clone_from(&snapshot.pin);
                 message.pin_seq.clone_from(&snapshot.pin_seq);
             } else {

@@ -2529,8 +2529,11 @@ internal fun Modifier.navGlowRowBounds(host: NavGlowHostState?, key: String, dmA
     return this.onGloballyPositioned { coords ->
         val b = coords.boundsInRoot()
         if (b.width > 0f && b.height > 0f) {
-            host.rowRectsInRoot[key] = b
-            if (isDm) host.dmCentersInRoot[key] = b.center.y to dmAvatarAsset
+            if (host.rowRectsInRoot[key] != b) host.rowRectsInRoot[key] = b
+            if (isDm) {
+                val center = b.center.y to dmAvatarAsset
+                if (host.dmCentersInRoot[key] != center) host.dmCentersInRoot[key] = center
+            }
         }
     }
 }

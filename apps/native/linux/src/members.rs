@@ -12,7 +12,7 @@ use super::{App, State};
 use crate::images::{Avatar, AvatarView};
 use crate::ui::label;
 use caper_client::member_pages::{self, MemberPages};
-use caper_client::model::{Member, MemberPage};
+use caper_client::model::{Member, MemberPage, SpaceDetail};
 use caper_client::notifications::Status;
 use caper_client::worker::AccountOperation;
 use gtk::prelude::*;
@@ -417,6 +417,7 @@ impl App {
                 }
             })
         };
+        let role_colors = detail.member_color_map();
         let sectioned = |members: Vec<&Member>| -> Vec<MemberEntry> {
             members
                 .into_iter()
@@ -424,7 +425,7 @@ impl App {
                     let seen = status(member);
                     MemberEntry {
                         member: member.clone(),
-                        color: detail.member_color(member),
+                        color: SpaceDetail::member_color_with(&role_colors, member),
                         picture: self.images.picture_ready(&Avatar::new(
                             &member.display_name,
                             member.avatar_id,

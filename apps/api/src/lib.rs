@@ -1740,7 +1740,7 @@ async fn account_me(
     State(state): State<AppState>,
     Extension(principal): Extension<auth::Principal>,
     headers: HeaderMap,
-) -> Json<Value> {
+) -> Response {
     // Every client loads the account at launch and sign-in: keep the country
     // the account uses Caper from current, writing only when it changed. The
     // first time an account gets a country, its earlier squishes (from before
@@ -1751,7 +1751,11 @@ async fn account_me(
     {
         let _ = record_account_country(pool, principal.user.id, &country).await;
     }
-    Json(own_account(&state, &principal.user).await)
+    let value = own_account(&state, &principal.user).await;
+    pictures::signed_json(
+        value,
+        state.chat.as_ref().and_then(|chat| chat.cdn.as_deref()),
+    )
 }
 
 /// Keeps `users.country` current, writing only when it changed. Called on

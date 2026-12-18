@@ -121,7 +121,7 @@ export function useVoiceRecorder({
   const recorder = useRef<VoiceRecorder>(undefined);
   const live = useRef<LiveDictation>(undefined);
   const transcribing = useRef<AbortController>(undefined);
-  const strata = useRef<StrataWave>(new StrataWave("prismatic"));
+  const strata = useRef<StrataWave | undefined>(undefined);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const onSendTextRef = useRef(onSendText);
   onSendTextRef.current = onSendText;
@@ -350,7 +350,7 @@ export function useVoiceRecorder({
         onPcm: (pcm) => dictated.send(pcm),
         onLevel: (rms) => {
           if (session.current !== id) return;
-          strata.current.sample(loudness(rms));
+          strata.current?.sample(loudness(rms));
           const next = performance.now() - started.startedAt;
           setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
         },
@@ -392,7 +392,7 @@ export function useVoiceRecorder({
       const started = await startVoiceRecording({
         onLevel: (rms) => {
           if (session.current !== id) return;
-          strata.current.sample(loudness(rms));
+          strata.current?.sample(loudness(rms));
           const next = Math.min(MAX_VOICE_MS, performance.now() - started.startedAt);
           setElapsed((shown) => (Math.floor(shown / 1000) === Math.floor(next / 1000) ? shown : next));
           if (next >= MAX_VOICE_MS) void finishVoiceNote(false);
@@ -443,7 +443,7 @@ export function useVoiceRecorder({
       }
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.clearRect(0, 0, width, height);
-      strata.current.draw(context, width, height, now, still);
+      strata.current?.draw(context, width, height, now, still);
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
@@ -637,7 +637,7 @@ export function useVoiceRecorder({
       <VoiceNotePreviewPill
         recording={flow.recording}
         url={flow.url}
-        seed={strata.current.seed}
+        seed={(strata.current ??= new StrataWave("prismatic")).seed}
         attachOnly={attachVoiceOnly}
         onDiscard={() => resetAll(true)}
         onSend={() => sendPreviewRecording(flow.recording)}

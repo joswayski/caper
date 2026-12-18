@@ -1222,6 +1222,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             }
         },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val unreadBySpace = remember(state.unreadSpaces) { state.unreadSpaces.associateBy { it.id } }
         spaces.forEachIndexed { index, space -> key(space.id) {
             val selected = railSpaceId == space.id
             val dragged = drag?.id == space.id
@@ -1244,9 +1245,10 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             val below = spaces.getOrNull(index + 1)?.takeIf { movable && !it.demo }
             fun swap(other: Space) = reorder(spaces.map { when (it.id) { space.id -> other.id; other.id -> space.id; else -> it.id } })
             val muted = state.notificationSettings?.spaceMuted(space.id, now) == true
-            val unread = state.unreadSpaces.any { it.id == space.id }
+            val unreadEntry = unreadBySpace[space.id]
+            val unread = unreadEntry != null
             // The dot means anything new; the count is only mentions and replies to you.
-            val mentionCount = state.unreadSpaces.firstOrNull { it.id == space.id }?.channels?.sumOf { it.mentionCount ?: 0 } ?: 0
+            val mentionCount = unreadEntry?.channels?.sumOf { it.mentionCount ?: 0 } ?: 0
             val mentionLabel = if (mentionCount > 0) "$mentionCount ${if (mentionCount == 1) "mention" else "mentions"}" else null
             val connected = state.account != null && voice.phase == VoiceState.Phase.CONNECTED && voice.spaceId == space.id
             val voiceActive = state.account != null && (connected || space.id in state.voiceActivitySpaceIds)
@@ -3495,8 +3497,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val token = remember(draft) { emojiToken(draft) }
     val mention = remember(draft, token) { if (token == null) mentionToken(draft) else null }
     val open = focused && draft != dismissedAt
-    val emojiRows = if (open && token != null && catalog != null) emojiSuggestions(catalog!!, token.query) else emptyList()
-    val mentionRows = if (open && mention != null) mentionSuggestions(mentions, mention.query) else emptyList()
+    val emojiRows = remember(open, token?.query, catalog) {
+        if (open && token != null && catalog != null) emojiSuggestions(catalog!!, token.query) else emptyList()
+    }
+    val mentionRows = remember(open, mention?.query, mentions) {
+        if (open && mention != null) mentionSuggestions(mentions, mention.query) else emptyList()
+    }
     val count = emojiRows.size + mentionRows.size
     var selected by remember(scope) { mutableIntStateOf(0) }
     LaunchedEffect(token, mention) { selected = 0 }
@@ -4173,8 +4179,12 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         // Web's unread banner over the list's top, while the visit's first unread message is above the viewport or
         // still in older history. Its own scope reads the scroll position, so scrolling recomposes only the banner.
         if (!inThread && !newer) {
-            val dividerMessage = newMessagesId?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
-            val dividerItem = newMessagesId?.let { id -> rows.indexOfFirst { it is TimelineRow.Message && it.first.id == id }.takeIf { it >= 0 }?.plus(firstRow) }
+            val dividerMessage = remember(messages, newMessagesId) {
+                newMessagesId?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
+            }
+            val dividerItem = remember(rows, newMessagesId, firstRow) {
+                newMessagesId?.let { id -> rows.indexOfFirst { it is TimelineRow.Message && it.first.id == id }.takeIf { it >= 0 }?.plus(firstRow) }
+            }
             UnreadBannerOverlay(
                 listState, unreadDismissal, newMessagesId, dividerMessage, dividerItem, messages.size,
                 state.channelVisitUnread.takeIf { state.selectedChannel?.direct == false && state.visit == null }, hasMoreMessages, loadingOlder,

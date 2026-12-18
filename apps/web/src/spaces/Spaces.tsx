@@ -3635,7 +3635,8 @@ export default function Spaces({
     );
   const [directView, setDirectView] = useState<PreparedDirect & { conversation: DirectConversation }>();
   const [pendingDirect, setPendingDirect] = useState<string>();
-  const directCache = useRef(createDirectNavigation());
+  const directCache = useRef<ReturnType<typeof createDirectNavigation>>(undefined as never);
+  directCache.current ??= createDirectNavigation();
   useEffect(() => {
     const cache = directCache.current;
     return () => cache.clear();
@@ -3707,7 +3708,8 @@ export default function Spaces({
     }
     return { joinedChannels: joined, uncategorized: uncat, channelsByCategory: byCategory };
   }, [detail?.channels, detail?.categories]);
-  const navigation = useRef(createSpaceNavigation());
+  const navigation = useRef<ReturnType<typeof createSpaceNavigation>>(undefined as never);
+  navigation.current ??= createSpaceNavigation();
   // Keep roster snapshots across panel unmounts, but never across accounts.
   const presenceSnapshots = useMemo(() => new Map<string, Record<string, PresenceStatus>>(), [account?.id]);
   // Names, usernames, pictures and space names/icons changed elsewhere arrive

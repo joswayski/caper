@@ -2405,6 +2405,7 @@ pub(crate) fn apply_reply_attachments(
 /// processing and deletion use the source's current files. References were
 /// authorized when the reply was sent. Quoted mentions only highlight; they
 /// sit outside `content`, so they never notify or count as unread mentions.
+#[cfg(test)]
 pub(crate) async fn reply_attachments<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     payloads: &mut [Value],

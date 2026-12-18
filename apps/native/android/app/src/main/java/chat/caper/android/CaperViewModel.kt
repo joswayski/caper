@@ -672,7 +672,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 else {
                     // Launch reopens the last space and channel, as web does, instead of
                     // the first joined channel. selectSpace only reopens a still-joined one.
-                    val saved = SpaceLandings.load(getApplication(), account.id)
+                    val saved = withContext(Dispatchers.IO) { SpaceLandings.load(getApplication(), account.id) }
                     val spaceId = initialSpaceId(list.spaces.map { it.id }, saved)
                     if (spaceId == null) finishRestoring()
                     else {

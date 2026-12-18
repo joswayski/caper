@@ -9,12 +9,18 @@ enum NativeEmojiPickerCatalog {
         ("activities", "Activities", "trophy"), ("objects", "Objects", "lightbulb"),
         ("symbols", "Symbols", "hash"), ("flags", "Flags", "flag"),
     ]
+    private static let searchableChoices: [(entry: EmojiCatalogEntry, name: String, keywords: String, category: String)] =
+        EmojiArtwork.pickerChoices.map {
+            ($0, $0.name.lowercased(), $0.keywords.lowercased(), $0.category.replacingOccurrences(of: "_", with: " "))
+        }
+
     static func choices(query: String, category: String) -> [EmojiCatalogEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return EmojiArtwork.pickerChoices.filter {
-            term.isEmpty ? $0.category == category
-                : $0.name.lowercased().contains(term) || $0.keywords.lowercased().contains(term)
-                    || $0.category.replacingOccurrences(of: "_", with: " ").contains(term)
+        if term.isEmpty {
+            return EmojiArtwork.pickerChoices.filter { $0.category == category }
+        }
+        return searchableChoices.compactMap {
+            ($0.name.contains(term) || $0.keywords.contains(term) || $0.category.contains(term)) ? $0.entry : nil
         }
     }
 

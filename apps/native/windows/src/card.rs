@@ -36,6 +36,7 @@ impl App {
     /// `(in_thread, row, reaction_index, focused)`.
     fn card_chip(&self) -> Option<(bool, usize, usize, bool)> {
         if let Some((x, y)) = self.pointer
+            && self.in_thread(x, y)
             && let Some(crate::thread::Part::Chip(i, k)) = self.thread_hit(x, y)
         {
             return Some((true, i, k, false));

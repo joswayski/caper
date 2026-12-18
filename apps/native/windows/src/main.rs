@@ -6090,100 +6090,111 @@ impl App {
             web_player,
             ..files::Ctx::new(&mut l.media, &mut tex)
         });
-        let result = gfx::draw_local(&self.vs, r, s, |dc| unsafe {
-            dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0)));
-            if let Some((y, state)) = head {
-                list::draw_head(g, dc, state, lw, y, head_hover)?;
-            }
-            if let Some((y, foot, lit)) = &foot {
-                list::draw_head_row(g, dc, foot, lw, *y, *lit)?;
-            }
-            let editing_id = self.edit.as_ref().map(|e| e.original.id.as_str());
-            for (i, y, h, rs, t) in tops {
-                // A row near the composer recedes with its highlights.
-                motion::recede(dc, rect(0.0, y, lw, y + h), t, || {
-                    // Date dividers and inter-group gaps stay outside the highlight.
-                    let top = rows
-                        .row(i)
-                        .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
-                    let editing_row =
-                        !c.messages[i].pending && editing_id == Some(c.messages[i].id.as_str());
-                    let pinned = c.messages[i].pinned_by.is_some();
-                    let reply_to_me = !c.messages[i].pending && c.messages[i].reply_to_me;
-                    let mentioned = !c.messages[i].pending && !pinned && c.messages[i].mentioned;
-                    if editing_row {
-                        let wash = dc.CreateSolidColorBrush(
-                            &gfx::color(theme::terracotta_bright(), 0.13),
-                            None,
-                        )?;
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
-                        let rail = dc.CreateSolidColorBrush(
-                            &gfx::color(theme::terracotta_bright(), 0.35),
-                            None,
-                        )?;
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + top + 1.0), &rail);
-                        dc.FillRectangle(&rect(0.0, y + h - 1.0, lw, y + h), &rail);
-                    } else if pinned {
-                        let (rgb, alpha) = theme::pin_wash();
-                        let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
-                    } else if reply_to_me || mentioned {
-                        let alpha = if reply_to_me { 0.12 } else { 0.08 };
-                        let wash = dc
-                            .CreateSolidColorBrush(&gfx::color(theme::terracotta(), alpha), None)?;
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
-                    }
-                    if focused == Some(i) {
-                        g.brushes.focused.SetColor(&focus_color);
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.focused);
-                    }
-                    if hover == Some(i) {
-                        dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.hover);
-                    }
-                    // Web's 3px accent bar at the highlight's left edge.
-                    if editing_row {
-                        let accent = g.solid(theme::terracotta_bright())?;
-                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &accent);
-                    } else if focused == Some(i) {
-                        g.brushes.terracotta.SetOpacity(strength);
-                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.terracotta);
-                        g.brushes.terracotta.SetOpacity(1.0);
-                    } else if pinned {
-                        let gold = g.solid(theme::pin_gold())?;
-                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &gold);
-                    } else if reply_to_me || mentioned {
-                        dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &g.brushes.terracotta);
-                    }
-                    list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
-                    if hover == Some(i) || focused == Some(i) {
-                        list::draw_grouped_time(g, dc, c, rows, i, y)?;
-                    }
-                    // The keyboard-focused control's terracotta ring.
-                    if let Some((_, action)) = kb.filter(|(k, _)| *k == i)
-                        && let Some((_, r)) = rows
-                            .controls(i, c.messages[i].grouped)
-                            .into_iter()
-                            .find(|(a, _)| *a == action)
-                    {
-                        let r = rect(
-                            r.left - 2.0,
-                            y + r.top - 2.0,
-                            r.right + 2.0,
-                            y + r.bottom + 2.0,
-                        );
-                        // Concentric with the control: a pill chip, else a
-                        // control's corner 2 DIPs out.
-                        let radius = if matches!(action, list::Action::Chip(_)) {
-                            RADIUS_PILL
-                        } else {
-                            RADIUS + 2.0
-                        };
-                        stroke_round(dc, r, radius, &g.brushes.terracotta);
-                    }
-                    Ok(())
-                })?;
-            }
-            Ok(())
+        let result = crate::emoji::paint_batch(|| {
+            gfx::draw_local(&self.vs, r, s, |dc| unsafe {
+                dc.Clear(Some(&gfx::color(theme::surface_conversation(), 1.0)));
+                if let Some((y, state)) = head {
+                    list::draw_head(g, dc, state, lw, y, head_hover)?;
+                }
+                if let Some((y, foot, lit)) = &foot {
+                    list::draw_head_row(g, dc, foot, lw, *y, *lit)?;
+                }
+                let editing_id = self.edit.as_ref().map(|e| e.original.id.as_str());
+                for (i, y, h, rs, t) in tops {
+                    // A row near the composer recedes with its highlights.
+                    motion::recede(dc, rect(0.0, y, lw, y + h), t, || {
+                        // Date dividers and inter-group gaps stay outside the highlight.
+                        let top = rows
+                            .row(i)
+                            .map_or(0.0, |r| list::highlight_top(r, c.messages[i].grouped));
+                        let editing_row =
+                            !c.messages[i].pending && editing_id == Some(c.messages[i].id.as_str());
+                        let pinned = c.messages[i].pinned_by.is_some();
+                        let reply_to_me = !c.messages[i].pending && c.messages[i].reply_to_me;
+                        let mentioned =
+                            !c.messages[i].pending && !pinned && c.messages[i].mentioned;
+                        if editing_row {
+                            let wash = dc.CreateSolidColorBrush(
+                                &gfx::color(theme::terracotta_bright(), 0.13),
+                                None,
+                            )?;
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                            let rail = dc.CreateSolidColorBrush(
+                                &gfx::color(theme::terracotta_bright(), 0.35),
+                                None,
+                            )?;
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + top + 1.0), &rail);
+                            dc.FillRectangle(&rect(0.0, y + h - 1.0, lw, y + h), &rail);
+                        } else if pinned {
+                            let (rgb, alpha) = theme::pin_wash();
+                            let wash = dc.CreateSolidColorBrush(&gfx::color(rgb, alpha), None)?;
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                        } else if reply_to_me || mentioned {
+                            let alpha = if reply_to_me { 0.12 } else { 0.08 };
+                            let wash = dc.CreateSolidColorBrush(
+                                &gfx::color(theme::terracotta(), alpha),
+                                None,
+                            )?;
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &wash);
+                        }
+                        if focused == Some(i) {
+                            g.brushes.focused.SetColor(&focus_color);
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.focused);
+                        }
+                        if hover == Some(i) {
+                            dc.FillRectangle(&rect(0.0, y + top, lw, y + h), &g.brushes.hover);
+                        }
+                        // Web's 3px accent bar at the highlight's left edge.
+                        if editing_row {
+                            let accent = g.solid(theme::terracotta_bright())?;
+                            dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &accent);
+                        } else if focused == Some(i) {
+                            g.brushes.terracotta.SetOpacity(strength);
+                            dc.FillRectangle(
+                                &rect(0.0, y + top, 3.0, y + h),
+                                &g.brushes.terracotta,
+                            );
+                            g.brushes.terracotta.SetOpacity(1.0);
+                        } else if pinned {
+                            let gold = g.solid(theme::pin_gold())?;
+                            dc.FillRectangle(&rect(0.0, y + top, 3.0, y + h), &gold);
+                        } else if reply_to_me || mentioned {
+                            dc.FillRectangle(
+                                &rect(0.0, y + top, 3.0, y + h),
+                                &g.brushes.terracotta,
+                            );
+                        }
+                        list::draw_row(g, dc, c, rows, i, y, rs, media.as_mut())?;
+                        if hover == Some(i) || focused == Some(i) {
+                            list::draw_grouped_time(g, dc, c, rows, i, y)?;
+                        }
+                        // The keyboard-focused control's terracotta ring.
+                        if let Some((_, action)) = kb.filter(|(k, _)| *k == i)
+                            && let Some((_, r)) = rows
+                                .controls(i, c.messages[i].grouped)
+                                .into_iter()
+                                .find(|(a, _)| *a == action)
+                        {
+                            let r = rect(
+                                r.left - 2.0,
+                                y + r.top - 2.0,
+                                r.right + 2.0,
+                                y + r.bottom + 2.0,
+                            );
+                            // Concentric with the control: a pill chip, else a
+                            // control's corner 2 DIPs out.
+                            let radius = if matches!(action, list::Action::Chip(_)) {
+                                RADIUS_PILL
+                            } else {
+                                RADIUS + 2.0
+                            };
+                            stroke_round(dc, r, radius, &g.brushes.terracotta);
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })
         });
         let drawn = media.map(|m| (m.next, m.animated, m.media.busy()));
         if let Some((next, animated, busy)) = drawn {

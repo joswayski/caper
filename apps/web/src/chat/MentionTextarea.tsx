@@ -203,7 +203,10 @@ export default function MentionTextarea({
     };
   }, [value]);
 
-  const decorationsKey = useRef(new PluginKey<DecorationSet>("caper-composer-decorations")).current;
+  const decorationsKeyRef = useRef<PluginKey<DecorationSet> | null>(null);
+  if (!decorationsKeyRef.current)
+    decorationsKeyRef.current = new PluginKey<DecorationSet>("caper-composer-decorations");
+  const decorationsKey = decorationsKeyRef.current;
   const editableInitialized = useRef(false);
   const mentionsInitialized = useRef(false);
 

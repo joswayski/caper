@@ -3412,7 +3412,8 @@ impl App {
                         &viewer,
                     )
                 })
-                .map(|mut row| {
+                .map(|row| {
+                    let mut row = Rc::unwrap_or_clone(row);
                     row.grouped = false;
                     row.day = None;
                     row
@@ -8849,10 +8850,13 @@ impl App {
                 .and_then(|(_, _, id)| main.iter().position(|row| row.id == *id));
             // Hidden while older history could still hold earlier unread messages.
             if let Some(index) = marked {
-                main[index].unread = true;
-                main[index].grouped = false;
-                if let Some(above) = index.checked_sub(1) {
-                    main[above].continued = false;
+                let row = Rc::make_mut(&mut main[index]);
+                row.unread = true;
+                row.grouped = false;
+                if let Some(above) = index.checked_sub(1)
+                    && main[above].continued
+                {
+                    Rc::make_mut(&mut main[above]).continued = false;
                 }
             } else if let Some((read, last, _)) =
                 state.unread_boundary.filter(|_| state.direct.is_none())
@@ -8878,16 +8882,20 @@ impl App {
             {
                 // As web: the first unread message starts its own group, so
                 // it keeps its avatar and name under the divider.
-                main[index].unread = true;
-                main[index].grouped = false;
-                if let Some(above) = index.checked_sub(1) {
-                    main[above].continued = false;
+                let row = Rc::make_mut(&mut main[index]);
+                row.unread = true;
+                row.grouped = false;
+                if let Some(above) = index.checked_sub(1)
+                    && main[above].continued
+                {
+                    Rc::make_mut(&mut main[above]).continued = false;
                 }
             }
             if !state.has_more
                 && let Some(first) = main.first_mut()
+                && !first.beginning
             {
-                first.beginning = true;
+                Rc::make_mut(first).beginning = true;
             }
             // A jump's target stays the target until you move on; its
             // highlight fades from when it first shows (`rows::Flash`).
@@ -8896,7 +8904,10 @@ impl App {
             {
                 let at = *state.focused_at.get_or_insert_with(glib::monotonic_time);
                 for row in &mut main {
-                    row.focused = (row.id == *focused).then_some(at);
+                    let target = (row.id == *focused).then_some(at);
+                    if row.focused != target {
+                        Rc::make_mut(row).focused = target;
+                    }
                 }
             }
             let timeline = &state.timeline;
@@ -8912,7 +8923,6 @@ impl App {
                 self.follow.get() && !has_newer,
                 sent,
             );
-            let main: Vec<_> = main.into_iter().map(Rc::new).collect();
             let changed = rows::apply(&self.ui.list.store, &state.rows, &main);
             state.rows = main;
             let thread = match &state.thread {
@@ -8940,7 +8950,10 @@ impl App {
             {
                 let at = *state.focused_at.get_or_insert_with(glib::monotonic_time);
                 for row in &mut thread {
-                    row.focused = (row.id == *focused).then_some(at);
+                    let target = (row.id == *focused).then_some(at);
+                    if row.focused != target {
+                        Rc::make_mut(row).focused = target;
+                    }
                 }
             }
             // As desktop, an empty thread invites the first reply under its
@@ -8950,14 +8963,14 @@ impl App {
             if state.thread.as_ref().is_some_and(|thread| !thread.loading)
                 && let [root] = thread.as_mut_slice()
             {
-                root.footer = Some(
-                    if answerable {
-                        "No replies yet. Start the thread."
-                    } else {
-                        "No replies yet."
-                    }
-                    .into(),
-                );
+                let footer = if answerable {
+                    "No replies yet. Start the thread."
+                } else {
+                    "No replies yet."
+                };
+                if root.footer.as_deref() != Some(footer) {
+                    Rc::make_mut(root).footer = Some(footer.into());
+                }
             }
             rows::mark_arrivals(
                 &mut state.arrived,
@@ -8966,7 +8979,6 @@ impl App {
                 self.thread_follow.get(),
                 sent,
             );
-            let thread: Vec<_> = thread.into_iter().map(Rc::new).collect();
             let thread_changed =
                 rows::apply(&self.ui.thread_list.store, &state.thread_rows, &thread);
             state.thread_rows = thread;

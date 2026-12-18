@@ -213,6 +213,7 @@ internal data class MentionSpan(val start: Int, val end: Int, val name: String)
 
 /** The tokens of shared/messages/mentions.rs, through Rust. */
 internal fun mentionSpans(text: String): List<MentionSpan> {
+    if ('@' !in text) return emptyList()
     val spans = chat.caper.android.data.CaperMobile.mentionSpans(text)
     return (spans.indices step 2).map { span ->
         val start = spans[span]
@@ -222,13 +223,17 @@ internal fun mentionSpans(text: String): List<MentionSpan> {
 }
 
 /** Complete locally known mentions; unresolved/partial names stay plain while typing. */
-internal fun draftMentionSpans(text: String, source: MentionSource): List<MentionSpan> {
-    val people = source.people.map { it.username.lowercase(Locale.ROOT) }.toSet()
+internal fun draftMentionSpans(
+    text: String,
+    source: MentionSource,
+    knownUsernames: Set<String> = source.people.mapTo(HashSet(source.people.size * 2)) { it.username.lowercase(Locale.ROOT) },
+): List<MentionSpan> {
+    if ('@' !in text) return emptyList()
     return mentionSpans(text).filter { span ->
         when (span.name) {
             "everyone", "here" -> source.specials
             in FEEDBACK_NAMES -> source.feedback
-            else -> span.name in people
+            else -> span.name in knownUsernames
         }
     }
 }
@@ -240,7 +245,14 @@ internal const val DraftLinkPrefix = "\u2003\u2060"
 
 /** Source UTF-16 → visible formatting → decorative spacing; never rewrite the editor value. */
 internal class MentionVisualTransformation(private val source: MentionSource) : VisualTransformation {
+    private val knownUsernames: Set<String> =
+        source.people.mapTo(HashSet(source.people.size * 2)) { it.username.lowercase(Locale.ROOT) }
+    private var lastInput: AnnotatedString? = null
+    private var lastResult: TransformedText? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
+        val cached = lastResult
+        if (cached != null && text == lastInput) return cached
         val formatted = chat.caper.android.data.formattedMessage(text.text)
         val projected = AnnotatedString.Builder(formatted.text)
         for (span in text.spanStyles) {
@@ -258,7 +270,7 @@ internal class MentionVisualTransformation(private val source: MentionSource) : 
         fun inCode(start: Int, end: Int) = codeRanges.any { start <= it.last && end > it.first }
         // Drawn text only: the newline at a quote's edge becomes a paragraph break of the same length.
         val shown = AnnotatedString(quoteBreaks(visible.text, quotes), visible.spanStyles)
-        val mentions = draftMentionSpans(visible.text, source).filterNot { inCode(it.start, it.end) }
+        val mentions = draftMentionSpans(visible.text, source, knownUsernames).filterNot { inCode(it.start, it.end) }
         val links = linkRanges(visible.text, mentions.map { it.start until it.end } + codeRanges)
             .filterNot { inCode(it.start, it.end) }
         // This map is in projected coordinates, not source coordinates. Compose the
@@ -304,10 +316,13 @@ internal class MentionVisualTransformation(private val source: MentionSource) : 
         for (range in quotes) {
             styled.addQuoteBlock(drawn, styledStart(range.first), linkMapping.originalToTransformed(range.last + 1))
         }
-        return TransformedText(styled.toAnnotatedString(), object : OffsetMapping {
+        val result = TransformedText(styled.toAnnotatedString(), object : OffsetMapping {
             override fun originalToTransformed(offset: Int) = linkMapping.originalToTransformed(formatted.displayed(offset))
             override fun transformedToOriginal(offset: Int) = formatted.original(linkMapping.transformedToOriginal(offset))
         })
+        lastInput = text
+        lastResult = result
+        return result
     }
 }
 

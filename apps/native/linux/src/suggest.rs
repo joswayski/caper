@@ -58,6 +58,11 @@ struct State {
     /// Escape hides the token ending at this caret in this text.
     dismissed: Option<(String, usize)>,
     rows: Vec<gtk::Box>,
+    /// Whether any `@mention` tag is currently applied in the buffer.
+    has_mention_tags: bool,
+    /// Last `(text, caret, has_selection, focused)` processed so back-to-back
+    /// `changed` + `cursor-position` signals don't duplicate work.
+    last_refresh: Option<(String, usize, bool, bool)>,
 }
 
 /// One composer's popup. `people` answers who `@` can suggest now.
@@ -148,7 +153,9 @@ impl Popup {
     }
 
     pub fn hide(&self) {
-        self.state.borrow_mut().token = None;
+        let mut state = self.state.borrow_mut();
+        state.token = None;
+        state.last_refresh = None;
         self.popover.popdown();
     }
 
@@ -157,19 +164,42 @@ impl Popup {
         let buffer = self.view.buffer();
         let text = self.text();
         let caret = usize::try_from(buffer.cursor_position()).unwrap_or_default();
-        let Some((people, specials)) = (self.people)() else {
-            let popup = self.clone();
-            glib::idle_add_local_once(move || popup.refresh());
-            return;
+        let has_selection = buffer.has_selection();
+        let focused = self.view.has_focus();
+        {
+            let state = self.state.borrow();
+            if state.last_refresh.as_ref().is_some_and(|(t, c, s, f)| {
+                *t == text && *c == caret && *s == has_selection && *f == focused
+            }) {
+                return;
+            }
+        }
+        let has_at = text.contains('@');
+        let had_tags = self.state.borrow().has_mention_tags;
+        let maybe_people = if has_at {
+            let Some(result) = (self.people)() else {
+                let popup = self.clone();
+                glib::idle_add_local_once(move || popup.refresh());
+                return;
+            };
+            let applied = self.highlight(&text, &result.0, result.1);
+            self.state.borrow_mut().has_mention_tags = applied;
+            Some(result)
+        } else {
+            if had_tags {
+                buffer.remove_tag(&self.tag, &buffer.start_iter(), &buffer.end_iter());
+                self.state.borrow_mut().has_mention_tags = false;
+            }
+            None
         };
-        self.highlight(&text, &people, specials);
         let mut state = self.state.borrow_mut();
+        state.last_refresh = Some((text.clone(), caret, has_selection, focused));
         if let Some((dismissed, at)) = &state.dismissed
-            && (*dismissed != text || *at != caret || buffer.has_selection())
+            && (*dismissed != text || *at != caret || has_selection)
         {
             state.dismissed = None;
         }
-        let token = (!buffer.has_selection() && self.view.has_focus())
+        let token = (!has_selection && focused)
             .then(|| Token::at(&text, caret))
             .flatten()
             .filter(|token| state.dismissed.as_ref() != Some(&(text.clone(), token.end())));
@@ -178,10 +208,13 @@ impl Popup {
                 .into_iter()
                 .map(Choice::Emoji)
                 .collect(),
-            Some(Token::Mention(token)) => mentions::suggestions(&people, specials, &token.query)
-                .into_iter()
-                .map(Choice::Mention)
-                .collect(),
+            Some(Token::Mention(token)) => match &maybe_people {
+                Some((people, specials)) => mentions::suggestions(people, *specials, &token.query)
+                    .into_iter()
+                    .map(Choice::Mention)
+                    .collect(),
+                None => Vec::new(),
+            },
             None => Vec::new(),
         };
         if token != state.token {
@@ -398,9 +431,10 @@ impl Popup {
     }
 
     /// Tints complete mentions of people this composer knows.
-    fn highlight(&self, text: &str, people: &[Person], specials: Specials) {
+    fn highlight(&self, text: &str, people: &[Person], specials: Specials) -> bool {
         let buffer = self.view.buffer();
         buffer.remove_tag(&self.tag, &buffer.start_iter(), &buffer.end_iter());
+        let mut applied = false;
         for Range { start, end } in mentions::draft_highlights(text, people, specials) {
             let offset = |byte: usize| i32::try_from(text[..byte].chars().count()).unwrap_or(0);
             buffer.apply_tag(
@@ -408,7 +442,9 @@ impl Popup {
                 &buffer.iter_at_offset(offset(start)),
                 &buffer.iter_at_offset(offset(end)),
             );
+            applied = true;
         }
+        applied
     }
 }
 

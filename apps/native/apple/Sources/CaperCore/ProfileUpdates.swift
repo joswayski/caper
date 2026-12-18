@@ -96,6 +96,7 @@ enum PictureMerge {
     /// carry an expiry and `snapshotURL`'s is strictly later.
     static func fresher(_ url: String?, over snapshotURL: String?) -> String? {
         guard let url else { return snapshotURL }
+        if url == snapshotURL { return url }
         guard let snapshotURL, let later = expiry(snapshotURL), let current = expiry(url) else { return url }
         return later > current ? snapshotURL : url
     }

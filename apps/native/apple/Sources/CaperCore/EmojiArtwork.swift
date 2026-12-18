@@ -68,6 +68,10 @@ enum EmojiArtwork {
     /// removed from both sides. Entries without a real name (their name is
     /// only the code point ID) return nil, and callers show the glyph.
     static func name(for emoji: String) -> String? {
+        // Pure ASCII sequences can never match an emoji entry (even keycap
+        // emoji include U+20E3 / U+FE0F >= 0x80). Skipping them avoids both
+        // per-character hex allocations and cold-loading catalog.json on keystroke #1.
+        if emoji.unicodeScalars.allSatisfy({ $0.value < 0x80 }) { return nil }
         guard let entry = EmojiArtwork.entry(for: emoji) ?? entriesByBareEmoji[bare(emoji)],
               !entry.name.isEmpty, entry.name != entry.id else { return nil }
         return entry.name
@@ -75,6 +79,7 @@ enum EmojiArtwork {
 
     /// UTF-16 ranges for the native text views; a joined emoji is one target.
     static func namedRanges(in text: String) -> [(range: NSRange, name: String)] {
+        if text.unicodeScalars.allSatisfy({ $0.value < 0x80 }) { return [] }
         var result: [(range: NSRange, name: String)] = []
         text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byComposedCharacterSequences) { value, range, _, _ in
             if let value, let name = name(for: value) { result.append((NSRange(range, in: text), name)) }

@@ -2737,6 +2737,23 @@ export default function Call({
       </div>
     );
   })();
+  const { participantById, remoteMicStreamByParticipant, remoteScreenStreamByParticipant } = useMemo(() => {
+    const byId = new Map<string, (typeof state.participants)[number]>();
+    for (const participant of state.participants) byId.set(participant.id, participant);
+    const micStreams = new Map<string, MediaStream>();
+    const screenStreams = new Map<string, MediaStream>();
+    for (const media of state.remoteMedia) {
+      if (media.kind === "microphone" && !micStreams.has(media.participantId))
+        micStreams.set(media.participantId, media.stream);
+      else if (media.kind === "screen" && !screenStreams.has(media.participantId))
+        screenStreams.set(media.participantId, media.stream);
+    }
+    return {
+      participantById: byId,
+      remoteMicStreamByParticipant: micStreams,
+      remoteScreenStreamByParticipant: screenStreams,
+    };
+  }, [state.participants, state.remoteMedia]);
   // Speaking is detected from your call's audio, for its card, list and strip.
   const voiceActivity =
     !publicRoster &&
@@ -2745,12 +2762,7 @@ export default function Call({
       return (
         <VoiceActivity
           key={participant.id}
-          stream={
-            self
-              ? state.localMedia
-              : state.remoteMedia.find((media) => media.participantId === participant.id && media.kind === "microphone")
-                  ?.stream
-          }
+          stream={self ? state.localMedia : remoteMicStreamByParticipant.get(participant.id)}
           muted={self ? state.muted : participant.muted}
           onActivityChange={(active) => speakingStore.set(participant.id, active)}
         />
@@ -3237,7 +3249,7 @@ export default function Call({
                 muted={state.deafened || mutedParticipants.has(media.participantId)}
                 output={output}
                 volume={(outputVolume * (participantVolumes[media.participantId] ?? 100)) / 100}
-                name={state.participants.find((person) => person.id === media.participantId)?.name ?? "Guest"}
+                name={participantById.get(media.participantId)?.name ?? "Guest"}
               />
             ))}
           {screensHere && (
@@ -3263,10 +3275,7 @@ export default function Call({
                     <ScreenView
                       key={person.id}
                       name={personName(person)}
-                      stream={
-                        state.remoteMedia.find((media) => media.participantId === person.id && media.kind === "screen")
-                          ?.stream
-                      }
+                      stream={remoteScreenStreamByParticipant.get(person.id)}
                       onClose={() => void act(() => clientRef.current!.unwatchScreen(person.id))}
                     />
                   );

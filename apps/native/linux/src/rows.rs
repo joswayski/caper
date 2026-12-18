@@ -660,7 +660,7 @@ pub const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(1);
 pub fn mark_arrivals(
     arrived: &mut HashMap<String, std::time::Instant>,
     old: &[Rc<Row>],
-    new: &mut [Row],
+    new: &mut [Rc<Row>],
     watching: bool,
     sent: impl Fn(&str) -> Option<String>,
 ) {
@@ -699,7 +699,10 @@ pub fn mark_arrivals(
         }
     }
     for row in new {
-        row.arriving = arrived.contains_key(&row.id);
+        let arriving = arrived.contains_key(&row.id);
+        if row.arriving != arriving {
+            Rc::make_mut(row).arriving = arriving;
+        }
     }
 }
 
@@ -758,10 +761,10 @@ pub struct Cache {
 
 /// You (account and chat author), whether you can write, and whom you blocked.
 type Viewed = (Option<String>, Option<String>, bool, u64, BTreeSet<String>);
-/// A message's inputs, its row, and its local day.
+/// A message's inputs, its cached `Rc<Row>`, and its local day.
 type Kept = (
     Key<'static>,
-    Row,
+    Rc<Row>,
     Option<String>,
     Option<(i64, chrono::NaiveDate)>,
 );
@@ -1012,18 +1015,19 @@ pub fn build<'a>(
     markup: &mut Markup,
     cache: &mut Cache,
     viewer: &Viewer<'_>,
-) -> Vec<Row> {
+) -> Vec<Rc<Row>> {
     const GROUP_WINDOW_MS: i64 = 5 * 60 * 1_000;
-    let mut rows = Vec::new();
+    let mut rows: Vec<Rc<Row>> = Vec::new();
     let mut previous: Option<(&'a str, Option<(i64, chrono::NaiveDate)>)> = None;
     let mut day: Option<String> = None;
-    let mut push = |rows: &mut Vec<Row>,
+    let mut push = |rows: &mut Vec<Rc<Row>>,
                     id: &str,
                     author: &'a Author,
                     parsed: Option<(i64, chrono::NaiveDate)>,
-                    row: Row,
+                    mut row: Rc<Row>,
                     this_day: Option<String>,
-                    separate: bool| {
+                    separate: bool|
+     -> Rc<Row> {
         // A call record or join announcement never joins a group, and the row after it starts one.
         let system = row.call.is_some() || row.join.is_some();
         if separate || system {
@@ -1045,12 +1049,21 @@ pub fn build<'a>(
             _ => false,
         };
         previous = (!system).then_some((author.id.as_str(), parsed));
-        rows.push(Row {
-            id: id.to_owned(),
-            day: this_day.filter(|_| first_of_day),
-            grouped,
-            ..row
-        });
+        let next_day = this_day.filter(|_| first_of_day);
+        // Reuse the cached `Rc<Row>` without cloning when its positional fields match,
+        // so `rows::diff` hits its O(1) `std::ptr::eq` fast path on unchanged rows.
+        if row.id != id || row.day != next_day || row.grouped != grouped {
+            let m = Rc::make_mut(&mut row);
+            if m.id != id {
+                m.id = id.to_owned();
+            }
+            if m.day != next_day {
+                m.day = next_day;
+            }
+            m.grouped = grouped;
+        }
+        rows.push(Rc::clone(&row));
+        row
     };
     let fresh = viewer.images.media.fresh();
     let mut old = cache.take(viewer);
@@ -1083,7 +1096,7 @@ pub fn build<'a>(
     for step in plan {
         let (index, blocked) = match step {
             Step::Notice(row) => {
-                rows.push(*row);
+                rows.push(Rc::new(*row));
                 separate_next = true;
                 continue;
             }
@@ -1096,25 +1109,25 @@ pub fn build<'a>(
             Some(entry) if entry.0 == key => entry,
             _ => {
                 let (time, this_day, parsed) = when(&message.created_at);
-                let row = Row {
+                let row = Rc::new(Row {
                     time,
                     ..message_row(message, blocked, markup, viewer)
-                };
+                });
                 (key.into_owned(), row, this_day, parsed)
             }
         };
-        push(
+        let kept_row = push(
             &mut rows,
             &message.id,
             &message.author,
             parsed,
-            row.clone(),
+            row,
             this_day.clone(),
             separate,
         );
         cache
             .rows
-            .insert(message.id.clone(), (key, row, this_day, parsed));
+            .insert(message.id.clone(), (key, kept_row, this_day, parsed));
     }
     if let Some(draft) = draft {
         let avatar = author_avatar(draft.author);
@@ -1168,13 +1181,28 @@ pub fn build<'a>(
             draft.id,
             draft.author,
             parsed,
-            row,
+            Rc::new(row),
             this_day,
             separate,
         );
     }
     for index in 1..rows.len() {
-        rows[index - 1].continued = rows[index].grouped;
+        let continued = rows[index].grouped;
+        if rows[index - 1].continued != continued {
+            Rc::make_mut(&mut rows[index - 1]).continued = continued;
+            let id = &rows[index - 1].id;
+            if let Some(entry) = cache.rows.get_mut(id) {
+                entry.1 = Rc::clone(&rows[index - 1]);
+            }
+        }
+    }
+    if let Some(last) = rows.last_mut()
+        && last.continued
+    {
+        Rc::make_mut(last).continued = false;
+        if let Some(entry) = cache.rows.get_mut(&last.id) {
+            entry.1 = Rc::clone(last);
+        }
     }
     rows
 }
@@ -3739,10 +3767,12 @@ mod tests {
 
     #[test]
     fn only_rows_landing_at_a_watched_live_end_arrive() {
-        let rows = |ids: &[&str]| ids.iter().map(|id| row(id, id)).collect::<Vec<_>>();
-        // What the list keeps of a render, as `old`.
-        let kept = |rows: &[Row]| rows.iter().cloned().map(Rc::new).collect::<Vec<_>>();
-        fn arriving(rows: &[Row]) -> Vec<&str> {
+        let rows = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| Rc::new(row(id, id)))
+                .collect::<Vec<_>>()
+        };
+        fn arriving(rows: &[Rc<Row>]) -> Vec<&str> {
             rows.iter()
                 .filter(|row| row.arriving)
                 .map(|row| row.id.as_str())
@@ -3756,33 +3786,27 @@ mod tests {
         let mut first = rows(&["b", "c"]);
         mark_arrivals(&mut arrived, &[], &mut first, true, none);
         let mut page = rows(&["a", "b", "c"]);
-        mark_arrivals(&mut arrived, &kept(&first), &mut page, true, none);
+        mark_arrivals(&mut arrived, &first, &mut page, true, none);
         assert!(arriving(&page).is_empty());
         // Away from the end, a new message arrives unseen.
         let mut unseen = rows(&["a", "b", "c", "d"]);
-        mark_arrivals(&mut arrived, &kept(&page), &mut unseen, false, none);
+        mark_arrivals(&mut arrived, &page, &mut unseen, false, none);
         assert!(arriving(&unseen).is_empty());
         // Watching, your pending send arrives, and the message that replaces
         // it keeps that entrance's start.
         let mut pending = rows(&["a", "b", "c", "d", "client-1"]);
-        mark_arrivals(&mut arrived, &kept(&unseen), &mut pending, true, none);
+        mark_arrivals(&mut arrived, &unseen, &mut pending, true, none);
         assert_eq!(arriving(&pending), ["client-1"]);
         let started = arrived["client-1"];
         let mut sent = rows(&["a", "b", "c", "d", "m1"]);
         let client = |id: &str| (id == "m1").then(|| "client-1".to_owned());
-        mark_arrivals(&mut arrived, &kept(&pending), &mut sent, true, client);
+        mark_arrivals(&mut arrived, &pending, &mut sent, true, client);
         assert_eq!(arriving(&sent), ["m1"]);
         assert_eq!(arrived["m1"], started);
         // A repeated id (rows without one) counts from its first place.
         let mut arrived = HashMap::new();
         let mut repeated = rows(&["", "a", "b", ""]);
-        mark_arrivals(
-            &mut arrived,
-            &kept(&rows(&["a", ""])),
-            &mut repeated,
-            true,
-            none,
-        );
+        mark_arrivals(&mut arrived, &rows(&["a", ""]), &mut repeated, true, none);
         assert_eq!(arriving(&repeated), ["b"]);
     }
 }

@@ -358,7 +358,8 @@ fun groupWith(conversations: List<DirectConversation>, accountIds: Collection<St
      * order, each with its channels in the space's order. Which rows and headings show is the caller's.
      */
     fun channelSections(): List<ChannelSection> {
-        val byCategory = channels.groupBy { categoryOf(it)?.id }
+        val categoryIds = categories.mapTo(HashSet(categories.size * 2)) { it.id }
+        val byCategory = channels.groupBy { ch -> ch.categoryId?.takeIf { it in categoryIds } }
         return listOf(ChannelSection(null, byCategory[null].orEmpty())) +
             categories.map { ChannelSection(it, byCategory[it.id].orEmpty()) }
     }

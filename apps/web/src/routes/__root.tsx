@@ -1,8 +1,8 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, type ReactNode } from "react";
 import DailyIconProvider from "../components/DailyIconProvider";
 import HoverTips from "../components/HoverTips";
-import StatusPage from "../components/StatusPage";
+const StatusPage = lazy(() => import("../components/StatusPage"));
 import { membersWidthScript, sidebarWidthScript } from "../layout-scripts";
 import { applyTheme, loadSavedTheme, themeInitScript } from "../theme/themes";
 import { labelApiRequests } from "../client-label";
@@ -98,12 +98,14 @@ function RootComponent() {
 
 function NotFound() {
   return (
-    <StatusPage title="Page not found">
-      <p>This page doesn’t exist or may have moved.</p>
-      <div className="status-page-actions">
-        <a href="/">Back to home</a>
-      </div>
-    </StatusPage>
+    <Suspense fallback={null}>
+      <StatusPage title="Page not found">
+        <p>This page doesn’t exist or may have moved.</p>
+        <div className="status-page-actions">
+          <a href="/">Back to home</a>
+        </div>
+      </StatusPage>
+    </Suspense>
   );
 }
 

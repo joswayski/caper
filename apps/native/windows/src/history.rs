@@ -160,7 +160,7 @@ impl App {
             self.ids = ids;
             return self.set_conversation(c);
         }
-        if c.members.len() != self.c.members.len() {
+        if c.listed_members != self.c.listed_members {
             let (channels, members) = side_layouts(&self.g, &c)?;
             self.channel_layouts = channels;
             self.member_layouts = members;
@@ -378,7 +378,7 @@ impl App {
         for (new, old) in c.messages.iter_mut().zip(&self.c.messages) {
             new.reaction_error = old.reaction_error.clone();
         }
-        if c.members.len() != self.c.members.len() {
+        if c.listed_members != self.c.listed_members {
             let (channels, members) = side_layouts(&self.g, &c)?;
             self.channel_layouts = channels;
             self.member_layouts = members;

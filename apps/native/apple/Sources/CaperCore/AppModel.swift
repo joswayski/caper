@@ -367,9 +367,24 @@ public final class AppModel {
         get { pendingMemberSnapshots.map { profiled($0) } }
         set { pendingMemberSnapshots = newValue }
     }
-    private var detailSnapshot: SpaceDetail?
+    private var detailSnapshot: SpaceDetail? { didSet { detailSnapshotRev &+= 1 } }
+    @ObservationIgnored private var detailSnapshotRev = 0
+    @ObservationIgnored private var detailCache: (snapRev: Int, profileEpoch: UUID, profileRev: Int, account: Account?, result: SpaceDetail?)?
     public var detail: SpaceDetail? {
-        get { detailSnapshot.map { profileUpdates.apply($0) }?.withProfile(account) }
+        get {
+            let profiles = profileUpdates
+            let own = account
+            _ = detailSnapshot
+            let snapRev = detailSnapshotRev
+            if let cache = detailCache, cache.snapRev == snapRev,
+               cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+               cache.account == own {
+                return cache.result
+            }
+            let result = detailSnapshot.map { profiles.apply($0) }?.withProfile(own)
+            detailCache = (snapRev, profiles.epoch, profiles.revision, own, result)
+            return result
+        }
         // A payload without bits (an older server, a partial rebuild) keeps the ones it had.
         set { detailSnapshot = newValue?.keepingPermissions(of: detailSnapshot) }
     }
@@ -549,28 +564,44 @@ public final class AppModel {
 
     private var directMessageSnapshots: [DirectMessageConversation] = [] {
         // Accepting, blocking or leaving changes whether the open DM has a call.
-        didSet { watchDirectCall() }
+        didSet {
+            directMessageSnapshotsRev &+= 1
+            watchDirectCall()
+        }
     }
+    @ObservationIgnored private var directMessageSnapshotsRev = 0
+    @ObservationIgnored private var directMessagesCache: (snapRev: Int, profileEpoch: UUID, profileRev: Int, account: Account?, result: [DirectMessageConversation])?
     public var directMessages: [DirectMessageConversation] {
         get {
-            directMessageSnapshots.map { snapshot in
-                let conversation = profileUpdates.apply(snapshot)
-                guard let account, let username = account.username, let name = account.displayName else { return conversation }
+            let profiles = profileUpdates
+            let own = account
+            _ = directMessageSnapshots.count
+            let snapRev = directMessageSnapshotsRev
+            if let cache = directMessagesCache, cache.snapRev == snapRev,
+               cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision,
+               cache.account == own {
+                return cache.result
+            }
+            let result = directMessageSnapshots.map { snapshot -> DirectMessageConversation in
+                let conversation = profiles.apply(snapshot)
+                guard let own, let username = own.username, let name = own.displayName else { return conversation }
                 if let group = conversation.group {
                     // Your own row in a group's member list follows your account too.
-                    guard let index = group.members.firstIndex(where: { $0.id == account.id }) else { return conversation }
-                    let own = group.members[index]
-                    let picture = account.ownPicture(asset: own.avatarAsset, url: own.avatarUrl)
+                    guard let index = group.members.firstIndex(where: { $0.id == own.id }) else { return conversation }
+                    let selfMember = group.members[index]
+                    let picture = own.ownPicture(asset: selfMember.avatarAsset, url: selfMember.avatarUrl)
                     var members = group.members
-                    members[index] = Person(admin: own.admin, id: own.id, username: username, displayName: name, avatarId: account.avatarId ?? own.avatarId,
+                    members[index] = Person(admin: selfMember.admin, id: selfMember.id, username: username, displayName: name, avatarId: own.avatarId ?? selfMember.avatarId,
                                             avatarAsset: picture.asset, avatarUrl: picture.url)
                     return conversation.with(peer: nil, group: group.with(members: members))
                 }
-                guard let peer = conversation.peer, peer.id == account.id else { return conversation }
-                let picture = account.ownPicture(asset: peer.avatarAsset, url: peer.avatarUrl)
-                return conversation.with(peer: DirectMessagePeer(admin: peer.admin, id: peer.id, username: username, displayName: name, avatarId: peer.avatarId, team: peer.team,
+                guard let peer = conversation.peer, peer.id == own.id else { return conversation }
+                let picture = own.ownPicture(asset: peer.avatarAsset, url: peer.avatarUrl)
+                return conversation.with(peer: DirectMessagePeer(admin: peer.admin, id: peer.id, username: username, displayName: name, avatarId: own.avatarId ?? peer.avatarId, team: peer.team,
                                                                  avatarAsset: picture.asset, avatarUrl: picture.url), group: nil)
             }
+            directMessagesCache = (snapRev, profiles.epoch, profiles.revision, own, result)
+            return result
         }
         set { directMessageSnapshots = newValue }
     }
@@ -581,10 +612,23 @@ public final class AppModel {
     /// `GET /api/people` for `@` suggestions in DMs; nil until the first load
     /// succeeds. A refresh keeps the previous list until it completes.
     public private(set) var people: [Person]? {
-        get { peopleSnapshot.map { list in list.map { profileUpdates.apply($0) } } }
+        get {
+            let profiles = profileUpdates
+            _ = peopleSnapshot?.count
+            let snapRev = peopleSnapshotRev
+            if let cache = peopleCache, cache.snapRev == snapRev,
+               cache.profileEpoch == profiles.epoch, cache.profileRev == profiles.revision {
+                return cache.result
+            }
+            let result = peopleSnapshot.map { list in list.map { profiles.apply($0) } }
+            peopleCache = (snapRev, profiles.epoch, profiles.revision, result)
+            return result
+        }
         set { peopleSnapshot = newValue }
     }
-    private var peopleSnapshot: [Person]?
+    private var peopleSnapshot: [Person]? { didSet { peopleSnapshotRev &+= 1 } }
+    @ObservationIgnored private var peopleSnapshotRev = 0
+    @ObservationIgnored private var peopleCache: (snapRev: Int, profileEpoch: UUID, profileRev: Int, result: [Person]?)?
     /// Other spaces' details for the open quick switcher, read again each time
     /// it opens (as on web); see `loadSwitcherSpaces()`.
     public internal(set) var switcherSpaces: [SpaceDetail] = []

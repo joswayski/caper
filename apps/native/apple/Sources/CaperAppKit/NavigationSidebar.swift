@@ -883,7 +883,8 @@ import CaperCore
         let dndEnd = chosen == .dnd ? end : nil
         accountStatus.textColor = NativeStyle.muted
         accountPresence.isHidden = chosen == .dnd || model.account == nil
-        renderPresence(model.ownStatusDot)
+        // `presenceObservation` owns `accountPresence` so other members' presence
+        // events never trigger a full sidebar render.
         moonBadge.isHidden = chosen != .dnd
         moonBadge.contentTintColor = NativeStyle.muted
         moonBadge.layer?.backgroundColor = NativeStyle.raised.cgColor

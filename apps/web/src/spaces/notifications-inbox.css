@@ -362,7 +362,7 @@
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 600px) {
-  html:has(.notifications-inbox) {
+  html[data-notifications-inbox] {
     scrollbar-gutter: auto;
   }
   /* A bottom sheet over the conversation on phones, not a full-screen page. */

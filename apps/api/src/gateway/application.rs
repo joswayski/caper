@@ -295,6 +295,9 @@ struct RoomRead {
     /// The sessions the read's access check covered, and whether each may
     /// still watch. Sessions that started watching later check alone.
     access: Arc<HashMap<Vec<u8>, bool>>,
+    /// Lazily serialized & pre-signed `public_snapshot` event JSON shared by
+    /// all call participants watching this room revision.
+    public_snapshot: Arc<std::sync::OnceLock<Arc<str>>>,
 }
 
 /// A media subscription's place among its room's watchers.
@@ -351,6 +354,7 @@ async fn read_room(app: Arc<Application>, channel: String, room: AppState, feed:
                     feed.value.send_replace(Some(Ok(RoomRead {
                         registry,
                         access: Arc::new(access),
+                        public_snapshot: Arc::new(std::sync::OnceLock::new()),
                     })));
                 } else {
                     published = None;
@@ -2182,19 +2186,25 @@ async fn media_subscription(
                     }
                 }
                 let registry = &read.registry;
-                let mut value = if let Some(token) = &sub.token {
+                if let Some(token) = &sub.token {
                     let id = crate::authenticate(registry, token)?;
                     let participant = &registry.participants[&id];
                     if participant.monitor.is_some() || participant.account_session != identity.hash
                     {
                         return Err(unauthorized());
                     }
-                    crate::public_snapshot(registry)
+                    let json = read.public_snapshot.get_or_init(|| {
+                        let mut value = crate::public_snapshot(registry);
+                        value["type"] = json!("snapshot");
+                        let signed = crate::pictures::sign_frame(value, state.chat.cdn.as_deref());
+                        Arc::from(signed.to_string())
+                    });
+                    pre_signed_event(out, &sub.id, json.clone()).await?;
                 } else {
-                    crate::presence_snapshot(registry, identity.user)
-                };
-                value["type"] = json!("snapshot");
-                event(out, &sub.id, value).await?;
+                    let mut value = crate::presence_snapshot(registry, identity.user);
+                    value["type"] = json!("snapshot");
+                    event(out, &sub.id, value).await?;
+                }
                 if revision.is_none() {
                     subscribed(out, &sub.id).await?;
                 }

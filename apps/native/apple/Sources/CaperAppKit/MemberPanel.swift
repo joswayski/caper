@@ -209,28 +209,36 @@ import CaperCore
 
     private func appendSections(_ members: [Member], quiet: Bool = false, raised: Bool = false) {
         let presence = model.presence
-        for section in [PresenceStatus.online, .offline, .unknown] {
-            let rows = members.filter {
-                guard !presence.isUnwatched($0) else { return false }
-                let status = model.memberStatus(for: $0)
-                return section == .online ? status.connected : status == section
+        let roleColors = model.detail?.roleColorMap() ?? [:]
+        var online: [(Member, PresenceStatus)] = []
+        var offline: [(Member, PresenceStatus)] = []
+        var unknown: [(Member, PresenceStatus)] = []
+        var unwatched: [Member] = []
+        for snapshot in members {
+            if presence.isUnwatched(snapshot) {
+                unwatched.append(snapshot)
+            } else {
+                let status = model.memberStatus(for: snapshot)
+                if status.connected { online.append((snapshot, status)) }
+                else if status == .offline { offline.append((snapshot, status)) }
+                else { unknown.append((snapshot, status)) }
             }
-            guard !rows.isEmpty else { continue }
-            let label = section == .online ? "Online" : section == .offline ? "Offline" : "Status unavailable"
+        }
+        for (label, rows) in [("Online", online), ("Offline", offline), ("Status unavailable", unknown)] where !rows.isEmpty {
             append("\(label)  \(rows.count)", raised: raised)
-            for snapshot in rows {
+            for (snapshot, status) in rows {
                 let member = model.profiled(snapshot)
-                append(member.displayName, height: MemberRow.height, member: member, status: model.memberStatus(for: member),
-                    color: model.detail?.roleColor(of: member), quiet: quiet, raised: raised)
+                append(member.displayName, height: MemberRow.height, member: member, status: status,
+                    color: SpaceDetail.roleColor(of: member, using: roleColors), quiet: quiet, raised: raised)
             }
         }
         // A large space's loaded members past the 400 watched by id: listed, without status.
-        let unwatched = members.filter { presence.isUnwatched($0) }
         guard !unwatched.isEmpty else { return }
         append("More members  \(unwatched.count)", raised: raised)
         for snapshot in unwatched {
             let member = model.profiled(snapshot)
-            append(member.displayName, height: MemberRow.height, member: member, color: model.detail?.roleColor(of: member),
+            append(member.displayName, height: MemberRow.height, member: member,
+                   color: SpaceDetail.roleColor(of: member, using: roleColors),
                    quiet: quiet, raised: raised, unwatched: true)
         }
     }
@@ -269,7 +277,7 @@ import CaperCore
             else {
                 if let member = entry.member {
                     row = MemberRow(member: member, status: entry.status, quiet: entry.quiet, raised: entry.raised,
-                                    unwatched: entry.unwatched, color: model.detail?.roleColor(of: member)) { [weak self] view in
+                                    unwatched: entry.unwatched, color: entry.color) { [weak self] view in
                         self?.openProfile?(member, view)
                     }
                 } else if entry.loadMore {

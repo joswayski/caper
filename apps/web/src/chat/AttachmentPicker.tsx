@@ -236,6 +236,15 @@ export default function AttachmentPicker({
     </FloatingFocusManager>
   );
 
+  const attachOverlayOpen = open && !disabled && drawer;
+  useEffect(() => {
+    if (!attachOverlayOpen) return;
+    document.documentElement.dataset.attachOverlay = "";
+    return () => {
+      delete document.documentElement.dataset.attachOverlay;
+    };
+  }, [attachOverlayOpen]);
+
   return (
     <FloatingNode id={nodeId}>
       <button
@@ -311,6 +320,14 @@ export function PictureSourceSheet({
   const inputs = useRef<Partial<Record<AttachChoice["id"], HTMLInputElement | null>>>({});
   const { refs, context } = useFloating({ open, onOpenChange: (next) => !next && onClose() });
   const { getFloatingProps } = useInteractions([useDismiss(context), useRole(context, { role: "dialog" })]);
+  useEffect(() => {
+    if (!open) return;
+    document.documentElement.dataset.attachOverlay = "";
+    return () => {
+      delete document.documentElement.dataset.attachOverlay;
+    };
+  }, [open]);
+
   return (
     <>
       {choices.map((choice) => (

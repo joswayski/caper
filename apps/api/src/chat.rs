@@ -1427,9 +1427,11 @@ pub(crate) async fn send_as(
     // Shared, so writes in other channels of the space are not serialized
     // behind this one; the channel row lock below orders this channel.
     let space_id = lock_channel_space(&mut *tx, channel).await?;
-    // The third column is the sender's channel bits (`permissions::holds`).
-    let row: Option<(i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT c.id,c.last_seq,NULLIF(p.bits,0)
+    // The third column is the sender's channel bits (`permissions::holds`);
+    // the fourth avoids a separate `feedback_team` lookup inside the lock.
+    let row: Option<(i64, i64, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT c.id,c.last_seq,NULLIF(p.bits,0),
+                $2::bigint IS NOT NULL AND EXISTS(SELECT 1 FROM public.feedback_team f WHERE f.user_id=$2 AND f.deleted_at IS NULL)
          FROM public.channels c LEFT JOIN public.spaces s ON s.id=c.space_id
          CROSS JOIN LATERAL (SELECT CASE WHEN c.space_id IS NULL OR $2::bigint IS NULL THEN NULL ELSE public.channel_permissions(c.id,$2) END AS bits OFFSET 0) p
          WHERE c.external_id=$1 AND c.deleted_at IS NULL AND $2::bigint IS NOT NULL
@@ -1449,7 +1451,7 @@ pub(crate) async fn send_as(
     .fetch_optional(&mut *tx)
     .await
     .map_err(database_error)?;
-    let (channel_id, head, bits) =
+    let (channel_id, head, bits, admin) =
         row.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "channel not found"))?;
     permissions::require(bits, permissions::SEND_MESSAGES)?;
     if !attachment_ids.is_empty() || content.get("gif").is_some() {
@@ -1616,7 +1618,6 @@ pub(crate) async fn send_as(
             }
         }
     }
-    let admin = crate::feedback::team_member(&mut *tx, user_id).await?;
     let mut found = mentions::parse(content["text"].as_str().unwrap_or(text), space_id.is_some());
     without_everyone(&mut found, bits);
     // Only accounts can ask the team for help; a guest's @feedback is text.
@@ -1693,14 +1694,18 @@ pub(crate) async fn send_as(
         sqlx::query("INSERT INTO public.direct_reads (channel_id,user_id,seq) SELECT $1,$2,$3 WHERE EXISTS(SELECT 1 FROM public.direct_conversations d WHERE d.channel_id=$1 AND $2 IN (d.low_user_id,d.high_user_id)) OR public.direct_group_member($1,$2) ON CONFLICT (channel_id,user_id) DO UPDATE SET seq=GREATEST(direct_reads.seq,EXCLUDED.seq)")
                 .bind(channel_id).bind(user).bind(seq).execute(&mut *tx).await.map_err(database_error)?;
     }
-    sqlx::query("INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)")
-        .bind(channel_id).bind(seq).bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload})).execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("UPDATE public.channels SET last_seq = $2 WHERE id = $1")
-        .bind(channel_id)
-        .bind(seq)
-        .execute(&mut *tx)
-        .await
-        .map_err(database_error)?;
+    sqlx::query(
+        "WITH event AS (
+             INSERT INTO public.channel_events (channel_id, seq, payload) VALUES ($1,$2,$3)
+         )
+         UPDATE public.channels SET last_seq = $2 WHERE id = $1",
+    )
+    .bind(channel_id)
+    .bind(seq)
+    .bind(json!({"type":"message.created","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload}))
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
     // Sending in a DM (or broadcasting a DM thread reply) read it up to here:
     // the sender's phones follow.
     let read_by = user_id.filter(|_| advances_direct_read);
@@ -2400,17 +2405,30 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         channels.push(channel);
         seqs.push(seq);
     }
-    crate::pictures::enrich_people(&mut *tx, &mut events)
-        .await
+    // Run read-only enrichment lookups concurrently off the locked transaction
+    // so `FOR UPDATE` row locks are held for fewer round-trips.
+    if assets::has_reply_references(&events) {
+        let (pictures, replies) = tokio::try_join!(
+            crate::pictures::load_people(&chat.pool, &events),
+            assets::load_reply_attachments(&chat.pool, &events),
+        )
         .map_err(|_| ())?;
-    assets::reply_attachments(&mut *tx, &mut events)
-        .await
-        .map_err(|_| ())?;
-    // An event committed before a later edit replaced its files never hands
-    // them out, including to gateways that do not conceal replays yet.
-    assets::conceal_retired(&mut *tx, &mut events)
-        .await
-        .map_err(|_| ())?;
+        crate::pictures::apply_people(&mut events, &pictures);
+        assets::apply_reply_attachments(&mut events, &replies);
+        assets::conceal_retired(&chat.pool, &mut events)
+            .await
+            .map_err(|_| ())?;
+    } else {
+        let (pictures, retired) =
+            tokio::try_join!(crate::pictures::load_people(&chat.pool, &events), async {
+                assets::load_deleted(&chat.pool, &events)
+                    .await
+                    .map_err(|_| sqlx::Error::Protocol("asset lookup failed".into()))
+            },)
+            .map_err(|_| ())?;
+        crate::pictures::apply_people(&mut events, &pictures);
+        assets::apply_deleted(&mut events, &retired);
+    }
     for event in events {
         let topic = format!("{TOPIC}:{}", event["channelId"].as_str().ok_or(())?);
         publishes

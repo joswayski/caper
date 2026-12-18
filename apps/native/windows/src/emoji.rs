@@ -88,6 +88,17 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Decodes each touched emoji sprite sheet at most once during a single paint
+/// pass, then drops sheets opened by this pass so idle memory stays zero.
+pub fn paint_batch<R>(f: impl FnOnce() -> R) -> R {
+    if IN_BATCH.get() {
+        return f();
+    }
+    let r = batch(f);
+    SHEETS_OPEN.with_borrow_mut(|s| *s = HashMap::new());
+    r
+}
+
 /// Frees the sheets [`batch`] kept: the picker closed. Also drops an enlarged
 /// emoji GPU atlas so browsing the picker does not leave tens of MiB of VRAM
 /// pinned while chat sits idle; visible chat emoji repopulate 1-2 pages on draw.

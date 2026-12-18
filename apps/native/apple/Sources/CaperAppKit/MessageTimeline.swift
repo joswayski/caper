@@ -2374,6 +2374,15 @@ enum PendingAction { case retry, edit, dismiss }
                 return true
             })
         }
+        var hasLinks = false
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil {
+                hasLinks = true
+                stop.pointee = true
+            }
+        }
+        hasHoverableLinks = hasLinks
+        if !hasLinks { setHoveredLink(nil) }
         let hidden = NativePresentation.hiddenSpoilers(in: text)
         if !hidden.isEmpty {
             actions.insert(NSAccessibilityCustomAction(name: "Spoiler, reveal") { [weak self] in
@@ -2434,6 +2443,7 @@ enum PendingAction { case retry, edit, dismiss }
 
     // A link under the pointer takes the theme's hover colour, as on web.
     private var linkHoverArea: NSTrackingArea?
+    private var hasHoverableLinks = false
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let linkHoverArea { removeTrackingArea(linkHoverArea) }
@@ -2442,6 +2452,7 @@ enum PendingAction { case retry, edit, dismiss }
     }
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        guard hasHoverableLinks else { return }
         let link = caperLink(at: convert(event.locationInWindow, from: nil))
         // "Joined the space" names are links styled as names, not web links.
         let url = (link?.value as? URL) ?? (link?.value as? String).flatMap(URL.init(string:))

@@ -25,24 +25,30 @@ pub(super) async fn list(
               WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL AND NOT s.demo
                 AND c.deleted_at IS NULL AND c.last_seq>COALESCE(r.seq,0)
                 AND public.can_view_channel(c.id,$1)
-            ), my_roles AS (
+            ), my_roles AS MATERIALIZED (
               SELECT smr.space_id, sr.external_id
               FROM public.space_member_roles smr
               JOIN public.space_roles sr ON sr.id=smr.role_id
               WHERE smr.user_id=$1 AND smr.deleted_at IS NULL AND sr.deleted_at IS NULL
+            ), mentioned_ids AS (
+              -- Separate branches let PostgreSQL use the messages_mentions GIN index
+              -- for both user and role mentions instead of a full scan on OR EXISTS.
+              SELECT m.id FROM public.messages m
+              WHERE m.forward_source_id IS NULL AND m.deleted_at IS NULL
+                AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
+              UNION
+              SELECT m.id FROM my_roles mr
+              JOIN public.messages m
+                ON m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id))
+              WHERE m.forward_source_id IS NULL AND m.deleted_at IS NULL
             ), mentioned AS (
               -- Few messages mention any one person: find them once through
               -- messages_mentions instead of walking each unread history. OFFSET 0
               -- keeps the planner from pushing the per-channel join into this scan.
               SELECT v.id,max(m.channel_seq) AS seq,count(*) AS unread_count
-              FROM (SELECT channel_id,channel_seq,user_id,thread_root_id,broadcast,payload FROM public.messages
-                    WHERE forward_source_id IS NULL AND deleted_at IS NULL
-                      AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || messages.id AND ir.revoked_at IS NULL)
-                      AND (
-                        payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',$2::text))
-                        OR EXISTS(SELECT 1 FROM my_roles mr
-                                  WHERE payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
-                      )
+              FROM (SELECT m.id,m.channel_id,m.channel_seq,m.user_id,m.thread_root_id,m.broadcast,m.payload
+                    FROM mentioned_ids mid
+                    JOIN public.messages m ON m.id=mid.id
                     OFFSET 0) m
               JOIN visible v ON v.id=m.channel_id AND m.channel_seq>v.read_seq
               JOIN public.users author ON author.id=m.user_id AND author.deleted_at IS NULL
@@ -53,6 +59,7 @@ pub(super) async fn list(
                             WHERE mr.space_id=v.space_id
                               AND m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','role','id',mr.external_id)))
                 )
+                AND NOT EXISTS(SELECT 1 FROM public.notification_inbox_reads ir WHERE ir.user_id=$1 AND ir.item_id='m:' || m.id AND ir.revoked_at IS NULL)
                 AND NOT EXISTS(SELECT 1 FROM public.user_blocks b
                      WHERE b.blocker_id=$1 AND b.blocked_id=m.user_id AND b.deleted_at IS NULL)
               GROUP BY v.id

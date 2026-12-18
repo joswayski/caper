@@ -473,6 +473,34 @@ extension SpaceDetail {
         roles.sorted { $0.everyone != $1.everyone ? !$0.everyone : $0.position > $1.position }
     }
 
+    /// Pre-indexed map of colored non-`@everyone` role IDs to `(position, color)`
+    /// so member lists resolve each member's color in O(member_roles) without
+    /// scanning all roles on every row.
+    public func roleColorMap() -> [String: (position: Int, color: Int)] {
+        var map: [String: (position: Int, color: Int)] = [:]
+        map.reserveCapacity(roles.count)
+        for role in roles where !role.everyone {
+            if let color = role.color {
+                map[role.id] = (role.position, color)
+            }
+        }
+        return map
+    }
+
+    /// Resolves `member`'s highest colored role using a map from `roleColorMap()`.
+    public static func roleColor(of member: Member, using map: [String: (position: Int, color: Int)]) -> Int? {
+        guard !map.isEmpty, let ids = member.roleIds, !ids.isEmpty else { return nil }
+        var bestPosition = Int.min
+        var bestColor: Int?
+        for id in ids {
+            if let entry = map[id], bestColor == nil || entry.position > bestPosition {
+                bestPosition = entry.position
+                bestColor = entry.color
+            }
+        }
+        return bestColor
+    }
+
     /// The color of `member`'s highest colored role, if any.
     public func roleColor(of member: Member) -> Int? {
         guard let ids = member.roleIds, !ids.isEmpty else { return nil }

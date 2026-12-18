@@ -32,6 +32,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
     private var quiet: Set<String> = []
     /// A large space's loaded members past the watched ones ("More members"): no status dot.
     private var unwatched: Set<String> = []
+    private var colors: [String: Int] = [:]
     private let observer = ModelObserver()
     /// Opens a member's profile, when profiles are available.
     var openProfile: ((Member) -> Void)?
@@ -200,7 +201,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
             guard let self, case let .member(id, group) = item, let member = self.members[id] else { return }
             cell.configure(member, status: self.statuses[id] ?? .unknown, quiet: self.quiet.contains(id),
                            raised: group == "channel", opens: self.openProfile != nil, unwatched: self.unwatched.contains(id),
-                           color: self.model.detail?.roleColor(of: member))
+                           color: self.colors[id])
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collection) { collection, path, item in
             if case .member = item { return collection.dequeueConfiguredReusableCell(using: memberCell, for: path, item: item) }
@@ -450,6 +451,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         var shownStatuses: [String: PresenceStatus] = [:]
         var quietIDs: Set<String> = []
         var unwatchedIDs: Set<String> = []
+        var shownColors: [String: Int] = [:]
         if detail?.members.isEmpty != false {
             items = [.note("No members to show.")]
         } else if presence.loading {
@@ -457,31 +459,40 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         } else if presence.searching {
             items = [.note("Searching…")]
         } else {
+            let roleColors = detail?.roleColorMap() ?? [:]
             let visible = presence.visibleMembers.map { model.profiled($0) }
             if visible.isEmpty { items.append(.note("No matching members.")) }
             func sections(_ members: [Member], group: String, quiet: Bool) {
-                for section in [PresenceStatus.online, .offline, .unknown] {
-                    let rows = members.filter { member in
-                        guard !presence.isUnwatched(member) else { return false }
+                var online: [(Member, PresenceStatus)] = []
+                var offline: [(Member, PresenceStatus)] = []
+                var unknown: [(Member, PresenceStatus)] = []
+                var more: [Member] = []
+                for member in members {
+                    if presence.isUnwatched(member) {
+                        more.append(member)
+                    } else {
                         let status = model.memberStatus(for: member)
-                        return section == .online ? status.connected : status == section
+                        if status.connected { online.append((member, status)) }
+                        else if status == .offline { offline.append((member, status)) }
+                        else { unknown.append((member, status)) }
                     }
-                    guard !rows.isEmpty else { continue }
-                    let title = section == .online ? "Online" : section == .offline ? "Offline" : "Status unavailable"
+                }
+                for (title, rows, isOffline) in [("Online", online, false), ("Offline", offline, true), ("Status unavailable", unknown, false)] where !rows.isEmpty {
                     items.append(.label(title, rows.count, primary: false, group: group))
-                    for member in rows {
+                    for (member, status) in rows {
                         shown[member.id] = member
-                        shownStatuses[member.id] = model.memberStatus(for: member)
-                        if quiet || section == .offline { quietIDs.insert(member.id) }
+                        shownStatuses[member.id] = status
+                        if let color = SpaceDetail.roleColor(of: member, using: roleColors) { shownColors[member.id] = color }
+                        if quiet || isOffline { quietIDs.insert(member.id) }
                         items.append(.member(member.id, group: group))
                     }
                 }
                 // A large space's loaded members past the 400 watched by id: listed, without status.
-                let more = members.filter { presence.isUnwatched($0) }
                 guard !more.isEmpty else { return }
                 items.append(.label("More members", more.count, primary: false, group: group))
                 for member in more {
                     shown[member.id] = member
+                    if let color = SpaceDetail.roleColor(of: member, using: roleColors) { shownColors[member.id] = color }
                     unwatchedIDs.insert(member.id)
                     if quiet { quietIDs.insert(member.id) }
                     items.append(.member(member.id, group: group))
@@ -510,10 +521,12 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
         let previousStatuses = statuses
         let previousQuiet = quiet
         let previousUnwatched = unwatched
+        let previousColors = colors
         members = shown
         statuses = shownStatuses
         quiet = quietIDs
         unwatched = unwatchedIDs
+        colors = shownColors
         let existingItems = Set(dataSource.snapshot().itemIdentifiers)
         var snapshot = NSDiffableDataSourceSnapshot<Int, Item>()
         snapshot.appendSections([0])
@@ -524,6 +537,7 @@ final class MembersPanel: UIView, UICollectionViewDelegate, UISearchTextFieldDel
                 || previousStatuses[id] != shownStatuses[id]
                 || previousQuiet.contains(id) != quietIDs.contains(id)
                 || previousUnwatched.contains(id) != unwatchedIDs.contains(id)
+                || previousColors[id] != shownColors[id]
         }
         if !changedMembers.isEmpty { snapshot.reconfigureItems(changedMembers) }
         dataSource.apply(snapshot, animatingDifferences: false)

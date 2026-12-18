@@ -126,8 +126,8 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         val text = value.text
         var needsScan = false
         for (i in 0 until text.length) {
-            val c = text[i].code
-            if (c >= 0x80 || c == '#'.code || c == '*'.code || c in '0'.code..'9'.code) {
+            // Every emoji (including keycaps via U+20E3 / U+FE0F) contains a non-ASCII char.
+            if (text[i].code >= 0x80) {
                 needsScan = true
                 break
             }
@@ -166,21 +166,28 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         history.remember(result.text)
         onValueChange(TextFieldValue(result.text, TextRange(result.start, result.end)))
     }
+    val currentRanges by rememberUpdatedState(ranges)
+    val currentTransformed by rememberUpdatedState(transformed)
     LaunchedEffect(scroll.value, enabled) { pending?.cancel(); name = null }
     LaunchedEffect(focused) { if (!focused) { pending?.cancel(); name = null } }
-    DisposableEffect(value.text) { onDispose { pending?.cancel() } }
+    DisposableEffect(Unit) { onDispose { pending?.cancel() } }
     fun at(point: Offset): Triple<Int, Int, String>? {
         val result = layout ?: return null
-        if (result.layoutInput.text.text != transformed.text.text) return null
-        return ranges.firstOrNull { range ->
+        val t = currentTransformed
+        if (result.layoutInput.text.text != t.text.text) return null
+        return currentRanges.firstOrNull { range ->
             (range.first until range.second).any {
-                result.getBoundingBox(transformed.offsetMapping.originalToTransformed(it)).contains(point)
+                result.getBoundingBox(t.offsetMapping.originalToTransformed(it)).contains(point)
             }
         }
     }
     CompositionLocalProvider(androidx.compose.ui.platform.LocalClipboard provides visibleClipboard) {
     BasicTextField(
         value, { next ->
+            if (next.text != value.text) {
+                pending?.cancel()
+                pending = null
+            }
             // Never rewrite a live IME composition. Normal edits discard only delimiters
             // that were previously hidden and are no longer valid after the edit.
             if (next.composition != null || value.composition != null) onValueChange(next)
@@ -233,7 +240,7 @@ private val FORMAT_STYLE_BITS = intArrayOf(
                     Box(Modifier.fillMaxWidth(), propagateMinConstraints = true) { OutlinedTextFieldDefaults.DecorationBox(
                         value = value.text, innerTextField = {
                             Box(Modifier.heightIn(max = textHeight).verticalScroll(scroll)) {
-                                Box(Modifier.pointerInput(ranges, enabled, transformed.text) {
+                                Box(Modifier.pointerInput(enabled) {
                                     var target: Triple<Int, Int, String>? = null
                                     var origin: Offset? = null
                                     fun hide() { pending?.cancel(); name = null; target = null }

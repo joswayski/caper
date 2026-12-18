@@ -778,30 +778,6 @@ pub(crate) fn apply_people(values: &mut [Value], people: &People) {
     }
 }
 
-/// Sets every person's current custom picture (`avatarAsset`) in messages
-/// and events by account ID, including nested people: thread participants,
-/// reply and forward authors. Stored payloads never keep a picture, so a
-/// changed or removed one is never shown from an old snapshot. Message
-/// authors also take their current ADMIN status. One query.
-pub(crate) async fn enrich_people<'e>(
-    executor: impl sqlx::PgExecutor<'e>,
-    values: &mut [Value],
-) -> Result<(), sqlx::Error> {
-    let people = load_people(executor, values).await?;
-    if !people.is_empty() || values.iter().any(has_person) {
-        apply_people(values, &people);
-    }
-    Ok(())
-}
-
-fn has_person(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => person(object).is_some() || object.values().any(has_person),
-        Value::Array(items) => items.iter().any(has_person),
-        _ => false,
-    }
-}
-
 /// `enrich_people` without its query, for a payload whose only person is `id`
 /// and whose current state the caller already read. Returns false, leaving
 /// `value` untouched, when it names anyone else.

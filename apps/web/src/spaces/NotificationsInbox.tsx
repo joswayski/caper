@@ -352,6 +352,13 @@ export default function NotificationsInbox({
     }
   }
 
+  useEffect(() => {
+    document.documentElement.dataset.notificationsInbox = "";
+    return () => {
+      delete document.documentElement.dataset.notificationsInbox;
+    };
+  }, []);
+
   // Reading elsewhere or a live refresh must not evict the reply being drafted.
   const visibleItems =
     expanded && !items.some((item) => item.id === expanded.id) ? [...items, { ...expanded, unread: false }] : items;
