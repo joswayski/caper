@@ -33,5 +33,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-strip = "debuginfo"
+# Symbols too: nothing reads them at runtime, and they are 14 MB of the Linux binary.
+strip = true
 lto = "thin"
