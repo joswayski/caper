@@ -16,7 +16,7 @@ $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
 $env:LK_CUSTOM_WEBRTC = python (Join-Path $Native "voice-spike\fetch_libwebrtc.py") --platform windows
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_48khz_hr.onnx') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631') {
+if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_48khz_hr.onnx') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f20e17fc0da9ad5c87cb4d5f81170862d43c1fb663e3bde7a7afd489bcdf9da') {
   throw 'DPDFNet model hash mismatch'
 }
 
@@ -27,13 +27,13 @@ if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_4
 # decoders (LGPL-2.1-or-later, GPU through Direct3D 11, which also shrinks
 # the player's pictures), built by
 # joswayski/ffmpeg-desktop, whose CI decodes test clips through it.
-$CodecsRelease = 'ffmpeg-9.0.2-r4'
+$CodecsRelease = 'ffmpeg-9.0.2-r6'
 $CodecsArchive = Join-Path $Native "target\ffmpeg-desktop-codecs-windows-x64-$CodecsRelease.zip"
 $CodecsExtract = Join-Path $Native "target\ffmpeg-desktop-codecs-windows-x64-$CodecsRelease"
 if (-not (Test-Path $CodecsArchive)) {
   Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$CodecsRelease/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile $CodecsArchive -MaximumRetryCount 6 -RetryIntervalSec 5
 }
-if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a8f9c0e78ef36b4402c351dda5a7f63ab824de0a956b6baadd046d57110b0031') {
+if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7f8ee36403c3d7a66899ebd15f02a0e9c681ec1c6fa193d2b6bc45f420a1cd0f') {
   throw 'caper-codecs download hash mismatch'
 }
 Remove-Item $CodecsExtract -Recurse -Force -ErrorAction SilentlyContinue

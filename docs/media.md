@@ -2185,7 +2185,7 @@ in, so a malformed file can crash only that program):
   AVIF photos need no Store extension. HEVC, VP9 and VP8 videos decode first
   with `caper-codecs.dll`: FFmpeg 9.0.2's decoders (LGPL-2.1-or-later, no GPL
   parts) behind a small C API, built by joswayski/ffmpeg-desktop
-  (`./build.sh codecs-windows-x64`, release `ffmpeg-9.0.2-r4`, SHA-256 pinned
+  (`./build.sh codecs-windows-x64`, release `ffmpeg-9.0.2-r6`, SHA-256 pinned
   in `build.ps1`). It decodes on the graphics card through Direct3D 11 where
   the card supports the stream, and on every core otherwise; the helper loads
   it from beside itself at run time. For the player, the card also shrinks
