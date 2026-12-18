@@ -7,8 +7,8 @@ use media::mic_test::{self, MicTest, MicTestControl, PlaybackToken, SpeakerTestC
 use media::rtc_session::CallSession;
 use media::screen_share::{ShareChoice, ShareSource};
 use media::{
-    JoinControl, MediaApi, NativeSession, Participant, ScreenFrame, ShareSettings, Snapshot,
-    TrackPlayback, VoiceActivity, VoiceError,
+    JoinControl, MediaApi, Participant, ScreenFrame, ShareSettings, Snapshot, TrackPlayback,
+    VoiceActivity, VoiceError,
 };
 use serde::{Deserialize, Serialize};
 use state::{CallContext, CallState, Phase};
@@ -876,7 +876,9 @@ impl Voice {
                 .map(|delay| Instant::now() + delay);
             // A share's capture, while its picker or first frame is pending.
             let mut capturing: Option<
-                tokio::task::JoinHandle<Result<Option<media::CapturedShare>, VoiceError>>,
+                tokio::task::JoinHandle<
+                    Result<Option<media::rtc_session::ShareCapture>, VoiceError>,
+                >,
             > = None;
             while !control.is_cancelled() {
                 while let Ok(event) = gateway_incoming.try_recv() {
@@ -935,7 +937,7 @@ impl Voice {
                         if let Some(settings) = session.share_settings()
                             && capturing.is_none()
                         {
-                            capturing = Some(runtime.spawn(NativeSession::capture_share(
+                            capturing = Some(runtime.spawn(session.capture_share(
                                 settings,
                                 source,
                                 audio,

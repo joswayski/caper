@@ -4,8 +4,6 @@
 //! computer/application sound loopback on Windows and Linux.
 
 use super::{FramePool, OwnScreenPreview, ScreenFrame};
-use libwebrtc::audio_frame::AudioFrame;
-use libwebrtc::audio_source::native::NativeAudioSource;
 use libwebrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions, DesktopFrame,
     capture_source_preview, is_window_shareable,
@@ -14,7 +12,6 @@ use libwebrtc::native::yuv_helper;
 use libwebrtc::screen_audio::{self, ScreenAudioCapturer};
 use libwebrtc::video_frame::{I420Buffer, VideoBuffer, VideoFrame, VideoRotation};
 use libwebrtc::video_source::native::NativeVideoSource;
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -902,6 +899,88 @@ fn i420(
     }
 }
 
+/// Where a capture's frames go.
+pub(crate) enum VideoSink {
+    /// libwebrtc's video source.
+    Webrtc(NativeVideoSource),
+    /// caper-rtc's encoder, through the newest-frame mailbox.
+    Frames(FrameSlot),
+}
+
+/// A captured picture as tightly packed I420 (even sides).
+pub(crate) struct I420Frame {
+    pub(crate) data: Vec<u8>,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) captured: Instant,
+}
+
+#[derive(Default)]
+struct Slot {
+    frame: Option<I420Frame>,
+    /// A buffer the encoder finished with, for the next frame.
+    spare: Option<Vec<u8>>,
+}
+
+/// Holds the newest captured frame until the encoder takes it. A frame the
+/// encoder had no time for is replaced, never queued, so a slow encoder
+/// drops frames instead of falling behind. Buffers go round, not reallocated.
+#[derive(Clone, Default)]
+pub(crate) struct FrameSlot(Arc<(Mutex<Slot>, Condvar)>);
+
+impl FrameSlot {
+    fn put(&self, buffer: &I420Buffer) {
+        let (width, height) = (buffer.width() as usize, buffer.height() as usize);
+        let (stride_y, stride_u, stride_v) = buffer.strides();
+        let (y, u, v) = buffer.data();
+        let Ok(mut slot) = self.0.0.lock() else {
+            return;
+        };
+        let mut data = slot
+            .frame
+            .take()
+            .map(|frame| frame.data)
+            .or_else(|| slot.spare.take())
+            .unwrap_or_default();
+        data.clear();
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        for (plane, stride, w, h) in [
+            (y, stride_y, width, height),
+            (u, stride_u, cw, ch),
+            (v, stride_v, cw, ch),
+        ] {
+            for row in plane.chunks(stride as usize).take(h) {
+                data.extend_from_slice(&row[..w]);
+            }
+        }
+        slot.frame = Some(I420Frame {
+            data,
+            width,
+            height,
+            captured: Instant::now(),
+        });
+        self.0.1.notify_one();
+    }
+
+    /// The newest frame, waiting up to `timeout` for one.
+    pub(crate) fn take(&self, timeout: Duration) -> Option<I420Frame> {
+        let slot = self.0.0.lock().ok()?;
+        let (mut slot, _) = self
+            .0
+            .1
+            .wait_timeout_while(slot, timeout, |slot| slot.frame.is_none())
+            .ok()?;
+        slot.frame.take()
+    }
+
+    /// Returns a taken frame's buffer for reuse.
+    pub(crate) fn recycle(&self, data: Vec<u8>) {
+        if let Ok(mut slot) = self.0.0.lock() {
+            slot.spare = Some(data);
+        }
+    }
+}
+
 /// Why a capture did not start.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CaptureFailure {
@@ -923,7 +1002,7 @@ impl Capture {
     /// is offered only with a picture to send.
     pub(crate) async fn start(
         source: ShareSource,
-        video: NativeVideoSource,
+        video: VideoSink,
         max_height: u32,
         frame_rate: u32,
         preview: Option<OwnScreenPreview>,
@@ -971,14 +1050,17 @@ impl Drop for Capture {
     }
 }
 
-/// Running echo-free loopback audio capture feeding a `NativeAudioSource`.
-/// Dropping it stops capture.
+/// Running echo-free loopback audio capture: `sound` gets interleaved
+/// samples with their rate and channel count. Dropping it stops capture.
 pub(crate) struct AudioCapture {
     _capturer: ScreenAudioCapturer,
 }
 
 impl AudioCapture {
-    pub(crate) fn start(source: &ShareSource, audio: NativeAudioSource) -> Option<Self> {
+    pub(crate) fn start(
+        source: &ShareSource,
+        mut sound: impl FnMut(&[i16], u32, u32) + Send + 'static,
+    ) -> Option<Self> {
         let (window_id, include_window_only) = match source {
             ShareSource::Window(id) => (*id, true),
             ShareSource::Screen(_) | ShareSource::System => (0, false),
@@ -987,16 +1069,9 @@ impl AudioCapture {
             window_id,
             include_window_only,
             move |samples, rate, ch| {
-                if ch == 0 || samples.is_empty() {
-                    return;
+                if ch != 0 && !samples.is_empty() {
+                    sound(samples, rate, ch);
                 }
-                let frame = AudioFrame {
-                    data: Cow::Borrowed(samples),
-                    sample_rate: rate,
-                    num_channels: ch,
-                    samples_per_channel: (samples.len() as u32) / ch,
-                };
-                let _ = audio.capture_frame_direct(&frame);
             },
         )?;
         Some(Self {
@@ -1010,7 +1085,7 @@ type Started = tokio::sync::oneshot::Sender<Result<(), CaptureFailure>>;
 #[allow(clippy::too_many_arguments)]
 fn capture(
     source: ShareSource,
-    video: NativeVideoSource,
+    video: VideoSink,
     max_height: u32,
     frame_rate: u32,
     preview: Option<OwnScreenPreview>,
@@ -1062,7 +1137,12 @@ fn capture(
             let Some(buffer) = i420(&frame, max_height, &mut scratch) else {
                 return;
             };
-            video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+            match &video {
+                VideoSink::Webrtc(source) => {
+                    source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buffer));
+                }
+                VideoSink::Frames(slot) => slot.put(&buffer),
+            }
             // Keep a sharp local BGRA preview (up to the share's capture cap,
             // 1:1 lossless for windows that fit) only while the UI observes it.
             if let Some(sink) = &preview

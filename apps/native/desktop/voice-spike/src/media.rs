@@ -23,7 +23,7 @@ pub use self::input_processing::AudioProcessingDiagnostics;
 use self::input_processing::VoiceProcessor;
 use self::input_processing::{InputProcessing, ProcessedVoice};
 use self::mic_test::{MicTest, MicTestControl};
-use self::screen_share::{AudioCapture, Capture, CaptureFailure, ShareSource};
+use self::screen_share::{AudioCapture, Capture, CaptureFailure, ShareSource, VideoSink};
 use crate::state::AudioIntent;
 use libwebrtc::MediaType;
 use libwebrtc::audio_frame::AudioFrame;
@@ -2754,35 +2754,28 @@ impl NativeSession {
         );
         let audio = if share_audio {
             let audio_source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 2, 0);
-            AudioCapture::start(&source, audio_source.clone())
-                .map(|capture| (capture, audio_source))
+            let sink = audio_source.clone();
+            AudioCapture::start(&source, move |samples, rate, channels| {
+                let frame = AudioFrame {
+                    data: std::borrow::Cow::Borrowed(samples),
+                    sample_rate: rate,
+                    num_channels: channels,
+                    samples_per_channel: (samples.len() as u32) / channels,
+                };
+                let _ = sink.capture_frame_direct(&frame);
+            })
+            .map(|capture| (capture, audio_source))
         } else {
             None
         };
-        let preview = Some(control.own_screen_sink());
-        match Capture::start(
-            source,
-            video.clone(),
-            height,
-            settings.max_frame_rate,
-            preview,
-        )
-        .await
-        {
-            Ok(capture) => Ok(Some(CapturedShare {
+        let sink = VideoSink::Webrtc(video.clone());
+        Ok(start_capture(settings, source, sink, &control)
+            .await?
+            .map(|capture| CapturedShare {
                 capture,
                 video,
                 audio,
-            })),
-            Err(CaptureFailure::Cancelled) => {
-                control.clear_own_screen();
-                Ok(None)
-            }
-            Err(CaptureFailure::Failed(detail)) => {
-                control.clear_own_screen();
-                Err(VoiceError::Local(detail))
-            }
-        }
+            }))
     }
 
     /// Publishes a captured share: adds send-only video (and optional audio)
@@ -2894,15 +2887,9 @@ impl NativeSession {
                 Err(error) => {
                     retire(&transceivers);
                     self.local_control.clear_own_screen();
-                    // Refused before reaching the provider (limit, permission,
-                    // or explicit draining): the offer was never answered, so
-                    // roll it back without poisoning the peer connection.
-                    let refused_before_provider = error
-                        .status
-                        .is_some_and(|status| status < 500 && status != 408)
-                        || (error.status == Some(503)
-                            && error.code.as_deref() == Some("api_draining"));
-                    if refused_before_provider {
+                    // Roll the unanswered offer back without poisoning the
+                    // peer connection.
+                    if refused_before_provider(&error) {
                         if let Ok(rollback) = SessionDescription::parse("", SdpType::Rollback) {
                             let _ = self.peer.set_local_description(rollback).await;
                         }
@@ -2956,21 +2943,7 @@ impl NativeSession {
 
     /// Answers "Still sharing?": the share runs another check period.
     pub async fn confirm_share(&mut self) -> Result<(), VoiceError> {
-        let mut attempt = 0u32;
-        loop {
-            match self
-                .api
-                .post_empty("share-confirm", &self.token, json!({}))
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err(error) if error.retryable() && attempt < 4 => {
-                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                    attempt += 1;
-                }
-                Err(error) => return Err(VoiceError::Media(error)),
-            }
-        }
+        confirm_share(&self.api, &self.token).await
     }
 
     async fn subscribe(&mut self, track_id: &str) -> Result<(), VoiceError> {
@@ -3195,6 +3168,55 @@ fn restart_offer_options(peer: &PeerConnection) -> OfferOptions {
                     Some(MediaStreamTrack::Video(_))
                 )
         }),
+    }
+}
+
+/// Starts capturing `source` into `sink` at the call's cap, with the local
+/// preview; returns once the first picture arrived. None when the desktop's
+/// picker was dismissed.
+async fn start_capture(
+    settings: ShareSettings,
+    source: ShareSource,
+    sink: VideoSink,
+    control: &JoinControl,
+) -> Result<Option<Capture>, VoiceError> {
+    let preview = Some(control.own_screen_sink());
+    let height = settings.max_height.max(2);
+    match Capture::start(source, sink, height, settings.max_frame_rate, preview).await {
+        Ok(capture) => Ok(Some(capture)),
+        Err(CaptureFailure::Cancelled) => {
+            control.clear_own_screen();
+            Ok(None)
+        }
+        Err(CaptureFailure::Failed(detail)) => {
+            control.clear_own_screen();
+            Err(VoiceError::Local(detail))
+        }
+    }
+}
+
+/// A `share` the API refused before reaching the provider (limit,
+/// permission, or explicit draining): its offer was never answered, so it
+/// rolls back without ending the call.
+fn refused_before_provider(error: &MediaError) -> bool {
+    error
+        .status
+        .is_some_and(|status| status < 500 && status != 408)
+        || (error.status == Some(503) && error.code.as_deref() == Some("api_draining"))
+}
+
+/// Answers "Still sharing?": the share runs another check period.
+async fn confirm_share(api: &MediaApi, token: &str) -> Result<(), VoiceError> {
+    let mut attempt = 0u32;
+    loop {
+        match api.post_empty("share-confirm", token, json!({})).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.retryable() && attempt < 4 => {
+                tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(VoiceError::Media(error)),
+        }
     }
 }
 

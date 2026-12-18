@@ -458,6 +458,30 @@ impl Peer {
         Ok(())
     }
 
+    /// Forgets the offer waiting for an answer: the media it added never
+    /// existed (str0m changes nothing until the answer lands).
+    pub fn rollback(&self) {
+        self.lock().pending = None;
+    }
+
+    /// Stops sending on `mids` without renegotiating (the SFU closed them
+    /// already). Later offers list them inactive.
+    pub fn retire(&self, mids: &[Mid]) {
+        let mut guard = self.lock();
+        let mut change = guard.rtc.sdp_api();
+        for mid in mids {
+            change.set_direction(*mid, Direction::Inactive);
+        }
+    }
+
+    /// What we would like to send (a share's cap), so the bandwidth
+    /// estimator probes up to it instead of settling where audio sits.
+    pub fn set_desired_bitrate(&self, desired: Bitrate) {
+        let mut guard = self.lock();
+        guard.rtc.bwe().set_bitrate(Bitrate::ZERO, desired);
+        guard.drive(Instant::now());
+    }
+
     pub fn request_keyframe(&self, mid: Mid) {
         let mut guard = self.lock();
         if let Some(mut writer) = guard.rtc.writer(mid) {

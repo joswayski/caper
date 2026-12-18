@@ -7,9 +7,9 @@ libwebrtc engine (see `docs/media.md`).
 The Linux and Windows desktop clients can join calls on it through Settings →
 Voice & audio → "Use Caper’s own voice engine". The switch is off by default,
 and libwebrtc stays the default until the two engines have been compared on
-real calls. The engine handles voice only. It does not share or watch screens
-and uses the system default audio devices. macOS, iOS and Android do not use
-it yet.
+real calls. It carries voice, screen shares with computer sound, and watched
+shares, and uses the system default audio devices. macOS, iOS and Android do
+not use it yet.
 
 ## What it is made of
 
@@ -20,7 +20,8 @@ it yet.
 | Opus encode and decode, deep PLC, OSCE (LACE) | `audio` | libopus 1.6 through [opusic-c](https://crates.io/crates/opusic-c); bitrate, packet time and in-band FEC follow the link (`link_bitrate`, `report_loss`, `report_rtt`): Opus follows the bandwidth estimate down when a queue builds, and keeps its full rate in 20 ms packets under loss without one. DTX packets decode without the neural PLC. Ours |
 | Jitter buffer, loss concealment, time stretching | `jitter`, `stretch` | ours; Opus PLC/FEC/DRED decode the missing audio |
 | Echo cancellation (AEC3), noise suppression, gain control (AGC2) | `audio::VoiceProcessing` | [sonora](https://crates.io/crates/sonora), a Rust port of libwebrtc's audio processing |
-| Screen-share codec (H.264) | `video` | Cisco OpenH264 through [openh264](https://crates.io/crates/openh264), in its screen-content mode |
+| Screen-share video: VP8 out, VP8 or H.264 in | `video` | libvpx 1.17 through [shiguredo_libvpx](https://crates.io/crates/shiguredo_libvpx) (symbols renamed, so it links beside libwebrtc's libvpx), set up as libwebrtc sets VP8 up for screens; Cisco OpenH264 through [openh264](https://crates.io/crates/openh264) decodes H.264; [yuv](https://crates.io/crates/yuv) converts to BGRA. Keyframes only on request, bitrate from the bandwidth estimate. Software H.264 encoding took over a core at 1080p30, so it is not used |
+| Computer sound | `audio::SoundEncoder` | libopus, 48 kHz stereo at 128 kbps |
 
 The desktop session that drives it (`desktop/voice-spike/src/rtc_session.rs`)
 runs echo cancellation first, then DPDFNet noise suppression, then gain control.
@@ -28,6 +29,8 @@ runs echo cancellation first, then DPDFNet noise suppression, then gain control.
 ## Tests and benches
 
 `cargo test -p caper-rtc` runs the unit tests and a two-peer loopback call.
+libvpx builds from source, which needs nasm, libclang (`LIBCLANG_PATH`) and
+rustup's `llvm-tools`.
 `tests/turn_relay.rs` needs a TURN server and is ignored by default; its header
 says how to run it.
 
@@ -43,4 +46,5 @@ prove Cloudflare interop, other networks or real devices.
   emulator; with `CAPER_PACKETS` NetEq receives the identical packets.
 - `transport_bench` sends recorded Opus packets between two peers without
   codec or jitter buffer, for comparing transports.
-- `screen_bench` encodes and decodes raw I420 video for SSIM scoring.
+- `screen_bench` encodes and decodes raw I420 video for SSIM scoring, and
+  prints encode CPU and how bursty the stream is.

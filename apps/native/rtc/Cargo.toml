@@ -16,7 +16,8 @@ str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 # libopus 1.6, compiled from source, with deep PLC and OSCE (the `dred`
 # feature also carries the decoder complexity control that turns them on).
 opusic-c = { version = "1.6", features = ["dred", "osce"] }
-# Cisco's OpenH264, compiled from source: the screen-share encoder and decoder.
+# Cisco's OpenH264, compiled from source: decodes watched H.264 shares (Apple's
+# WebRTC framework lists H.264 first). Shares are sent as VP8.
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 # Pure-Rust port of libwebrtc's audio processing: AEC3, AGC2, noise suppression.
 sonora = "0.3"
@@ -28,6 +29,17 @@ crc32fast = "1.5"
 fastrand = "2"
 tokio = { version = "1.47", features = ["rt", "net", "time", "sync", "macros"] }
 tracing = "0.1"
+# BGRA and I420 conversion for captured and watched screens (SIMD, pure Rust).
+yuv = "0.8"
+
+# libvpx v1.17.0 for VP8 screen shares, with its symbols renamed so it links
+# beside libwebrtc's own libvpx. Built from source (needs nasm, libclang and
+# rustup's llvm-tools); Windows takes the crate's checksum-verified prebuilt
+# library, since the source build there needs MSYS make and msbuild together.
+[target.'cfg(not(windows))'.dependencies]
+shiguredo_libvpx = { version = "=2026.2.0-canary.3", features = ["source-build"] }
+[target.'cfg(windows)'.dependencies]
+shiguredo_libvpx = "=2026.2.0-canary.3"
 
 [dev-dependencies]
 tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }

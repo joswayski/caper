@@ -249,6 +249,58 @@ impl VoiceEncoder {
     }
 }
 
+/// Opus for a screen share's computer sound: 48 kHz stereo music in 20 ms
+/// packets at 128 kbps, the cap libwebrtc's share sender uses, with in-band
+/// FEC. Takes interleaved stereo in any number of samples.
+pub struct SoundEncoder {
+    encoder: opusic_c::Encoder,
+    pending: Vec<u16>,
+    out: Vec<u8>,
+}
+
+/// One 20 ms stereo packet's samples, both channels.
+const SOUND_PACKET: usize = PACKET * 2;
+/// libopus's default; music at 128 kbps.
+const SOUND_COMPLEXITY: u8 = 9;
+
+impl SoundEncoder {
+    pub fn new() -> Result<Self, String> {
+        use opusic_c::{Application, Bitrate, Channels, InbandFec, SampleRate, Signal};
+        let mut encoder =
+            opusic_c::Encoder::new(Channels::Stereo, SampleRate::Hz48000, Application::Audio)
+                .map_err(|e| format!("{e:?}"))?;
+        let mut setup = || -> Result<(), opusic_c::ErrorCode> {
+            encoder.set_bitrate(Bitrate::Value(128_000))?;
+            encoder.set_inband_fec(InbandFec::Mode1)?;
+            encoder.set_packet_loss(5)?;
+            encoder.set_signal(Signal::Music)?;
+            encoder.set_complexity(SOUND_COMPLEXITY)?;
+            Ok(())
+        };
+        setup().map_err(|e| format!("{e:?}"))?;
+        Ok(Self {
+            encoder,
+            pending: Vec::with_capacity(SOUND_PACKET * 2),
+            out: vec![0; 1500],
+        })
+    }
+
+    /// Feeds interleaved stereo; returns every whole 20 ms packet it made.
+    pub fn push(&mut self, stereo: &[i16]) -> Result<Vec<Vec<u8>>, String> {
+        self.pending.extend(stereo.iter().map(|&s| s as u16));
+        let mut packets = Vec::new();
+        while self.pending.len() >= SOUND_PACKET {
+            let n = self
+                .encoder
+                .encode_to_slice(&self.pending[..SOUND_PACKET], &mut self.out)
+                .map_err(|e| format!("{e:?}"))?;
+            self.pending.drain(..SOUND_PACKET);
+            packets.push(self.out[..n].to_vec());
+        }
+        Ok(packets)
+    }
+}
+
 /// How the microphone is cleaned up before encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessingSettings {
@@ -409,6 +461,31 @@ mod tests {
         let packet = encoder.push(&frame).unwrap().unwrap();
         assert!(packet.len() > 20, "a voiced packet, not DTX");
         assert_eq!(packet_samples(&packet), Some(PACKET));
+    }
+
+    #[test]
+    fn computer_sound_keeps_its_channels_apart() {
+        // Music on the left only, fed in the capturer's 10 ms frames.
+        let left = tone(10 * FRAME, 440.0, 0.3, 0);
+        let stereo: Vec<i16> = left.iter().flat_map(|s| [*s, 0]).collect();
+        let mut encoder = SoundEncoder::new().unwrap();
+        let packets: Vec<Vec<u8>> = stereo
+            .chunks(2 * FRAME)
+            .flat_map(|frame| encoder.push(frame).unwrap())
+            .collect();
+        assert_eq!(packets.len(), 5, "one packet per 20 ms");
+        let mut decoder = OpusDecoder::new(2).unwrap();
+        let mut out = vec![0i16; 2 * PACKET];
+        // The last packet, past the encoder's start-up.
+        assert_eq!(decoder.decode(&packets[4], &mut out, false), PACKET);
+        let (l, r): (Vec<i16>, Vec<i16>) = out.chunks(2).map(|p| (p[0], p[1])).unzip();
+        assert!(rms(&l) > 3_000.0, "left {}", rms(&l));
+        assert!(
+            rms(&r) < rms(&l) / 10.0,
+            "right {} left {}",
+            rms(&r),
+            rms(&l)
+        );
     }
 
     #[test]

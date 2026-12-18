@@ -699,7 +699,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: 1.99.1
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools
           cache-workspaces: apps/native/desktop
           # Packaging uses the same key as native.yml's desktop job, so releases
           # reuse its cache. The checks keep their debug builds in their own.
