@@ -11,7 +11,11 @@ set(RN "${DEPENDENCIES}/rnnoise")
 # DPDFNet runs in the shared Rust library (apps/native/mobile, src/denoise.rs),
 # which Gradle's buildRustAndroid task builds for each ABI before this.
 add_library(caper_mobile SHARED IMPORTED)
-set_target_properties(caper_mobile PROPERTIES IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../../build/rust-jniLibs/${ANDROID_ABI}/libcaper_mobile.so")
+# The Rust cdylib has no SONAME; without IMPORTED_NO_SONAME the linker records
+# this absolute build path as caper_audio's dependency, which no device can load.
+set_target_properties(caper_mobile PROPERTIES
+    IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../../build/rust-jniLibs/${ANDROID_ABI}/libcaper_mobile.so"
+    IMPORTED_NO_SONAME TRUE)
 add_library(caper_audio SHARED AudioCapture.cpp CaperDenoisePipeline.cpp CaperVoiceDSP.c
     "${RN}/src/denoise.c" "${RN}/src/rnn.c" "${RN}/src/pitch.c" "${RN}/src/kiss_fft.c"
     "${RN}/src/celt_lpc.c" "${RN}/src/nnet.c" "${RN}/src/nnet_default.c"
