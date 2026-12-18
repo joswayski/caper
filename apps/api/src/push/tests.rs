@@ -5424,7 +5424,7 @@ async fn reads_elsewhere_refresh_phone_badges_once_per_change(pool: PgPool) {
         (status, unread["badgeCount"].clone()),
         (StatusCode::OK, json!(1))
     );
-    badge::request(&pool, bob.id).await;
+    badge::request(&pool, None, bob.id).await;
     sync_badges(&h, &pool).await;
     assert!(h.apns.take().is_empty());
     assert_eq!(h.fcm.take()[0].body["message"]["data"]["badgeCount"], "1");
@@ -5439,7 +5439,7 @@ async fn reads_elsewhere_refresh_phone_badges_once_per_change(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    badge::request(&pool, bob.id).await;
+    badge::request(&pool, None, bob.id).await;
     sync_badges(&h, &pool).await;
     assert_eq!(h.fcm.take().len(), 1);
     let pending: Vec<(String, bool, i16)> = sqlx::query_as(

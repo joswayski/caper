@@ -143,9 +143,13 @@ impl Gateway {
                                 let Some(message) = message else { break; };
                                 if message.get_channel_name() == crate::push::NOTIFICATIONS_TOPIC {
                                     if let Ok(text) = message.get_payload::<String>()
-                                        && let Ok(created) = serde_json::from_str::<Value>(&text)
-                                        && let Some(users) = created["users"].as_array() {
-                                        state.application.notifications_created(users.iter().filter_map(Value::as_i64));
+                                        && let Ok(created) = serde_json::from_str::<Value>(&text) {
+                                        if let Some(users) = created["users"].as_array() {
+                                            state.application.notifications_created(users.iter().filter_map(Value::as_i64));
+                                        }
+                                        if let Some(users) = created["inbox"].as_array() {
+                                            state.application.inbox_changed(users.iter().filter_map(Value::as_i64));
+                                        }
                                     }
                                 } else if message.get_channel_name() == crate::presence::CHANGES_TOPIC {
                                     if let Ok(text) = message.get_payload::<String>()

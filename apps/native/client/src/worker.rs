@@ -2153,6 +2153,17 @@ fn manage<H: Host>(
                                 });
                             }
                         },
+                        // A reaction, a held-back message or a read elsewhere:
+                        // counts change with no alert, focused or not.
+                        {
+                            let events = events.clone();
+                            let host = host.clone();
+                            let badge = badge.clone();
+                            move || {
+                                send(&events, &host, Event::NotificationActivity { epoch });
+                                badge.refresh();
+                            }
+                        },
                         {
                             let events = events.clone();
                             let host = host.clone();

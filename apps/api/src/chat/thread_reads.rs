@@ -140,7 +140,7 @@ async fn read(
             .map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
-    crate::push::badge::request(pool, user).await;
+    crate::push::badge::request(pool, state.chat.as_ref(), user).await;
     crate::profiles::read_changed(&state, user, None, channel, seq, Some(root));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -234,7 +234,7 @@ async fn set_subscription(
     .await
     .map_err(database_error)?;
     tx.commit().await.map_err(database_error)?;
-    crate::push::badge::request(pool, user).await;
+    crate::push::badge::request(pool, state.chat.as_ref(), user).await;
     Ok(Json(json!({
         "state": input.state,
         "participating": participating,

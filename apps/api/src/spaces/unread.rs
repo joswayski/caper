@@ -178,7 +178,7 @@ pub(super) async fn read(
         .map_err(database_error)?;
     }
     tx.commit().await.map_err(database_error)?;
-    crate::push::badge::request(pool(&state)?, principal.user.id).await;
+    crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
     crate::profiles::read_changed(&state, principal.user.id, Some(space), channel, seq, None);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -284,7 +284,7 @@ pub(super) async fn read_space(
     }
     tx.commit().await.map_err(database_error)?;
     if !targets.is_empty() || !thread_targets.is_empty() {
-        crate::push::badge::request(pool(&state)?, principal.user.id).await;
+        crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
         for (_, channel, seq) in &targets {
             crate::profiles::read_changed(
                 &state,

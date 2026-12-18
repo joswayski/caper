@@ -446,7 +446,7 @@ async fn remove(
         .await
         .map_err(|_| chat::unavailable())?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "account not found"))?;
-    remove_member(pool, principal.user.id, &id, target).await?;
+    remove_member(pool, state.chat.as_ref(), principal.user.id, &id, target).await?;
     let mut audience = group_audience(pool, &id).await;
     if !audience.contains(&target) {
         audience.push(target);
@@ -457,6 +457,7 @@ async fn remove(
 
 pub(super) async fn remove_member(
     pool: &PgPool,
+    chat: Option<&crate::chat::Chat>,
     user: i64,
     conversation: &str,
     target: i64,
@@ -496,6 +497,6 @@ pub(super) async fn remove_member(
         .map_err(|_| chat::unavailable())?;
     }
     tx.commit().await.map_err(|_| chat::unavailable())?;
-    crate::push::badge::request(pool, target).await;
+    crate::push::badge::request(pool, chat, target).await;
     Ok(())
 }

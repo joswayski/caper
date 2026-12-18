@@ -335,6 +335,8 @@ export function watchBrowserNotifications(
     }, 1_000);
   };
   const receive = async (value: unknown) => {
+    // A reaction, a held-back message or a read elsewhere: counts only.
+    if ((value as { type?: unknown } | null)?.type === "inbox.changed") return activity(undefined, false);
     const event = value as MessageNotification;
     const invitation = event?.kind === "space.invitation" || event?.kind === "channel.invitation";
     const request = event?.kind === "direct.request";

@@ -1808,12 +1808,11 @@ async fn reactor_lists_name_people_in_reaction_order_for_readers_only(pool: PgPo
         .await
         .unwrap();
     let message = message["id"].as_str().unwrap();
-    persist_reaction(&pool, &channel, message, "bob", "👍", true)
-        .await
-        .unwrap();
-    persist_reaction(&pool, &channel, message, "alice", "🎉", true)
-        .await
-        .unwrap();
+    // Only a change to someone else's message refreshes its author's counts.
+    let react_as = |token, emoji, active| react(&pool, &channel, message, token, emoji, active);
+    assert_eq!(react_as("bob", "👍", true).await.unwrap().1, Some(users[0]));
+    assert_eq!(react_as("bob", "👍", true).await.unwrap().1, None);
+    assert_eq!(react_as("alice", "🎉", true).await.unwrap().1, None);
     let snapshot = persist_reaction(&pool, &channel, message, "alice", "👍", true)
         .await
         .unwrap();

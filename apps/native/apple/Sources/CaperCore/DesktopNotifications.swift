@@ -101,6 +101,9 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
             let subscriptionID = await gateway.subscribeNotifications { [weak self] event in
                 guard let self, self.accountID == account.id, self.epoch == epoch else { return }
                 if event["type"] as? String == "subscription.error" { self.refused = true; self.model?.notificationFeedChanged(live: false) }
+                // A reaction, a held-back message or a read elsewhere: the
+                // inbox count and Dock badge refresh, active or not.
+                if event["type"] as? String == "inbox.changed" { self.model?.scheduleUnreadRefresh(); return }
                 self.receive(event)
             }
             guard self.accountID == account.id, self.epoch == epoch else {

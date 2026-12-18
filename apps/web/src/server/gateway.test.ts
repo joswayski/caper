@@ -853,12 +853,13 @@ test("notification handoff replays sparse account IDs once and waits for a real 
       event: (value) => {
         const event = value as { type: string; seq: string };
         if (event.type === "notification.created") delivered.push(event.seq);
+        if (event.type === "inbox.changed") delivered.push("inbox");
       },
     },
   );
   t.onTestFinished(() => sub.unsubscribe());
   f.hello(0);
-  assert.deepEqual(f.subscribe(0), { type: "subscribe", id: sub.id, kind: "notifications" });
+  assert.deepEqual(f.subscribe(0), { type: "subscribe", id: sub.id, kind: "notifications", inbox: true });
   const event = (index: number, value: object) => f.sockets[index].frame({ type: "event", id: sub.id, event: value });
   event(0, { type: "ready", cursor: "9007199254740993" });
   f.sockets[0].frame({ type: "subscribed", id: sub.id });
@@ -869,10 +870,14 @@ test("notification handoff replays sparse account IDs once and waits for a real 
   assert.equal(f.sockets[0].closed, false, "an echoed after cursor is not proof of catch-up");
   event(0, { type: "notification.created", seq: "9007199254740999" });
   event(1, { type: "notification.created", seq: "9007199254740999" });
+  // Both sockets announce one inbox change; only the serving one reports it.
+  event(0, { type: "inbox.changed" });
+  event(1, { type: "inbox.changed" });
   assert.equal(f.sockets[0].closed, false);
   event(1, { type: "ready", cursor: "9007199254741005" }); // Suppressed records also advance the checkpoint.
   assert.equal(f.sockets[0].closed, true);
-  assert.deepEqual(delivered, ["9007199254740999"]);
+  event(1, { type: "inbox.changed" });
+  assert.deepEqual(delivered, ["9007199254740999", "inbox", "inbox"]);
   f.sockets[1].frame({ type: "migrating" });
   f.hello(2);
   assert.equal(f.subscribe(2).after, "9007199254741005");

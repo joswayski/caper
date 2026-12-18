@@ -955,6 +955,22 @@ pub(crate) fn announce(chat: Option<&Chat>, users: Vec<i64>) {
     });
 }
 
+/// Tells gateways that `users`' notification inboxes changed without a new
+/// alert (a reaction, an item notification settings held back, a read), as
+/// `{"inbox":[id,…]}` on [`NOTIFICATIONS_TOPIC`]. Gateways send each served
+/// account an `inbox.changed` event so its apps refresh their counts. Gateways
+/// that predate it find no `users` and ignore it. Call after the commit.
+pub(crate) fn inbox_changed(chat: Option<&Chat>, users: Vec<i64>) {
+    let Some(chat) = chat.cloned() else { return };
+    if users.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        chat.publish(NOTIFICATIONS_TOPIC, &json!({ "inbox": users }))
+            .await;
+    });
+}
+
 /// The caller already holds the recipient lock, serializing account cursor IDs.
 /// The notification and its deliveries commit atomically with the consent request.
 /// Returns the accounts notified, for [`announce`] after the commit.

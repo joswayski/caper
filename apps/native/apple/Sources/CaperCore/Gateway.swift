@@ -172,7 +172,9 @@ public actor Gateway {
 
     @discardableResult
     public func subscribeNotifications(handler: @escaping Handler) async -> String {
-        await subscribe(frame: ["kind": "notifications"], handler: handler)
+        // `inbox`: the gateway also sends `inbox.changed` when the inbox count
+        // changes without an alert (reactions, held-back messages, reads).
+        await subscribe(frame: ["kind": "notifications", "inbox": true], handler: handler)
     }
 
     @discardableResult
@@ -453,6 +455,9 @@ public actor Gateway {
         } else if kind == "profiles", stream === candidate {
             // Avoid duplicating unsequenced profile/draft/read events while both sockets overlap.
             return
+        } else if kind == "notifications", event["type"] as? String == "inbox.changed" {
+            // No cursor; during a handoff only the socket in use reports it.
+            if stream === candidate { await maybePromote(stream); return }
         } else if kind == "notifications" {
             let ready = event["type"] as? String == "ready"
             guard ready || event["type"] as? String == "notification.created",

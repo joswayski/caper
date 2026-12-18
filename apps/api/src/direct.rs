@@ -249,7 +249,7 @@ async fn create(
     )
     .await?;
     if update_badge {
-        crate::push::badge::request(pool(&state)?, principal.user.id).await;
+        crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
     }
     if !changed_audience.is_empty() {
         crate::profiles::direct_changed(&state, changed_audience, id.clone());
@@ -594,7 +594,7 @@ async fn accept(
     )
     .await?;
     if let Some(peer) = accepted_peer {
-        crate::push::badge::request(pool, principal.user.id).await;
+        crate::push::badge::request(pool, state.chat.as_ref(), principal.user.id).await;
         let audience = if peer == principal.user.id {
             vec![principal.user.id]
         } else {
@@ -613,7 +613,7 @@ async fn decline(
 ) -> Result<StatusCode, ApiError> {
     let pool = pool(&state)?;
     decline_request(pool, principal.user.id, &id).await?;
-    crate::push::badge::request(pool, principal.user.id).await;
+    crate::push::badge::request(pool, state.chat.as_ref(), principal.user.id).await;
     crate::profiles::direct_changed(&state, vec![principal.user.id], id);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -655,8 +655,14 @@ async fn block(
     Extension(principal): Extension<Principal>,
     Path(user): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(conversation) =
-        set_block_conversation(pool(&state)?, principal.user.id, &user, true).await?
+    if let Some(conversation) = set_block_conversation(
+        pool(&state)?,
+        state.chat.as_ref(),
+        principal.user.id,
+        &user,
+        true,
+    )
+    .await?
     {
         crate::profiles::direct_changed(&state, vec![principal.user.id], conversation);
     }
@@ -668,8 +674,14 @@ async fn unblock(
     Extension(principal): Extension<Principal>,
     Path(user): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(conversation) =
-        set_block_conversation(pool(&state)?, principal.user.id, &user, false).await?
+    if let Some(conversation) = set_block_conversation(
+        pool(&state)?,
+        state.chat.as_ref(),
+        principal.user.id,
+        &user,
+        false,
+    )
+    .await?
     {
         crate::profiles::direct_changed(&state, vec![principal.user.id], conversation);
     }
@@ -679,6 +691,7 @@ async fn unblock(
 /// Idempotent. Blocking also declines any request they sent you.
 async fn set_block_conversation(
     pool: &PgPool,
+    chat: Option<&chat::Chat>,
     user: i64,
     target: &str,
     blocked: bool,
@@ -758,7 +771,7 @@ async fn set_block_conversation(
     .await
     .map_err(|_| chat::unavailable())?;
     tx.commit().await.map_err(|_| chat::unavailable())?;
-    crate::push::badge::request(pool, user).await;
+    crate::push::badge::request(pool, chat, user).await;
     Ok(conversation)
 }
 
@@ -826,6 +839,7 @@ async fn read(
     )
     .await?
     {
+        crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
         crate::profiles::read_changed(&state, principal.user.id, None, conversation, seq, None);
     }
     Ok(StatusCode::NO_CONTENT)
@@ -882,7 +896,6 @@ async fn mark_read(
             .map_err(|_| chat::unavailable())?;
     }
     tx.commit().await.map_err(|_| chat::unavailable())?;
-    crate::push::badge::request(pool, user).await;
     Ok(Some(seq))
 }
 

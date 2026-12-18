@@ -613,6 +613,12 @@ export class AppGateway {
         state.position = checkpoint;
       }
     } else if (subscription.request.kind === "notifications") {
+      // The inbox changed without an alert: refetch, no position to track.
+      if (value.type === "inbox.changed") {
+        if (stream !== this.candidate) subscription.callbacks.event(event);
+        this.maybePromote(stream);
+        return;
+      }
       if (value.type !== "ready" && value.type !== "notification.created") return;
       const raw = value.type === "ready" ? value.cursor : value.seq;
       if (typeof raw !== "string") throw new Error("Invalid notification event.");
@@ -658,6 +664,8 @@ export class AppGateway {
       type: "subscribe",
       id: subscription.id,
       ...subscription.request,
+      // Every listener of the shared account feed handles `inbox.changed`.
+      ...(subscription.request.kind === "notifications" ? { inbox: true } : {}),
       ...(after === undefined ? {} : { after }),
     });
   }

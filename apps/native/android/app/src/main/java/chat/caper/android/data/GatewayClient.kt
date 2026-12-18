@@ -26,7 +26,8 @@ internal const val PROFILES_SUBSCRIPTION = "profiles"
 internal const val PROFILES_SUBSCRIBE = """{"type":"subscribe","id":"$PROFILES_SUBSCRIPTION","kind":"profiles"}"""
 /** The account's notification events, carried by [ProfileFeedClient]'s socket. */
 internal const val NOTIFICATIONS_SUBSCRIPTION = "notifications"
-internal const val NOTIFICATIONS_SUBSCRIBE = """{"type":"subscribe","id":"$NOTIFICATIONS_SUBSCRIPTION","kind":"notifications"}"""
+/** With `inbox`, the gateway also sends `inbox.changed` (reactions, held-back messages, reads elsewhere), which refreshes unread state like any notification event. */
+internal const val NOTIFICATIONS_SUBSCRIBE = """{"type":"subscribe","id":"$NOTIFICATIONS_SUBSCRIPTION","kind":"notifications","inbox":true}"""
 private val profileJson = Json { ignoreUnknownKeys = true }
 
 /**

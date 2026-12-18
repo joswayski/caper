@@ -280,6 +280,17 @@ download, OS timeout) keeps the caption/file description and sender artwork.
   gateway reads only the announced accounts it serves, and reads every served
   account's head every 15 seconds and after its broker subscription restarts,
   in case an announcement was lost.
+- `inbox.changed` (no other fields, no `seq`) says the account's inbox count
+  changed without an alert: a reaction to one of your messages was added or
+  removed, a message reached your inbox while your settings held its alert back
+  (paused, muted, a quieter level), or something was read or Mark unread on any
+  device. Clients refresh their unread state and app badge about a second later,
+  focused or not. It is sent only to subscriptions that ask with `"inbox":true`
+  (older clients treat a notification event without a cursor as a broken
+  stream), at most once a second per subscription, and is never replayed: a
+  reconnect's own refresh covers what it missed. Whatever changes the count
+  announces `{"inbox":[userId,…]}` on `caper:notifications:v1` after it commits,
+  alongside the badge sync below; gateways that predate it ignore it.
 - Web uses the browser `Notification` API. **Settings → Notifications → On
   this browser** requests permission only after a click and offers a local
   toggle. Storage/Web Locks coordinate tabs and keep only bounded message IDs,
@@ -526,7 +537,8 @@ transient fetch failures keep it.
 Reading on one device updates the badge on the account's phones, even while
 their app is closed. Every read that can change the count (channel, DM and
 thread read positions, including Mark unread; inbox acknowledgements; Mark as
-read and Reply from a notification; sending in a DM) asks each of the
+read and Reply from a notification; sending in a DM), and adding or removing a
+reaction to someone's message (for its author), asks each of the
 account's live phone registrations for a refresh (`notification_badge_syncs`,
 one reused row per device). The worker waits two seconds so a burst of reads
 sends once, computes the count at send time, and skips the send when the phone
@@ -546,10 +558,10 @@ delivery backoff for up to an hour, then wait for the next read.
 | Client | Behavior |
 | --- | --- |
 | iPhone/iPad | APNs alerts and deletion replacements carry `aps.badge`, computed at send time; badge sync updates it after reads elsewhere; the open app reconciles with `setBadgeCount`. Needs Badges permission. Notification Center entries read elsewhere stay until the app opens. |
-| macOS | Dock badge from the unread poll while running; APNs `aps.badge` and badge sync while not. |
-| Android | Notification-backed launcher dots/counts per conversation (up to 1,000 retained message identities). Reading, dismissing or retracting reduces it; badge sync and foreground polling clear conversations read elsewhere. The launcher decides number vs dot; not the server-wide total. Voice notifications don't badge. |
-| Web | `(N) Caper` title and feature-detected `setAppBadge`/`clearAppBadge` for installed apps. Background tabs poll, subject to throttling. |
-| Rust desktop | Background polling, including minimized. Linux emits Unity LauncherEntry counts for `caper.desktop`; Windows attempts WinRT badges with the app identity (unpackaged/pinned-taskbar support uncertain). `(N) Caper` title fallback. |
+| macOS | Dock badge from the unread poll while active, and from `inbox.changed` and alerts whether active or not; APNs `aps.badge` and badge sync while not running. |
+| Android | Notification-backed launcher dots/counts per conversation (up to 1,000 retained message identities). Reading, dismissing or retracting reduces it; badge sync and foreground polling clear conversations read elsewhere. The launcher decides number vs dot; not the server-wide total. Android has no public API for an app to set its icon's number, so reactions and held-back messages, which post no notification, never show on the launcher; the in-app inbox count follows them through `inbox.changed` while open. Voice notifications don't badge. |
+| Web | `(N) Caper` title and feature-detected `setAppBadge`/`clearAppBadge` for installed apps, refreshed on `inbox.changed` and alerts. Background tabs poll, subject to throttling. |
+| Rust desktop | `inbox.changed` and alerts refresh it at once, focused or not; background polling, including minimized, catches the rest. Linux emits Unity LauncherEntry counts for `caper.desktop`; Windows attempts WinRT badges with the app identity (unpackaged/pinned-taskbar support uncertain). `(N) Caper` title fallback. |
 
 ## HTTP contract
 

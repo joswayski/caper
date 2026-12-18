@@ -1190,6 +1190,8 @@ public final class AppModel {
             scheduleUnreadRefresh()
             // A DM call ringing you: the in-app incoming-call card (its push may follow).
             receiveIncomingCall(event)
+        // A reaction, a held-back message or a read elsewhere: counts only.
+        case "inbox.changed": scheduleUnreadRefresh()
         case "subscription.error": notificationFeedRefused = true; notificationFeedChanged(live: false)
         case "ready": notificationFeedRefused = false; notificationFeedChanged(live: profileConnection == .connected)
         default: break
