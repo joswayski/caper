@@ -19,6 +19,7 @@ public final class AppModel {
             if account == nil || (oldValue != nil && oldValue?.id != account?.id) { updateApplicationBadge(0) }
             if oldValue?.id != account?.id {
                 profileConnection = .disconnected
+                presence.setOwnAccountID(account?.id)
                 // Custom emoji belong to the account's spaces.
                 CustomEmojiCatalog.shared.reset(api: account == nil ? nil : api)
             }
@@ -870,9 +871,9 @@ public final class AppModel {
     /// The account stays connected while a conversation's subscription is replaced.
     /// Only live space presence overrides that connection's local online status.
     public var ownPresence: PresenceStatus? {
-        guard let account else { return nil }
+        guard account != nil else { return nil }
         // Your own Do Not Disturb shows from your settings (the moon), at once.
-        if presence.online, let status = presence.statuses[account.id], status != .unknown { return status == .dnd ? .online : status }
+        if presence.online, let status = presence.ownStatus, status != .unknown { return status == .dnd ? .online : status }
         return profileConnection == .connected || chat.liveState == .connected ? .online : nil
     }
     /// Keeps opening and closing the feed in order across sign-in and logout.
@@ -1500,6 +1501,8 @@ public final class AppModel {
             guard !Task.isCancelled, let self, self.generation == attempt else { return }
             self.restoringWorkspace = false
         }
+        let chatSessionName = account?.displayName ?? "Guest"
+        let sessionTask = Task { [api] in _ = try? await api.chatSession(name: chatSessionName) }
         let draftsTask = Task { await chat.reloadServerDrafts() }
         let scheduledTask = Task { await chat.reloadScheduledMessages() }
         let uploadsTask = Task { await chat.checkUploadAvailability() }
@@ -1508,6 +1511,7 @@ public final class AppModel {
         guard generation == attempt, account != nil else {
             limit.cancel()
             requests.cancel()
+            sessionTask.cancel()
             draftsTask.cancel()
             scheduledTask.cancel()
             uploadsTask.cancel()

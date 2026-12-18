@@ -1858,6 +1858,7 @@ import QuartzCore
     }
     private func refreshSuggestions() {
         guard !formattingDraft else { return }
+        var mentionSource: MentionSource?
         if !composer.hasMarkedText(), let storage = composer.textStorage {
             formattingDraft = true
             let selection = MessageFormatting.normalizedSelection(composer.string, selection: composer.selectedRange())
@@ -1865,6 +1866,7 @@ import QuartzCore
                 composer.setSelectedRange(selection, affinity: composer.selectionAffinity, stillSelecting: false)
             }
             let source = model.composerMentions
+            mentionSource = source
             let text = composer.string
             if highlighted.map({ $0.text == text && $0.source == source }) != true {
                 highlightDraft(storage, source: source)
@@ -1884,7 +1886,7 @@ import QuartzCore
         let focused = composer.isEditable && composer.window?.firstResponder === composer
         let active = focused && !suggestionsDismissed
         suggestions.update(active ? NativePresentation.autocomplete(text: composer.string, selection: composer.selectedRange(),
-            markedText: composer.hasMarkedText(), model: model) : nil)
+            markedText: composer.hasMarkedText(), mentions: mentionSource ?? model.composerMentions) : nil)
         layoutSuggestions()
         let range = composer.selectedRange()
         let showFormat = focused && !composerField.isHidden && !composer.hasMarkedText() && range.length > 0 && !formatToolbarDismissed

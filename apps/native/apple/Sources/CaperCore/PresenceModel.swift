@@ -6,7 +6,11 @@ public final class PresenceModel {
     public var query = "" { didSet { if query != oldValue { searchMembers() } } }
     public var online = false
     public var error: String?
-    public private(set) var statuses: [String: PresenceStatus] = [:]
+    public private(set) var statuses: [String: PresenceStatus] = [:] { didSet { syncOwnStatus() } }
+    /// The signed-in viewer's live status alone, so other members' presence
+    /// churn does not invalidate observers of the viewer's own status dot.
+    public private(set) var ownStatus: PresenceStatus?
+    @ObservationIgnored private var ownAccountID: String?
     public private(set) var loading = false
     private static let maxSnapshots = 32
     private var snapshots: [String: [String: PresenceStatus]] = [:]
@@ -77,6 +81,17 @@ public final class PresenceModel {
     public func reportActivity() async {
         guard gatewayCreated else { return }
         await gateway.reportActivity()
+    }
+
+    public func setOwnAccountID(_ id: String?) {
+        guard ownAccountID != id else { return }
+        ownAccountID = id
+        syncOwnStatus()
+    }
+
+    private func syncOwnStatus() {
+        let next = ownAccountID.flatMap { statuses[$0] }
+        if ownStatus != next { ownStatus = next }
     }
 
     public var visibleMembers: [Member] {

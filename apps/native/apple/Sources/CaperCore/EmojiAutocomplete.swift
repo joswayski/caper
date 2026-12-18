@@ -305,6 +305,13 @@ public typealias PlatformComposerFont = UIFont
 public typealias PlatformComposerFont = NSFont
 #endif
 
+@MainActor private enum ComposerDraftFonts {
+    static let regular: PlatformComposerFont = PlatformComposerFont(name: "Figtree-Regular", size: 14) ?? PlatformComposerFont.systemFont(ofSize: 14)
+    static let bold: PlatformComposerFont = PlatformComposerFont(name: "Figtree-Bold", size: 14) ?? regular
+    static let mono: PlatformComposerFont = PlatformComposerFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    static let monoBold: PlatformComposerFont = PlatformComposerFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+}
+
 /// Attribute-only rendering preserves the wire draft and native editing transactions.
 /// First-character kerning reserves space for the drawing-only URL icon; the
 /// glyph delegate independently hides delimiters in the same source coordinates.
@@ -320,16 +327,16 @@ public typealias PlatformComposerFont = NSFont
     let textColor = UIColor(CaperTheme.text)
     let linkTextColor = UIColor(CaperTheme.link)
     let spoilerFill = UIColor(CaperTheme.border)
-    let monoFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    let monoBoldFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
     #else
     let color = CaperThemeStore.accentColor.withAlphaComponent(0.24)
     let textColor = CaperThemeStore.textColor
     let linkTextColor = CaperThemeStore.linkColor
     let spoilerFill = CaperThemeStore.borderColor
-    let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    let monoBoldFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .bold)
     #endif
+    let baseFont = ComposerDraftFonts.regular
+    let boldFont = ComposerDraftFonts.bold
+    let monoFont = ComposerDraftFonts.mono
+    let monoBoldFont = ComposerDraftFonts.monoBold
     storage.beginEditing()
     storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
     storage.removeAttribute(.obliqueness, range: NSRange(location: 0, length: storage.length))
@@ -338,7 +345,6 @@ public typealias PlatformComposerFont = NSFont
     storage.removeAttribute(.kern, range: NSRange(location: 0, length: storage.length))
     for key in composerFormattingAttributes { storage.removeAttribute(key, range: NSRange(location: 0, length: storage.length)) }
     storage.addAttribute(.foregroundColor, value: textColor, range: NSRange(location: 0, length: storage.length))
-    let baseFont = PlatformComposerFont(name: "Figtree-Regular", size: 14) ?? PlatformComposerFont.systemFont(ofSize: 14)
     storage.addAttribute(.font, value: baseFont, range: NSRange(location: 0, length: storage.length))
     let visibleIndices = Set(projection.sourceIndices)
     for index in 0..<storage.length where !visibleIndices.contains(index) {
@@ -352,7 +358,7 @@ public typealias PlatformComposerFont = NSFont
         if run.code || run.codeBlock {
             font = run.bold ? monoBoldFont : monoFont
         } else {
-            font = PlatformComposerFont(name: run.bold ? "Figtree-Bold" : "Figtree-Regular", size: 14) ?? baseFont
+            font = run.bold ? boldFont : baseFont
         }
         // Consecutive source indices form one range, so each attribute is set once per span.
         var spans: [NSRange] = []

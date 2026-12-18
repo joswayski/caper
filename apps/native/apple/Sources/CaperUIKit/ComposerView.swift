@@ -592,25 +592,29 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// formatting, mentions and links and updates the suggestions.
     private func render() {
         guard !highlighting else { return }
+        var mentionSource: MentionSource?
         if textView.markedTextRange == nil {
             highlighting = true
             textView.selectedRange = MessageFormatting.normalizedSelection(textView.text, selection: textView.selectedRange)
             if let model {
                 let source = model.composerMentions
+                mentionSource = source
                 let text: String = textView.text
                 if highlighted.map({ $0.text == text && $0.source == source }) != true {
                     highlightDraft(textView.textStorage, source: source)
                     highlighted = (text, source)
                 }
             }
+            var attributes = textView.typingAttributes
             for key in [NSAttributedString.Key.composerDelimiter, .obliqueness, .backgroundColor, .draftLink, .kern] + composerFormattingAttributes {
-                textView.typingAttributes.removeValue(forKey: key)
+                attributes.removeValue(forKey: key)
             }
-            textView.typingAttributes[.font] = font
-            textView.typingAttributes[.foregroundColor] = UIKitStyle.text
+            attributes[.font] = font
+            attributes[.foregroundColor] = UIKitStyle.text
+            if !(attributes as NSDictionary).isEqual(to: textView.typingAttributes) { textView.typingAttributes = attributes }
             highlighting = false
         }
-        suggest()
+        suggest(mentions: mentionSource)
         let selecting = textView.isFirstResponder && textView.isEditable && textView.markedTextRange == nil && textView.selectedRange.length > 0
         formatBar.show(selecting ? MessageFormatting.selectionStyles(textView.text, selection: textView.selectedRange) : nil)
     }
@@ -628,10 +632,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// The shared match for the caret: none while an input method composes,
     /// with a selection, or after Escape.
-    func suggest() {
+    func suggest(mentions: MentionSource? = nil) {
         guard !highlighting, let model, !dismissed, textView.isFirstResponder, textView.isEditable else { return suggestions.show(nil) }
         suggestions.show(NativePresentation.autocomplete(text: textView.text, selection: textView.selectedRange,
-                                                         markedText: textView.markedTextRange != nil, model: model))
+                                                         markedText: textView.markedTextRange != nil,
+                                                         mentions: mentions ?? model.composerMentions))
     }
 
     /// Up and Down move the selected row; Return and Tab accept it; Escape closes.

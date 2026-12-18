@@ -547,7 +547,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         // Pushes check Do Not Disturb on disk, so they hold back even when this process isn't running.
         viewModelScope.launch {
             state.map { it.notificationSettings }.distinctUntilChanged().collect { settings ->
-                if (settings != null) DoNotDisturbGate.set(getApplication(), settings.pausedUntil)
+                if (settings != null) withContext(Dispatchers.IO) { DoNotDisturbGate.set(getApplication(), settings.pausedUntil) }
             }
         }
     }
@@ -574,6 +574,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         cancelConversationOpening()
         conversationHistories.clear()
         mutablePresence.value = emptyMap()
+        mutableTypingAuthors.value = emptyList()
         mutable.value = AppUiState(screen = SessionScreen.Loading, busy = true)
         viewModelScope.launch {
             try {
@@ -673,6 +674,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                     // Launch reopens the last space and channel, as web does, instead of
                     // the first joined channel. selectSpace only reopens a still-joined one.
                     val saved = withContext(Dispatchers.IO) { SpaceLandings.load(getApplication(), account.id) }
+                    if (requestAccountGeneration != accountGeneration) return@launch
                     val spaceId = initialSpaceId(list.spaces.map { it.id }, saved)
                     if (spaceId == null) finishRestoring()
                     else {
@@ -863,7 +865,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         }
         profileRecipients.clear()
         notificationEdits = null
-        DoNotDisturbGate.set(getApplication(), null)
+        viewModelScope.launch(Dispatchers.IO) { DoNotDisturbGate.set(getApplication(), null) }
         pendingInvitationIntent = null
         pendingChannelIntent = null
         pendingDirectIntent = null
@@ -1240,8 +1242,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 conversationHistoryJob = null
                 val committed = ++generation
                 if (!channel.direct) lastChannelBySpace[channel.spaceId] = channel.id
-                if (!channel.direct && channel.joined) mutable.value.account?.id?.let {
-                    SpaceLandings.save(getApplication(), it, SpaceLanding(channel.spaceId, channel.id))
+                if (!channel.direct && channel.joined) mutable.value.account?.id?.let { accountId ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        SpaceLandings.save(getApplication(), accountId, SpaceLanding(channel.spaceId, channel.id))
+                    }
                 }
                 val sameSpaceGateway = !channel.direct && channel.joined &&
                     mutable.value.selectedChannel?.spaceId == channel.spaceId &&
@@ -1258,8 +1262,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
                 if (mutable.value.restoring) {
-                    withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
-                    preloadLandingMedia(history.messages)
+                    coroutineScope {
+                        launch { withTimeoutOrNull(2_500L) { startupPrereqs?.join() } }
+                        launch { preloadLandingMedia(history.messages) }
+                    }
                     // Already committed: only a newer conversation or account replaces it. Re-choosing the
                     // space or conversation behind the loading screen must not leave it empty.
                     if (committed != generation || accountRequest != accountGeneration) return@launch
@@ -1315,8 +1321,10 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 renewDraftUploads(channel.id)
                 installHistoryPins(history)
                 if (mutable.value.restoring) {
-                    withTimeoutOrNull(2_500L) { startupPrereqs?.join() }
-                    preloadLandingMedia(history.messages)
+                    coroutineScope {
+                        launch { withTimeoutOrNull(2_500L) { startupPrereqs?.join() } }
+                        launch { preloadLandingMedia(history.messages) }
+                    }
                     // Already committed: only a newer conversation or account replaces it. Re-choosing the
                     // space or conversation behind the loading screen must not leave it empty.
                     if (committed != generation || accountRequest != accountGeneration) return@launch
@@ -5840,6 +5848,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         conversationHistories.replaceAll { _, history -> history.withPerson(person, keepSignedUrls) }
         reactorCache.update { it.withPerson(person) }
         typers.replaceAll { _, typing -> typing.copy(author = typing.author.withPerson(person, keepSignedUrls)) }
+        val nextTyping = mutableTypingAuthors.value.mapRetaining { it.withPerson(person, keepSignedUrls) }
+        if (nextTyping !== mutableTypingAuthors.value) mutableTypingAuthors.value = nextTyping
         listOf(authoritativeReactionMessages, pinSnapshots, forwardSnapshots, editSnapshots).forEach { snapshots ->
             snapshots.replaceAll { _, message -> message.withPerson(person, keepSignedUrls) }
         }

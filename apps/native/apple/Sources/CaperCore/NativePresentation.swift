@@ -92,7 +92,12 @@ public enum NativePresentation {
     /// source UTF-16 ranges, including formatting delimiters and IME guards.
     @MainActor public static func autocomplete(text: String, selection: NSRange, markedText: Bool,
                                                model: AppModel) -> ComposerAutocompleteMatch? {
-        ComposerAutocomplete.match(text: text, selection: selection, markedText: markedText, mentions: model.composerMentions)
+        autocomplete(text: text, selection: selection, markedText: markedText, mentions: model.composerMentions)
+    }
+
+    @MainActor public static func autocomplete(text: String, selection: NSRange, markedText: Bool,
+                                               mentions: MentionSource) -> ComposerAutocompleteMatch? {
+        ComposerAutocomplete.match(text: text, selection: selection, markedText: markedText, mentions: mentions)
     }
 
     public static func inserting(choice: Int, in text: String, match: ComposerAutocompleteMatch) -> (text: String, selection: NSRange)? {

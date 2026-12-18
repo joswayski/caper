@@ -225,6 +225,8 @@ public actor APIClient {
     /// bound to the account session, not a conversation, so opening channels
     /// reuses it (like web, Android and desktop) until the server refuses it.
     private var cachedChatSession: (account: String, session: ChatSession)?
+    private var inFlightChatSession: (id: UInt64, account: String, task: Task<ChatSession, Error>)?
+    private var nextChatSessionID: UInt64 = 0
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
 
@@ -340,6 +342,7 @@ public actor APIClient {
         try tokenStore.save(result.token)
         token = result.token
         cachedChatSession = nil
+        inFlightChatSession = nil
         return result.account
     }
 
@@ -347,6 +350,7 @@ public actor APIClient {
         let account: Account = try await request("api/account/profile", method: "POST", body: ProfileInput(username: username, displayName: displayName, avatar: avatar))
         // The next conversation mints a session carrying the new author name.
         cachedChatSession = nil
+        inFlightChatSession = nil
         return account
     }
 
@@ -355,6 +359,7 @@ public actor APIClient {
         let revokedToken = token
         token = nil
         cachedChatSession = nil
+        inFlightChatSession = nil
         try tokenStore.clear()
         guard let revokedToken else { return }
         let _: Empty = try await request("api/auth/logout", method: "POST", extraHeaders: ["authorization": "Bearer \(revokedToken)"])
@@ -938,11 +943,29 @@ public actor APIClient {
 
     public func chatSession(name: String) async throws -> ChatSession {
         if let token, let cached = cachedChatSession, cached.account == token { return cached.session }
-        let account = token
-        let minted: ChatSession = try await request("api/chat/session", method: "POST", body: SessionInput(name: name))
-        // The actor may have signed out or in while this request was in flight.
-        if let account, account == token, !minted.author.isGuest { cachedChatSession = (account, minted) }
-        return minted
+        if let token, let inFlight = inFlightChatSession, inFlight.account == token {
+            return try await inFlight.task.value
+        }
+        guard let account = token else {
+            return try await request("api/chat/session", method: "POST", body: SessionInput(name: name))
+        }
+        nextChatSessionID &+= 1
+        let id = nextChatSessionID
+        let task = Task<ChatSession, Error> {
+            try await self.request("api/chat/session", method: "POST", body: SessionInput(name: name))
+        }
+        inFlightChatSession = (id, account, task)
+        do {
+            let minted = try await task.value
+            let stillCurrent = inFlightChatSession?.id == id
+            if stillCurrent { inFlightChatSession = nil }
+            // The actor may have signed out, signed in, or updated the profile while this request was in flight.
+            if stillCurrent, account == token, !minted.author.isGuest { cachedChatSession = (account, minted) }
+            return minted
+        } catch {
+            if inFlightChatSession?.id == id { inFlightChatSession = nil }
+            throw error
+        }
     }
 
     public func thread(channelID: String, rootID: String, before: String? = nil, after: String? = nil, around: String? = nil) async throws -> ThreadHistory {

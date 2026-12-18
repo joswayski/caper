@@ -138,7 +138,7 @@ fun formatSearchHitDate(iso: String): String = runCatching {
     val local = instant.atZone(ZoneId.systemDefault()).toLocalDate()
     val now = LocalDate.now(ZoneId.systemDefault())
     val pattern = if (local.year == now.year) "MMM d" else "MMM d, yyyy"
-    local.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+    local.format(patternFormatter(pattern, Locale.getDefault()))
 }.getOrDefault("")
 
 data class SearchSuggestion(

@@ -1829,7 +1829,8 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 listedChannels(channels, { channelsExpanded && (browsing || it.joined) && it.name.contains(channelSearch, ignoreCase = true) }, voiceOf)
             }
             // Joined channels sit under their category's heading (web); browsing lists every channel in one list.
-            val sections = if (detail == null || browsing) listOf(ChannelSection(null, listed.orEmpty())) else detail.channelSections()
+            val channelSections = remember(detail) { detail?.channelSections().orEmpty() }
+            val sections = if (detail == null || browsing) listOf(ChannelSection(null, listed.orEmpty())) else channelSections
             if (browsing && channelsExpanded && listed.isNullOrEmpty()) Text(
                 if (channelSearch.isNotEmpty()) "No channels match your search." else "This space has no channels yet.",
                 Modifier.padding(horizontal = 8.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -3261,7 +3262,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         if (direct?.outgoing == true) OutgoingRequestNotice(direct)
                         // This conversation's pending and failed scheduled messages, above the composer, listed under their bar.
                         val scheduled by viewModel.scheduledMessages.collectAsStateWithLifecycle()
-                        val scheduledHere = scheduled.items.filter { it.channelId == channel.id }
+                        val scheduledHere = remember(scheduled.items, channel.id) { scheduled.items.filter { it.channelId == channel.id } }
                         if (edit == null && scheduledHere.isNotEmpty()) key(channel.id) { ScheduledBar(scheduledHere, scheduled, viewModel) }
                         scheduled.error?.let { error ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3498,7 +3499,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val mention = remember(draft, token) { if (token == null) mentionToken(draft) else null }
     val open = focused && draft != dismissedAt
     val emojiRows = remember(open, token?.query, catalog) {
-        if (open && token != null && catalog != null) emojiSuggestions(catalog!!, token.query) else emptyList()
+        val loaded = catalog
+        if (open && token != null && loaded != null) emojiSuggestions(loaded, token.query) else emptyList()
     }
     val mentionRows = remember(open, mention?.query, mentions) {
         if (open && mention != null) mentionSuggestions(mentions, mention.query) else emptyList()
@@ -4690,12 +4692,12 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
         }
         // A team mention (`@feedback`, `@admin`, …): the server told the Caper team, who can read and reply here.
         if (!deleted && notifiesCaperTeam(message.content)) Text(CAPER_TEAM_NOTIFIED, Modifier.padding(start = 62.dp, end = 18.dp, bottom = 2.dp), color = TextMuted, fontSize = 11.sp)
-        if (!deleted) Box(Modifier.combinedClickable(
+        if (!deleted && message.forward != null) Box(Modifier.combinedClickable(
             onClick = { openConversation(message) },
             onLongClick = { openActions(message) },
             onLongClickLabel = "Message actions for ${message.author.name}",
         )) { ForwardCard(message, state, onAttachmentFailed) { openConversation(message) } }
-        if (!deleted) FlowRow(Modifier.padding(start = 62.dp, end = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (!deleted && message.reactions.isNotEmpty()) FlowRow(Modifier.padding(start = 62.dp, end = 18.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             message.reactions.forEach { reaction ->
                 val selected = own != null && own in reaction.authorIds
                 ReactionChip(
@@ -4705,7 +4707,7 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
                     showReactors = { openReactors(message, reaction.emoji) },
                 )
             }
-            if (message.reactions.isNotEmpty() && canReact && state.canAddReactions) {
+            if (canReact && state.canAddReactions) {
                 LabelTooltip("Add reaction") {
                     val interactions = remember { MutableInteractionSource() }
                     IconButton({ openPicker(message) }, modifier = Modifier.size(48.dp), interactionSource = interactions) {
