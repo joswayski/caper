@@ -4729,7 +4729,10 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
             } else {
                 // Captures the directory, not the whole row state, so other row-state changes keep the same label lambda.
                 val directory = state.directory
-                MessageRow(message, state, onAttachmentFailed, openMention, { mentionCard(it.id, it.username.orEmpty(), directory).title }, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
+                val mentionLabel = remember(directory) {
+                    { mention: MessageMention -> mentionCard(mention.id, mention.username.orEmpty(), directory).title }
+                }
+                MessageRow(message, state, onAttachmentFailed, openMention, mentionLabel, openAuthor, grouped) { if (message.forward == null) openHistory(message) }
             }
         }
         // A team mention (`@feedback`, `@admin`, …): the server told the Caper team, who can read and reply here.

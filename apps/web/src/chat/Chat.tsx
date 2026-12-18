@@ -284,9 +284,16 @@ const EMPTY_BLOCKED_RUNS = new Map<string, BlockedRun>();
 const computeMessageItemKey = (_index: number, message: ChatMessage | PendingChatMessage) =>
   `${message.author?.id ?? "pending"}:${message.clientMessageId}`;
 // Computed border-box sizes retain subpixels without the homepage window's
-// transform scale. Rounded offsets accumulate error between the preview and list.
-const measureItem = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") =>
-  parseFloat(getComputedStyle(element)[field === "offsetHeight" ? "height" : "width"]);
+// transform scale. In the unscaled app, getBoundingClientRect() matches
+// offsetHeight/offsetWidth within 1px (subpixel-accurate) without forcing
+// getComputedStyle() style resolution; fall back only when CSS-scaled.
+const measureItem = (element: HTMLElement, field: "offsetHeight" | "offsetWidth") => {
+  const rect = element.getBoundingClientRect();
+  const size = field === "offsetHeight" ? rect.height : rect.width;
+  const offset = element[field];
+  if (offset > 0 && Math.abs(size - offset) <= 1) return size;
+  return parseFloat(getComputedStyle(element)[field === "offsetHeight" ? "height" : "width"]);
+};
 
 /** Returns a stable per-row slice of `source` containing only entries for `attachments`, or undefined if none match. */
 function pickForAttachments<V>(
@@ -2201,9 +2208,16 @@ function Chat({
     const sentinel = document.createElement("div");
     sentinel.setAttribute("aria-hidden", "true");
     sentinel.style.cssText = "position:fixed;top:0;left:0;width:0;height:0;visibility:hidden;pointer-events:none";
+    const anchorSelector = `.chat-message[data-message-key="${CSS.escape(anchor.key)}"]`;
     const anchorOffset = () => {
       const bounds = scroller.getBoundingClientRect();
       const scale = bounds.height / scroller.offsetHeight || 1;
+      // Fast path after seeding `around`: query only the single anchor element
+      // instead of calling getBoundingClientRect() on every mounted row per rAF.
+      if (around.size > 0) {
+        const direct = scroller.querySelector<HTMLElement>(anchorSelector);
+        if (direct) return (direct.getBoundingClientRect().top - bounds.top) / scale;
+      }
       const rows = new Map<string, number>();
       for (const row of scroller.querySelectorAll<HTMLElement>(".chat-message[data-message-key]")) {
         const key = row.dataset.messageKey;

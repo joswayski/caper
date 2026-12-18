@@ -82,20 +82,42 @@ pub(crate) fn read_changed(
     seq: i64,
     thread_root: Option<String>,
 ) {
+    reads_changed(state, user, vec![(space, channel, seq, thread_root)]);
+}
+
+/// Pipelined batch equivalent of [`read_changed`] (e.g. Mark space read):
+/// publishes all `read.updated` events in a single Valkey round trip.
+pub(crate) fn reads_changed(
+    state: &AppState,
+    user: i64,
+    updates: Vec<(Option<String>, String, i64, Option<String>)>,
+) {
+    if updates.is_empty() {
+        return;
+    }
     let state = state.clone();
     tokio::spawn(async move {
-        let mut event = json!({
-            "type": "read.updated",
-            "channelId": channel,
-            "seq": seq.to_string(),
-        });
-        if let Some(space) = space {
-            event["spaceId"] = json!(space);
-        }
-        if let Some(root) = thread_root {
-            event["threadRootId"] = json!(root);
-        }
-        if publish(&state, vec![user], event).await.is_err() {
+        let Some(chat) = &state.chat else {
+            return;
+        };
+        let payloads: Vec<Value> = updates
+            .into_iter()
+            .map(|(space, channel, seq, thread_root)| {
+                let mut event = json!({
+                    "type": "read.updated",
+                    "channelId": channel,
+                    "seq": seq.to_string(),
+                });
+                if let Some(space) = space {
+                    event["spaceId"] = json!(space);
+                }
+                if let Some(root) = thread_root {
+                    event["threadRootId"] = json!(root);
+                }
+                json!({"audience":[user],"event":event})
+            })
+            .collect();
+        if !chat.publish_batch(PROFILE_TOPIC, &payloads).await {
             tracing::warn!(
                 event_name = "read_update_skipped",
                 "read update was not published"

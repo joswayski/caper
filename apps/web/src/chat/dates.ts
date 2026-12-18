@@ -53,14 +53,27 @@ export function dateDivider(value: string, previous?: string, formatter?: Format
 /** A timeline shares one across its rows: constructing a formatter costs far more than using it. */
 export const dayFormatter = (order?: DateFormat) => dateFormatter({ dateStyle: "full" }, order);
 
+let cachedNowDayExpires = 0;
+let cachedNowMidnight = 0;
+
+function currentMidnight(): number {
+  const ts = Date.now();
+  if (ts < cachedNowDayExpires) return cachedNowMidnight;
+  const now = new Date(ts);
+  cachedNowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
+  // Re-check at the next local midnight (or in 1 hour across DST transitions).
+  cachedNowDayExpires = Math.min(cachedNowMidnight + 86_400_000, ts + 3_600_000);
+  return cachedNowMidnight;
+}
+
 /**
  * A message header's time: "1:43 PM" today, "Yesterday at 1:43 PM", then
  * "11/28/26, 1:43 PM", so a row still says its day once its divider scrolls away.
  */
-export function messageTime(value: string, time: Formatter, dateTime: Formatter, now = new Date()): string {
+export function messageTime(value: string, time: Formatter, dateTime: Formatter, now?: Date): string {
   const parsed = parseTimestamp(value);
   if (Number.isNaN(parsed.midnight)) return "";
-  const nowMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf();
+  const nowMidnight = now ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).valueOf() : currentMidnight();
   let byDateTime = MESSAGE_TIME_CACHE.get(time);
   if (!byDateTime) {
     byDateTime = new WeakMap();

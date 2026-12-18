@@ -184,12 +184,13 @@ public struct MessageLinkTarget: Equatable, Sendable {
     /// one a view that went away without hiding showed, goes offscreen once
     /// no other view shows it.
     private func watch(_ ids: Set<String>, in viewer: AnyObject) {
-        var left = Set<String>()
-        for (key, entry) in viewers where entry.view == nil {
-            left.formUnion(entry.ids)
-            viewers[key] = nil
-        }
         let key = ObjectIdentifier(viewer)
+        if ids.isEmpty && viewers[key] == nil { return }
+        var left = Set<String>()
+        for (entryKey, entry) in viewers where entry.view == nil {
+            left.formUnion(entry.ids)
+            viewers[entryKey] = nil
+        }
         left.formUnion((viewers[key]?.ids ?? []).subtracting(ids))
         viewers[key] = ids.isEmpty ? nil : Viewer(view: viewer, ids: ids)
         for id in left where !viewers.values.contains(where: { $0.ids.contains(id) }) {

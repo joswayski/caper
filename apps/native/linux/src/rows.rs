@@ -2723,10 +2723,15 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     };
     widgets.quote_text.set_visible(text.is_some());
     let mentions = &quote.mentions;
-    let text = text.unwrap_or_default();
-    widgets
-        .quote_text
-        .set_markup(&crate::markup::quiet_mentions(text, text.len(), mentions));
+    let expanded = row.reply_expanded;
+    // Skip parsing full markup when the collapsed branch below will immediately
+    // overwrite `quote_text` with the truncated 3-paragraph preview.
+    if expanded || quote.text.is_none() {
+        let text = text.unwrap_or_default();
+        widgets
+            .quote_text
+            .set_markup(&crate::markup::quiet_mentions(text, text.len(), mentions));
+    }
     if quote.deleted {
         widgets.quote_text.add_css_class("deleted");
     } else {
@@ -2751,7 +2756,6 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     } else {
         widgets.quote_shelf.set_visible(false);
     }
-    let expanded = row.reply_expanded;
     // Underlined as desktop draws it; GTK 4.8 ignores CSS decoration here.
     if let Some(label) = widgets.quote_more.child().and_downcast::<gtk::Label>() {
         label.set_markup(if expanded {
@@ -2764,6 +2768,14 @@ fn fill_quote(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handl
     let Some(full) = quote.text.clone().filter(|_| !expanded) else {
         return;
     };
+    // Short single-line quotes cannot wrap past 3 lines even in narrow panes:
+    // set markup once and skip scheduling a 60 Hz PangoLayout tick callback.
+    if full.len() <= 40 && !full.contains('\n') {
+        widgets
+            .quote_text
+            .set_markup(&crate::markup::quiet_mentions(&full, full.len(), mentions));
+        return;
+    }
     // As desktop, three rows at most. Pango limits lines per paragraph, so
     // the cut is measured here once the card has a width; until then it
     // shows the first three paragraphs.

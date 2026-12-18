@@ -136,26 +136,38 @@ function embedThumbnail(embeds: unknown): { url: string; title: string } | null 
   return null;
 }
 
+const HIT_TIME_SAME_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const HIT_TIME_WITH_YEAR = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+
 function formatHitTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameYear = date.getFullYear() === now.getFullYear();
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return (sameYear ? HIT_TIME_SAME_YEAR : HIT_TIME_WITH_YEAR).format(date);
 }
 
-function renderHighlighted(text: string, query: string) {
+let lastHighlightQuery = "";
+let lastHighlightRegex: RegExp | null = null;
+
+function highlightRegexFor(query: string): RegExp | null {
+  if (query === lastHighlightQuery) return lastHighlightRegex;
+  lastHighlightQuery = query;
   const terms = query
     .split(/\s+/)
     .map((t) => t.replace(/^"|"$/g, "").trim())
     .filter((t) => t.length >= 2 && !t.includes(":"));
-  if (!terms.length) return text;
+  if (!terms.length) {
+    lastHighlightRegex = null;
+    return null;
+  }
   const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const regex = new RegExp(`(${escaped.join("|")})`, "gi");
+  lastHighlightRegex = new RegExp(`(${escaped.join("|")})`, "gi");
+  return lastHighlightRegex;
+}
+
+function renderHighlighted(text: string, query: string) {
+  const regex = highlightRegexFor(query);
+  if (!regex) return text;
   const parts = text.split(regex);
   return parts.map((part, index) =>
     index % 2 === 1 ? <mark key={index}>{part}</mark> : <Fragment key={index}>{part}</Fragment>,

@@ -398,24 +398,47 @@ impl Body {
     }
 }
 
-/// Syntax-highlighted Pango markup for a fenced code block.
+/// Syntax-highlighted Pango markup for a fenced code block, cached by
+/// `(is_light, language, code)` so scrolling through code-heavy channels
+/// avoids re-running `code::highlight` and per-token allocations on every bind.
 fn code_markup(code: &str, language: Language) -> String {
+    thread_local! {
+        static CACHE: RefCell<std::collections::HashMap<(bool, Language, String), String>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
     let is_light = crate::settings::active_theme().is_light();
-    let mut out = String::new();
+    let key = (is_light, language, code.to_owned());
+    if let Some(hit) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let mut out = String::with_capacity(code.len() + code.len() / 2);
     for span in code::highlight(code, language) {
         let escaped = glib::markup_escape_text(&code[span.start..span.end]);
         if let Some(hex) = caper_client::themes::syntax_color(span.kind, is_light) {
             if span.kind == TokenKind::Comment {
-                out.push_str(&format!(
-                    "<span foreground=\"{hex}\" style=\"italic\">{escaped}</span>"
-                ));
+                out.push_str("<span foreground=\"");
+                out.push_str(hex);
+                out.push_str("\" style=\"italic\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
             } else {
-                out.push_str(&format!("<span foreground=\"{hex}\">{escaped}</span>"));
+                out.push_str("<span foreground=\"");
+                out.push_str(hex);
+                out.push_str("\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
             }
         } else {
             out.push_str(&escaped);
         }
     }
+    CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(key, out.clone());
+    });
     out
 }
 

@@ -311,6 +311,12 @@ public enum MessageFormatting {
     /// at the caret it left, otherwise -1.
     static func edit(_ previous: String, text: String, selection: NSRange, continuing: Int32) -> (text: String, selection: NSRange, pending: Int32) {
         guard previous != text else { return (text, selection, -1) }
+        if continuing < 0 && !hasFormatTrigger(previous) && !hasFormatTrigger(text) {
+            let length = text.utf16.count
+            let location = min(max(0, selection.location), length)
+            let span = min(max(0, selection.length), length - location)
+            return (text, NSRange(location: location, length: span), -1)
+        }
         var old = previous, new = text
         return old.withUTF8 { oldBytes in
             new.withUTF8 { newBytes in

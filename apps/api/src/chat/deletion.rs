@@ -72,19 +72,20 @@ pub(super) async fn persist_delete(
     // involved spaces and channels in canonical ascending ID order BEFORE
     // locking the source channel so concurrent deletes across mutually
     // forwarded channels can never deadlock on `channels` / `channel_events`.
-    let lock_channels: Vec<i64> = sqlx::query_scalar(
+    let lock_rows: Vec<(i64, bool)> = sqlx::query_as(
         "WITH target AS (
              SELECT m.id, m.channel_id FROM public.messages m
              JOIN public.channels c ON c.id = m.channel_id
              WHERE c.external_id = $1 AND m.external_id = $2
          )
-         SELECT DISTINCT cid FROM (
-             SELECT channel_id AS cid FROM target
+         SELECT cid, bool_or(is_forward) FROM (
+             SELECT channel_id AS cid, false AS is_forward FROM target
              UNION ALL
-             SELECT f.channel_id AS cid FROM public.messages f
+             SELECT f.channel_id AS cid, true AS is_forward FROM public.messages f
              JOIN target t ON f.forward_source_id = t.id
              WHERE f.deleted_at IS NULL
          ) all_channels
+         GROUP BY cid
          ORDER BY cid",
     )
     .bind(channel)
@@ -92,6 +93,8 @@ pub(super) async fn persist_delete(
     .fetch_all(&mut *tx)
     .await
     .map_err(database_error)?;
+    let has_forwards = lock_rows.iter().any(|(_, fwd)| *fwd);
+    let lock_channels: Vec<i64> = lock_rows.into_iter().map(|(cid, _)| cid).collect();
     if lock_channels.len() > 1 {
         forwarding::lock_spaces(&mut tx, &lock_channels).await?;
         sqlx::query("SELECT id FROM public.channels WHERE id = ANY($1) ORDER BY id FOR UPDATE")
@@ -101,7 +104,7 @@ pub(super) async fn persist_delete(
             .map_err(database_error)?;
     }
     // Unlike edits, a block never stops people removing their own messages.
-    let (channel_id, head, _, _, bits) =
+    let (channel_id, head, _, space_id, bits) =
         locked_channel_permissions(&mut tx, channel, user, true).await?;
     let row = sqlx::query_as::<
         _,
@@ -277,41 +280,45 @@ pub(super) async fn persist_delete(
             .bind(channel_id).bind(message).bind(&payload["forward"]).bind(message_seq)
             .execute(&mut *tx).await.map_err(database_error)?;
     }
-    sqlx::query("UPDATE public.channel_events e SET payload=jsonb_set(e.payload,'{message,forward}',jsonb_build_object('message',NULL,'seq','0'))
-                 FROM public.messages f WHERE f.forward_source_id=$1 AND e.channel_id=f.channel_id AND e.seq>=f.channel_seq
-                   AND e.payload->'message'->>'id'=f.external_id AND jsonb_typeof(e.payload->'message'->'forward')='object'")
-        .bind(message_id).execute(&mut *tx).await.map_err(database_error)?;
+    if has_forwards {
+        sqlx::query("UPDATE public.channel_events e SET payload=jsonb_set(e.payload,'{message,forward}',jsonb_build_object('message',NULL,'seq','0'))
+                     FROM public.messages f WHERE f.forward_source_id=$1 AND e.channel_id=f.channel_id AND e.seq>=f.channel_seq
+                       AND e.payload->'message'->>'id'=f.external_id AND jsonb_typeof(e.payload->'message'->'forward')='object'")
+            .bind(message_id).execute(&mut *tx).await.map_err(database_error)?;
+    }
     // Replies keep their quote's author and link, never the deleted text.
-    sqlx::query("UPDATE public.messages SET payload=jsonb_set(payload,'{replyTo}',((payload->'replyTo')-'fullText')||'{\"text\":\"\",\"hasAttachments\":false,\"deleted\":true}') WHERE channel_id=$1 AND channel_seq>$3 AND payload->'replyTo'->>'id'=$2")
-        .bind(channel_id).bind(message).bind(message_seq)
-        .execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("UPDATE public.channel_events SET payload=jsonb_set(payload,'{message,replyTo}',((payload->'message'->'replyTo')-'fullText')||'{\"text\":\"\",\"hasAttachments\":false,\"deleted\":true}') WHERE channel_id=$1 AND seq>$3 AND payload->'message'->'replyTo'->>'id'=$2")
-        .bind(channel_id).bind(message).bind(message_seq)
-        .execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)")
-        .bind(channel_id).bind(seq)
-        .bind(json!({"type":"message.edited","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload}))
-        .execute(&mut *tx).await.map_err(database_error)?;
-    if !own {
-        let space_id: Option<i64> =
-            sqlx::query_scalar("SELECT space_id FROM public.channels WHERE id=$1")
-                .bind(channel_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(database_error)?;
-        if let Some(space_id) = space_id {
-            let target_name = current_name.unwrap_or("message");
-            crate::spaces::roles::audit_channel(
-                &mut tx,
-                space_id,
-                channel_id,
-                deleter,
-                "channel.message.delete",
-                (channel, target_name),
-                json!([{"key":"messageId","old":message,"new":null}]),
-            )
-            .await?;
-        }
+    // Combine quote redactions on messages + channel_events + edited event insert.
+    let edit_event = json!({"type":"message.edited","schemaVersion":1,"channelId":channel,"seq":seq.to_string(),"message":payload});
+    sqlx::query(
+        "WITH qm AS (
+           UPDATE public.messages SET payload=jsonb_set(payload,'{replyTo}',((payload->'replyTo')-'fullText')||'{\"text\":\"\",\"hasAttachments\":false,\"deleted\":true}')
+           WHERE channel_id=$1 AND channel_seq>$3 AND payload->'replyTo'->>'id'=$2
+         ), qe AS (
+           UPDATE public.channel_events SET payload=jsonb_set(payload,'{message,replyTo}',((payload->'message'->'replyTo')-'fullText')||'{\"text\":\"\",\"hasAttachments\":false,\"deleted\":true}')
+           WHERE channel_id=$1 AND seq>$3 AND payload->'message'->'replyTo'->>'id'=$2
+         )
+         INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$4,$5)",
+    )
+    .bind(channel_id)
+    .bind(message)
+    .bind(message_seq)
+    .bind(seq)
+    .bind(&edit_event)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if !own && let Some(space_id) = space_id {
+        let target_name = current_name.unwrap_or("message");
+        crate::spaces::roles::audit_channel(
+            &mut tx,
+            space_id,
+            channel_id,
+            deleter,
+            "channel.message.delete",
+            (channel, target_name),
+            json!([{"key":"messageId","old":message,"new":null}]),
+        )
+        .await?;
     }
     let mut last = seq;
     if pinned {
@@ -319,23 +326,31 @@ pub(super) async fn persist_delete(
         last += 1;
         payload["pin"] = Value::Null;
         payload["pinSeq"] = json!(last.to_string());
-        sqlx::query("UPDATE public.messages SET payload=$2 WHERE id=$1")
-            .bind(message_id)
-            .bind(&payload)
-            .execute(&mut *tx)
-            .await
-            .map_err(database_error)?;
-        sqlx::query("INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($1,$2,$3)")
-            .bind(channel_id).bind(last)
-            .bind(json!({"type":"message.pin","schemaVersion":1,"channelId":channel,"seq":last.to_string(),"message":enrich_author(payload.clone(),avatar,current_name)}))
-            .execute(&mut *tx).await.map_err(database_error)?;
-    }
-    sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
+        let pin_event = json!({"type":"message.pin","schemaVersion":1,"channelId":channel,"seq":last.to_string(),"message":enrich_author(payload.clone(),avatar,current_name)});
+        sqlx::query(
+            "WITH msg AS (
+               UPDATE public.messages SET payload=$2 WHERE id=$1
+             ), ev AS (
+               INSERT INTO public.channel_events(channel_id,seq,payload) VALUES($3,$4,$5)
+             )
+             UPDATE public.channels SET last_seq=$4 WHERE id=$3",
+        )
+        .bind(message_id)
+        .bind(&payload)
         .bind(channel_id)
         .bind(last)
+        .bind(&pin_event)
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
+    } else {
+        sqlx::query("UPDATE public.channels SET last_seq=$2 WHERE id=$1")
+            .bind(channel_id)
+            .bind(last)
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
+    }
     tx.commit().await.map_err(database_error)?;
     Ok(enrich_author(payload, avatar, current_name))
 }

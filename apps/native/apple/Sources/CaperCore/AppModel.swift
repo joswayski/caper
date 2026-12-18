@@ -7356,7 +7356,7 @@ public final class ChatModel {
         if type == "message.pin" {
             guard let data = try? JSONSerialization.data(withJSONObject: event),
                   let pinEvent = try? Self.eventDecoder.decode(MessagePinEvent.self, from: data), pinEvent.isValid,
-                  let seq = PinEvent.sequence(event, channelID: eventChannelID), delivery.receive(seq: seq) else {
+                  pinEvent.channelId == eventChannelID, delivery.receive(seq: pinEvent.seq) else {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
             applyPin(pinEvent.message)
@@ -7374,8 +7374,18 @@ public final class ChatModel {
                 requestResync(generation: eventGeneration, channelID: eventChannelID); return
             }
             forwardSnapshots.seed([update.message])
-            messages = messages.map { forwardSnapshots.overlay($0) }
-            pinnedMessages = pinnedMessages.map { forwardSnapshots.overlay($0) }
+            if let index = messageSnapshots.lastIndex(where: { $0.id == update.message.id }) {
+                let updated = forwardSnapshots.overlay(messageSnapshots[index])
+                if updated != messageSnapshots[index] {
+                    messageSnapshots[index] = updated
+                }
+            }
+            if let index = pinnedMessageSnapshots.lastIndex(where: { $0.id == update.message.id }) {
+                let updated = forwardSnapshots.overlay(pinnedMessageSnapshots[index])
+                if updated != pinnedMessageSnapshots[index] {
+                    pinnedMessageSnapshots[index] = updated
+                }
+            }
             onReadCursor?()
             if let subscriptionID {
                 let cursor = delivery.cursor

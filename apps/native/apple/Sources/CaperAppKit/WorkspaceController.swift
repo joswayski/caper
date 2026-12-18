@@ -617,10 +617,15 @@ import QuartzCore
             self.timeline.canLoadOlder = self.inThread ? chat.threadHasMore && !chat.threadLoading && chat.threadError == nil
                 : chat.hasMore && !chat.loading && !chat.loadingOlder && chat.olderError == nil
             let root = self.inThread ? chat.threadRootID : nil
-            let ids = Set((self.inThread ? chat.threadMessages : chat.channelMessages).map(\.id))
-            let projected = chat.displayedMessages
-            let visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
-                + projected.filter { ids.contains($0.id) }
+            let visible: [ChatMessage]
+            if self.inThread {
+                let ids = Set(chat.threadMessages.map(\.id))
+                let projected = chat.displayedMessages
+                visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
+                    + projected.filter { ids.contains($0.id) }
+            } else {
+                visible = chat.displayedChannelMessages
+            }
             let identity = [self.dialogs.conversationContext, root ?? "channel"].joined(separator: ":")
             let newMessagesID = self.inThread ? nil : self.model.channelNewMessagesDividerID()
             self.timeline.newMessagesID = newMessagesID

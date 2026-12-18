@@ -1449,8 +1449,22 @@ impl App {
         }
         // A link card's answer arrives through the same wake.
         self.preview_tick();
-        // Who `@` can name changes only through the worker's updates.
-        self.tint_due |= !updates.is_empty();
+        // Who `@` can name changes only when membership, profiles, or the open
+        // conversation changes — not on typing, presence, messages, or voice ticks.
+        self.tint_due |= updates.iter().any(|u| {
+            matches!(
+                u,
+                live::Update::Loaded(_)
+                    | live::Update::Members(_)
+                    | live::Update::SignedIn
+                    | live::Update::SignedOut(_)
+                    | live::Update::DirectHead
+                    | live::Update::Spaces(_)
+                    | live::Update::Permissions
+                    | live::Update::Profile(_)
+                    | live::Update::Roles(_, _)
+            )
+        });
         // Every thread reply or reaction asks for a refresh, and each one
         // rebuilds the whole thread pane from the final live state: run one
         // for a run of them, before any update that might depend on the pane.

@@ -3795,6 +3795,13 @@ impl Timeline {
         self.messages.values()
     }
 
+    /// Loaded messages strictly after `seq`, in timeline order, in O(log N + K).
+    pub fn messages_after(&self, seq: u64) -> impl Iterator<Item = &Message> {
+        self.messages
+            .range((std::ops::Bound::Excluded(seq), std::ops::Bound::Unbounded))
+            .map(|(_, message)| message)
+    }
+
     /// The loaded message with this ID, without scanning the timeline.
     pub fn get(&self, id: &str) -> Option<&Message> {
         self.ids.get(id).and_then(|seq| self.messages.get(seq))

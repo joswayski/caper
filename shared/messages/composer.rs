@@ -287,9 +287,47 @@ fn encode(chars: &[char], styles: &[i32]) -> (String, Vec<usize>, Vec<Delimiter>
     (source, indices, delimiters)
 }
 
+fn has_formatting_byte(text: &str) -> bool {
+    text.as_bytes()
+        .iter()
+        .any(|b| matches!(b, b'*' | b'_' | b'~' | b'|' | b'`' | b'>' | b'\\'))
+}
+
 /// Text typed at a caret, as web's `normalizeComposer` leaves it, or `None`
 /// for any other edit.
 fn typed(previous: &str, next: &str, start: usize, end: usize, continuing: i32) -> Option<Edited> {
+    // Fast path for plain-text typing (no formatting delimiters in either text
+    // and no carried style): verify it is a pure insertion at `start` without
+    // allocating char Vecs or running 3 full Markdown parses per keystroke.
+    if continuing <= 0
+        && start == end
+        && !has_formatting_byte(previous)
+        && !has_formatting_byte(next)
+    {
+        let prev_chars = previous.chars().count();
+        let next_chars = next.chars().count();
+        let count = next_chars.checked_sub(prev_chars).filter(|c| *c > 0)?;
+        let at = start.checked_sub(count)?;
+        let prev_split = previous
+            .char_indices()
+            .nth(at)
+            .map_or(previous.len(), |(b, _)| b);
+        let next_at = next.char_indices().nth(at).map_or(next.len(), |(b, _)| b);
+        let next_start = next
+            .char_indices()
+            .nth(start)
+            .map_or(next.len(), |(b, _)| b);
+        if next[..next_at] == previous[..prev_split] && next[next_start..] == previous[prev_split..]
+        {
+            return Some(Edited {
+                text: next.to_owned(),
+                start,
+                end,
+                pending: -1,
+            });
+        }
+        return None;
+    }
     let before: Vec<char> = previous.chars().collect();
     let after: Vec<char> = next.chars().collect();
     let count = after
@@ -320,32 +358,37 @@ fn typed(previous: &str, next: &str, start: usize, end: usize, continuing: i32) 
     chars.splice(caret..caret, after[at..start].iter().copied());
     styles.splice(caret..caret, std::iter::repeat_n(style, count));
     // A styled link's address keeps no partial styling.
-    let mut offset = 0;
-    for segment in super::links::segments(&chars.iter().collect::<String>()) {
-        let limit = offset + segment.text.chars().count();
-        if segment.href.is_some() {
-            for bit in [BOLD, ITALIC, UNDERLINE, STRIKETHROUGH, SPOILER, QUOTE, CODE] {
-                let marked = styles[offset..limit]
-                    .iter()
-                    .filter(|s| **s & bit != 0)
-                    .count();
-                if marked > 0 && marked < limit - offset {
-                    styles[offset..limit].iter_mut().for_each(|s| *s &= !bit);
+    if styles.iter().any(|s| *s != 0) {
+        let mut offset = 0;
+        for segment in super::links::segments(&chars.iter().collect::<String>()) {
+            let limit = offset + segment.text.chars().count();
+            if segment.href.is_some() {
+                for bit in [BOLD, ITALIC, UNDERLINE, STRIKETHROUGH, SPOILER, QUOTE, CODE] {
+                    let marked = styles[offset..limit]
+                        .iter()
+                        .filter(|s| **s & bit != 0)
+                        .count();
+                    if marked > 0 && marked < limit - offset {
+                        styles[offset..limit].iter_mut().for_each(|s| *s &= !bit);
+                    }
                 }
             }
+            offset = limit;
         }
-        offset = limit;
     }
     // Styles whose delimiters would show are dropped, keeping the text.
     let (mut source, mut indices, mut delimiters) = encode(&chars, &styles);
-    loop {
-        let shown = visible(&source).sources;
+    let parsed = loop {
+        let parsed = visible(&source);
+        if delimiters.is_empty() {
+            break parsed;
+        }
         let invalid: Vec<&Delimiter> = delimiters
             .iter()
-            .filter(|marker| shown.binary_search(&marker.position).is_ok())
+            .filter(|marker| parsed.sources.binary_search(&marker.position).is_ok())
             .collect();
         if invalid.is_empty() {
-            break;
+            break parsed;
         }
         for marker in invalid {
             styles[marker.from..marker.to]
@@ -353,8 +396,7 @@ fn typed(previous: &str, next: &str, start: usize, end: usize, continuing: i32) 
                 .for_each(|s| *s &= !marker.style);
         }
         (source, indices, delimiters) = encode(&chars, &styles);
-    }
-    let parsed = visible(&source);
+    };
     let (head, pending) = if parsed.chars == chars && parsed.styles == styles {
         (caret + count, -1)
     } else {

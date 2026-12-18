@@ -280,9 +280,36 @@ private fun AppUiState.withPerson(
             else value.copy(username = username, displayName = displayName, avatarId = avatarId, avatarAsset = asset, avatarUrl = url)
         }
     }
-    val nextMessages = if (previousRaw != null && previousResolved != null && messages === previousRaw.messages) {
-        previousResolved.messages
-    } else messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    val nextMessages = when {
+        previousRaw != null && previousResolved != null && messages === previousRaw.messages -> previousResolved.messages
+        previousRaw != null && previousResolved != null && previousRaw.messages.size == previousResolved.messages.size -> {
+            val prevRaw = previousRaw.messages
+            val prevRes = previousResolved.messages
+            // Reuse already-resolved entries by element identity across appends,
+            // prepends, and single-message reaction/edit updates instead of
+            // recursively copying every loaded message on the main thread.
+            val shift = if (messages.size > prevRaw.size && prevRaw.isNotEmpty() && messages.last() === prevRaw.last()) {
+                messages.size - prevRaw.size
+            } else {
+                0
+            }
+            var changed = false
+            val mapped = ArrayList<ChatMessage>(messages.size)
+            for (i in messages.indices) {
+                val item = messages[i]
+                val prevIdx = i - shift
+                val next = if (prevIdx in prevRaw.indices && prevRaw[prevIdx] === item) {
+                    prevRes[prevIdx]
+                } else {
+                    item.withPerson(person, keepSignedUrls)
+                }
+                if (next !== item) changed = true
+                mapped.add(next)
+            }
+            if (changed) mapped else messages
+        }
+        else -> messages.mapRetaining { it.withPerson(person, keepSignedUrls) }
+    }
     val nextPinnedMessages = if (previousRaw != null && previousResolved != null && pinnedMessages === previousRaw.pinnedMessages) {
         previousResolved.pinnedMessages
     } else pinnedMessages.mapRetaining { it.withPerson(person, keepSignedUrls) }

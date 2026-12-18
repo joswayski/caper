@@ -170,6 +170,31 @@ impl Chat {
         }
         ok
     }
+
+    pub(crate) async fn publish_batch(&self, topic: &str, payloads: &[Value]) -> bool {
+        if payloads.is_empty() {
+            return true;
+        }
+        let mut pipe = redis::pipe();
+        for payload in payloads {
+            pipe.cmd("PUBLISH")
+                .arg(topic)
+                .arg(payload.to_string())
+                .ignore();
+        }
+        let mut generation = None;
+        let published = tokio::time::timeout(BROKER_TIMEOUT, async {
+            let (conn_gen, mut connection) = self.broker_connection().await?;
+            generation = Some(conn_gen);
+            pipe.query_async::<()>(&mut connection).await
+        })
+        .await;
+        let ok = matches!(published, Ok(Ok(())));
+        if !ok {
+            self.discard_broker_connection(generation).await;
+        }
+        ok
+    }
 }
 
 /// Serialized startup seeding, with random external IDs generated only once.

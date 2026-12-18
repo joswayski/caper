@@ -550,32 +550,64 @@ async fn execute_search(
     // (`waffles AND bacon`), prefix wildcards (`chees*`), negative text terms
     // (`-waffles`, `-"exact phrase"`), and text OR groups (`waffles OR bacon`).
     if parsed.has_text_post_filters() {
+        let exact_phrases: Vec<String> = parsed
+            .exact_phrases
+            .iter()
+            .map(|p| p.to_lowercase())
+            .collect();
+        let required_terms: Vec<String> = parsed
+            .required_terms
+            .iter()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let prefix_terms: Vec<String> = parsed
+            .prefix_terms
+            .iter()
+            .map(|p| p.to_lowercase())
+            .collect();
+        let exclude_terms: Vec<String> = parsed
+            .exclude_terms
+            .iter()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let text_or_groups: Vec<Vec<(String, bool)>> = parsed
+            .text_or_groups
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|term| {
+                        if let Some(prefix) = term.strip_suffix('*')
+                            && prefix.len() >= 2
+                        {
+                            (prefix.to_lowercase(), true)
+                        } else {
+                            (term.to_lowercase(), false)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
         raw_hits.retain(|hit| {
             let lower = hit.text.to_lowercase();
-            let exact_ok = parsed
-                .exact_phrases
+            let exact_ok = exact_phrases
                 .iter()
-                .all(|phrase| lower.contains(&phrase.to_lowercase()));
-            let req_ok = parsed
-                .required_terms
+                .all(|phrase| lower.contains(phrase.as_str()));
+            let req_ok = required_terms
                 .iter()
-                .all(|term| lower.contains(&term.to_lowercase()));
-            let prefix_ok = parsed
-                .prefix_terms
+                .all(|term| lower.contains(term.as_str()));
+            let prefix_ok = prefix_terms
                 .iter()
-                .all(|prefix| text_has_word_prefix(&lower, &prefix.to_lowercase()));
-            let exc_ok = !parsed
-                .exclude_terms
+                .all(|prefix| text_has_word_prefix(&lower, prefix));
+            let exc_ok = !exclude_terms
                 .iter()
-                .any(|term| lower.contains(&term.to_lowercase()));
-            let or_ok = parsed.text_or_groups.iter().all(|group| {
-                group.iter().any(|term| {
-                    if let Some(prefix) = term.strip_suffix('*')
-                        && prefix.len() >= 2
-                    {
-                        text_has_word_prefix(&lower, &prefix.to_lowercase())
+                .any(|term| lower.contains(term.as_str()));
+            let or_ok = text_or_groups.iter().all(|group| {
+                group.iter().any(|(term, is_prefix)| {
+                    if *is_prefix {
+                        text_has_word_prefix(&lower, term)
                     } else {
-                        lower.contains(&term.to_lowercase())
+                        lower.contains(term.as_str())
                     }
                 })
             });
@@ -1294,9 +1326,11 @@ async fn query_postgres_fallback(
                      AND (a.filename ILIKE $7 ESCAPE '\\' OR COALESCE(a.transcript, '') ILIKE $7 ESCAPE '\\')
                )
            ))
-           AND ($8::text[] IS NULL OR EXISTS (
-               SELECT 1 FROM jsonb_array_elements(COALESCE(m.payload->'content'->'mentions', '[]'::jsonb)) elem
-               WHERE elem->>'type' = 'user' AND elem->>'id' = ANY($8)
+           AND ($8::text[] IS NULL OR (
+               m.payload->'content'->'mentions' IS NOT NULL AND EXISTS (
+                   SELECT 1 FROM unnest($8::text[]) AS uid
+                   WHERE m.payload->'content'->'mentions' @> jsonb_build_array(jsonb_build_object('type','user','id',uid))
+               )
            ))
            AND ($9::text[] IS NULL OR (
                (NOT ('image' = ANY($9)) OR jsonb_typeof(m.payload->'content'->'gif') = 'object' OR EXISTS (SELECT 1 FROM public.assets a WHERE a.message_id = m.id AND a.deleted_at IS NULL AND a.kind = 'image'))

@@ -2367,6 +2367,7 @@ impl App {
                 });
             }
             state.generation += 1;
+            Self::clear_watch(&mut state.calls);
             self.worker.send(Command::StopGateway);
             self.worker.send(Command::StopNotifications);
             self.worker.send(Command::ClearCredential {

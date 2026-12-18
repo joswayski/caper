@@ -186,6 +186,63 @@ pub(super) async fn read(
     Json(input): Json<ReadInput>,
 ) -> Result<StatusCode, ApiError> {
     let seq = crate::chat::cursor(&input.seq)?;
+    if !input.mark_unread {
+        // Fast single-statement path for ordinary forward-only reads: verifies
+        // access, advances `channel_reads`, and schedules badge sync in 1 RTT.
+        let updated: Option<Option<i64>> = sqlx::query_scalar(
+            "WITH target AS (
+               SELECT c.id, LEAST($4, c.last_seq) AS seq,
+                      (SELECT r.seq FROM public.channel_reads r WHERE r.channel_id=c.id AND r.user_id=$3) AS previous
+               FROM public.channels c JOIN public.spaces s ON s.id=c.space_id
+               WHERE s.external_id=$1 AND c.external_id=$2 AND s.deleted_at IS NULL AND NOT s.demo AND c.deleted_at IS NULL
+                 AND EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$3 AND sm.deleted_at IS NULL)
+                 AND public.can_view_channel(c.id,$3)
+             ), updated AS (
+               INSERT INTO public.channel_reads(channel_id,user_id,seq)
+               SELECT t.id, $3, t.seq FROM target t
+               WHERE t.previous IS NULL OR t.previous < t.seq
+               ON CONFLICT(channel_id,user_id) DO UPDATE SET seq=GREATEST(channel_reads.seq,EXCLUDED.seq)
+               WHERE channel_reads.seq < EXCLUDED.seq
+               RETURNING seq
+             ), badge AS (
+               INSERT INTO public.notification_badge_syncs(device_id,pending,requested_at,available_at,attempts)
+               SELECT d.id,true,now(),now()+interval '2 seconds',0
+               FROM public.notification_devices d
+               JOIN public.account_sessions a ON a.token_hash=d.account_session_hash
+               WHERE EXISTS(SELECT 1 FROM updated)
+                 AND d.user_id=$3 AND d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.expires_at>now()
+                 AND d.transport<>'webPush'
+               ON CONFLICT (device_id) DO UPDATE SET requested_at=now(),
+                 available_at=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.available_at
+                                   ELSE EXCLUDED.available_at END,
+                 attempts=CASE WHEN notification_badge_syncs.pending THEN notification_badge_syncs.attempts ELSE 0 END,
+                 pending=true
+             )
+             SELECT (SELECT seq FROM updated) FROM target",
+        )
+        .bind(&space)
+        .bind(&channel)
+        .bind(principal.user.id)
+        .bind(seq)
+        .fetch_optional(pool(&state)?)
+        .await
+        .map_err(database_error)?;
+        let Some(updated_seq) = updated else {
+            return Err(not_found());
+        };
+        if let Some(seq) = updated_seq {
+            crate::push::inbox_changed(state.chat.as_ref(), vec![principal.user.id]);
+            crate::profiles::read_changed(
+                &state,
+                principal.user.id,
+                Some(space),
+                channel,
+                seq,
+                None,
+            );
+        }
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let mut tx = pool(&state)?.begin().await.map_err(database_error)?;
     // The channel and the reader's current position, locked so a concurrent
     // read or mark unread applies after this one rather than between.
@@ -341,26 +398,19 @@ pub(super) async fn read_space(
     tx.commit().await.map_err(database_error)?;
     if !targets.is_empty() || !thread_targets.is_empty() {
         crate::push::badge::request(pool(&state)?, state.chat.as_ref(), principal.user.id).await;
+        let mut updates = Vec::with_capacity(targets.len() + thread_targets.len());
         for (_, channel, seq) in &targets {
-            crate::profiles::read_changed(
-                &state,
-                principal.user.id,
-                Some(space.clone()),
-                channel.clone(),
-                *seq,
-                None,
-            );
+            updates.push((Some(space.clone()), channel.clone(), *seq, None));
         }
         for (_, channel, root, seq) in &thread_targets {
-            crate::profiles::read_changed(
-                &state,
-                principal.user.id,
+            updates.push((
                 Some(space.clone()),
                 channel.clone(),
                 *seq,
                 Some(root.clone()),
-            );
+            ));
         }
+        crate::profiles::reads_changed(&state, principal.user.id, updates);
     }
     Ok(Json(json!({
         "channels": targets.into_iter().map(|(_, id, seq)| {

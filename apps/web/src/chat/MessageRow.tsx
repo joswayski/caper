@@ -737,7 +737,7 @@ function MessageRowView({
               motionKey={message.clientMessageId}
               reference={message.replyTo}
               hidden={replyHidden}
-              onOpen={() => actions.openReply(message.replyTo!)}
+              onOpen={actions.openReply}
             />
           )}
           {join ? (

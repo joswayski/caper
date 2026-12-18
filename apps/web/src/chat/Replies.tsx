@@ -1,6 +1,6 @@
 import { ExternalLink, EyeOff, FileText, FileWarning, Mic, Paperclip, Play, X } from "lucide-react";
 import { Reply } from "../../../../shared/message-icons.ts";
-import { lazy, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import socketArtwork from "../../../../shared/reply-socket.svg";
 import Avatar from "../components/Avatar";
 import { LazyBoundary } from "../components/LazyBoundary.tsx";
@@ -512,7 +512,7 @@ const DEFAULT_CONNECTION = {
   targetR: 0,
 };
 
-export function ReplyContext({
+export const ReplyContext = memo(function ReplyContext({
   motionKey,
   reference,
   hidden,
@@ -521,7 +521,7 @@ export function ReplyContext({
   motionKey: string;
   reference: ChatReplyReference;
   hidden: boolean;
-  onOpen: () => void;
+  onOpen: (reference: ChatReplyReference) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const excerpt = useRef<HTMLSpanElement>(null);
@@ -730,7 +730,7 @@ export function ReplyContext({
         <Source
           type={reference.deleted ? undefined : "button"}
           className="chat-reply-source"
-          onClick={reference.deleted ? undefined : onOpen}
+          onClick={reference.deleted ? undefined : () => onOpen(reference)}
           aria-label={
             reference.deleted
               ? undefined
@@ -783,7 +783,7 @@ export function ReplyContext({
       </div>
     </div>
   );
-}
+});
 
 export function ReplyDraft({
   reference,

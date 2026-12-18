@@ -3456,7 +3456,9 @@ export default function Spaces({
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const doNotDisturb = useDoNotDisturb();
   const [badgeCount, setBadgeCount] = useState(0);
-  const [inboxAhead, setInboxAhead] = useState<PreloadedInbox & { accountId: string }>();
+  // Stored in a ref rather than state so background inbox preloads never trigger
+  // a full Spaces re-render while the inbox is closed; read fresh on open.
+  const inboxAheadRef = useRef<(PreloadedInbox & { accountId: string }) | undefined>(undefined);
   const inboxFocus = useRef<FocusTarget | undefined>(undefined);
   const unreadRevision = useRef(0);
   const channelReads = useRef(new Map<string, string>());
@@ -3513,7 +3515,10 @@ export default function Spaces({
     const accountId = account?.id;
     if (!accountId || inboxOpen) return;
     // Nothing unread, or not known yet: the inbox loads when it opens.
-    if (badgeCount === 0) return setInboxAhead(undefined);
+    if (badgeCount === 0) {
+      inboxAheadRef.current = undefined;
+      return;
+    }
     let current = true;
     // A hidden tab can't open the inbox: load ahead once it shows again.
     const load = () => {
@@ -3521,7 +3526,7 @@ export default function Spaces({
       document.removeEventListener("visibilitychange", load);
       listInbox("all", true).then(
         (page) => {
-          if (current) setInboxAhead({ ...page, loadedAt: Date.now(), accountId });
+          if (current) inboxAheadRef.current = { ...page, loadedAt: Date.now(), accountId };
         },
         () => {},
       );
@@ -5115,14 +5120,39 @@ export default function Spaces({
         : inviteSpaces.filter((space) => space.id !== detailSpaceId),
     [directView, detailSpaceId, detailMembers, inviteSpaces],
   );
+  // Preserve array identity when DM unread/timestamp refreshes do not change
+  // any peer or group member's profile fields, keeping memo(Chat) intact.
+  const directMembersRef = useRef<Person[]>([]);
+  const directMembers = useMemo(() => {
+    const next = directs.flatMap((conversation) =>
+      conversation.group ? conversation.group.members : [conversation.peer],
+    );
+    const prev = directMembersRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every(
+        (person, index) =>
+          person.id === next[index].id &&
+          person.username === next[index].username &&
+          person.displayName === next[index].displayName &&
+          person.avatarId === next[index].avatarId &&
+          person.avatarUrl === next[index].avatarUrl &&
+          person.admin === next[index].admin,
+      )
+    ) {
+      return prev;
+    }
+    directMembersRef.current = next;
+    return next;
+  }, [directs]);
   const mentionDirectory = useMemo(
     () => [
       ...(visitView?.target.reporter ? [visitView.target.reporter] : []),
       ...(directView || visitView || !detail ? [] : detail.members),
       ...(people ?? []),
-      ...directs.flatMap((conversation) => (conversation.group ? conversation.group.members : [conversation.peer])),
+      ...directMembers,
     ],
-    [visitView?.target.reporter, directView, visitView, detail?.members, people, directs],
+    [visitView?.target.reporter, directView, visitView, detail?.members, people, directMembers],
   );
   const railMenuTopRef = useRef(0);
   railMenuTopRef.current = railMenu?.top ?? 0;
@@ -5568,7 +5598,7 @@ export default function Spaces({
       <NotificationsInbox
         key={account.id}
         accountId={account.id}
-        preloaded={inboxAhead?.accountId === account.id ? inboxAhead : undefined}
+        preloaded={inboxAheadRef.current?.accountId === account.id ? inboxAheadRef.current : undefined}
         refreshSignal={inboxRefresh}
         onClose={() => setInboxOpen(false)}
         onOpen={openInboxItem}

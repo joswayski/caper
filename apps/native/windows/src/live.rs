@@ -962,6 +962,10 @@ pub struct Live {
     /// gateway last listed them (egui's `channel_rosters`), and when each
     /// session started.
     rosters: HashMap<String, (Vec<core::VoiceOccupant>, Option<u64>)>,
+    /// Dedicated media-watch epoch so same-space channel switches keep the
+    /// same `MediaWatch` and reuse the live WebSocket via `switch_channel`.
+    media_epoch: u64,
+    media_watched: Option<Vec<gateway::MediaChannel>>,
     /// Account-wide activity, including spaces whose gateway isn't open.
     voice_spaces: HashSet<String>,
     voice_activity_at: Option<Instant>,
@@ -1359,6 +1363,8 @@ impl Live {
             space_icon: Default::default(),
             focus: None,
             rosters: HashMap::new(),
+            media_epoch: 0,
+            media_watched: None,
             voice_spaces: HashSet::new(),
             voice_activity_at: None,
             voice_activity_pending: false,
@@ -1406,6 +1412,9 @@ impl Live {
         }
         let generation = self.generation + 1;
         self.worker.send(Command::StopNotifications);
+        self.media_watched = None;
+        self.media_epoch += 1;
+        self.rosters.clear();
         self.worker.send(Command::StopGateway);
         self.worker.send(Command::ClearCredential { generation });
         if let Some(token) = self.token.clone() {
@@ -4068,12 +4077,12 @@ impl Live {
         }
         let mut root = None;
         let mut deleted = false;
-        for m in self.timeline.messages() {
-            if m.id == id {
-                root = m.thread_root_id.clone();
-                deleted = m.is_deleted();
-            }
-            if m.seq.parse::<u64>().is_ok_and(|seq| seq > old) && m.id != id && self.in_channel(m) {
+        if let Some(m) = self.timeline.get(id) {
+            root = m.thread_root_id.clone();
+            deleted = m.is_deleted();
+        }
+        for m in self.timeline.messages_after(old) {
+            if m.id != id && self.in_channel(m) {
                 out.push(Update::Message(Box::new(self.shown(m))));
             }
         }
@@ -4092,11 +4101,7 @@ impl Live {
         }
         // A thread reply also changes its root's summary.
         for id in [Some(id), root.as_deref()].into_iter().flatten() {
-            if let Some(m) = self
-                .timeline
-                .messages()
-                .find(|m| m.id == id && self.in_channel(m))
-            {
+            if let Some(m) = self.timeline.get(id).filter(|m| self.in_channel(m)) {
                 out.push(Update::Message(Box::new(self.shown(m))));
             }
         }
@@ -4188,8 +4193,8 @@ impl Live {
         id == t.root
             || self
                 .timeline
-                .messages()
-                .any(|m| m.id == id && m.thread_root_id.as_deref() == Some(&t.root))
+                .get(id)
+                .is_some_and(|m| m.thread_root_id.as_deref() == Some(&t.root))
     }
 
     /// A message as the viewer sees it: your pending reactions drawn over
@@ -7765,6 +7770,9 @@ impl Live {
                 self.release_parked();
                 self.generation += 1;
                 self.navigation += 1;
+                self.media_watched = None;
+                self.media_epoch += 1;
+                self.rosters.clear();
                 self.worker.send(Command::StopGateway);
                 self.detail = None;
                 self.pending_space = None;
@@ -8775,6 +8783,9 @@ impl Live {
                         self.discard_voice_sends();
                         self.release_parked();
                         self.generation += 1;
+                        self.media_watched = None;
+                        self.media_epoch += 1;
+                        self.rosters.clear();
                         self.worker.send(Command::StopGateway);
                         self.feedback_visit = None;
                         self.reactions.clear();
@@ -8975,7 +8986,6 @@ impl Live {
                     }
                     // The space's joined channels' voice rosters, as egui
                     // watches them; none in a request or a blocked DM.
-                    self.rosters.clear();
                     let quiet = direct
                         && self.directs.iter().any(|d| {
                             d.id == channel
@@ -8990,22 +9000,31 @@ impl Live {
                             demo: false,
                         }
                     });
+                    let channels: Vec<gateway::MediaChannel> = call
+                        .into_iter()
+                        .chain(
+                            detail
+                                .iter()
+                                .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
+                                .filter(|(_, c)| c.joined && !quiet)
+                                .map(|(d, c)| gateway::MediaChannel {
+                                    id: c.id.clone(),
+                                    demo: d.space.demo,
+                                }),
+                        )
+                        .take(gateway::MAX_MEDIA_CHANNELS)
+                        .collect();
+                    // Keep the media epoch and rosters intact across same-space
+                    // channel switches so `worker.rs` reuses the open WebSocket
+                    // via `switch_channel` instead of reconnecting from scratch.
+                    if self.media_watched.as_ref() != Some(&channels) {
+                        self.media_epoch += 1;
+                        self.rosters.clear();
+                        self.media_watched = Some(channels.clone());
+                    }
                     let media = gateway::MediaWatch {
-                        epoch: current,
-                        channels: call
-                            .into_iter()
-                            .chain(
-                                detail
-                                    .iter()
-                                    .flat_map(|d| d.channels.iter().map(move |c| (d, c)))
-                                    .filter(|(_, c)| c.joined && !quiet)
-                                    .map(|(d, c)| gateway::MediaChannel {
-                                        id: c.id.clone(),
-                                        demo: d.space.demo,
-                                    }),
-                            )
-                            .take(gateway::MAX_MEDIA_CHANNELS)
-                            .collect(),
+                        epoch: self.media_epoch,
+                        channels,
                     };
                     out.push(Update::Loaded(Box::new((conversation, ids))));
                     if let Some((_, channel)) =
@@ -9850,7 +9869,7 @@ impl Live {
                 channel,
                 participants,
                 session_started_at,
-            }) if generation == current => {
+            }) if generation == self.media_epoch => {
                 let started = session_started_at.filter(|_| !participants.is_empty());
                 let changed =
                     self.rosters
@@ -9868,7 +9887,7 @@ impl Live {
                 generation,
                 channel,
                 revoked,
-            }) if generation == current => {
+            }) if generation == self.media_epoch => {
                 self.rosters.remove(&channel);
                 if revoked {
                     self.voice.revoke_channel(&channel);
@@ -9876,7 +9895,7 @@ impl Live {
                 out.push(Update::Voice);
             }
             Event::Gateway(gateway::GatewayEvent::VoiceReset { generation })
-                if generation == current =>
+                if generation == self.media_epoch =>
             {
                 self.rosters.clear();
                 out.push(Update::Voice);

@@ -38,8 +38,11 @@ pub(super) struct Calls {
     /// `GET …/media/status` per channel.
     available: HashMap<String, bool>,
     checked: HashSet<String>,
-    /// Fences roster events: advanced by every gateway connection.
+    /// Fences roster events: advanced whenever the watched channel set changes
+    /// or the gateway stops, keeping the same epoch across same-space channel
+    /// switches so `worker.rs` reuses the open WebSocket via `switch_channel`.
     generation: u64,
+    watched: Option<Vec<MediaChannel>>,
     /// A join waiting for its membership check: channel, call generation
     /// and when Join was clicked.
     pending: Option<(String, u64, u64)>,
@@ -306,16 +309,21 @@ impl App {
         }
     }
 
-    /// Which channels' rosters a new gateway connection watches: the open
-    /// space's joined channels, while the open channel or DM is joined (as
-    /// desktop, so a DM keeps the sidebar's live rooms).
-    pub(super) fn media_watch(&self, state: &mut State) -> MediaWatch {
-        let calls = &mut state.calls;
+    /// Invalidates the cached watched set when the gateway connection is stopped
+    /// (e.g., sign-out) so the next watch starts a fresh epoch.
+    pub(super) fn clear_watch(calls: &mut Calls) {
+        calls.watched = None;
         calls.generation += 1;
         calls.rosters.clear();
         calls.starts.clear();
         calls.unavailable.clear();
-        let channels = state
+    }
+
+    /// Which channels' rosters a new gateway connection watches: the open
+    /// space's joined channels, while the open channel or DM is joined (as
+    /// desktop, so a DM keeps the sidebar's live rooms).
+    pub(super) fn media_watch(&self, state: &mut State) -> MediaWatch {
+        let mut channels: Vec<MediaChannel> = state
             .detail
             .as_ref()
             .filter(|_| state.token.is_some() && state.joined())
@@ -343,7 +351,6 @@ impl App {
             }
         }
         // The open DM's call, when it can hold one, comes first.
-        let mut channels = channels;
         if let Some(id) = state
             .direct
             .clone()
@@ -352,8 +359,16 @@ impl App {
             channels.insert(0, MediaChannel { id, demo: false });
             channels.truncate(MAX_MEDIA_CHANNELS);
         }
+        let calls = &mut state.calls;
+        if calls.watched.as_ref() != Some(&channels) {
+            calls.generation += 1;
+            calls.rosters.clear();
+            calls.starts.clear();
+            calls.unavailable.clear();
+            calls.watched = Some(channels.clone());
+        }
         MediaWatch {
-            epoch: state.calls.generation,
+            epoch: calls.generation,
             channels,
         }
     }
