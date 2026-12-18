@@ -51,8 +51,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private let composerRow = UIStackView()
     /// Single trailing slot inside `field`: shows `microphone` when empty or `send` when there is content.
     private let trailingSlot = UIView()
-    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 38) { [weak self] in self?.attachTapped?() }
-    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 36) { [weak self] in self?.emojiTapped?() }
+    // As tall as the one-line row and the microphone's slot: the row aligns to
+    // its bottom, so a shorter button would sit lower than the microphone.
+    private lazy var attach = IconButton(icon: "plus", label: "Attach files", size: 18, side: 38, height: 42) { [weak self] in self?.attachTapped?() }
+    private lazy var emoji = IconButton(icon: "smile", label: "Emojis, GIFs and stickers", size: 18, side: 36, height: 42) { [weak self] in self?.emojiTapped?() }
     private lazy var send = IconButton(icon: "send", label: "Send message", size: 15, side: 34) { [weak self] in
         guard let self, !self.sendLongPressed else { return }
         self.submit()

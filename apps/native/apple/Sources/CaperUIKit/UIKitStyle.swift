@@ -198,7 +198,8 @@ final class IconButton: UIButton {
     private var motion: IconMotionPlayer?
     /// Shows on pointer hover (iPad trackpad) as Caper's tooltip; phones never show it.
     var tip: String?
-    init(icon: String, label: String, size: CGFloat = 20, side: CGFloat = 44, handler: @escaping () -> Void) {
+    /// `height` defaults to `side`: a square button.
+    init(icon: String, label: String, size: CGFloat = 20, side: CGFloat = 44, height: CGFloat? = nil, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(frame: .zero)
         setImage(UIKitStyle.icon(icon)?.resized(to: size), for: .normal)
@@ -206,7 +207,7 @@ final class IconButton: UIButton {
         accessibilityLabel = label
         tip = label
         translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: side)])
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: side), heightAnchor.constraint(equalToConstant: height ?? side)])
         addAction(UIAction { [weak self] _ in self?.handler(); self?.motion?.flourish() }, for: .primaryActionTriggered)
         if let kind = IconMotion(icon: icon), let glyph = imageView?.layer { motion = IconMotionPlayer(kind, layer: glyph, flipped: true) }
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
