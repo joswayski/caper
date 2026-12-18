@@ -1,7 +1,8 @@
 name: Media helper benchmark
 
-# Manual only: times caper-media (apps/native/media) at this commit against
-# an earlier one on the same clips (iPhone 4K60 SDR and HLG recordings,
+# Manual only: times caper-media (apps/native/media) at one commit (this
+# one unless "head" names another, such as a branch's) against an earlier
+# one on the same clips (iPhone 4K60 SDR and HLG recordings,
 # 1080p H.264/HEVC/AV1 and a rotated HDR phone clip): compression time,
 # player decode speed, peak memory, which decoder ran, and how alike the two
 # outputs are. "pc" runs on the owner's Windows PC, whose graphics card can
@@ -12,6 +13,9 @@ on:
       base:
         description: Commit to compare against
         required: true
+      head:
+        description: Commit to measure (empty for this one)
+        required: false
       machine:
         description: Where to run
         type: choice
@@ -71,39 +75,46 @@ jobs:
           & $full -y -loglevel error -f lavfi -i testsrc2=size=3840x2160:rate=30 -f lavfi -i sine=sample_rate=48000 -t 4 -c:v libx265 -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -preset fast -b:v 25M -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -tag:v hvc1 -c:a aac -b:a 160k "$tools\coded.mov"
           & $full -y -loglevel error -display_rotation 90 -i "$tools\coded.mov" -c copy (Join-Path $samples phone_hdr_hevc_4k.mov)
           Get-ChildItem $samples | Format-Table Name, Length
-      - name: Checks
-        shell: pwsh
-        working-directory: apps/native/desktop
-        run: |
-          cargo fmt --package caper-media -- --check
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          cargo clippy --package caper-media --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          cargo test --package caper-media
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Build both helpers
+      - name: Sources
         shell: pwsh
         env:
           BASE: ${{ inputs.base }}
+          HEAD_COMMIT: ${{ inputs.head || github.sha }}
+        run: |
+          # The PC keeps its checkout between runs; forget the last run's worktrees.
+          git worktree prune
+          foreach ($pair in @(@($env:BASE, 'oldsrc'), @($env:HEAD_COMMIT, 'newsrc'))) {
+            git fetch --depth 1 origin $pair[0]
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git worktree add --detach "$env:RUNNER_TEMP\$($pair[1])" FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Checks
+        shell: pwsh
+        run: |
+          $manifest = "$env:RUNNER_TEMP\newsrc\apps\native\desktop\Cargo.toml"
+          cargo fmt --manifest-path $manifest --package caper-media -- --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo clippy --manifest-path $manifest --package caper-media --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo test --manifest-path $manifest --package caper-media
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Build both helpers
+        shell: pwsh
         run: |
           $features = if (Get-Command nasm -ErrorAction SilentlyContinue) { @('--features', 'asm') } else { @() }
           Write-Host "features: $features"
-          git fetch --depth 1 origin $env:BASE
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          # The PC keeps its checkout between runs; forget the last run's worktree.
-          git worktree prune
-          git worktree add --detach "$env:RUNNER_TEMP\oldsrc" FETCH_HEAD
           # Its own target folder: the PC keeps target between runs, and a
           # fresh build there would leave the other commit's exe in release.
           cargo build --manifest-path "$env:RUNNER_TEMP\oldsrc\apps\native\desktop\Cargo.toml" --package caper-media --release @features --target-dir "$env:CARGO_TARGET_DIR\benchmark-base"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -ItemType Directory -Force | Out-Null
           Copy-Item "$env:CARGO_TARGET_DIR\benchmark-base\release\caper-media.exe" "$env:RUNNER_TEMP\old\caper-media.exe"
-          cargo build --manifest-path apps/native/desktop/Cargo.toml --package caper-media --release @features
+          cargo build --manifest-path "$env:RUNNER_TEMP\newsrc\apps\native\desktop\Cargo.toml" --package caper-media --release @features
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item "$env:CARGO_TARGET_DIR\release\caper-media.exe" "$env:RUNNER_TEMP\new\caper-media.exe"
-          # The caper-codecs.dll release build.ps1 pins.
-          $release = (Select-String -Path apps/native/desktop/build.ps1 -Pattern '^\$CodecsRelease = ''([^'']+)''').Matches[0].Groups[1].Value
+          # The caper-codecs.dll release the measured commit's build.ps1 pins.
+          $release = (Select-String -Path "$env:RUNNER_TEMP\newsrc\apps\native\desktop\build.ps1" -Pattern '^\$CodecsRelease = ''([^'']+)''').Matches[0].Groups[1].Value
           Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$release/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile "$env:RUNNER_TEMP\codecs.zip"
           Expand-Archive "$env:RUNNER_TEMP\codecs.zip" "$env:RUNNER_TEMP\codecs"
           # Both, so a base that already loads it compares like with like.

@@ -2221,15 +2221,20 @@ unchanged and the viewer offers the browser. The ignored real-media tests use
 FFmpeg that makes their inputs.
 
 **Media helper benchmark** (`media-benchmark.yml`, manual only) times
-`caper-media.exe` at the chosen ref against an earlier commit on the same
-clips (iPhone 4K60 SDR and HLG, 1080p H.264/HEVC/AV1, a rotated HDR phone
-clip): compression time and size, player decode speed per video second, peak
-memory, which decoder ran, and SSIM between the two outputs. Run it on GitHub
-(processor only) or on the owner's PC, the only runner with a graphics card:
+`caper-media.exe` at one commit (`head`, by default the dispatched one)
+against an earlier commit on the same clips (iPhone 4K60 SDR and HLG, 1080p
+H.264/HEVC/AV1, a rotated HDR phone clip): compression time and size, player
+decode speed per video second and frames shown in each second, peak memory,
+which decoder ran, SSIM between the two compressed outputs, and SSIM/PSNR
+between the two players' first pictures. The iPhone SDR clip also plays
+through a 1.5-second stall (every core busy above normal priority), which
+shows whether frames dropped to keep up come back. Run it on GitHub
+(processor only) or on the owner's PC, the only runner with a graphics card;
+the PC takes only runs dispatched on `main`, so measure a branch with `head`:
 
 ```sh
 gh workflow run media-benchmark.yml --repo joswayski/caper --ref main \
-  -f base=<earlier commit> -f machine=pc
+  -f base=<earlier commit> -f head=<commit to measure> -f machine=pc
 ```
 
 ### Deletion and purge
