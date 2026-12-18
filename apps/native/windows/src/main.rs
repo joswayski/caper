@@ -1035,13 +1035,14 @@ impl App {
             root.AddVisual(&card_p.visual, true, &prev)?;
             root.AddVisual(&profile_p.visual, true, &card_p.visual)?;
             root.AddVisual(&suggest_p.visual, true, &profile_p.visual)?;
-            root.AddVisual(&gifs_p.visual, true, &suggest_p.visual)?;
-            root.AddVisual(&dm_menu_p.visual, true, &gifs_p.visual)?;
+            root.AddVisual(&dm_menu_p.visual, true, &suggest_p.visual)?;
             root.AddVisual(&ring_p.visual, true, &dm_menu_p.visual)?;
             root.AddVisual(&dialog_p.visual, true, &ring_p.visual)?;
             root.AddVisual(&dialog_card_p.visual, true, &dialog_p.visual)?;
             // Over composers and the forward dialog so the formatting pill floats cleanly.
-            root.AddVisual(&format_p.visual, true, &dialog_card_p.visual)?;
+            // Over dialogs: the inbox reply chooses its GIF with it.
+            root.AddVisual(&gifs_p.visual, true, &dialog_card_p.visual)?;
+            root.AddVisual(&format_p.visual, true, &gifs_p.visual)?;
             // Over dialogs: the category dialog chooses its emoji with it.
             root.AddVisual(&picker_p.visual, true, &format_p.visual)?;
             root.AddVisual(&pins_p.visual, true, &picker_p.visual)?;
@@ -1346,6 +1347,7 @@ impl App {
         self.poll_profile_editor();
         self.poll_add_emoji();
         self.poll_space_icon();
+        self.poll_inbox_reply();
         self.poll_attachment_editor();
         self.poll_roles_color();
         self.poll_viewer();
@@ -4295,6 +4297,11 @@ impl App {
         }
         if self.dialog_emoji_open()
             && let Some(r) = self.picker_input(msg, wp, x, y, ctrl, shift)
+        {
+            return r;
+        }
+        if self.inbox_gifs_open()
+            && let Some(r) = self.gifs_input(msg, wp, x, y, ctrl, shift)
         {
             return r;
         }

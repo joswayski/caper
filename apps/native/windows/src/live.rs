@@ -5718,10 +5718,58 @@ impl Live {
         self.activity_writable(&item).then_some(item)
     }
 
-    /// Sends the reply dialog's `text` to its row's conversation, as Linux's
-    /// inline reply: a thread reply stays in the thread, others quote the
-    /// original. An uncertain failure retries with the same message id.
-    pub fn send_activity_reply(&mut self, text: String) {
+    /// Stages `files` on the reply dialog's row, up to the attachment limit,
+    /// each starting its upload at once, as Linux's inline reply does.
+    pub fn add_activity_files(&mut self, files: Vec<caper_client::profile_dm::File>) {
+        let Some((_, api, token)) = self.profile_session() else {
+            return;
+        };
+        let Some(settings) = self.uploads.clone() else {
+            return;
+        };
+        let Some(r) = self.activity_reply.as_mut().filter(|r| r.editable()) else {
+            return;
+        };
+        let room = caper_client::uploads::MAX_ATTACHMENTS.saturating_sub(r.files.len());
+        r.error = (files.len() > room).then(|| {
+            format!(
+                "You can attach up to {} files.",
+                caper_client::uploads::MAX_ATTACHMENTS
+            )
+        });
+        let key = r.item.draft_key();
+        for mut file in files.into_iter().take(room) {
+            file.upload_eagerly(
+                &api,
+                &token,
+                (&key, &r.item.actor_name, Some(r.item.clone())),
+                &settings,
+                &self.host,
+            );
+            r.files.push(file);
+        }
+    }
+
+    /// Removes the reply dialog's staged file `k`, cancelling its upload.
+    pub fn remove_activity_file(&mut self, k: usize) {
+        let Some(r) = self.activity_reply.as_mut().filter(|r| r.editable()) else {
+            return;
+        };
+        if k < r.files.len() {
+            let file = r.files.remove(k);
+            self.cancel_assets(file.uploaded_id().into_iter().collect());
+        }
+    }
+
+    /// Sends the reply dialog's `text` and files (or `gif` alone) to its
+    /// row's conversation, as Linux's inline reply: a thread reply stays in
+    /// the thread, others quote the original. An uncertain failure retries
+    /// with the same message id.
+    pub fn send_activity_reply(
+        &mut self,
+        text: String,
+        gif: Option<(caper_client::klipy::Gif, caper_client::klipy::Share)>,
+    ) {
         let Some(token) = self.token.clone() else {
             return;
         };
@@ -5732,17 +5780,29 @@ impl Live {
         let Some(r) = self.activity_reply.as_mut() else {
             return;
         };
-        if r.sending || !writable || text.trim().is_empty() {
+        let uncertain = r.retry_id.is_some();
+        if r.sending
+            || !writable
+            || gif.is_none() && text.trim().is_empty() && r.files.is_empty() && !uncertain
+            || gif.is_some() && uncertain
+        {
             return;
         }
-        if text.chars().count() > 4_000 {
+        if gif.is_none() && text.chars().count() > 4_000 {
             r.error = Some("Messages can be at most 4,000 characters.".into());
             return;
         }
         r.sending = true;
         r.error = None;
         r.status = Some("Sending\u{2026}".into());
-        let retrying = r.retry_id.is_some();
+        let retrying = uncertain;
+        let (gif, share) = gif.unzip();
+        r.share = share;
+        let files = if gif.is_some() {
+            Vec::new()
+        } else {
+            r.files.clone()
+        };
         let client_id = r
             .retry_id
             .clone()
@@ -5756,8 +5816,8 @@ impl Live {
                 username: r.item.actor_name.clone(),
                 name: self.account_name.clone(),
                 client_id,
-                text,
-                files: Vec::new(),
+                text: if gif.is_some() { String::new() } else { text },
+                files,
                 settings: self.uploads.clone(),
                 cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 retrying,
@@ -5766,7 +5826,7 @@ impl Live {
                 gif: None,
                 direct: None,
             }),
-            gif: None,
+            gif,
         });
     }
 
@@ -5795,21 +5855,30 @@ impl Live {
         });
     }
 
-    /// Manage space's icon: uploads the picture at `path`, or removes the
-    /// icon (`None`).
-    pub fn change_space_icon(&self, space: String, path: Option<std::path::PathBuf>) -> bool {
+    /// Manage space's icon: uploads `picture` (its file, the editor's crop
+    /// and markup, and the scratch copy it lives in), or removes the icon
+    /// (`None`).
+    pub fn change_space_icon(
+        &self,
+        space: String,
+        picture: Option<crate::space_icon::Picked>,
+    ) -> bool {
         let Some(token) = self.token.clone() else {
             return false;
+        };
+        let (path, edit, scratch) = match picture {
+            Some(p) => (Some(p.path), p.edit, p.scratch),
+            None => (None, None, None),
         };
         self.worker.send(Command::Picture {
             epoch: self.account_epoch,
             token,
             target: caper_client::pictures::Target::SpaceIcon(space),
             path,
-            // Pictures show their first frame here.
-            animate: false,
-            edit: None,
-            scratch: None,
+            // An animated icon's frames show at once, as avatars play.
+            animate: crate::files::motion(),
+            edit,
+            scratch,
         });
         true
     }
@@ -10462,19 +10531,31 @@ impl Live {
                 };
                 r.sending = false;
                 r.status = None;
-                let sent = result.is_ok();
+                let share = r.share.take();
+                let gif = share.is_some();
+                let clear = result.is_ok() && !gif;
                 match result {
                     Ok(()) => {
                         r.retry_id = None;
                         r.error = None;
                         r.status = Some("Reply sent".into());
+                        if let Some(share) = share {
+                            share.send();
+                        }
+                        if !gif {
+                            r.files.clear();
+                        }
                     }
                     Err(error) => {
+                        // The files keep what uploaded, for the retry.
+                        if !gif {
+                            r.files = send.files.clone();
+                        }
                         r.error = Some(error.message);
-                        r.retry_id = error.uncertain.then(|| send.client_id.clone());
+                        r.retry_id = (!gif && error.uncertain).then(|| send.client_id.clone());
                     }
                 }
-                out.push(Update::InboxReply(sent));
+                out.push(Update::InboxReply(clear));
             }
             Event::ActivityReacted {
                 epoch,
@@ -10504,14 +10585,10 @@ impl Live {
                 }
                 match result {
                     Ok(changed) => {
-                        // The uploaded picture shows at once, before any fetch.
-                        if let Some((asset, frames)) = changed.local
-                            && let Some((image, _)) = frames.into_iter().next()
-                        {
-                            let key = format!("space-icon-{asset}");
-                            crate::avatars::local(key.clone(), image);
-                            crate::avatars::save_local(&key, &asset);
-                            crate::avatars::forget_local(&key);
+                        // The uploaded picture shows at once, every frame of
+                        // an animated one, before any fetch.
+                        if let Some((asset, frames)) = changed.local {
+                            crate::avatars::seed_icon(&asset, frames);
                         }
                         if let caper_client::pictures::Applied::Space(s) = changed.applied {
                             self.space_icon_applied(&s, out);

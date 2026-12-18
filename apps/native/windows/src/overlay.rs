@@ -2761,8 +2761,9 @@ impl App {
     }
 
     pub(crate) fn open_dialog(&mut self, d: Dialog) {
-        // The picker shows over dialogs, so none is left open under one.
+        // The pickers show over dialogs, so none is left open under one.
         self.close_picker();
+        self.close_gifs(false);
         self.set_composer_focus(false);
         let editing = matches!(
             d.kind,
@@ -3561,6 +3562,18 @@ impl App {
         }
         let done = Some(Some(LRESULT(0)));
         let hwnd = self.hwnd;
+        // Ctrl+V with copied files attaches them to an inbox reply.
+        if msg == WM_KEYDOWN
+            && ctrl
+            && wp.0 == 'V' as usize
+            && self
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.kind == Kind::InboxReply)
+            && self.paste_inbox_files()
+        {
+            return done;
+        }
         let d = self.dialog.as_mut()?;
         if d.kind == Kind::Reactions && msg == WM_KEYDOWN {
             self.reactors_key(VIRTUAL_KEY(wp.0 as u16), shift);
