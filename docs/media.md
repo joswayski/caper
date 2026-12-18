@@ -2182,12 +2182,19 @@ in, so a malformed file can crash only that program):
   10/11 install. HEVC (libde265 1.1.3, LGPL-3.0, vendored in
   `apps/native/media/vendor` and linked statically) and AV1 (rav1d 1.1.0,
   BSD-2-Clause) decode with bundled decoders, so iPhone videos, HEIC photos and
-  AVIF photos need no Store extension. HEVC videos use Windows' faster
-  decoder instead when Microsoft's free HEVC Video Extensions are installed,
-  except 10-bit clips whose file does not state their colour, which libde265
-  reads from the bitstream. VP8/VP9 and Vorbis decode only where Windows has
-  its VP9 and Web Media extensions; without them those videos upload
-  unchanged and the viewer offers the browser.
+  AVIF photos need no Store extension. HEVC, VP9 and VP8 videos decode first
+  with `caper-codecs.dll`: FFmpeg 9.0.2's decoders (LGPL-2.1-or-later, no GPL
+  parts) behind a small C API, built by joswayski/ffmpeg-desktop
+  (`./build.sh codecs-windows-x64`, release `ffmpeg-9.0.2-r3`, SHA-256 pinned
+  in `build.ps1`). It decodes on the graphics card through Direct3D 11 where
+  the card supports the stream, and on every core otherwise; the helper loads
+  it from beside itself at run time. Without it, HEVC falls back to Windows'
+  decoder where Microsoft's HEVC Video Extensions are installed (except 10-bit
+  clips whose file does not state their colour), then libde265, and VP8/VP9
+  decode only where Windows has its VP9 extension; otherwise those videos
+  upload unchanged and the viewer offers the browser. Vorbis sound needs
+  Windows' Web Media extension. When playback cannot keep up, the player
+  skips the top temporal layer of HEVC (a phone's 60 fps clip plays at 30).
   It takes one command per run (`probe`, `transcode`, `poster`, `video`,
   `audio`, `voice`, `still`) and answers in the shapes Caper read from FFmpeg;
   `caper_client::ffmpeg` tells the two apart by file name.

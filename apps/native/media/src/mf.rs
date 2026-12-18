@@ -314,6 +314,8 @@ enum Decoder {
         aperture: (usize, usize, usize, usize),
         stride: Option<usize>,
     },
+    /// FFmpeg's decoders from caper-codecs.dll: HEVC, VP9 and VP8.
+    Codecs(crate::codecs::Codecs),
     Hevc(crate::hevc::Hevc),
     Av1(crate::av1::Av1),
 }
@@ -325,13 +327,17 @@ pub struct VideoReader {
     decoder: Decoder,
     pending: VecDeque<Frame>,
     ended: bool,
+    threads: usize,
+    /// Where reading last started, to start again on another decoder.
+    start: i64,
 }
 
 impl VideoReader {
-    /// Windows decodes H.264, MPEG-4, VP8/VP9 where installed, and HEVC
-    /// where its HEVC extension is installed (much faster than libde265).
-    /// Other HEVC, and all AV1, decode with the bundled decoders, which read
-    /// their colour (HDR) from the bitstream.
+    /// HEVC, VP9 and VP8 decode with FFmpeg's decoders (caper-codecs.dll),
+    /// on the graphics card where it can. Without that DLL, Windows decodes
+    /// them where its extensions are installed, and libde265 decodes other
+    /// HEVC. Windows decodes H.264 and MPEG-4; rav1d decodes AV1. The
+    /// bundled decoders read colour (HDR) from the bitstream.
     pub fn open(input: &str) -> Result<Self> {
         let source = Source::open(input)?;
         let track = source.video.clone().ok_or("no video")?;
@@ -351,7 +357,11 @@ impl VideoReader {
                 stride: None,
             })
         };
-        let decoder = if hevc {
+        let codecs = codecs_name(&track.subtype)
+            .and_then(|name| crate::codecs::Codecs::new(name, &track.header, threads, true));
+        let decoder = if let Some(codecs) = codecs {
+            Decoder::Codecs(codecs)
+        } else if hevc {
             // Main 10 decodes to P010. Its colour must come from the file
             // (HDR needs tone mapping); without it, libde265 reads it from
             // the bitstream.
@@ -382,6 +392,8 @@ impl VideoReader {
             decoder,
             pending: VecDeque::new(),
             ended: false,
+            threads,
+            start: 0,
         };
         reader.refresh_type();
         reader.prime();
@@ -396,14 +408,17 @@ impl VideoReader {
     /// skips the stream's top temporal layer. Returns whether it did.
     pub fn lighten(&mut self) -> bool {
         match &mut self.decoder {
+            Decoder::Codecs(codecs) => codecs.skip_top_layer(),
             Decoder::Hevc(hevc) => hevc.drop_top_layer(),
             _ => false,
         }
     }
 
     pub fn decoder_name(&self) -> &'static str {
-        match self.decoder {
+        match &self.decoder {
             Decoder::Native { .. } => "windows",
+            Decoder::Codecs(codecs) if codecs.hardware() == Some(true) => "ffmpeg-gpu",
+            Decoder::Codecs(_) => "ffmpeg",
             Decoder::Hevc(_) => "libde265",
             Decoder::Av1(_) => "rav1d",
         }
@@ -490,9 +505,11 @@ impl VideoReader {
 
     pub fn seek(&mut self, time: i64) -> Result<()> {
         self.source.seek(time)?;
+        self.start = time;
         self.pending.clear();
         self.ended = false;
         match &mut self.decoder {
+            Decoder::Codecs(codecs) => codecs.reset(),
             Decoder::Hevc(hevc) => hevc.reset(),
             Decoder::Av1(av1) => av1.reset(),
             Decoder::Native { .. } => {}
@@ -518,6 +535,7 @@ impl VideoReader {
                         self.pending.extend(hevc.decode());
                     }
                     Decoder::Av1(av1) => self.pending.extend(av1.finish()),
+                    Decoder::Codecs(codecs) => self.pending.extend(codecs.flush()),
                     Decoder::Native { .. } => {}
                 }
                 continue;
@@ -527,6 +545,26 @@ impl VideoReader {
             }
             let Some(sample) = sample else { continue };
             match &mut self.decoder {
+                Decoder::Codecs(codecs) => {
+                    let frames = codecs.push(&bytes(&sample)?, time);
+                    if codecs.gpu && codecs.hardware() == Some(false) {
+                        // The graphics card cannot decode this stream: every
+                        // core instead, from where reading started.
+                        let name = codecs_name(&self.track.subtype).ok_or("codec")?;
+                        let software = crate::codecs::Codecs::new(
+                            name,
+                            &self.track.header,
+                            self.threads,
+                            false,
+                        )
+                        .ok_or("decoder")?;
+                        self.decoder = Decoder::Codecs(software);
+                        self.source.seek(self.start)?;
+                        self.pending.clear();
+                        continue;
+                    }
+                    self.pending.extend(frames);
+                }
                 Decoder::Hevc(hevc) => {
                     hevc.push_annex_b(&bytes(&sample)?, time);
                     self.pending.extend(hevc.decode());
@@ -574,7 +612,7 @@ impl VideoReader {
             let chroma =
                 std::slice::from_raw_parts(data.add(pitch * height), pitch * height.div_ceil(2));
             let decoded =
-                Frame::from_semi_planar(width, height, wide, luma, chroma, pitch, color, time);
+                Frame::from_semi_planar(width, height, wide, luma, chroma, [pitch; 2], color, time);
             match locked2d {
                 Some(planar) => {
                     let _ = planar.Unlock2D();
@@ -585,6 +623,19 @@ impl VideoReader {
             }
             Ok(decoded.map(|frame| frame.crop(left, top, visible_width, visible_height)))
         }
+    }
+}
+
+/// The caper-codecs.dll decoder for a Media Foundation subtype.
+fn codecs_name(subtype: &GUID) -> Option<&'static str> {
+    if *subtype == MFVideoFormat_HEVC || *subtype == MFVideoFormat_HEVC_ES {
+        Some("hevc")
+    } else if *subtype == MFVideoFormat_VP90 {
+        Some("vp9")
+    } else if *subtype == MFVideoFormat_VP80 {
+        Some("vp8")
+    } else {
+        None
     }
 }
 

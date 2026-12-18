@@ -52,8 +52,17 @@ uses `rfd` (MIT). Edits drawn before sending are rasterised with `tiny-skia`
 
 The Windows package includes `caper-media.exe` (Apache-2.0, built from
 `apps/native/media`), run by Caper as a separate program. It uses the
-operating system's Media Foundation for H.264 and AAC, and bundles two
-decoders:
+operating system's Media Foundation for H.264 and AAC, loads
+`caper-codecs.dll`, and bundles two decoders.
+
+`caper-codecs.dll` holds [FFmpeg](https://ffmpeg.org) 9.0.2's HEVC, VP9 and
+VP8 decoders behind a small C API, licensed under the GNU LGPL version 2.1 or
+later and built from pinned sources, with no GPL parts, by
+[joswayski/ffmpeg-desktop](https://github.com/joswayski/ffmpeg-desktop)
+(`./build.sh codecs-windows-x64`). `caper-media.exe` loads it at run time, so
+it can be replaced with a modified build of the same API. Its licence texts,
+the API's source (`caper_codecs.c`), the build recipe and `SOURCES.txt` with
+the exact source links ship beside the app in `caper-codecs-licenses/`.
 
 - [libde265](https://github.com/strukturag/libde265) 1.1.3 (HEVC), licensed
   under the GNU LGPL version 3, linked statically. Its source is in this

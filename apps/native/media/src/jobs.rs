@@ -49,8 +49,9 @@ pub fn probe(input: &str) -> Result<Value> {
             // Foundation at all) fails the probe: the upload goes up
             // unchanged and the viewer offers the browser.
             let mut reader = VideoReader::open(input)?;
-            let decoder = reader.decoder_name();
             let first = reader.next().ok().flatten();
+            // After a frame: whether the graphics card decodes is known then.
+            let decoder = reader.decoder_name();
             let (mut width, mut height) = first
                 .as_ref()
                 .map_or((track.width as usize, track.height as usize), |frame| {

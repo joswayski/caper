@@ -168,9 +168,9 @@ impl Frame {
         frame
     }
 
-    /// A semi-planar picture from Media Foundation's decoders: NV12 (8-bit)
-    /// or P010 (`wide`: 16-bit samples, 10 significant high bits). A luma
-    /// plane, then interleaved Cb/Cr at half size, each `stride` bytes a row.
+    /// A semi-planar picture, as GPU decoders make: NV12 (8-bit) or P010
+    /// (`wide`: 16-bit samples, 10 significant high bits). A luma plane,
+    /// then interleaved Cb/Cr at half size, with their `strides` in bytes.
     #[allow(clippy::too_many_arguments)]
     pub fn from_semi_planar(
         width: usize,
@@ -178,14 +178,14 @@ impl Frame {
         wide: bool,
         luma: &[u8],
         chroma_plane: &[u8],
-        stride: usize,
+        [stride, chroma_stride]: [usize; 2],
         color: Color,
         pts: i64,
     ) -> Option<Self> {
         let (cw, ch) = (chroma(width), chroma(height));
         let bytes = if wide { 2 } else { 1 };
         if luma.len() < stride * (height - 1) + width * bytes
-            || chroma_plane.len() < stride * (ch - 1) + cw * 2 * bytes
+            || chroma_plane.len() < chroma_stride * (ch - 1) + cw * 2 * bytes
         {
             return None;
         }
@@ -209,7 +209,7 @@ impl Frame {
                 }
             });
         for row in 0..ch {
-            let line = &chroma_plane[row * stride..];
+            let line = &chroma_plane[row * chroma_stride..];
             for x in 0..cw {
                 frame.u[row * cw + x] = read(line, x * 2);
                 frame.v[row * cw + x] = read(line, x * 2 + 1);
@@ -946,7 +946,8 @@ mod tests {
         let luma = [10, 20, 0, 0, 30, 40, 0, 0];
         let chroma = [100, 200, 0, 0];
         let frame =
-            Frame::from_semi_planar(2, 2, false, &luma, &chroma, 4, Color::default(), 7).unwrap();
+            Frame::from_semi_planar(2, 2, false, &luma, &chroma, [4, 4], Color::default(), 7)
+                .unwrap();
         assert_eq!(
             (frame.y.clone(), frame.u.clone(), frame.v.clone()),
             (vec![10, 20, 30, 40], vec![100], vec![200])
@@ -956,11 +957,21 @@ mod tests {
         let luma = [word, word, word, word].concat();
         let chroma = [(512_u16 << 6).to_le_bytes(), (512_u16 << 6).to_le_bytes()].concat();
         let frame =
-            Frame::from_semi_planar(2, 2, true, &luma, &chroma, 4, Color::default(), 0).unwrap();
+            Frame::from_semi_planar(2, 2, true, &luma, &chroma, [4, 4], Color::default(), 0)
+                .unwrap();
         assert_eq!((frame.depth, frame.y[3], frame.u[0]), (10, 940, 512));
         assert!(
-            Frame::from_semi_planar(2, 2, false, &luma[..3], &chroma, 4, Color::default(), 0)
-                .is_none()
+            Frame::from_semi_planar(
+                2,
+                2,
+                false,
+                &luma[..3],
+                &chroma,
+                [4, 4],
+                Color::default(),
+                0
+            )
+            .is_none()
         );
     }
 

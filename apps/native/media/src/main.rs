@@ -19,6 +19,8 @@
 
 mod audio;
 mod av1;
+#[cfg(windows)]
+mod codecs;
 mod heif;
 mod hevc;
 #[cfg(windows)]
