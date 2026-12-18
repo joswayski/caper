@@ -2218,6 +2218,18 @@ unchanged and the viewer offers the browser. The ignored real-media tests use
 `CAPER_FFMPEG` for the shipped program and `CAPER_FFMPEG_FIXTURES` for a full
 FFmpeg that makes their inputs.
 
+**Media helper benchmark** (`media-benchmark.yml`, manual only) times
+`caper-media.exe` at the chosen ref against an earlier commit on the same
+clips (iPhone 4K60 SDR and HLG, 1080p H.264/HEVC/AV1, a rotated HDR phone
+clip): compression time and size, player decode speed per video second, peak
+memory, which decoder ran, and SSIM between the two outputs. Run it on GitHub
+(processor only) or on the owner's PC, the only runner with a graphics card:
+
+```sh
+gh workflow run media-benchmark.yml --repo joswayski/caper --ref main \
+  -f base=<earlier commit> -f machine=pc
+```
+
 ### Deletion and purge
 
 Selecting a file starts uploading before Send. Removing a composer file cancels

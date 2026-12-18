@@ -1,0 +1,118 @@
+name: Media helper benchmark
+
+# Manual only: times caper-media (apps/native/media) at this commit against
+# an earlier one on the same clips (iPhone 4K60 SDR and HLG recordings,
+# 1080p H.264/HEVC/AV1 and a rotated HDR phone clip): compression time,
+# player decode speed, peak memory, which decoder ran, and how alike the two
+# outputs are. "pc" runs on the owner's Windows PC, whose graphics card can
+# decode video; GitHub's runners cannot, so they measure the processor path.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare against
+        required: true
+      machine:
+        description: Where to run
+        type: choice
+        options: [github, pc]
+        default: github
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ${{ inputs.machine == 'pc' && fromJSON('["self-hosted","josewin"]') || 'windows-2025' }}
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\apps\native\desktop\target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+          cache-workspaces: apps/native/desktop
+          cache-key: media-benchmark
+          rustflags: '-C target-feature=+crt-static'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Tools and samples
+        shell: pwsh
+        run: |
+          $tools = New-Item "$env:RUNNER_TEMP\tools" -ItemType Directory -Force
+          Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile "$tools\full.zip"
+          Expand-Archive "$tools\full.zip" "$tools\full"
+          $full = (Get-ChildItem "$tools\full" -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
+          "FULL=$(Split-Path $full)" >> $env:GITHUB_ENV
+          $samples = New-Item "$env:RUNNER_TEMP\samples" -ItemType Directory -Force
+          "SAMPLES=$samples" >> $env:GITHUB_ENV
+          foreach ($url in @(
+            'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_30MB.mp4',
+            'https://test-videos.co.uk/vids/jellyfish/mp4/h265/1080/Jellyfish_1080_10s_30MB.mp4',
+            'https://test-videos.co.uk/vids/sintel/mp4/av1/1080/Sintel_1080_10s_10MB.mp4')) {
+            Invoke-WebRequest $url -OutFile (Join-Path $samples (Split-Path $url -Leaf)) -MaximumRetryCount 4 -RetryIntervalSec 5
+          }
+          # Original iPhone recordings, 4K 60 fps HEVC: SDR, and 10-bit HLG.
+          foreach ($clip in @(
+            @('https://archive.org/download/jupiter-canyon/IMG_3179.MOV', 'b599b1c26aea9f1660f36d1e3081a4b24e2fff50158cb744997bceea561fee36', 'iphone_4k60_sdr.mov'),
+            @('https://img.photographyblog.com/reviews/apple_iphone_13_pro/sample_images/4K60p.mov', 'f1db270331496b7f0606c815fec4980475ae5109781a56e90285dc8c2407131e', 'iphone_4k60_hlg.mov'))) {
+            $whole = "$tools\$($clip[2])"
+            Invoke-WebRequest $clip[0] -OutFile $whole -MaximumRetryCount 4 -RetryIntervalSec 5
+            if ((Get-FileHash $whole -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clip[1]) { throw "hash $($clip[2])" }
+            & $full -v error -y -i $whole -t 10 -map 0:v:0 -map 0:a:0 -c copy (Join-Path $samples $clip[2])
+          }
+          # A phone-style clip: 4K HEVC 10-bit HLG turned to portrait.
+          & $full -y -loglevel error -f lavfi -i testsrc2=size=3840x2160:rate=30 -f lavfi -i sine=sample_rate=48000 -t 4 -c:v libx265 -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" -preset fast -b:v 25M -pix_fmt yuv420p10le -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -tag:v hvc1 -c:a aac -b:a 160k "$tools\coded.mov"
+          & $full -y -loglevel error -display_rotation 90 -i "$tools\coded.mov" -c copy (Join-Path $samples phone_hdr_hevc_4k.mov)
+          Get-ChildItem $samples | Format-Table Name, Length
+      - name: Checks
+        shell: pwsh
+        working-directory: apps/native/desktop
+        run: |
+          cargo fmt --package caper-media -- --check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo clippy --package caper-media --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo test --package caper-media
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Build both helpers
+        shell: pwsh
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          $features = if (Get-Command nasm -ErrorAction SilentlyContinue) { @('--features', 'asm') } else { @() }
+          Write-Host "features: $features"
+          git fetch --depth 1 origin $env:BASE
+          # The PC keeps its checkout between runs; forget the last run's worktree.
+          git worktree prune
+          git worktree add --detach "$env:RUNNER_TEMP\oldsrc" FETCH_HEAD
+          cargo build --manifest-path "$env:RUNNER_TEMP\oldsrc\apps\native\desktop\Cargo.toml" --package caper-media --release @features
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item "$env:RUNNER_TEMP\old", "$env:RUNNER_TEMP\new" -ItemType Directory -Force | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR\release\caper-media.exe" "$env:RUNNER_TEMP\old\caper-media.exe"
+          cargo build --manifest-path apps/native/desktop/Cargo.toml --package caper-media --release @features
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item "$env:CARGO_TARGET_DIR\release\caper-media.exe" "$env:RUNNER_TEMP\new\caper-media.exe"
+          # The caper-codecs.dll release build.ps1 pins.
+          $release = (Select-String -Path apps/native/desktop/build.ps1 -Pattern "^\$CodecsRelease = '(.+)'").Matches[0].Groups[1].Value
+          Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$release/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile "$env:RUNNER_TEMP\codecs.zip"
+          Expand-Archive "$env:RUNNER_TEMP\codecs.zip" "$env:RUNNER_TEMP\codecs"
+          Copy-Item "$env:RUNNER_TEMP\codecs\caper-codecs.dll" "$env:RUNNER_TEMP\new\"
+          Write-Host "cores: $env:NUMBER_OF_PROCESSORS"
+      - name: Measure
+        shell: pwsh
+        run: |
+          python -I apps/native/media/bench/measure.py $env:FULL "$env:RUNNER_TEMP\old\caper-media.exe" "$env:RUNNER_TEMP\new\caper-media.exe" $env:SAMPLES "$env:RUNNER_TEMP\out"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: media-benchmark-${{ inputs.machine }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: ignore
