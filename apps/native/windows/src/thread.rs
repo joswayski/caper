@@ -2931,13 +2931,13 @@ impl App {
         let video_copied = self.playback.video_copied.clone();
         let width = self.thread_w();
         let narrow = self.is_narrow();
+        let gifs_watched = self.gifs_watched();
         let g = &self.g;
         let fresh = self.thread_p.ensure(g, px(width), px(h))?;
         self.thread_p.offset((x * s).round(), 0.0)?;
         if (fresh || std::mem::take(&mut self.dirty.thread))
             && let Some(t) = &mut self.thread
         {
-            let gifs_watched = self.gifs_watched();
             let mut tex = crate::files::D2d(g.dc.clone());
             let mut media = self.live.as_mut().map(|l| crate::files::Ctx {
                 voice: self.playback.view(),

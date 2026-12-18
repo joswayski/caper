@@ -810,6 +810,7 @@ impl App {
         if !std::mem::take(&mut self.dirty.pins) {
             return Ok(());
         }
+        let gifs_watched = self.gifs_watched();
         let s = self.scale;
         let px = |v: f32| (v * s).ceil().max(1.0) as u32;
         let g = &self.g;
@@ -823,7 +824,6 @@ impl App {
         } else {
             self.pins_p.offset(0.0, 0.0)?;
         }
-        let gifs_watched = self.gifs_watched();
         let mut tex = crate::files::D2d(g.dc.clone());
         let mut media = self.live.as_mut().map(|l| crate::files::Ctx {
             voice: self.playback.view(),
