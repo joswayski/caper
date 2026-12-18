@@ -110,6 +110,8 @@ public enum VolumeBar {
         self.onChange = onChange
         super.init(frame: .zero)
         focusRingType = .none
+        // A cell-less NSControl is not an accessibility element by default.
+        setAccessibilityElement(true)
         setAccessibilityRole(.slider)
         setAccessibilityMinValue(VolumeBar.minimum)
         setAccessibilityMaxValue(VolumeBar.maximum)
@@ -204,6 +206,8 @@ public enum VolumeBar {
         }
     }
 
+    // NSControl forwards hit tests to its cell, and this control has none.
+    public override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }
     public override func accessibilityPerformIncrement() -> Bool {
         guard isEnabled else { return false }
         commit(current + VolumeBar.step); return true

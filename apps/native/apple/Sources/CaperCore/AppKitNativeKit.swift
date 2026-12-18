@@ -1150,9 +1150,14 @@ final class AppKitKitFlippedView: NSView {
         self.onSelect = onSelect
         super.init(frame: .zero)
         focusRingType = .none
+        // A cell-less NSControl is not an accessibility element by default.
+        setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
         setAccessibilityValue(currentTitle)
     }
+
+    // NSControl forwards hit tests to its cell, and this control has none.
+    public override func accessibilityHitTest(_ point: NSPoint) -> Any? { self }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit { popup?.closePopup() }
