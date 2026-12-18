@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       CAPER_IOS_BROADCAST_EXTENSION: 'true'
@@ -26,7 +26,9 @@ jobs:
       - name: Use the newest Xcode
         run: |
           set -euo pipefail
-          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          ls -d /Applications/Xcode*.app
+          xcode="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+          [[ -n "$xcode" ]] || { echo "No Xcode 27 on this image." >&2; exit 1; }
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >>"$GITHUB_ENV"
           DEVELOPER_DIR="$xcode/Contents/Developer" xcodebuild -version
       - uses: ./.github/actions/mobile-rust
