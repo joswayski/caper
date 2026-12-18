@@ -841,6 +841,7 @@ enum { kCaperScreenChunk = 2048 };
     os_unfair_lock _lock;
     id<RTCAudioDeviceDelegate> _delegate;
     RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) _deliverRecordedData;
+    _Atomic bool _initialized;
     _Atomic bool _recordingInitialized;
     _Atomic bool _recording;
     _Atomic bool _playoutInitialized;
@@ -862,22 +863,19 @@ enum { kCaperScreenChunk = 2048 };
 - (NSTimeInterval)outputIOBufferDuration { return 0.01; }
 - (NSInteger)outputNumberOfChannels { return 1; }
 - (NSTimeInterval)outputLatency { return 0; }
-- (BOOL)isInitialized {
-    os_unfair_lock_lock(&_lock);
-    BOOL initialized = _delegate != nil;
-    os_unfair_lock_unlock(&_lock);
-    return initialized;
-}
+- (BOOL)isInitialized { return atomic_load(&_initialized); }
 - (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate {
     os_unfair_lock_lock(&_lock);
     _delegate = delegate;
     _deliverRecordedData = [delegate.deliverRecordedData copy];
+    atomic_store(&_initialized, delegate != nil);
     os_unfair_lock_unlock(&_lock);
     return YES;
 }
 - (BOOL)terminateDevice {
     atomic_store(&_recording, false); atomic_store(&_playing, false);
     atomic_store(&_recordingInitialized, false); atomic_store(&_playoutInitialized, false);
+    atomic_store(&_initialized, false);
     os_unfair_lock_lock(&_lock);
     _deliverRecordedData = nil; _delegate = nil;
     os_unfair_lock_unlock(&_lock);
@@ -927,11 +925,9 @@ enum { kCaperScreenChunk = 2048 };
         sized = list->mBuffers[c].mData && list->mBuffers[c].mDataByteSize >= (size_t)frames * sizeof(float);
     }
     if (sized) {
-        os_unfair_lock_lock(&_lock);
-        __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = _deliverRecordedData;
-        for (CMItemCount offset = 0; deliver && atomic_load(&_recording) && offset < frames; offset += kCaperScreenChunk) {
+        for (CMItemCount offset = 0; atomic_load(&_recording) && offset < frames; offset += kCaperScreenChunk) {
             UInt32 count = (UInt32)MIN((CMItemCount)kCaperScreenChunk, frames - offset);
-            // Interleaved left and right; mono sound plays on both sides.
+            // Convert float -> int16 stereo outside `_lock` (appendSampleBuffer runs on one serial queue).
             for (UInt32 i = 0; i < count; i++) {
                 for (UInt32 side = 0; side < 2; side++) {
                     UInt32 c = MIN(side, channels - 1);
@@ -952,11 +948,16 @@ enum { kCaperScreenChunk = 2048 };
                     memcpy(data->mBuffers[0].mData, pcm, bytes);
                     return noErr;
                 };
-            AudioUnitRenderActionFlags flags = 0;
-            AudioTimeStamp time = {0};
-            deliver(&flags, &time, 1, count, NULL, NULL, render);
+            os_unfair_lock_lock(&_lock);
+            __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = _deliverRecordedData;
+            if (deliver && atomic_load(&_recording)) {
+                AudioUnitRenderActionFlags flags = 0;
+                AudioTimeStamp time = {0};
+                deliver(&flags, &time, 1, count, NULL, NULL, render);
+            }
+            os_unfair_lock_unlock(&_lock);
+            if (!deliver) { break; }
         }
-        os_unfair_lock_unlock(&_lock);
     }
     if (block) { CFRelease(block); }
 }

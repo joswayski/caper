@@ -3952,6 +3952,7 @@ export default function Spaces({
   // Set below, once navigation is defined; read when a notification is clicked.
   const openNotification = useRef<(location: string) => boolean>(() => false);
   // Set by the polls below, so a notification can bring their next read forward.
+  const [inboxRefresh, setInboxRefresh] = useState(0);
   const refreshVoiceActivity = useRef<() => void>(() => undefined);
   const leftVoice = useRef<(spaceId: string) => void>(() => undefined);
   const refreshMembership = useRef<() => void>(() => undefined);
@@ -3963,6 +3964,7 @@ export default function Spaces({
         (kinds, direct) => {
           void refreshUnread();
           void refreshFeedback();
+          setInboxRefresh((tick) => tick + 1);
           // A new conversation or request shows in the sidebar now, not at its next poll.
           if (direct || kinds.has("direct.request"))
             void listDirectConversations().then(
@@ -5487,12 +5489,28 @@ export default function Spaces({
       )}
     </button>
   );
+  const lazyDialogError = (onClose: () => void) => (
+    <Dialog title="Couldn’t load" dismissOnBackdrop onClose={onClose}>
+      <div className="delete-confirmation">
+        <p>This view could not be loaded because Caper was updated or you are offline.</p>
+        <div className="space-dialog-actions">
+          <button type="button" className="secondary" data-initial-focus onClick={onClose}>
+            Close
+          </button>
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
   const inboxPanel = inboxOpen && account && (
-    <LazyBoundary>
+    <LazyBoundary resetKey={account.id} errorFallback={lazyDialogError(() => setInboxOpen(false))}>
       <NotificationsInbox
         key={account.id}
         accountId={account.id}
         preloaded={inboxAhead?.accountId === account.id ? inboxAhead : undefined}
+        refreshSignal={inboxRefresh}
         onClose={() => setInboxOpen(false)}
         onOpen={openInboxItem}
         onCount={setBadgeCount}
@@ -5621,7 +5639,7 @@ export default function Spaces({
   );
   const openSearchStable = useCallback(() => setSearchOpen(true), []);
   const prefetchSearchStable = useCallback(() => {
-    void loadSearchDialog();
+    void loadSearchDialog().catch(() => undefined);
   }, []);
   const openGroupSettingsStable = useCallback(() => chatBridgeRef.current.openGroupSettings(), []);
   const toggleNavigationStable = useCallback(() => setNavigationOpen((open) => !open), []);
@@ -5642,8 +5660,8 @@ export default function Spaces({
       if (people) return people;
       return currentPair ? [currentPair.peer] : [];
     }
-    return view?.detail ? view.detail.members : undefined;
-  }, [visitView, directView, currentGroup, account?.id, people, currentPair, view?.detail]);
+    return view?.detail ? detail?.members : undefined;
+  }, [visitView, directView, currentGroup, account?.id, people, currentPair, view?.detail, detail?.members]);
 
   shortcutKeys.current = () => undefined;
   if (loading) return <SpacesLoading />;
@@ -6867,12 +6885,12 @@ export default function Spaces({
       {channelDialogs}
       {directDialogs}
       {switcherOpen && (
-        <LazyBoundary resetKey="quick-switcher">
+        <LazyBoundary resetKey="quick-switcher" errorFallback={lazyDialogError(() => setSwitcherOpen(false))}>
           <LazyQuickSwitcher items={switcherItems} onClose={() => setSwitcherOpen(false)} />
         </LazyBoundary>
       )}
       {searchOpen && account && (
-        <LazyBoundary resetKey="search-dialog">
+        <LazyBoundary resetKey="search-dialog" errorFallback={lazyDialogError(() => setSearchOpen(false))}>
           <LazySearchDialog
             currentSpace={!directView && detail ? { id: detail.space.id, name: detail.space.name } : undefined}
             currentChannel={!directView && channel ? { id: channel.id, name: channel.name } : undefined}
@@ -6909,7 +6927,7 @@ export default function Spaces({
         </LazyBoundary>
       )}
       {shortcutHelp && (
-        <LazyBoundary resetKey="shortcut-help">
+        <LazyBoundary resetKey="shortcut-help" errorFallback={lazyDialogError(() => setShortcutHelp(false))}>
           <LazyShortcutHelp onClose={() => setShortcutHelp(false)} />
         </LazyBoundary>
       )}

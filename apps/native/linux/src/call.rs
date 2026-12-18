@@ -66,6 +66,7 @@ struct VoicePersonKey {
     name: String,
     avatar_id: Option<i32>,
     avatar_asset: Option<String>,
+    avatar_url: Option<String>,
     avatar_ready: bool,
     muted: bool,
     own: bool,
@@ -420,14 +421,18 @@ impl App {
         let people = people
             .into_iter()
             .map(|person| {
-                let avatar_ready = self
-                    .images
-                    .picture_ready_asset(person.avatar_asset.as_deref());
+                let avatar_ready = self.images.picture_ready_asset(
+                    person
+                        .avatar_asset
+                        .as_deref()
+                        .filter(|_| person.avatar_url.is_some()),
+                );
                 VoicePersonKey {
                     id: person.id,
                     name: person.name,
                     avatar_id: person.avatar_id,
                     avatar_asset: person.avatar_asset,
+                    avatar_url: person.avatar_url,
                     avatar_ready,
                     muted: person.muted,
                     own: person.own,

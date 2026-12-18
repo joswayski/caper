@@ -476,9 +476,10 @@ enum PendingAction { case retry, edit, dismiss }
         let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self else { timer.invalidate(); return }
+                guard let currentIndex = self.dividerIndex else { self.stopJumpAnimation(); return }
                 let t = min(1, (CACurrentMediaTime() - began) / 0.26)
                 let eased = 1 - pow(1 - t, 3)
-                let end = self.geometry.origin(of: index)
+                let end = self.geometry.origin(of: currentIndex)
                 self.contentView.scroll(to: NSPoint(x: 0, y: start + (end - start) * eased))
                 self.reflectScrolledClipView(self.contentView)
                 if t >= 1 { self.stopJumpAnimation() }

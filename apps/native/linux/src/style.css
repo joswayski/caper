@@ -1123,7 +1123,7 @@ listview.messages > row:focus-within .message.call > overlay > .body {
 }
 
 /* As web: the name underlines under the pointer, as it opens the profile. */
-.message .author:hover {
+.message .author.clickable:hover {
   text-decoration-line: underline;
 }
 

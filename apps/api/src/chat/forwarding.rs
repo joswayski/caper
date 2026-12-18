@@ -87,7 +87,14 @@ async fn send_forward(
     Json(input): Json<ForwardInput>,
 ) -> Result<Json<Value>, ApiError> {
     let chat = enabled(&state)?;
-    let payload = persist_forward(&chat.pool, &channel, sender_token(&headers)?, input).await?;
+    let payload = persist_forward(
+        &chat.pool,
+        Some(chat),
+        &channel,
+        sender_token(&headers)?,
+        input,
+    )
+    .await?;
     chat.wake.notify_one();
     Ok(Json(assets::sign_attachments(
         crate::chat::with_pictures(&chat.pool, payload).await,
@@ -108,6 +115,7 @@ pub(super) async fn lock_spaces(
 
 async fn persist_forward(
     pool: &PgPool,
+    chat: Option<&Chat>,
     channel: &str,
     token: &str,
     input: ForwardInput,
@@ -116,7 +124,7 @@ async fn persist_forward(
     let sender = authorize_sender(&mut tx, token).await?;
     let (payload, written, read_by) = forward_as(&mut tx, sender, channel, input, true).await?;
     tx.commit().await.map_err(database_error)?;
-    after_send(pool, written, read_by).await;
+    after_send(pool, chat, written, read_by).await;
     Ok(payload)
 }
 

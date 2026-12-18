@@ -149,7 +149,7 @@ private val FORMAT_STYLE_BITS = intArrayOf(
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var name by remember(value.text) { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf<String?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var pending by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
@@ -169,6 +169,7 @@ private val FORMAT_STYLE_BITS = intArrayOf(
     val currentRanges by rememberUpdatedState(ranges)
     val currentTransformed by rememberUpdatedState(transformed)
     LaunchedEffect(scroll.value, enabled) { pending?.cancel(); name = null }
+    LaunchedEffect(value.text) { pending?.cancel(); name = null }
     LaunchedEffect(focused) { if (!focused) { pending?.cancel(); name = null } }
     DisposableEffect(Unit) { onDispose { pending?.cancel() } }
     fun at(point: Offset): Triple<Int, Int, String>? {
@@ -187,6 +188,7 @@ private val FORMAT_STYLE_BITS = intArrayOf(
             if (next.text != value.text) {
                 pending?.cancel()
                 pending = null
+                name = null
             }
             // Never rewrite a live IME composition. Normal edits discard only delimiters
             // that were previously hidden and are no longer valid after the edit.

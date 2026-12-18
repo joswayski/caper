@@ -1222,10 +1222,11 @@ public final class VoiceClient {
             guard let answer = response.sessionDescription else { throw VoiceError.invalidAnswer }
             try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
             guard share === session, session.sound === peer else { return }
+            session.soundReady = true
             screenShare?.audio = true
             // TURN renewed while this connected: move it to the new credentials.
             if let current = turnGeneration, current != startedGeneration, let servers = self.peer?.configuration.iceServers {
-                await restartShareSound(iceServers: servers, turnGeneration: current)
+                scheduleShareSoundRestart(iceServers: servers, turnGeneration: current)
             }
         } catch {
             guard share === session else { return }
@@ -1234,17 +1235,28 @@ public final class VoiceClient {
         }
     }
 
+    /// Serializes share-sound ICE restarts so overlapping TURN renewals never
+    /// race SDP negotiation on the sound peer connection.
+    private func scheduleShareSoundRestart(iceServers: [RTCIceServer], turnGeneration: String) {
+        guard let session = share, session.sound != nil, session.soundReady else { return }
+        session.soundRestartTask?.cancel()
+        session.soundRestartTask = Task { [weak self] in
+            await self?.restartShareSound(iceServers: iceServers, turnGeneration: turnGeneration)
+        }
+    }
+
     /// Moves the share's sound connection to the call's fresh TURN credentials
     /// with an ICE restart (`share-audio-restart`), before the old ones are
     /// revoked. A failed try is rolled back, so the sound keeps flowing on the
     /// old credentials while it retries.
     private func restartShareSound(iceServers: [RTCIceServer], turnGeneration: String) async {
-        guard let session = share, let peer = session.sound, let token else { return }
+        guard let session = share, session.soundReady, let peer = session.sound, let token else { return }
         let callChannelID = channelID
         for attempt in 0..<5 {
+            guard !Task.isCancelled else { return }
             if attempt > 0 {
                 try? await Task.sleep(for: .seconds(1 << attempt))
-                guard share === session, session.sound === peer else { return }
+                guard !Task.isCancelled, share === session, session.sound === peer else { return }
             }
             do {
                 let configuration = peer.configuration
@@ -1253,11 +1265,11 @@ public final class VoiceClient {
                 peer.restartIce()
                 let offer = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
                 try await peer.setLocalDescription(offer)
-                guard share === session, session.sound === peer else { return }
+                guard !Task.isCancelled, share === session, session.sound === peer else { return }
                 guard let local = peer.localDescription else { throw VoiceError.setup }
                 let response: SignalingResponse = try await api.media(channelID: callChannelID, operation: "share-audio-restart", token: token,
                                                                       body: ShareSoundRestartBody(generation: turnGeneration, sessionDescription: SDP(type: "offer", sdp: local.sdp)))
-                guard share === session, session.sound === peer else { return }
+                guard !Task.isCancelled, share === session, session.sound === peer else { return }
                 guard let answer = response.sessionDescription else { throw VoiceError.invalidAnswer }
                 try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
                 return
@@ -1266,6 +1278,7 @@ public final class VoiceClient {
                 if peer.signalingState == .haveLocalOffer {
                     try? await peer.setLocalDescription(RTCSessionDescription(type: .rollback, sdp: ""))
                 }
+                guard !Task.isCancelled else { return }
                 // A newer TURN generation, or a share without sound on the
                 // server, makes retrying pointless; the next renewal tries again.
                 if let failure = error as? APIError, failure.status == 404 || failure.status == 409 { return }
@@ -1626,7 +1639,7 @@ public final class VoiceClient {
             // restarts on its own, outside the call's signaling.
             let iceServers = configuration.iceServers, renewed = response.turn.generation
             turnGeneration = renewed
-            Task { await self.restartShareSound(iceServers: iceServers, turnGeneration: renewed) }
+            scheduleShareSoundRestart(iceServers: iceServers, turnGeneration: renewed)
             #endif
         } catch {
             guard generation == attempt, self.peer === peer else { return }
@@ -2103,10 +2116,14 @@ public final class VoiceClient {
     /// The computer sound's own connection, while the share sends sound.
     var sound: RTCPeerConnection?
     var soundDelegate: PeerDelegate?
+    var soundReady = false
+    var soundRestartTask: Task<Void, Never>?
     let stopCapture: @MainActor (String?) -> Void
     init(stopCapture: @escaping @MainActor (String?) -> Void) { self.stopCapture = stopCapture }
     /// Closes the sound connection off the main thread, as leaving closes the call's.
     func closeSound() {
+        soundRestartTask?.cancel(); soundRestartTask = nil
+        soundReady = false
         guard sound != nil else { return }
         let cleanup = DetachedMediaCleanup(peer: sound, microphone: nil, remoteAudio: [], factory: nil)
         sound = nil; soundDelegate = nil

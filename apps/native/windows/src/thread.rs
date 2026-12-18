@@ -1155,6 +1155,10 @@ impl App {
         self.dirty.thread = true;
         self.events |= EV_SCREEN;
         self.need = true;
+        let pointer = self.pointer;
+        self.set_thread_hover(pointer);
+        self.set_thread_name_hover(pointer);
+        self.set_thread_part_hover(pointer);
     }
 
     pub fn thread_box_rect(&self) -> Option<Rect> {
@@ -2462,7 +2466,9 @@ impl App {
             if !self.in_thread(x, y) {
                 return None;
             }
-            let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            let Some(Part::Row(i) | Part::Spoiler(i, _) | Part::Forward(i, _)) =
+                self.thread_hit(x, y)
+            else {
                 return None;
             };
             let t = self.thread.as_ref()?;
@@ -2488,7 +2494,9 @@ impl App {
             if !self.in_thread(x, y) {
                 return None;
             }
-            let Some(Part::Row(i)) = self.thread_hit(x, y) else {
+            let Some(Part::Row(i) | Part::Spoiler(i, _) | Part::Forward(i, _)) =
+                self.thread_hit(x, y)
+            else {
                 return None;
             };
             let t = self.thread.as_ref()?;
@@ -2514,6 +2522,7 @@ impl App {
             self.need = true;
         }
         self.set_thread_hover(None);
+        self.set_thread_name_hover(None);
         self.set_thread_part_hover(None);
     }
 

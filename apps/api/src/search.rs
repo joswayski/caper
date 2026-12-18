@@ -725,7 +725,7 @@ async fn resolve_users(
     pool: &PgPool,
     selectors: &[String],
 ) -> Result<Vec<(i64, String)>, ApiError> {
-    let lowered: Vec<String> = selectors.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let lowered: Vec<String> = selectors.iter().map(|s| s.to_lowercase()).collect();
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, external_id FROM (
              SELECT id, external_id FROM public.users

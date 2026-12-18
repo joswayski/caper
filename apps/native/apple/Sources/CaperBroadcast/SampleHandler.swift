@@ -13,6 +13,9 @@ import ReplayKit
 /// unscaled and uncopied; Caper scales them to the share's caps.
 final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     private let lock = NSLock()
+    /// Serializes frame writes and delays `close(fd)` until any in-flight write returns,
+    /// without blocking `broadcastFinished()` / `stop()` from calling `shutdown(fd, SHUT_RDWR)`.
+    private let writeLock = NSLock()
     /// The connection to Caper; -1 once it's closed.
     private var fd: Int32 = -1
     /// Seconds between frames, once Caper accepted the share; nil until then.
@@ -43,26 +46,32 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
                 break
             }
         }
-        // Wait for a frame being written, then close.
+        // Unblock any stalled write, wait for it to finish, then close.
         lock.withLock { self.fd = -1 }
+        shutdown(fd, SHUT_RDWR)
+        writeLock.withLock {}
         close(fd)
         stop(reason)
     }
 
     /// Ends the broadcast; the system shows `reason`. Never called holding the lock.
     private func stop(_ reason: String) {
-        let first = lock.withLock { () -> Bool in defer { stopped = true }; return !stopped }
+        let (first, currentFd) = lock.withLock { () -> (Bool, Int32) in
+            defer { stopped = true }
+            return (!stopped, fd)
+        }
         guard first else { return }
-        lock.withLock { if fd >= 0 { shutdown(fd, SHUT_RDWR) } }
+        if currentFd >= 0 { shutdown(currentFd, SHUT_RDWR) }
         finishBroadcastWithError(NSError(domain: "chat.caper.broadcast", code: 1, userInfo: [NSLocalizedDescriptionKey: reason]))
     }
 
     override func broadcastFinished() {
-        // The system's Stop: closing the socket tells Caper.
-        lock.withLock {
+        // The system's Stop: shutting down the socket immediately interrupts any blocked write.
+        let currentFd = lock.withLock { () -> Int32 in
             stopped = true
-            if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+            return fd
         }
+        if currentFd >= 0 { shutdown(currentFd, SHUT_RDWR) }
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -75,10 +84,15 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             .flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) }
         let rotation = switch orientation ?? .up { case .left: 90; case .down: 180; case .right: 270; default: 0 }
         let now = ProcessInfo.processInfo.systemUptime
-        // Writing holds the lock, so the socket can't close underneath it.
-        let failed = lock.withLock { () -> Bool in
-            guard fd >= 0, !stopped, let interval, now - lastSent >= interval * 0.9 else { return false }
-            lastSent = now
+        // Writing holds `writeLock` (never `lock`), so `broadcastFinished()` / `stop()` can
+        // interrupt a blocked write immediately while `close(fd)` still waits for it to return.
+        let failed = writeLock.withLock { () -> Bool in
+            let currentFd = lock.withLock { () -> Int32 in
+                guard fd >= 0, !stopped, let interval, now - lastSent >= interval * 0.9 else { return -1 }
+                lastSent = now
+                return fd
+            }
+            guard currentFd >= 0 else { return false }
             CVPixelBufferLockBaseAddress(pixels, .readOnly)
             defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
             let header = BroadcastFrameHeader(
@@ -87,9 +101,9 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
                 chromaBytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(pixels, 1), pixelFormat: format)
             guard let luma = CVPixelBufferGetBaseAddressOfPlane(pixels, 0),
                   let chroma = CVPixelBufferGetBaseAddressOfPlane(pixels, 1) else { return false }
-            return !(BroadcastFrames.write(fd, header.encoded())
-                && BroadcastFrames.write(fd, luma, count: header.lumaLength)
-                && BroadcastFrames.write(fd, chroma, count: header.chromaLength))
+            return !(BroadcastFrames.write(currentFd, header.encoded())
+                && BroadcastFrames.write(currentFd, luma, count: header.lumaLength)
+                && BroadcastFrames.write(currentFd, chroma, count: header.chromaLength))
         }
         if failed { stop(BroadcastFrames.ended) }
     }

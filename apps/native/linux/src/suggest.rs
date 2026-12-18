@@ -119,6 +119,7 @@ impl Popup {
         let weak = Rc::downgrade(&popup);
         buffer.connect_changed(move |_| {
             if let Some(popup) = weak.upgrade() {
+                popup.state.borrow_mut().last_refresh = None;
                 popup.refresh();
             }
         });

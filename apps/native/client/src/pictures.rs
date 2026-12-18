@@ -325,9 +325,20 @@ pub fn prepare_edited(
     let icc = icc.filter(|icc| icc.get(16..20) == Some(b"RGB "));
     let rendered =
         crate::attachment_edit::render(&image, edit).ok_or(crate::attachment_edit::FAILED)?;
-    let edge = rendered.width().min(rendered.height()).min(UPLOAD_EDGE);
+    let side = rendered.width().min(rendered.height());
+    let square = if rendered.width() == rendered.height() {
+        rendered
+    } else {
+        rendered.crop_imm(
+            (rendered.width() - side) / 2,
+            (rendered.height() - side) / 2,
+            side,
+            side,
+        )
+    };
+    let edge = side.min(UPLOAD_EDGE);
     encode(
-        &rendered.resize_exact(edge, edge, image::imageops::FilterType::Lanczos3),
+        &square.resize_exact(edge, edge, image::imageops::FilterType::Lanczos3),
         icc.as_deref(),
     )
 }

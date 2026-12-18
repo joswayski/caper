@@ -345,6 +345,9 @@ impl UnreadSpaces {
             .flat_map(|space| &space.channels)
             .find(|entry| entry.id == channel)
             .and_then(|entry| {
+                if entry.unread_count == Some(0) {
+                    return None;
+                }
                 let read = sequence(entry.read_seq.as_deref()?).ok()?;
                 let last = sequence(&entry.last_seq).ok()?;
                 (read < last).then_some((read, last, entry.unread_count.unwrap_or(0)))
@@ -1237,37 +1240,6 @@ impl SpaceDetail {
             .collect();
         roles.sort_by_key(|role| std::cmp::Reverse(role.position));
         roles
-    }
-
-    /// Pre-indexed map of colored non-`@everyone` role IDs to `(position, color)`
-    /// so callers coloring many members resolve each member in O(member_roles)
-    /// instead of scanning every space role per member.
-    pub fn member_color_map(&self) -> std::collections::HashMap<&str, (i64, u32)> {
-        self.roles
-            .iter()
-            .filter_map(|role| {
-                (!role.everyone)
-                    .then_some(role.color)
-                    .flatten()
-                    .map(|color| (role.id.as_str(), (role.position, color)))
-            })
-            .collect()
-    }
-
-    /// Resolves a member's highest colored role using [`Self::member_color_map`].
-    pub fn member_color_with(
-        colors: &std::collections::HashMap<&str, (i64, u32)>,
-        member: &Member,
-    ) -> Option<u32> {
-        if colors.is_empty() || member.role_ids.is_empty() {
-            return None;
-        }
-        member
-            .role_ids
-            .iter()
-            .filter_map(|id| colors.get(id.as_str()).copied())
-            .max_by_key(|(position, _)| *position)
-            .map(|(_, color)| color)
     }
 
     /// The color of a member's highest colored role, for their name.

@@ -1016,8 +1016,10 @@ impl App {
         match p {
             Part::Done => {
                 // A space icon uploads on Done, edited or not, as on web.
+                // Passing Some(edit) even when unedited ensures "Edit still
+                // image" on an animated icon saves a still frame.
                 if let Some((space, mut picked)) = e.space_icon.clone() {
-                    picked.edit = e.edit.is_edited().then(|| e.edit.clone());
+                    picked.edit = Some(e.edit.clone());
                     self.close_attachment_editor();
                     self.space_icon_edited(space, picked);
                     return;

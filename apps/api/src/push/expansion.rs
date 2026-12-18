@@ -441,6 +441,17 @@ async fn resolve(
             continue;
         }
         let preferences = candidate.preferences();
+        let mentioned_directly = mentions.users.contains(&candidate.external_id)
+            || source.reply_to_author.as_deref() == Some(candidate.external_id.as_str());
+        let mentioned_for_inbox = mentioned_directly
+            || (source.space_id.is_some()
+                && (candidate
+                    .role_ids
+                    .iter()
+                    .any(|r| mentions.roles.contains(r))
+                    || (candidate.joined
+                        && !source.thread_reply
+                        && (mentions.everyone || mentions.here))));
         let kind = if source.reported && candidate.team {
             Kind::Feedback
         } else if candidate.visitor {
@@ -450,19 +461,15 @@ async fn resolve(
             }
             Kind::Feedback
         } else if source.space_id.is_none() {
-            if source.thread_reply
-                && candidate.thread_muted
-                && !mentions.users.contains(&candidate.external_id)
-            {
+            if source.thread_reply && candidate.thread_muted && !mentioned_directly {
                 continue;
             }
             Kind::DirectMessage
-        } else if mentions.users.contains(&candidate.external_id)
+        } else if mentioned_directly
             || candidate
                 .role_ids
                 .iter()
                 .any(|r| mentions.roles.contains(r))
-            || source.reply_to_author.as_deref() == Some(candidate.external_id.as_str())
         {
             Kind::MentionUser
         } else if !candidate.joined {
@@ -476,27 +483,27 @@ async fn resolve(
         } else if mentions.everyone {
             Kind::MentionEveryone
         } else if mentions.here && notifies(Kind::MentionEveryone, &preferences) {
-            here.push((candidate, preferences));
+            here.push((candidate, preferences, mentioned_for_inbox));
             continue;
         } else {
             Kind::ChannelMessage
         };
         if notifies(kind, &preferences) {
             recipients.push(recipient(candidate, kind));
-        } else if in_inbox(kind, &preferences) {
+        } else if in_inbox(kind, mentioned_for_inbox, &preferences) {
             held.push(candidate.id);
         }
     }
     if !here.is_empty() {
         // `@here` reaches readers whose presence is `online`; for everyone
         // else the message is an ordinary channel message.
-        let users: Vec<String> = here.iter().map(|(c, _)| c.external_id.clone()).collect();
+        let users: Vec<String> = here.iter().map(|(c, _, _)| c.external_id.clone()).collect();
         let online = match online(workers, &users).await {
             Ok(online) => online,
             Err(()) if !presence_required => HashSet::new(),
             Err(()) => return Err(()),
         };
-        for (candidate, preferences) in here {
+        for (candidate, preferences, mentioned_for_inbox) in here {
             let kind = if online.contains(&candidate.external_id) {
                 Kind::MentionEveryone
             } else {
@@ -504,7 +511,7 @@ async fn resolve(
             };
             if notifies(kind, &preferences) {
                 recipients.push(recipient(candidate, kind));
-            } else if in_inbox(kind, &preferences) {
+            } else if in_inbox(kind, mentioned_for_inbox, &preferences) {
                 held.push(candidate.id);
             }
         }
@@ -512,10 +519,11 @@ async fn resolve(
     Ok((recipients, held, audience))
 }
 
-/// Whether the inbox lists a message of `kind`: a muted conversation lists
-/// only mentions (`inbox.sql`, `message_activity`).
-fn in_inbox(kind: Kind, preferences: &Preferences) -> bool {
+/// Whether the inbox lists a message: a muted conversation lists only
+/// mentions (`inbox.sql`, `message_activity`) and feedback items.
+fn in_inbox(kind: Kind, mentioned_for_inbox: bool, preferences: &Preferences) -> bool {
     !(preferences.channel_muted || preferences.space_muted)
+        || mentioned_for_inbox
         || !matches!(kind, Kind::ChannelMessage | Kind::DirectMessage)
 }
 
@@ -719,6 +727,23 @@ mod tests {
             ..Preferences::default()
         };
         assert!(!notifies(Kind::DirectMessage, &dm_off));
+    }
+
+    #[test]
+    fn muted_conversations_keep_mentions_and_here_in_inbox() {
+        let muted = Preferences {
+            channel_muted: true,
+            ..Preferences::default()
+        };
+        assert!(!in_inbox(Kind::DirectMessage, false, &muted));
+        assert!(in_inbox(Kind::DirectMessage, true, &muted));
+        assert!(!in_inbox(Kind::ChannelMessage, false, &muted));
+        assert!(in_inbox(Kind::ChannelMessage, true, &muted));
+        assert!(in_inbox(
+            Kind::ChannelMessage,
+            false,
+            &Preferences::default()
+        ));
     }
 
     #[test]

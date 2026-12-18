@@ -207,6 +207,7 @@ async fn reply(
                     .await?;
             let (payload, _) = crate::chat::send_message_with_gif(
                 pool,
+                Some(chat),
                 &target.channel,
                 &token,
                 input.client_message_id,

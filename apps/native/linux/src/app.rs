@@ -860,6 +860,8 @@ enum ChannelEntryKey {
 struct ChannelsKey {
     space_id: Option<String>,
     manage_channels: bool,
+    can_create_channel: bool,
+    channels_per_space: Option<usize>,
     channels_collapsed: bool,
     has_direct: bool,
     entries: Vec<ChannelEntryKey>,
@@ -870,6 +872,7 @@ struct DirectAvatarKey {
     name: String,
     avatar_id: Option<i32>,
     avatar_asset: Option<String>,
+    avatar_url: Option<String>,
     ready: bool,
 }
 
@@ -878,6 +881,7 @@ struct DirectAccountKey {
     display: String,
     avatar_id: Option<i32>,
     avatar_asset: Option<String>,
+    avatar_url: Option<String>,
     ready: bool,
     unread: bool,
     own_id: Option<String>,
@@ -2482,6 +2486,10 @@ impl App {
 
     fn reset_conversation(&self, state: &mut State, bump_navigation: bool) {
         self.ui.composer.rich.end();
+        for popup in self.suggestions.borrow().iter() {
+            popup.hide();
+        }
+        state.unread_dismissed = None;
         // The composer's unsent text stays with its conversation (an edit
         // in progress is not a draft). Leaving while editing cancels any new
         // edit-only uploads and restores the conversation's stashed files.
@@ -3863,6 +3871,7 @@ impl App {
                 .to_string();
             let root = message.thread_root_id.clone();
             state.marked = Some((message.channel_id.clone(), root, message.id.clone()));
+            state.unread_dismissed = None;
             // A later read must move it forward again.
             state.read_through.remove(&message.channel_id);
             self.worker.send(Command::MarkUnread {
@@ -9574,6 +9583,12 @@ impl App {
         let next_channels_key = ChannelsKey {
             space_id: detail.map(|detail| detail.space.id.clone()),
             manage_channels: owner,
+            can_create_channel: state.can_create_channel(),
+            channels_per_space: state
+                .admin
+                .limits
+                .as_ref()
+                .map(|limits| limits.channels_per_space),
             channels_collapsed: state.channels_collapsed,
             has_direct: state.direct.is_some(),
             entries: channel_entries,
@@ -9693,10 +9708,17 @@ impl App {
                     ids.push(channel.id.clone());
                 }
             }
-            if state.direct.is_some() {
+            if state.direct.is_some() || state.feedback_open || state.visiting().is_some() {
                 ui.channels.unselect_all();
             }
             *self.channel_ids.borrow_mut() = ids;
+        } else if state.direct.is_some() || state.feedback_open || state.visiting().is_some() {
+            ui.channels.unselect_all();
+        } else if let Some(open) = state.channel.as_deref()
+            && let Some(index) = self.channel_ids.borrow().iter().position(|id| id == open)
+            && let Some(row) = ui.channels.row_at_index(index as i32)
+        {
+            ui.channels.select_row(Some(&row));
         }
 
         self.render_request_navigation(&state);
@@ -9713,13 +9735,17 @@ impl App {
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| account.username.clone())
                     .unwrap_or_else(|| "You".into());
-                let ready = self
-                    .images
-                    .picture_ready_asset(account.avatar_asset.as_deref());
+                let ready = self.images.picture_ready_asset(
+                    account
+                        .avatar_asset
+                        .as_deref()
+                        .filter(|_| account.avatar_url.is_some()),
+                );
                 DirectAccountKey {
                     display,
                     avatar_id: account.avatar_id,
                     avatar_asset: account.avatar_asset.clone(),
+                    avatar_url: account.avatar_url.clone(),
                     ready,
                     unread: own.is_some_and(|direct| direct.has_unread()),
                     own_id: own.map(|direct| direct.id.clone()),
@@ -9740,13 +9766,16 @@ impl App {
                             .into_iter()
                             .take(2)
                             .map(|peer| {
-                                let ready = self
-                                    .images
-                                    .picture_ready_asset(peer.avatar_asset.as_deref());
+                                let ready = self.images.picture_ready_asset(
+                                    peer.avatar_asset
+                                        .as_deref()
+                                        .filter(|_| peer.avatar_url.is_some()),
+                                );
                                 DirectAvatarKey {
                                     name: peer.display_name.clone(),
                                     avatar_id: peer.avatar_id,
                                     avatar_asset: peer.avatar_asset.clone(),
+                                    avatar_url: peer.avatar_url.clone(),
                                     ready,
                                 }
                             })
@@ -9757,14 +9786,18 @@ impl App {
                                 name: peer.display_name.clone(),
                                 avatar_id: peer.avatar_id,
                                 avatar_asset: peer.avatar_asset.clone(),
-                                ready: self
-                                    .images
-                                    .picture_ready_asset(peer.avatar_asset.as_deref()),
+                                avatar_url: peer.avatar_url.clone(),
+                                ready: self.images.picture_ready_asset(
+                                    peer.avatar_asset
+                                        .as_deref()
+                                        .filter(|_| peer.avatar_url.is_some()),
+                                ),
                             }],
                             None => vec![DirectAvatarKey {
                                 name: title.clone(),
                                 avatar_id: None,
                                 avatar_asset: None,
+                                avatar_url: None,
                                 ready: false,
                             }],
                         }
@@ -9925,10 +9958,19 @@ impl App {
                 ui.directs.append(&row);
                 ids.push(NEW_MESSAGE.into());
             }
-            if state.direct.is_none() {
+            if state.direct.is_none() || state.feedback_open || state.visiting().is_some() {
                 ui.directs.unselect_all();
             }
             *self.direct_ids.borrow_mut() = ids;
+        } else if state.direct.is_none() || state.feedback_open || state.visiting().is_some() {
+            ui.directs.unselect_all();
+        } else if let Some(open) = state.direct.as_deref()
+            && let Some(index) = self.direct_ids.borrow().iter().position(|id| id == open)
+            && let Some(row) = ui.directs.row_at_index(index as i32)
+        {
+            ui.directs.select_row(Some(&row));
+        } else {
+            ui.directs.unselect_all();
         }
         if !rail_held {
             self.sync_rail_glow(&state, selected_space);

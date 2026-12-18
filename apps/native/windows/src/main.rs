@@ -1347,6 +1347,7 @@ impl App {
         self.at_end = true;
         self.reset_jump();
         self.unread_kb = None;
+        self.unread_hover = None;
         self.drawn = None;
         self.dirty = Dirty::all();
         self.events |= EV_ROWS;
@@ -2781,8 +2782,11 @@ impl App {
 
     /// The focused text field and its text origin (client DIPs).
     pub fn focused_field(&self) -> Option<(&Composer, (f32, f32))> {
-        // A dialog's emoji search (category or typing status), over its dialog.
+        // A dialog's emoji or GIF search, over its dialog.
         if let Some(p) = self.picker.as_ref().filter(|_| self.dialog_emoji_open()) {
+            return p.search.focused.then(|| (&p.search, p.text_origin()));
+        }
+        if let Some(p) = self.gifs.as_ref().filter(|_| self.inbox_gifs_open()) {
             return p.search.focused.then(|| (&p.search, p.text_origin()));
         }
         if let Some(e) = &self.attachment_editor {
@@ -2841,6 +2845,13 @@ impl App {
         if self.dialog_emoji_open() {
             return self
                 .picker
+                .as_mut()
+                .map(|p| &mut p.search)
+                .filter(|f| f.focused);
+        }
+        if self.inbox_gifs_open() {
+            return self
+                .gifs
                 .as_mut()
                 .map(|p| &mut p.search)
                 .filter(|f| f.focused);
@@ -2915,6 +2926,8 @@ impl App {
     fn caret_dirty(&mut self) {
         if self.dialog_emoji_open() {
             self.dirty.picker = true;
+        } else if self.inbox_gifs_open() {
+            self.dirty.gifs = true;
         } else if self.dialog.is_some() || self.attachment_editor.is_some() {
             self.dirty.overlay = true;
         } else if self.signin.is_some() {
@@ -3002,7 +3015,11 @@ impl App {
 
     /// After an edit or caret move in the focused field.
     fn field_changed(&mut self, text: bool) {
-        if self.attachment_editor.is_some() {
+        if self.dialog_emoji_open() {
+            self.picker_changed(text);
+        } else if self.inbox_gifs_open() {
+            self.gifs_changed(text);
+        } else if self.attachment_editor.is_some() {
             self.attachment_editor_changed();
         } else if self.dialog.is_some() {
             self.dialog_changed();
@@ -4611,7 +4628,6 @@ impl App {
                 self.update_hover();
                 self.track_jump_hover();
                 self.track_unread_hover();
-                self.track_unread_hover();
                 self.track_ring_hover();
                 self.track_tool_hover();
                 self.track_reply_hover();
@@ -4821,6 +4837,8 @@ impl App {
                     // link and Open image, as on the profile card.
                     self.open_image_menu(picture, x, y);
                 } else if self.in_history(x, y)
+                    && !self.unread_at(x, y)
+                    && !self.jump_at(x, y)
                     && let Some(i) = self
                         .rows
                         .row_at(self.scroll_top + (y - self.history_y()) as f64)
@@ -4902,12 +4920,13 @@ impl App {
                     || self.rec_hover.is_some()
                     || list.is_some_and(|k| !schedule::is_list_field(k));
                 let bar = self.dm_bar().is_some() || self.rec().is_some();
+                let over_banner = self.unread_at(x, y) || self.jump_at(x, y);
                 let hand = part
                     || self.voice_hover.is_some()
                     || self.hover_member.is_some()
                     || self.member_more_hover
                     || self.on_call(x, y)
-                    || self.voice_message_at(x, y).is_some()
+                    || (!over_banner && self.voice_message_at(x, y).is_some())
                     || self.hover_channel.is_some()
                     || self.space_options_hover
                     || self
@@ -4916,10 +4935,8 @@ impl App {
                     || self.hover_space.is_some()
                     || self.hover_invite.is_some()
                     || self.pointer.is_some_and(|(x, y)| {
-                        self.link_at(x, y).is_some()
-                            || self.action_at(x, y).is_some()
-                            || self.tool_at(x, y).is_some()
-                            || self.on_head_button(x, y)
+                        let on_banner = self.unread_at(x, y) || self.jump_at(x, y);
+                        self.on_head_button(x, y)
                             || self.on_gear(x, y)
                             || self.on_me(x, y)
                             || self.foot_button_at(x, y).is_some()
@@ -4931,18 +4948,22 @@ impl App {
                             || self.on_call_button(x, y)
                             || self.on_dm_title(x, y)
                             || self.on_update_dock(x, y)
-                            || self.thread_link_at(x, y).is_some()
                             || self.foot_at(x, y)
                             || self.jump_button_at(x, y)
                             || self.unread_button_at(x, y).is_some()
-                            || self.quote_link_at(x, y).is_some()
-                            || self.forward_at(x, y).is_some()
-                            || self.edited_at(x, y).is_some()
-                            || self.file_at(x, y).is_some()
-                            || self.embed_at(x, y).is_some()
-                            || self.code_copy_at(x, y).is_some()
-                            || self.spoiler_at(x, y).is_some()
-                            || self.person_at(x, y).is_some()
+                            || (!on_banner
+                                && (self.link_at(x, y).is_some()
+                                    || self.action_at(x, y).is_some()
+                                    || self.tool_at(x, y).is_some()
+                                    || self.thread_link_at(x, y).is_some()
+                                    || self.quote_link_at(x, y).is_some()
+                                    || self.forward_at(x, y).is_some()
+                                    || self.edited_at(x, y).is_some()
+                                    || self.file_at(x, y).is_some()
+                                    || self.embed_at(x, y).is_some()
+                                    || self.code_copy_at(x, y).is_some()
+                                    || self.spoiler_at(x, y).is_some()
+                                    || self.person_at(x, y).is_some()))
                             || self.empty_squishy_hit(x, y)
                             || self.empty_message_hit(x, y)
                             || self.reply_cancel_rect().is_some_and(|(l, t, w, h)| {
@@ -5276,7 +5297,7 @@ impl App {
     /// The reaction chip or Retry/Dismiss button under client point (x, y),
     /// on a live message you can react to.
     fn action_at(&self, x: f32, y: f32) -> Option<(usize, list::Action)> {
-        if !self.in_history(x, y) {
+        if !self.in_history(x, y) || self.unread_at(x, y) || self.jump_at(x, y) {
             return None;
         }
         let ay = self.scroll_top + (y - self.history_y()) as f64;
@@ -7778,7 +7799,10 @@ impl App {
             };
             let comp = &self.composer;
             let (drafts, tiles, top, notice) = self.box_files(bw);
-            let open = self.gifs.as_ref().is_some_and(|p| p.root.is_none());
+            let open = self
+                .gifs
+                .as_ref()
+                .is_some_and(|p| p.root.is_none() && p.profile.is_none() && !p.inbox);
             let gif = self.gif_shown().then_some((bw, open));
             let emoji = self.emoji_open_for(None);
             let live = self.live.as_ref();

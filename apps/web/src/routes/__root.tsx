@@ -95,17 +95,39 @@ function RootComponent() {
   );
 }
 
-const StatusPage = lazy(() => import("../components/StatusPage"));
+function FallbackStatusPage({
+  className,
+  title,
+  children,
+}: {
+  className?: string;
+  title?: string;
+  children: ReactNode;
+}) {
+  return (
+    <main className={className ? `status-page ${className}` : "status-page"}>
+      <section className="status-page-card">
+        {title && <h1>{title}</h1>}
+        {children}
+      </section>
+    </main>
+  );
+}
+
+const StatusPage = lazy(() => import("../components/StatusPage").catch(() => ({ default: FallbackStatusPage })));
 
 function NotFound() {
+  const body = (
+    <>
+      <p>This page doesn’t exist or may have moved.</p>
+      <div className="status-page-actions">
+        <a href="/">Back to home</a>
+      </div>
+    </>
+  );
   return (
-    <Suspense fallback={null}>
-      <StatusPage title="Page not found">
-        <p>This page doesn’t exist or may have moved.</p>
-        <div className="status-page-actions">
-          <a href="/">Back to home</a>
-        </div>
-      </StatusPage>
+    <Suspense fallback={<FallbackStatusPage title="Page not found">{body}</FallbackStatusPage>}>
+      <StatusPage title="Page not found">{body}</StatusPage>
     </Suspense>
   );
 }

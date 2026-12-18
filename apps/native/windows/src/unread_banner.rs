@@ -71,6 +71,9 @@ impl Strip {
         };
         let (jump, jw) = button(banner.button())?;
         let (read, rw) = button(unread_banner::MARK_READ)?;
+        if w < 2.0 * LINE + PAD_R + PAD_R + jw + BUTTON_GAP + rw {
+            return None;
+        }
         let room = (w - 2.0 * LINE - PAD_L - GAP - jw - BUTTON_GAP - rw - PAD_R).max(24.0);
         let label = g
             .layout(&gfx::wide(&banner.text()), &g.formats.toast, room)
@@ -265,9 +268,10 @@ impl App {
         if self.covered(x, y) {
             return None;
         }
-        let ((ox, oy), s, _) = self.unread_strip()?;
+        let ((ox, oy), s, banner) = self.unread_strip()?;
         [Part::Jump, Part::Read]
             .into_iter()
+            .filter(|&p| p == Part::Read || banner.enabled())
             .find(|&p| contains(at((ox, oy), s.button_at(p)), x, y))
     }
 
@@ -344,11 +348,20 @@ impl App {
                 }
                 // The divider goes from its row.
                 if let Some(i) = self.c.messages.iter().position(|m| m.unread) {
+                    let prev_h = (i >= self.rows.lo).then(|| self.rows.height(i));
+                    let above_view = i >= self.rows.lo && self.rows.top[i] < self.scroll_top;
                     self.c.messages[i].unread = false;
                     if self.rows.replace(&self.g, &self.c, i).unwrap_or(true) {
                         self.drawn = None;
                     } else {
                         self.redraw.push(i);
+                    }
+                    if let Some(prev_h) = prev_h
+                        && above_view
+                        && !self.at_end
+                    {
+                        let delta = f64::from(self.rows.height(i)) - f64::from(prev_h);
+                        self.scroll_top = (self.scroll_top + delta).max(0.0);
                     }
                 }
                 unsafe {
@@ -370,16 +383,28 @@ impl App {
     /// Brings row `i` (its "New messages" divider) to the history's top,
     /// gliding there unless motion is reduced or it is far away.
     fn glide_to_row(&mut self, i: usize) {
+        if i >= self.c.messages.len() {
+            return;
+        }
         self.stop_glide();
         self.wheel.stop();
         self.rows.set_width(list::Rows::body_width(self.list_w()));
         while self.rows.lo > i {
-            let y = self.rows.top[self.rows.lo] - 1.0;
-            if self.rows.measure_up_to(&self.g, &self.c, y).is_err() {
+            let prev_lo = self.rows.lo;
+            let y = self
+                .rows
+                .top
+                .get(self.rows.lo)
+                .copied()
+                .unwrap_or(self.rows.anchor_bottom)
+                - 1.0;
+            if self.rows.measure_up_to(&self.g, &self.c, y).is_err() || self.rows.lo >= prev_lo {
                 return;
             }
         }
-        let to = self.rows.top[i];
+        let Some(&to) = self.rows.top.get(i) else {
+            return;
+        };
         let vh = self.vh() as f64;
         self.at_end = false;
         self.need = true;

@@ -1902,7 +1902,9 @@ async fn notification_subscription(
             }
             () = sleep_until_some(inbox_quiet) => {
                 inbox_quiet = None;
-                checked = true;
+                // Only skip `identity.check` if no new notification arrived
+                // concurrently with the quiet timer expiring.
+                checked = (*heads.borrow()).max(initial) <= after;
             }
             () = Identity::wait_revoked(&mut auth) => return Err(unauthorized()),
         }

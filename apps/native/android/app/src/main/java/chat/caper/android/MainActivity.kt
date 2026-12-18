@@ -2763,7 +2763,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     // Its own scope: a keystroke recomposes the composer, not the thread's timeline.
                     // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
                     if (state.canParticipate && canSend) Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) { OwnRecomposeScope {
-                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.let(viewModel::currentComposerEditText).orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
                             if (edit != null) { editDraft = value; viewModel.updateComposerEditText(value.text) }
@@ -3245,7 +3245,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
                     // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) { OwnRecomposeScope {
-                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.text.orEmpty())) }
+                        var editDraft by remember(edit?.message?.id, edit?.focusKey) { mutableStateOf(draftAtEnd(edit?.let(viewModel::currentComposerEditText).orEmpty())) }
                         val activeDraft = if (edit != null) editDraft else draft
                         val updateActiveDraft: (TextFieldValue) -> Unit = { value ->
                             if (edit != null) {
@@ -4180,16 +4180,23 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
         }
         // Web's unread banner over the list's top, while the visit's first unread message is above the viewport or
         // still in older history. Its own scope reads the scroll position, so scrolling recomposes only the banner.
-        if (!inThread && !newer) {
+        if (!inThread && !newer && !state.messagesLoading) {
             val dividerMessage = remember(messages, newMessagesId) {
                 newMessagesId?.let { id -> messages.indexOfFirst { it.id == id } } ?: -1
             }
             val dividerItem = remember(rows, newMessagesId, firstRow) {
                 newMessagesId?.let { id -> rows.indexOfFirst { it is TimelineRow.Message && it.first.id == id }.takeIf { it >= 0 }?.plus(firstRow) }
             }
+            val oldestLoadedSeq = remember(messages) { messages.firstOrNull()?.seq?.toLongOrNull() }
+            val visitSnapshot = state.channelVisitUnread?.takeIf { visit ->
+                val readSeq = visit.readSeq?.toLongOrNull()
+                state.selectedChannel?.direct == false && state.visit == null &&
+                    visit.unreadCount != 0 &&
+                    (oldestLoadedSeq == null || readSeq == null || oldestLoadedSeq > readSeq + 1L)
+            }
             UnreadBannerOverlay(
                 listState, unreadDismissal, newMessagesId, dividerMessage, dividerItem, messages.size,
-                state.channelVisitUnread.takeIf { state.selectedChannel?.direct == false && state.visit == null }, hasMoreMessages, loadingOlder,
+                visitSnapshot, hasMoreMessages, loadingOlder,
                 onLoad = viewModel::loadOlder,
                 onJump = { item ->
                     jumpScope.launch {

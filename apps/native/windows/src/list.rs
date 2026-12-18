@@ -2049,13 +2049,21 @@ impl Rows {
             .find(|(p, r, _)| *p != ForwardPart::Body && inside(r))?;
         match p {
             ForwardPart::Transcript(_) | ForwardPart::Body => None,
+            ForwardPart::Jump(k) if row.link_cards.get(k).is_none_or(|c| c.original.is_none()) => {
+                None
+            }
             ForwardPart::File(k) => {
                 let voice = row
                     .forward
                     .as_ref()
                     .and_then(|card| card.original.as_ref())
-                    .and_then(|(_, nested)| nested.files.list.iter().find(|f| f.index == k))
-                    .filter(|f| f.voice);
+                    .and_then(|(c, nested)| {
+                        let a = c.messages.first()?.attachments.get(k)?;
+                        if crate::files::hidden(a, &c.messages[0].revealed) {
+                            return None;
+                        }
+                        nested.files.list.iter().find(|f| f.index == k && f.voice)
+                    });
                 match voice {
                     Some(f) => matches!(
                         crate::playback::part_at(f, r, x, y),
@@ -3052,7 +3060,19 @@ fn draw_content(
                             ForwardPart::Spoiler(k) => Some(Hover::Spoiler(k)),
                             ForwardPart::Hide(k) => Some(Hover::Hide(k)),
                             ForwardPart::File(k)
-                                if nested.files.list.iter().any(|f| f.index == k && f.voice) =>
+                                if c.messages
+                                    .first()
+                                    .and_then(|m| {
+                                        m.attachments
+                                            .get(k)
+                                            .map(|a| !crate::files::hidden(a, &m.revealed))
+                                    })
+                                    .unwrap_or(false)
+                                    && nested
+                                        .files
+                                        .list
+                                        .iter()
+                                        .any(|f| f.index == k && f.voice) =>
                             {
                                 Some(Hover::Play(k))
                             }

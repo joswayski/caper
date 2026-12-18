@@ -2830,6 +2830,9 @@ impl App {
         if self.dialog_emoji_open() {
             self.close_picker();
         }
+        if self.inbox_gifs_open() {
+            self.close_gifs(false);
+        }
         if let Some(d) = self.dialog.take() {
             if d.is_search() {
                 self.dirty.header = true;
@@ -2837,11 +2840,21 @@ impl App {
             if matches!(d.kind, Kind::Profile | Kind::TypingStatus) {
                 self.settings_back = None;
             }
+            if d.inviting
+                .as_deref()
+                .and_then(crate::invite_people::InvitePeople::managed_space)
+                .is_some()
+                && let Some(live) = &mut self.live
+            {
+                live.space_icon.picking = None;
+                live.space_icon.fetching = None;
+                live.space_icon.animated = None;
+            }
             // Closed some other way than back to the inbox: the row's
             // reply state goes too.
             if d.kind == Kind::InboxReply
                 && let Some(live) = &mut self.live
-                && live.activity_reply.take().is_some()
+                && live.drop_activity_reply()
             {
                 live.close_activity();
             }
@@ -3975,7 +3988,7 @@ impl App {
                         }
                     }
                     _ if d.field.focused
-                        && !d.busy
+                        && d.enabled(Part::Field)
                         && d.field.edit_key(hwnd, vk, ctrl, shift, false) =>
                     {
                         // A new query highlights its best match.
@@ -4023,7 +4036,7 @@ impl App {
                         | Kind::TypingStatus
                         | Kind::InboxReply
                 ) && d.field.focused
-                    && !d.busy
+                    && d.enabled(Part::Field)
                     && !ctrl
                     && c >= 0x20
                     && c != 0x7f

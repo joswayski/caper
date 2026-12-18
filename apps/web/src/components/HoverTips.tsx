@@ -91,13 +91,16 @@ export default function HoverTips() {
       if (typeof MutationObserver !== "undefined") {
         tipObserver = new MutationObserver(() => {
           if (anchor !== target) return;
-          if (!target.isConnected || !target.dataset.tip) hide();
-          else tooltip.textContent = target.dataset.tip;
+          if (!target.isConnected || !target.dataset.tip || target.getClientRects().length === 0) hide();
+          else {
+            tooltip.textContent = target.dataset.tip;
+            position(target);
+          }
         });
         tipObserver.observe(target, { attributes: true, attributeFilter: ["data-tip"] });
         if (document.body) {
           disconnectObserver = new MutationObserver(() => {
-            if (anchor === target && !target.isConnected) hide();
+            if (anchor === target && (!target.isConnected || target.getClientRects().length === 0)) hide();
           });
           disconnectObserver.observe(document.body, { childList: true, subtree: true });
         }

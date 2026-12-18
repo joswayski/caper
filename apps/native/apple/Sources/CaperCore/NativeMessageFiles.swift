@@ -437,8 +437,9 @@ import AppKit
         open.frame = bounds; text.preferredMaxLayoutWidth = max(1, bounds.width - 20)
         text.frame = NSRect(x: 10, y: (bounds.height - text.fittingSize.height) / 2, width: max(1, bounds.width - 20), height: text.fittingSize.height)
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        // The label's own width: a wrapping field's fitting width can be its whole line.
-        let label = NSSize(width: ceil(text.attributedStringValue.size().width), height: text.fittingSize.height)
+        // The label's own width: a wrapping field's fitting width can be its whole line,
+        // while still staying clamped inside the tile when wrapped onto multiple lines.
+        let label = NSSize(width: min(max(1, bounds.width - 20), ceil(text.attributedStringValue.size().width)), height: text.fittingSize.height)
         spoilerPlate.frame = NSRect(x: bounds.midX - label.width / 2 - 10, y: bounds.midY - label.height / 2 - 7, width: label.width + 20, height: label.height + 14)
         CATransaction.commit()
         badge.frame = NSRect(x: bounds.midX - 22, y: bounds.midY - 22, width: 44, height: 44)

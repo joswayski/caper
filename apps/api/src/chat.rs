@@ -957,6 +957,7 @@ async fn send(
     let gif = input.gif.as_ref().map(crate::klipy::prepare).transpose()?;
     let (mut payload, avatar_asset) = send_message_with_gif(
         &chat.pool,
+        Some(chat),
         &channel,
         sender_token(&headers)?,
         input.client_message_id,
@@ -1288,6 +1289,7 @@ pub(crate) async fn send_message_with_spoilers(
 ) -> Result<Value, ApiError> {
     send_message_with_gif(
         pool,
+        None,
         channel,
         token,
         client_id,
@@ -1309,6 +1311,7 @@ pub(crate) async fn send_message_with_spoilers(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_message_with_gif(
     pool: &PgPool,
+    chat: Option<&Chat>,
     channel: &str,
     token: &str,
     client_id: Uuid,
@@ -1341,7 +1344,7 @@ pub(crate) async fn send_message_with_gif(
     )
     .await?;
     tx.commit().await.map_err(database_error)?;
-    after_send(pool, written, read_by).await;
+    after_send(pool, chat, written, read_by).await;
     Ok((payload, avatar_asset))
 }
 
@@ -1358,13 +1361,17 @@ pub(crate) type Sender = (
 
 /// After a commit of `send_as`: `written` is false when a retry returned the
 /// message sent before; `read_by` is a DM author whose read position moved.
-pub(crate) async fn after_send(pool: &PgPool, written: bool, read_by: Option<i64>) {
+pub(crate) async fn after_send(
+    pool: &PgPool,
+    chat: Option<&Chat>,
+    written: bool,
+    read_by: Option<i64>,
+) {
     if written {
         tracing::info!(event_name = "chat_committed", "message committed");
     }
     if let Some(user) = read_by {
-        // Only phones: the sender's other apps catch up on their next poll.
-        crate::push::badge::request(pool, None, user).await;
+        crate::push::badge::request(pool, chat, user).await;
     }
 }
 
@@ -2441,27 +2448,29 @@ async fn publish_pending(chat: &Chat) -> Result<bool, ()> {
         channels.push(channel);
         seqs.push(seq);
     }
-    // Enrich people, reply attachments, and retired assets concurrently on the
-    // pool (matching `chat::deliver` and `gateway::replay`).
+    // Enrich people, reply attachments, and retired assets on `tx` so we never
+    // check out extra pool connections while holding `FOR UPDATE` row locks.
     if assets::has_reply_references(&events) {
-        let (pictures, replies) = tokio::try_join!(
-            crate::pictures::load_people(&chat.pool, &events),
-            assets::load_reply_attachments(&chat.pool, &events),
-        )
-        .map_err(|_| ())?;
+        let pictures = crate::pictures::load_people(&mut *tx, &events)
+            .await
+            .map_err(|_| ())?;
+        let replies = assets::load_reply_attachments(&mut *tx, &events)
+            .await
+            .map_err(|_| ())?;
         crate::pictures::apply_people(&mut events, &pictures);
         assets::apply_reply_attachments(&mut events, &replies);
         // An event committed before a later edit replaced its files never hands
         // them out, including to gateways that do not conceal replays yet.
-        assets::conceal_retired(&chat.pool, &mut events)
+        assets::conceal_retired(&mut *tx, &mut events)
             .await
             .map_err(|_| ())?;
     } else {
-        let (pictures, retired) = tokio::try_join!(
-            crate::pictures::load_people(&chat.pool, &events),
-            assets::load_retired(&chat.pool, &events),
-        )
-        .map_err(|_| ())?;
+        let pictures = crate::pictures::load_people(&mut *tx, &events)
+            .await
+            .map_err(|_| ())?;
+        let retired = assets::load_retired(&mut *tx, &events)
+            .await
+            .map_err(|_| ())?;
         crate::pictures::apply_people(&mut events, &pictures);
         assets::apply_retired(&mut events, &retired);
     }

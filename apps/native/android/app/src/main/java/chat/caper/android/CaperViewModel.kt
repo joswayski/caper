@@ -289,6 +289,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, mutable.value)
     private var accountToken: String? = null
     private var chatToken: String? = null
+    private var inFlightChatSession: Pair<Long, Deferred<String?>>? = null
     private var chatAuthor: ChatAuthor? = null
     private var gateway: GatewayClient? = null
     private var gatewayKey: Triple<String?, String?, Boolean>? = null
@@ -759,6 +760,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         withContext(Dispatchers.IO) { tokens.write(result.token) }
         if (request != accountGeneration) return@launchAccountAction
         accountToken = result.token
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
         chatToken = null
         chatAuthor = null
         if (result.account.username == null || result.account.displayName == null) {
@@ -786,6 +788,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         val saved = profileRequest { api.profile(token, username, displayName, draft.avatar()) }
         check(epoch == accountGeneration)
         applyOwnAccount(saved)
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
         chatToken = null
         chatAuthor = null
         mutable.value = mutable.value.copy(chatAuthorId = null)
@@ -846,6 +849,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         pictureJobs.values.forEach { it.cancel() }; pictureJobs.clear()
         accountToken = null
         syncProfileFeed()
+        inFlightChatSession?.second?.cancel(); inFlightChatSession = null
         chatToken = null
         chatAuthor = null
         channelReads.clear(); channelReadQueue.clear(); directReadQueue.clear(); ++unreadRevision
@@ -4789,20 +4793,34 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun createChatSession(requestAccountGeneration: Long): String? {
+        if (requestAccountGeneration != accountGeneration) return null
         if (chatToken != null) return chatToken
+        inFlightChatSession?.takeIf { it.first == requestAccountGeneration && it.second.isActive }?.let {
+            return it.second.await()
+        }
+        val request = viewModelScope.async {
+            try {
+                val name = mutable.value.account?.displayName ?: "Guest"
+                val session = api.chatSession(accountToken, name)
+                if (requestAccountGeneration != accountGeneration) return@async null
+                val account = mutable.value.account
+                if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Couldn’t connect to chat. Try again." }
+                chatToken = session.token
+                chatAuthor = session.author
+                mutable.value = mutable.value.copy(sessionError = null, chatAuthorId = session.author.id)
+                session.token
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestAccountGeneration == accountGeneration) mutable.value = mutable.value.copy(sessionError = message(error))
+                null
+            }
+        }
+        inFlightChatSession = requestAccountGeneration to request
         return try {
-            val name = mutable.value.account?.displayName ?: "Guest"
-            val session = api.chatSession(accountToken, name)
-            if (requestAccountGeneration != accountGeneration) return null
-            val account = mutable.value.account
-            if (account != null) require(session.author.id == account.id && !session.author.isGuest) { "Couldn’t connect to chat. Try again." }
-            chatToken = session.token
-            chatAuthor = session.author
-            mutable.value = mutable.value.copy(sessionError = null, chatAuthorId = session.author.id)
-            session.token
-        } catch (error: Throwable) {
-            if (requestAccountGeneration == accountGeneration) mutable.value = mutable.value.copy(sessionError = message(error))
-            null
+            request.await()
+        } finally {
+            if (inFlightChatSession?.second === request) inFlightChatSession = null
         }
     }
 
@@ -5220,6 +5238,8 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
         else if (!inThread && root != null && state.thread?.rootId != root) openThread(root)
     }
 
+    fun currentComposerEditText(edit: ComposerEditState): String = liveComposerEditText ?: edit.text
+
     fun updateComposerEditText(text: String) {
         if (mutable.value.composerEdit == null) return
         liveComposerEditText = text
@@ -5310,6 +5330,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
                 stashedEditTarget = null
                 stashedEditFiles = emptyList()
                 stashedEditReply = null
+                liveComposerEditText = null
                 val state = mutable.value
                 val nextDrafts = if (restoreTarget != null) {
                     // Uploads are now attached to the edited message; drop local scratch files without cancelling server assets.
@@ -6538,7 +6559,7 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
             channelVisitUnread = nextVisitUnread,
             visit = null, feedbackShown = false,
             thread = null, threadOnlyRows = emptySet(), replyTargets = emptyMap(), composerEdit = null, composerFocusRequest = null,
-            contextStart = null, contextEnd = null, hasNewerMessages = false, loadingNewer = false,
+            contextStart = null, contextEnd = null, hasMoreMessages = false, hasNewerMessages = false, loadingNewer = false,
             focusedMessageId = null, loadingMessageContext = false, messageContextError = null,
             loadingOlder = false, olderError = null, newerError = null, messagesLoading = false, messagesError = null, refreshError = null,
             voiceRosters = if (keepGateway) mutable.value.voiceRosters else emptyMap(),

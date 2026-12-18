@@ -94,9 +94,11 @@ export default function NotificationsInbox({
   onOpen,
   onCount,
   preloaded,
+  refreshSignal,
 }: {
   accountId: string;
   preloaded?: PreloadedInbox;
+  refreshSignal?: number;
   onClose: () => void;
   onOpen: (item: InboxItem) => void | Promise<void>;
   onCount: (count: number) => void;
@@ -281,6 +283,14 @@ export default function NotificationsInbox({
       window.removeEventListener(UNREAD_CHANGED, invalidate);
     };
   }, [key, load, updateCount]);
+  const lastRefreshSignal = useRef(refreshSignal);
+  useEffect(() => {
+    if (refreshSignal === undefined || refreshSignal === lastRefreshSignal.current) return;
+    lastRefreshSignal.current = refreshSignal;
+    cache.current.clear();
+    pending.current.clear();
+    if (document.visibilityState === "visible") void load(undefined, true);
+  }, [refreshSignal, load]);
 
   // Marking read updates the row and count at once and puts them back if the save fails,
   // so the rest of the list never waits on (or dims for) the request.

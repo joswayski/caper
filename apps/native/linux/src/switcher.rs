@@ -391,18 +391,22 @@ impl App {
     /// Escape in a conversation: marks it read through its newest message,
     /// even while reading further back.
     pub(super) fn mark_open_read(self: &Rc<Self>) -> bool {
+        {
+            let state = self.state.borrow();
+            if state.page() != super::Page::Chat
+                || state.feedback_open
+                || state.visiting().is_some()
+                || state.open_request().is_some()
+            {
+                return false;
+            }
+        }
         // As web: Escape also clears the unread banner and its divider.
         if self.ui.unread.state().is_some() {
             self.mark_unread_read();
             return true;
         }
         let mut state = self.state.borrow_mut();
-        if state.page() != super::Page::Chat
-            || state.visiting().is_some()
-            || state.open_request().is_some()
-        {
-            return false;
-        }
         let (Some(token), Some(channel)) = (state.token.clone(), state.channel.clone()) else {
             return false;
         };

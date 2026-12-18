@@ -127,10 +127,16 @@ type ThreadPanelComponent = typeof import("./ThreadPanel.tsx").default;
 let loadedThreadPanel: ThreadPanelComponent | undefined;
 let threadPanelPromise: Promise<{ default: ThreadPanelComponent }> | undefined;
 const loadThreadPanel = () =>
-  (threadPanelPromise ??= import("./ThreadPanel.tsx").then((module) => {
-    loadedThreadPanel = module.default;
-    return module;
-  }));
+  (threadPanelPromise ??= import("./ThreadPanel.tsx").then(
+    (module) => {
+      loadedThreadPanel = module.default;
+      return module;
+    },
+    (error) => {
+      threadPanelPromise = undefined;
+      throw error;
+    },
+  ));
 const LazyThreadPanel = lazy(loadThreadPanel);
 const MediaViewer = lazy(() => import("./MediaViewer.tsx"));
 const ReactorsPanel = lazy(() => import("./ReactorsPanel.tsx"));
@@ -789,7 +795,7 @@ function Chat({
     } else open();
   };
   const prefetchThread = (rootId: string) => {
-    void loadThreadPanel();
+    void loadThreadPanel().catch(() => undefined);
     void clientRef.current?.prefetchThread(rootId);
     if (accountId && state.channelId) void prefetchThreadSubscription(state.channelId, rootId);
   };
@@ -797,9 +803,17 @@ function Chat({
   // tapping "Reply in thread" on touch devices can mount and focus synchronously
   // inside the tap gesture (required for iOS keyboard activation).
   useEffect(() => {
-    if (state.phase === "ready") void loadThreadPanel();
+    if (state.phase === "ready") void loadThreadPanel().catch(() => undefined);
   }, [state.phase]);
   const closeThread = useCallback(() => clientRef.current?.closeThread(), []);
+  // Keep the chosen ThreadPanel component type stable for the lifetime of an
+  // open thread so a cold LazyThreadPanel never unmounts/remounts once its
+  // chunk finishes loading, while a pre-warmed panel still mounts synchronously.
+  const openThreadRootId = state.thread?.rootId;
+  const ThreadPanelView = useMemo(
+    () => (openThreadRootId ? (loadedThreadPanel ?? LazyThreadPanel) : LazyThreadPanel),
+    [openThreadRootId],
+  );
   const showReactors = (messageId: string, emoji: string, anchor: HTMLElement) => {
     const drawer = isTouchLayout();
     // Like the actions drawer, the sheet can open under a held finger.
@@ -1707,9 +1721,11 @@ function Chat({
         },
       ]);
       void upload.ensure().catch(() => {});
-      void loadEditableKind(file).then((editable) => {
-        if (editable) stagedFileChanged(key, { editable });
-      });
+      void loadEditableKind(file)
+        .then((editable) => {
+          if (editable) stagedFileChanged(key, { editable });
+        })
+        .catch(() => undefined);
     }
   };
 
@@ -1803,7 +1819,14 @@ function Chat({
         return false;
       }
       if (uploads.current.get(key) !== upload) return false;
-      const editable = await loadEditableKind(file);
+      let editable: Awaited<ReturnType<typeof loadEditableKind>>;
+      try {
+        editable = await loadEditableKind(file);
+      } catch {
+        if (uploads.current.get(key) === upload)
+          updateDraft(key, { error: "The editor couldn’t load. Try reloading Caper." });
+        return false;
+      }
       if (uploads.current.get(key) !== upload) return false;
       if (!editable) {
         updateDraft(key, { editable: undefined });
@@ -4075,81 +4098,77 @@ function Chat({
             </div>
           )}
         </section>
-        {state.thread &&
-          (() => {
-            const ThreadPanelView = loadedThreadPanel ?? LazyThreadPanel;
-            const panel = (
-              <ThreadPanelView
-                accountId={accountId}
-                state={state}
-                onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
-                edit={threadEdit}
-                client={clientRef.current}
-                channelName={channelName}
-                direct={direct}
-                readOnly={!canSend}
-                readOnlyNotice={readOnly ? undefined : SEND_DENIED}
-                readActive={readActive}
-                mentionPeople={mentionPeople}
-                specialMentions={!direct}
-                replyTo={replyTargets[state.thread.rootId]}
-                onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
-                linkPreviews={signedIn}
-                onSendGif={
-                  signedIn && canSend && access.attach
-                    ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-                    : undefined
-                }
-                attachments={
-                  (signedIn && access.attach) ||
-                  (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
-                    ? threadEditing
-                      ? {
-                          enabled: canAttach && !state.thread.loading,
-                          disabledReason: !access.attach
-                            ? "You can’t attach files in this channel."
-                            : compression === null || state.phase === "error" || readOnly || !signedIn
-                              ? "File uploads are unavailable"
-                              : "Checking file uploads…",
-                          drafts: threadEditing.attachments,
-                          error: threadEditing.attachError,
-                          sendWaiting: !!threadEditing.waiting,
-                          onAdd: addEditFiles,
-                          onRemove: removeEditAttachment,
-                          onRetry: retryEditAttachment,
-                          onToggleSpoiler: toggleEditSpoiler,
-                          voice: editVoiceFor(threadEditing),
-                        }
-                      : {
-                          enabled: canAttach && !state.thread.loading,
-                          disabledReason: !access.attach
-                            ? "You can’t attach files in this channel."
-                            : compression === null || state.phase === "error" || readOnly || !signedIn
-                              ? "File uploads are unavailable"
-                              : "Checking file uploads…",
-                          drafts: threadDrafts,
-                          error: attachErrors[state.thread.rootId],
-                          sendWaiting: !!uploadWaiting[state.thread.rootId],
-                          onAdd: (files) => addFiles(files, state.thread?.rootId),
-                          onRemove: removeDraft,
-                          onRetry: retryUpload,
-                          onToggleSpoiler: toggleSpoiler,
-                          editing: state.pendingSend ? undefined : draftEditing,
-                          voice: voiceFor(state.thread.rootId),
-                        }
-                    : undefined
-                }
-                onReplyChange={(reference) => {
-                  if (state.thread) setReplyTarget(state.thread.rootId, reference);
-                }}
-                blockedIds={blockedIds}
-                renderMessage={renderMessage}
-                arrivals={arrivals.current}
-                onClose={closeThread}
-              />
-            );
-            return loadedThreadPanel ? panel : <LazyBoundary resetKey={state.thread.rootId}>{panel}</LazyBoundary>;
-          })()}
+        {state.thread && (
+          <LazyBoundary resetKey={state.thread.rootId}>
+            <ThreadPanelView
+              accountId={accountId}
+              state={state}
+              onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+              edit={threadEdit}
+              client={clientRef.current}
+              channelName={channelName}
+              direct={direct}
+              readOnly={!canSend}
+              readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+              readActive={readActive}
+              mentionPeople={mentionPeople}
+              specialMentions={!direct}
+              replyTo={replyTargets[state.thread.rootId]}
+              onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
+              linkPreviews={signedIn}
+              onSendGif={
+                signedIn && canSend && access.attach
+                  ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
+                  : undefined
+              }
+              attachments={
+                (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
+                  ? threadEditing
+                    ? {
+                        enabled: canAttach && !state.thread.loading,
+                        disabledReason: !access.attach
+                          ? "You can’t attach files in this channel."
+                          : compression === null || state.phase === "error" || readOnly || !signedIn
+                            ? "File uploads are unavailable"
+                            : "Checking file uploads…",
+                        drafts: threadEditing.attachments,
+                        error: threadEditing.attachError,
+                        sendWaiting: !!threadEditing.waiting,
+                        onAdd: addEditFiles,
+                        onRemove: removeEditAttachment,
+                        onRetry: retryEditAttachment,
+                        onToggleSpoiler: toggleEditSpoiler,
+                        voice: editVoiceFor(threadEditing),
+                      }
+                    : {
+                        enabled: canAttach && !state.thread.loading,
+                        disabledReason: !access.attach
+                          ? "You can’t attach files in this channel."
+                          : compression === null || state.phase === "error" || readOnly || !signedIn
+                            ? "File uploads are unavailable"
+                            : "Checking file uploads…",
+                        drafts: threadDrafts,
+                        error: attachErrors[state.thread.rootId],
+                        sendWaiting: !!uploadWaiting[state.thread.rootId],
+                        onAdd: (files) => addFiles(files, state.thread?.rootId),
+                        onRemove: removeDraft,
+                        onRetry: retryUpload,
+                        onToggleSpoiler: toggleSpoiler,
+                        editing: state.pendingSend ? undefined : draftEditing,
+                        voice: voiceFor(state.thread.rootId),
+                      }
+                  : undefined
+              }
+              onReplyChange={(reference) => {
+                if (state.thread) setReplyTarget(state.thread.rootId, reference);
+              }}
+              blockedIds={blockedIds}
+              renderMessage={renderMessage}
+              arrivals={arrivals.current}
+              onClose={closeThread}
+            />
+          </LazyBoundary>
+        )}
         {state.phase === "ready" && !readOnly && deleteMessage && !deleteMessage.deletedAt && clientRef.current && (
           <LazyBoundary resetKey={deleteMessage.id}>
             <DeleteMessage

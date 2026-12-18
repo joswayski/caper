@@ -213,8 +213,9 @@ export function useTimelineMotion(
     const inputs = ["wheel", "touchmove", "keydown"] as const;
     for (const input of inputs) scroller.addEventListener(input, interrupt, { passive: true });
     const scrolled = () => {
+      const distance = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
       const wasFar = far;
-      far = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > FAR_DISTANCE;
+      far = distance > FAR_DISTANCE;
       if (far && !wasFar) {
         // Coming back measures afresh, so the scroll itself never glides.
         stop();
@@ -223,7 +224,9 @@ export function useTimelineMotion(
         positions = new Map();
         near = false;
       } else if (!far) {
-        if (wasFar) changed();
+        const wasNear = near;
+        near = distance <= 80;
+        if (wasFar || (near && !wasNear)) changed();
         else if (!scrollFrame && (animations.size || until || watchUntil || pinUntil)) {
           scrollFrame = requestAnimationFrame(() => {
             scrollFrame = 0;

@@ -469,19 +469,6 @@ const Composer = memo(function Composer({
   const resizeRef = useRef(resize);
   resizeRef.current = resize;
   useLayoutEffect(resize, [value]);
-  // Width changes rewrap the draft; observe them once rather than per keystroke.
-  useLayoutEffect(() => {
-    const composer = composerRef.current;
-    if (!composer) return;
-    let width = composer.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (composer.clientWidth === width) return;
-      width = composer.clientWidth;
-      resizeRef.current();
-    });
-    observer.observe(composer);
-    return () => observer.disconnect();
-  }, []);
 
   const preview = useLinkPreview(linkPreviews && !editing ? draft : "");
   const hasPreview = !!preview.embed;
@@ -580,6 +567,20 @@ const Composer = memo(function Composer({
     returnFocus: composerRef,
     onSendText: editing ? undefined : (text) => void submit(text),
   });
+  // Width changes rewrap the draft; re-attach if voicePill unmounted the textarea.
+  const hasVoicePill = !!voice.voicePill;
+  useLayoutEffect(() => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    let width = composer.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (composer.clientWidth === width) return;
+      width = composer.clientWidth;
+      resizeRef.current();
+    });
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [hasVoicePill]);
 
   const clearSendHold = () => {
     if (sendHoldTimer.current !== undefined) {

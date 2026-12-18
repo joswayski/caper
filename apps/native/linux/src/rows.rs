@@ -2965,6 +2965,15 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets.avatar.set(images, &row.avatar);
     }
     widgets.author.set_label(&row.author);
+    if row.person.is_guest {
+        widgets.author.remove_css_class("clickable");
+        widgets.author.set_cursor_from_name(None);
+        widgets.avatar.root.set_cursor_from_name(None);
+    } else {
+        widgets.author.add_css_class("clickable");
+        widgets.author.set_cursor_from_name(Some("pointer"));
+        widgets.avatar.root.set_cursor_from_name(Some("pointer"));
+    }
     widgets
         .admin
         .set_visible(row.person.admin && !row.person.is_guest);

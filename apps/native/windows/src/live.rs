@@ -5802,6 +5802,21 @@ impl Live {
     }
 
     /// Removes the reply dialog's staged file `k`, cancelling its upload.
+    pub fn drop_activity_reply(&mut self) -> bool {
+        let Some(r) = self.activity_reply.take() else {
+            return false;
+        };
+        if r.editable() {
+            let ids = r
+                .files
+                .iter()
+                .filter_map(|file| file.uploaded_id())
+                .collect();
+            self.cancel_assets(ids);
+        }
+        true
+    }
+
     pub fn remove_activity_file(&mut self, k: usize) {
         let Some(r) = self.activity_reply.as_mut().filter(|r| r.editable()) else {
             return;
@@ -5858,6 +5873,7 @@ impl Live {
             .retry_id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        r.active_client_id = Some(client_id.clone());
         self.worker.send(Command::SendActivity {
             epoch: self.account_epoch,
             item: r.item.clone(),
@@ -6752,8 +6768,20 @@ impl Live {
     /// still be in older history: its read sequence and unread count. Not in
     /// a View original window, which has no divider.
     pub fn unread_snapshot(&self) -> Option<(u64, u64)> {
+        let marked_here = self
+            .marked
+            .as_ref()
+            .is_some_and(|(c, root, _)| root.is_none() && self.channel.as_ref() == Some(c));
+        if self.window.is_some() || self.unread_pending || marked_here {
+            return None;
+        }
+        let oldest_seq = self
+            .timeline
+            .messages()
+            .next()
+            .and_then(|m| m.seq.parse::<u64>().ok());
         self.unread
-            .filter(|_| self.window.is_none() && !self.unread_pending)
+            .filter(|(read, _, _)| oldest_seq.is_none_or(|oldest| oldest > read.saturating_add(1)))
             .map(|(read, _, count)| (read, count))
     }
 
@@ -10601,14 +10629,15 @@ impl Live {
                 send,
                 result,
             } if epoch == self.account_epoch => {
-                let Some(r) = self
-                    .activity_reply
-                    .as_mut()
-                    .filter(|r| r.item.draft_key() == send.person)
-                else {
+                let Some(r) = self.activity_reply.as_mut().filter(|r| {
+                    r.sending
+                        && r.item.draft_key() == send.person
+                        && r.active_client_id.as_deref() == Some(send.client_id.as_str())
+                }) else {
                     return;
                 };
                 r.sending = false;
+                r.active_client_id = None;
                 r.status = None;
                 let share = r.share.take();
                 let gif = share.is_some();

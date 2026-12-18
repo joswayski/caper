@@ -2793,9 +2793,7 @@ export default function Call({
     openPublicRoster,
     voiceless,
     channelJoined,
-    channel?.id,
-    channel?.name,
-    channel?.direct,
+    channel,
     idle,
     actionPending,
     joinBlocked,
@@ -2803,6 +2801,13 @@ export default function Call({
     available,
     voiceChannels,
     account,
+    deviceId,
+    identityName,
+    mediaRoot,
+    space,
+    engaged,
+    signedIn,
+    demo,
   ]);
   const { participantById, remoteMicStreamByParticipant, remoteScreenStreamByParticipant } = useMemo(() => {
     const byId = new Map<string, (typeof state.participants)[number]>();
