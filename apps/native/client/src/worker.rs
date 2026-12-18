@@ -3361,26 +3361,29 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
             // Launch every startup request in parallel, but emit `Event::Restored`
             // as soon as `me` and `spaces` finish so the UI opens the landing
             // conversation without blocking on secondary endpoints.
+            let token_ref = token.as_str();
             std::thread::scope(|scope| {
-                let spaces = scope.spawn(|| api.spaces(&token).map_err(|error| error.to_string()));
+                let spaces =
+                    scope.spawn(|| api.spaces(token_ref).map_err(|error| error.to_string()));
                 let directs = scope.spawn(|| {
-                    api.direct_conversations(&token)
+                    api.direct_conversations(token_ref)
                         .map(|value| value.conversations)
                         .map_err(|error| error.to_string())
                 });
-                let usage = scope.spawn(|| api.asset_usage(&token).ok());
+                let usage = scope.spawn(|| api.asset_usage(token_ref).ok());
                 let klipy = scope.spawn(|| {
-                    api.klipy(&token)
+                    api.klipy(token_ref)
                         .ok()
                         .flatten()
                         .filter(crate::klipy::Config::valid)
                 });
-                let drafts = scope.spawn(|| api.drafts(&token).map_err(|error| error.to_string()));
+                let drafts =
+                    scope.spawn(|| api.drafts(token_ref).map_err(|error| error.to_string()));
                 let scheduled = scope.spawn(|| {
-                    api.scheduled_messages(&token)
+                    api.scheduled_messages(token_ref)
                         .map_err(|error| error.to_string())
                 });
-                let account = api.me(&token);
+                let account = api.me(token_ref);
                 let spaces = spaces.join().expect("spaces request");
                 let result = account
                     .map_err(|error| error.to_string())
@@ -3426,7 +3429,7 @@ fn execute(api: &Api, command: Command, events: &Sender<Event>, host: &impl Host
                     events,
                     host,
                     Event::SignedInScheduled {
-                        token,
+                        token: token.clone(),
                         result: scheduled.join().expect("scheduled request"),
                     },
                 );

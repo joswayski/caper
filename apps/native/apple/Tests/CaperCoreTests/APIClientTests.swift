@@ -1842,8 +1842,8 @@ final class APIClientTests: XCTestCase {
             // Requested beside the account at launch, not a signed-in service.
             case "/api/dms": return (200, Data(#"{"conversations":[]}"#.utf8))
             // Preloaded beside the space list behind the loading screen; logout's
-            // draft and schedule epochs drop their answers.
-            case "/api/drafts", "/api/scheduled-messages", "/api/assets/usage", "/api/klipy":
+            // draft, schedule, and chat-session epochs drop their answers.
+            case "/api/drafts", "/api/scheduled-messages", "/api/assets/usage", "/api/klipy", "/api/chat/session":
                 return (503, Data())
             default:
                 staleServices.fulfill()
