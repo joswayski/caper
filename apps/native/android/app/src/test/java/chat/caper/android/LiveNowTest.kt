@@ -246,11 +246,27 @@ class LiveNowTest {
         val mazu = person("a", "Mazu")
         val sam = person("b", "Sam")
         val jo = person("c", "Jo")
-        assertEquals("In voice", channelVoiceSubRowLabel(emptyList(), isOwnCall = true, selfId = "me"))
-        assertEquals("In voice", channelVoiceSubRowLabel(listOf(me), isOwnCall = true, selfId = "me"))
+        assertEquals("Just you", channelVoiceSubRowLabel(emptyList(), isOwnCall = true, selfId = "me"))
+        assertEquals("Just you", channelVoiceSubRowLabel(listOf(me), isOwnCall = true, selfId = "me"))
         assertEquals("You and Mazu", channelVoiceSubRowLabel(listOf(mazu, me), isOwnCall = true, selfId = "me"))
         assertEquals("You, Mazu and Sam", channelVoiceSubRowLabel(listOf(mazu, sam, me), isOwnCall = true, selfId = "me"))
         assertEquals("You, Mazu and 2 more", channelVoiceSubRowLabel(listOf(mazu, sam, jo, me), isOwnCall = true, selfId = "me"))
         assertEquals("Mazu and Sam", channelVoiceSubRowLabel(listOf(mazu, sam), isOwnCall = false, selfId = "me"))
+    }
+
+    @Test fun `the volume fill bar snaps to 100 near it and otherwise steps by 5`() {
+        assertEquals(0, fillBarValueAt(0f))
+        assertEquals(200, fillBarValueAt(1f))
+        assertEquals(100, fillBarValueAt(0.5f))
+        // Within ±6 of 100 snaps to it.
+        assertEquals(100, fillBarValueAt(0.475f))
+        assertEquals(100, fillBarValueAt(0.525f))
+        assertEquals(90, fillBarValueAt(0.46f))
+        assertEquals(115, fillBarValueAt(0.57f))
+        assertEquals(0, fillBarValueAt(-0.2f))
+        assertEquals(200, fillBarValueAt(1.4f))
+        assertEquals(195, fillBarStep(200, -5))
+        assertEquals(200, fillBarStep(200, 5))
+        assertEquals(0, fillBarStep(0, -5))
     }
 }

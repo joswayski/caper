@@ -131,25 +131,23 @@ import CaperCore
     private let avatar = NativeAvatar()
     private let name = NativeStyle.label("", size: 13)
     private let status = NativeStyle.label("", size: 11)
-    private let volume = NativeStyle.label("", size: 12, bold: true)
     private let note = NativeStyle.label("Only changes what you hear.", size: 10)
     private let audio: NativeButton
     private let muted = NSButton(checkboxWithTitle: "Mute for me", target: nil, action: nil)
-    /// Your own row: the slider is your input volume, with output beneath it.
+    /// Your own row: the bar is your input volume, with output beneath it.
     private var own = false
-    private lazy var slider = NativeVoiceSlider { [weak self] value in
+    private lazy var slider = AppKitVolumeBar(label: "Volume") { [weak self] value in
         guard let self else { return }
         if self.own { self.voice.setInputGain(value) } else { self.voice.setParticipantGain(value, participantID: self.id) }
     }
-    private let output = NativeStyle.label("", size: 12, bold: true)
-    private lazy var outputSlider = NativeVoiceSlider { [weak self] value in self?.voice.setOutputGain(value) }
+    private lazy var outputSlider = AppKitVolumeBar(label: "Output") { [weak self] value in self?.voice.setOutputGain(value) }
     private var expanded = false
-    var preferredHeight: CGFloat { expanded ? (own ? 160 : 156) : 52 }
+    var preferredHeight: CGFloat { expanded ? (own ? 118 : 136) : 52 }
 
     init(voice: VoiceClient, id: String, toggle: @escaping () -> Void) {
         self.voice = voice; self.id = id; audio = NativeButton("Audio ⌄", action: toggle)
         super.init()
-        [avatar, name, status, audio, volume, slider, muted, note, output, outputSlider].forEach { addSubview($0) }
+        [avatar, name, status, audio, slider, muted, note, outputSlider].forEach { addSubview($0) }
         layer?.cornerRadius = CaperTheme.Radius.control
         audio.font = NativeStyle.font(11, bold: true)
         audio.setAccessibilityIdentifier("participant-audio-\(id)")
@@ -176,15 +174,13 @@ import CaperCore
         status.textColor = person.locallyMuted ? NativeStyle.accent : person.speaking ? NativeStyle.voiceSessionGreen : NativeStyle.muted
         status.setAccessibilityIdentifier(person.locallyMuted ? "participant-local-muted-\(id)" : "participant-status-\(id)")
         audio.setAccessibilityLabel(own ? "Your audio settings" : "Audio controls for \(person.name)"); audio.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        [volume, slider].forEach { $0.isHidden = !expanded }
+        slider.isHidden = !expanded
         [muted, note].forEach { $0.isHidden = !expanded || own }
-        [output, outputSlider].forEach { $0.isHidden = !expanded || !own }
-        slider.setAccessibilityLabel(own ? "Input volume" : "\(person.name) volume")
-        slider.setValue(own ? voice.inputGain : voice.participantGains[id] ?? 100)
-        volume.stringValue = "\(own ? "Input" : "User") volume · \(slider.integerValue)%"
-        outputSlider.setAccessibilityLabel("Output volume")
-        outputSlider.setValue(voice.outputGain)
-        output.stringValue = "Output volume · \(outputSlider.integerValue)%"
+        outputSlider.isHidden = !expanded || !own
+        slider.label = own ? "Input" : "Volume"
+        slider.accessibleName = own ? nil : VolumeBar.accessibilityName(label: person.name)
+        slider.value = own ? voice.inputGain : voice.participantGains[id] ?? VolumeBar.neutral
+        outputSlider.value = voice.outputGain
         muted.state = person.locallyMuted ? .on : .off
         layer?.backgroundColor = expanded ? NativeStyle.raised.cgColor : NSColor.clear.cgColor
         needsLayout = true
@@ -195,15 +191,13 @@ import CaperCore
         name.frame = NSRect(x: 48, y: 6, width: bounds.width - 124, height: 20)
         status.frame = NSRect(x: 48, y: 27, width: bounds.width - 56, height: 18)
         audio.frame = NSRect(x: bounds.width - 68, y: 7, width: 60, height: 26)
-        volume.frame = NSRect(x: 48, y: 54, width: bounds.width - 56, height: 20)
-        slider.frame = NSRect(x: 48, y: 76, width: bounds.width - 56, height: 24)
+        slider.frame = NSRect(x: 48, y: 56, width: bounds.width - 56, height: VolumeBar.desktopHeight)
+        outputSlider.frame = NSRect(x: 48, y: 85, width: bounds.width - 56, height: VolumeBar.desktopHeight)
         // A checkbox only tracks its box and label. Do not advertise the blank
         // remainder of the row as part of its activation frame.
         muted.sizeToFit()
-        muted.frame = NSRect(x: 48, y: 106, width: min(bounds.width - 56, muted.frame.width), height: 20)
-        note.frame = NSRect(x: 48, y: 132, width: bounds.width - 56, height: 16)
-        output.frame = NSRect(x: 48, y: 106, width: bounds.width - 56, height: 20)
-        outputSlider.frame = NSRect(x: 48, y: 128, width: bounds.width - 56, height: 24)
+        muted.frame = NSRect(x: 48, y: 88, width: min(bounds.width - 56, muted.frame.width), height: 20)
+        note.frame = NSRect(x: 48, y: 112, width: bounds.width - 56, height: 16)
     }
 }
 
@@ -215,23 +209,21 @@ import CaperCore
     private lazy var devices = AppKitCaperSelect { [weak self] index in
         self?.selectDevice(at: index)
     }
-    private let volume = NativeStyle.label("", size: 12)
     private let error = NativeStyle.label("", size: 11)
     private var deviceIDs: [String] = []
     private var deviceNames: [String] = []
     private var refresh: Task<Void, Never>?
-    private lazy var slider = NativeVoiceSlider { [weak self] value in
+    private lazy var slider = AppKitVolumeBar(label: self.input ? "Input" : "Output") { [weak self] value in
         guard let self else { return }
         if self.input { self.voice.setInputGain(value) } else { self.voice.setOutputGain(value) }
     }
     init(voice: VoiceClient, input: Bool) {
         self.voice = voice; self.input = input
         super.init(NativeStyle.surface)
-        frame.size = NSSize(width: 288, height: 204)
-        [title, devices, volume, slider, error].forEach { addSubview($0) }
+        frame.size = NSSize(width: 288, height: 172)
+        [title, devices, slider, error].forEach { addSubview($0) }
         title.stringValue = input ? "Microphone" : "Audio output"
         devices.setAccessibilityLabel(input ? "Microphone device" : "Output device")
-        slider.setAccessibilityLabel(input ? "Input volume" : "Output volume")
         error.textColor = NativeStyle.error; error.maximumNumberOfLines = 2
         observation.start { [weak self] in self?.render() }
         refresh = Task { [weak voice] in
@@ -248,8 +240,7 @@ import CaperCore
             devices.items = names
         }
         devices.selectedIndex = ids.firstIndex(of: voice.chosenDeviceRow(input: input)) ?? 0
-        slider.setValue(input ? voice.inputGain : voice.outputGain)
-        volume.stringValue = "\(input ? "Input" : "Output") volume · \(slider.integerValue)%"
+        slider.value = input ? voice.inputGain : voice.outputGain
     }
     private func selectDevice(at index: Int) {
         guard deviceIDs.indices.contains(index) else { return }
@@ -262,31 +253,7 @@ import CaperCore
         super.layout()
         title.frame = NSRect(x: 16, y: 16, width: bounds.width - 32, height: 22)
         devices.frame = NSRect(x: 16, y: 46, width: bounds.width - 32, height: 34)
-        volume.frame = NSRect(x: 16, y: 92, width: bounds.width - 32, height: 20)
-        slider.frame = NSRect(x: 16, y: 116, width: bounds.width - 32, height: 28)
-        error.frame = NSRect(x: 16, y: 152, width: bounds.width - 32, height: 36)
+        slider.frame = NSRect(x: 16, y: 92, width: bounds.width - 32, height: VolumeBar.desktopHeight)
+        error.frame = NSRect(x: 16, y: 122, width: bounds.width - 32, height: 36)
     }
-}
-
-/// Bespoke Caper voice gain slider wrapping AppKitCaperSlider with 100% haptic snap.
-@MainActor private final class NativeVoiceSlider: NSView {
-    private let control: AppKitCaperSlider
-    var isEnabled: Bool {
-        get { control.isEnabled }
-        set { control.isEnabled = newValue }
-    }
-    var integerValue: Int { Int(control.value.rounded()) }
-
-    init(changed: @escaping (Int) -> Void) {
-        control = AppKitCaperSlider(value: 100, minValue: 0, maxValue: 200, defaultValue: 100) { next in
-            let value = Int(next.rounded())
-            changed(value)
-        }
-        super.init(frame: .zero)
-        addSubview(control)
-    }
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    override func layout() { super.layout(); control.frame = bounds }
-    func setValue(_ value: Int) { control.value = Double(value) }
-    override func setAccessibilityLabel(_ label: String?) { control.setAccessibilityLabel(label) }
 }

@@ -3060,10 +3060,7 @@ private struct VoiceParticipantsList: View {
     /// The per-person audio controls: they only change what you hear.
     private func audioControls(_ person: CallPerson) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("User volume · \(voice.participantGains[person.id] ?? 100)%")
-                .font(CaperTheme.font(12, weight: .bold))
-            CaperSlider(value: gain(person.id), in: 0...200, step: 1, defaultValue: 100)
-                .accessibilityLabel("\(person.name) volume")
+            VolumeFillBar(label: "Volume", accessibleName: VolumeBar.accessibilityName(label: person.name), value: gain(person.id))
             Toggle("Mute for me", isOn: mutedForMe(person.id))
                 .font(CaperTheme.font(12, weight: .medium))
             Text("Only changes what you hear.").font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
@@ -3071,10 +3068,10 @@ private struct VoiceParticipantsList: View {
         .padding(.leading, 40)
     }
 
-    private func gain(_ id: String) -> Binding<Double> {
+    private func gain(_ id: String) -> Binding<Int> {
         Binding(
-            get: { Double(voice.participantGains[id] ?? 100) },
-            set: { voice.setParticipantGain(Int($0), participantID: id) }
+            get: { voice.participantGains[id] ?? VolumeBar.neutral },
+            set: { voice.setParticipantGain($0, participantID: id) }
         )
     }
 
@@ -3758,13 +3755,9 @@ private struct AccountAudioMenu: View {
             IOSCurrentAudioRoute(voice: voice, input: input)
             if let error { Text(error).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error) }
             if input {
-                Text("Input volume · \(voice.inputGain)%").font(CaperTheme.font(12))
-                CaperSlider(value: Binding(get: { Double(voice.inputGain) }, set: { voice.setInputGain(Int($0)) }), in: 0...200, step: 1, defaultValue: 100)
-                    .accessibilityLabel("Input volume")
+                VolumeFillBar(label: "Input", value: Binding(get: { voice.inputGain }, set: { voice.setInputGain($0) }))
             } else {
-                Text("Output volume · \(voice.outputGain)%").font(CaperTheme.font(12))
-                CaperSlider(value: Binding(get: { Double(voice.outputGain) }, set: { voice.setOutputGain(Int($0)) }), in: 0...200, step: 1, defaultValue: 100)
-                    .accessibilityLabel("Output volume")
+                VolumeFillBar(label: "Output", value: Binding(get: { voice.outputGain }, set: { voice.setOutputGain($0) }))
             }
         }.padding(16).frame(width: 260).background(CaperTheme.surface)
             .presentationCompactAdaptation(.popover)
@@ -10870,20 +10863,14 @@ private struct AudioPreferencesView: View {
     private var microphoneColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
             IOSCurrentAudioRoute(voice: voice, input: true)
-            HStack { Text("Microphone volume"); Spacer(); Text("\(voice.inputGain)%") }.font(CaperTheme.font(12)).monospacedDigit()
-            CaperSlider(value: inputGain, in: 0...200, step: 1, defaultValue: 100)
-                .accessibilityLabel("Test microphone volume")
-                .accessibilityValue("\(voice.inputGain)%")
+            VolumeFillBar(label: "Input", accessibleName: "Test microphone volume", value: inputGain)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var speakerColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
             IOSCurrentAudioRoute(voice: voice, input: false)
-            HStack { Text("Speaker volume"); Spacer(); Text("\(voice.outputGain)%") }.font(CaperTheme.font(12)).monospacedDigit()
-            CaperSlider(value: outputGain, in: 0...200, step: 1, defaultValue: 100)
-                .accessibilityLabel("Test speaker volume")
-                .accessibilityValue("\(voice.outputGain)%")
+            VolumeFillBar(label: "Output", accessibleName: "Test speaker volume", value: outputGain)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -11067,11 +11054,11 @@ private struct AudioPreferencesView: View {
         return []
     }
 
-    private var outputGain: Binding<Double> {
-        Binding(get: { Double(voice.outputGain) }, set: { voice.setOutputGain(Int($0)) })
+    private var outputGain: Binding<Int> {
+        Binding(get: { voice.outputGain }, set: { voice.setOutputGain($0) })
     }
-    private var inputGain: Binding<Double> {
-        Binding(get: { Double(voice.inputGain) }, set: { voice.setInputGain(Int($0)) })
+    private var inputGain: Binding<Int> {
+        Binding(get: { voice.inputGain }, set: { voice.setInputGain($0) })
     }
     private var liveStrength: Binding<Double> {
         Binding(get: { Double(voice.voiceProcessingStrength) }, set: { voice.setVoiceProcessingStrength(Int($0)) })

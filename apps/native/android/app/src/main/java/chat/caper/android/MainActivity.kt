@@ -150,6 +150,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -1547,8 +1548,46 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
     }
     val navGlow = LocalNavGlow.current
     val openChannel: () -> Unit = { viewModel.selectChannel(channel); closeNavigation?.invoke() }
+    // The channel options menu, at the end of the row or of its voice card's title.
+    val options: @Composable RowScope.() -> Unit = {
+        val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
+        val canOpenSettings = spaceBits and (Permission.MANAGE_CHANNELS or Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L
+        if (canInvite || canOpenSettings || notifiable || (channel.joined && !demo)) Box {
+            LabelTooltip("Channel options") {
+                val interactions = remember { MutableInteractionSource() }
+                IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
+            }
+            DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
+                val settingsItem: @Composable () -> Unit = {
+                    if (canInvite && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
+                    if (canOpenSettings) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
+                }
+                val leaveItem: @Composable () -> Unit = {
+                    if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" },
+                        leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) })
+                }
+                if (notifiable) ScopeMenuContent(
+                    channelMenuPage, { channelMenuPage = it }, "channel", settings?.override(channelKey(channel.id)), settings?.inheritedLevel(spaceId),
+                    { viewModel.setChannelNotifications(spaceId, channel.id, it) }, closeChannelMenu,
+                    saving = channelKey(channel.id) in notificationSaving,
+                    spaceMuted = settings?.spaceMuted(spaceId, now) == true, fontSize = 13.sp, before = settingsItem, after = leaveItem,
+                ) else { settingsItem(); leaveItem() }
+            }
+        }
+    }
+    val marks: @Composable RowScope.() -> Unit = {
+        if (unread) Box(Modifier.padding(horizontal = 6.dp).size(6.dp).background(Text, CircleShape).semantics { contentDescription = "Unread activity" })
+        if (ownMute) MutedBell(Modifier.padding(horizontal = 6.dp))
+    }
+    val rowState: SemanticsPropertyReceiver.() -> Unit = {
+        if (selected) this.selected = true
+        listOfNotNull("Private".takeIf { channel.private }, "Muted".takeIf { channelMuted }).joinToString(", ").takeIf { it.isNotEmpty() }?.let { stateDescription = it }
+    }
     Column(Modifier.fillMaxWidth()) {
-        Row(
+        // A live channel is one card in its place (its title row carries the marks and menu); a quiet one is a row.
+        if (kind == RowVoice.QUIET) Row(
             Modifier.fillMaxWidth().height(48.dp).clip(MaterialTheme.shapes.small)
                 .navGlowRowBounds(navGlow, "ch:${channel.id}")
                 .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent),
@@ -1558,76 +1597,39 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
             Row(Modifier.weight(1f).fillMaxHeight().alpha(if (channelMuted) MUTED_ALPHA else 1f)
                 .clickable(onClickLabel = "Preview".takeUnless { channel.joined }, role = Role.Button, onClick = openChannel).padding(start = 9.dp)
                 // The lock icon is decorative: a private channel says so (web: ", private").
-                .semantics {
-                    if (selected) this.selected = true
-                    listOfNotNull("Private".takeIf { channel.private }, "Muted".takeIf { channelMuted }).joinToString(", ").takeIf { it.isNotEmpty() }?.let { stateDescription = it }
-                }, verticalAlignment = Alignment.CenterVertically) {
+                .semantics(properties = rowState), verticalAlignment = Alignment.CenterVertically) {
                 // In a 26dp column like the DM avatars', so a selected or pressed row's wash is about as wide
                 // beside the icon as above and below it, and channel names share the DM names' left edge.
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
                     Icon(if (channel.private) painterResource(R.drawable.lucide_lock_keyhole) else painterResource(R.drawable.lucide_hash), null, Modifier.size(17.dp), tint = if (selected) TerracottaBright else TextMuted)
                 }
                 Spacer(Modifier.width(9.dp)); Text(channel.name, Modifier.weight(1f), color = if (selected) Text else TextMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (unread) Box(Modifier.padding(horizontal = 6.dp).size(6.dp).background(Text, CircleShape).semantics { contentDescription = "Unread activity" })
-                if (ownMute) MutedBell(Modifier.padding(horizontal = 6.dp))
+                marks()
             }
-            // Quiet rows keep their one-tap headphones join; live channels carry presence + Join in their nested sub-row below.
-            if (channelVoice && kind == RowVoice.QUIET) RowVoiceJoin(channel.name, joinAction,
+            // Quiet rows keep their one-tap headphones join; live channels carry presence and Join on their card.
+            if (channelVoice) RowVoiceJoin(channel.name, joinAction,
                 { joinVoice(channel) }) { viewModel.prepareVoiceJoin(channel) }
-            val canInvite = spaceBits.holds(Permission.CREATE_INVITES)
-            val canOpenSettings = spaceBits and (Permission.MANAGE_CHANNELS or Permission.MANAGE_ROLES or Permission.VIEW_SETTINGS) != 0L
-            if (canInvite || canOpenSettings || notifiable || (channel.joined && !demo)) Box {
-                LabelTooltip("Channel options") {
-                    val interactions = remember { MutableInteractionSource() }
-                    IconButton({ channelMenuOpen = true; if (notifiable) viewModel.refreshNotificationSettings() }, Modifier.size(48.dp), interactionSource = interactions) { Icon(painterResource(R.drawable.lucide_ellipsis), "${channel.name} channel menu", Modifier.size(18.dp).iconMotion(IconMotion.More, interactions), tint = TextMuted) }
-                }
-                DropdownMenu(channelMenuOpen, closeChannelMenu, containerColor = SurfaceRaised, shape = PopoverShape, border = BorderStroke(1.dp, Border)) {
-                    val settingsItem: @Composable () -> Unit = {
-                        if (canInvite && !channel.private && !channel.direct) DropdownMenuItem(text = { Text("Invite people…", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.InvitePeople(channel.id)) },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_user_plus) })
-                        if (canOpenSettings) DropdownMenuItem(text = { Text("Channel settings", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.ManageChannel(channel)) },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_settings) })
-                    }
-                    val leaveItem: @Composable () -> Unit = {
-                        if (channel.joined && !demo) DropdownMenuItem(text = { Text("Leave channel", fontSize = 13.sp) }, onClick = { closeChannelMenu(); show(Overlay.LeaveChannel(channel)) }, modifier = Modifier.semantics { contentDescription = "Leave ${channel.name}" },
-                            leadingIcon = { MenuItemIcon(R.drawable.lucide_log_out) })
-                    }
-                    if (notifiable) ScopeMenuContent(
-                        channelMenuPage, { channelMenuPage = it }, "channel", settings?.override(channelKey(channel.id)), settings?.inheritedLevel(spaceId),
-                        { viewModel.setChannelNotifications(spaceId, channel.id, it) }, closeChannelMenu,
-                        saving = channelKey(channel.id) in notificationSaving,
-                        spaceMuted = settings?.spaceMuted(spaceId, now) == true, fontSize = 13.sp, before = settingsItem, after = leaveItem,
-                    ) else { settingsItem(); leaveItem() }
-                }
-            }
+            options()
         }
-        when (kind) {
-            RowVoice.CALL -> ChannelVoiceSubRow(
-                channelName = channel.name,
-                people = people,
-                isOwnCall = true,
-                sessionStartedAt = callStartedAt,
-                voice = voice,
-                account = account,
-                joinAction = null,
-                open = openChannel,
-                join = {},
-                prepare = {},
-            )
-            RowVoice.ROOM -> ChannelVoiceSubRow(
-                channelName = channel.name,
-                people = people,
-                isOwnCall = false,
-                sessionStartedAt = roomStartedAt,
-                voice = null,
-                account = account,
-                joinAction = joinAction,
-                open = openChannel,
-                join = { joinVoice(channel) },
-                prepare = { viewModel.prepareVoiceJoin(channel) },
-            )
-            RowVoice.QUIET -> Unit
-        }
+        else ChannelVoiceCard(
+            channelName = channel.name,
+            people = people,
+            isOwnCall = kind == RowVoice.CALL,
+            sessionStartedAt = if (kind == RowVoice.CALL) callStartedAt else roomStartedAt,
+            voice = voice,
+            account = account,
+            joinAction = joinAction.takeIf { kind == RowVoice.ROOM },
+            open = openChannel,
+            join = { joinVoice(channel) },
+            prepare = { viewModel.prepareVoiceJoin(channel) },
+            isPrivate = channel.private,
+            selected = selected,
+            titleModifier = Modifier.clip(MaterialTheme.shapes.small).navGlowRowBounds(navGlow, "ch:${channel.id}")
+                .background(if (selected && navGlow?.active != true) TerracottaWash else Color.Transparent)
+                .alpha(if (channelMuted) MUTED_ALPHA else 1f).semantics(properties = rowState),
+            titleMarks = marks,
+            titleActions = options,
+        )
         NotificationSaveError(notificationError, Modifier.padding(start = 35.dp)) { viewModel.dismissNotificationError(channelKey(channel.id)) }
     }
 }
@@ -2422,6 +2424,8 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     narrow = narrow,
                     open = { viewModel.openVoiceChannel(voice) { closeNavigation?.invoke() } },
                     leave = leaveVoice,
+                    // Your call's card in the channel list carries its timer and people.
+                    listed = callRowChannelId(state.selectedSpace, voice) != null,
                 )
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Border))
             }
@@ -3177,11 +3181,13 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                 if (inVoice(voice)) VoiceCallStrip(voice, state.account, callSessionStartedAt(state, voice), openNavigation, stripSwipe)
                 else if (voicePeople.isNotEmpty()) VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
                     { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, stripSwipe,
-                    label = if (channel.direct) "${voicePeople.size} in call" else "${voicePeople.size} talking")
+                    label = if (channel.direct) "${voicePeople.size} in call" else "${voicePeople.size} talking",
+                    sessionStartedAt = state.voiceSessionStartedAt[voiceRootKey(demo, channel.id)])
             } else if (callable != null && voicePeople.isNotEmpty() && !activeHere) {
                 // Wider layouts have no row for a DM's call: its Join strip shows here too (in another call, it offers Switch).
                 VoiceJoinStrip(channel.name, voicePeople, voiceJoinAction(state, voice, pendingVoiceJoin, channel),
-                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call")
+                    { joinVoice(channel) }, { viewModel.prepareVoiceJoin(channel) }, label = "${voicePeople.size} in call",
+                    sessionStartedAt = state.voiceSessionStartedAt[voiceRootKey(demo, channel.id)])
             }
             // Shares show above the call's own channel; leaving it stops watching.
             // Watching needs the call's video setup, which comes with its share settings.

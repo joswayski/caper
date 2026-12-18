@@ -3336,31 +3336,155 @@ button.space-header .space-name {
   padding: 14px 22px;
 }
 
-/* B1 · Nested presence sub-row beneath a live channel. */
-.voice-roster {
-  margin: 2px 0 2px 16px;
-  padding: 4px 6px 4px 9px;
-  border-left: 1.5px solid @caper_border;
-  border-radius: 0 8px 8px 0;
+/* A live channel is one card in the list: a 3% wash with a subtle border;
+   your own call's in voice green (amber while it connects). The row around
+   it stays clear, so the card is its own highlight. */
+list.channels > row.live-card,
+list.channels > row.live-card:hover,
+list.channels > row.live-card:selected,
+.sidebar.nav-glow-active list.channels > row.live-card:selected {
+  background: transparent;
+  padding: 0;
 }
 
-.voice-roster.own {
-  border-left-color: @caper_voice_green;
-  background: alpha(@caper_voice_green, 0.07);
+.channel-card {
+  padding: 5px 7px 6px;
+  border-radius: 10px;
+  background: alpha(#ffffff, 0.03);
+  border: 1px solid @caper_border_subtle;
 }
 
-.voice-roster.own.pending {
-  border-left-color: #d8a64f;
-  background: alpha(#d8a64f, 0.075);
+list.channels > row.live-card:hover > .channel-card {
+  background: alpha(#ffffff, 0.045);
 }
 
-.voice-roster.own .room-names {
+.channel-card.own {
+  background: alpha(@caper_voice_green, 0.06);
+  border-color: alpha(@caper_voice_green, 0.34);
+}
+
+.channel-card.pending {
+  background: alpha(#d8a64f, 0.06);
+  border-color: alpha(#d8a64f, 0.34);
+}
+
+.channel-card .voice-timer {
+  color: @caper_text_muted;
+  font-size: 11px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+}
+
+.channel-card.own .voice-timer {
   color: @caper_voice_green;
+}
+
+.channel-card.pending .voice-timer {
+  color: #d8a64f;
+}
+
+.channel-card .room-names {
+  font-size: 11px;
   font-weight: 500;
 }
 
-.voice-roster.own.pending .room-names {
+.channel-card.own .room-names {
+  color: @caper_voice_green;
+}
+
+.channel-card.pending .room-names {
   color: #d8a64f;
+}
+
+/* Your card's faces and names open its people list. */
+.channel-card button.card-people {
+  padding: 2px;
+  margin: -2px;
+  min-height: 0;
+  border-radius: 8px;
+  background: none;
+}
+
+.channel-card button.card-people:hover {
+  background: @caper_surface_hover;
+}
+
+/* The people list (your card's, and the account panel's away from it):
+   each row opens that person's Fill bars under it. */
+.voice-people button.voice-person-button {
+  padding: 0 4px;
+  min-height: 26px;
+  border-radius: 8px;
+  background: none;
+}
+
+.voice-people button.voice-person-button:hover,
+.voice-people button.voice-person-button.open {
+  background: @caper_surface_hover;
+}
+
+.voice-people .voice-person label {
+  color: #d6d7de;
+  font-size: 12px;
+}
+
+.voice-people .person-controls {
+  padding: 4px 0 6px;
+}
+
+.voice-people .person-controls checkbutton {
+  font-size: 12px;
+}
+
+.voice-people button.people-hide {
+  margin: 2px 4px 0;
+  padding: 0;
+  min-height: 0;
+  background: none;
+  color: @caper_text_muted;
+  font-size: 10.5px;
+}
+
+.voice-people button.people-hide:hover {
+  color: @caper_text;
+}
+
+.voice-people .arriving,
+.voice-people.arriving {
+  animation: caper-rise-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The Fill bar volume control (fill_bar.rs): a composer-surface bar with
+   its label and percent inside; the prismatic fill is drawn under them. */
+.fill-bar {
+  min-height: 24px;
+  border-radius: 8px;
+  background: @caper_surface_composer;
+  border: 1px solid @caper_border_subtle;
+}
+
+.fill-bar:focus-visible {
+  outline: 2px solid @caper_link;
+  outline-offset: 2px;
+}
+
+.fill-bar:disabled {
+  opacity: 0.5;
+}
+
+.fill-bar .fill-bar-text {
+  margin: 0 8px;
+}
+
+.fill-bar .fill-bar-label,
+.fill-bar .fill-bar-percent {
+  color: @caper_text;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.fill-bar .fill-bar-percent {
+  font-feature-settings: "tnum";
 }
 
 .voice-person {
@@ -3440,10 +3564,27 @@ button.space-header .space-name {
   color: @caper_text_muted;
 }
 
-.call-card .call-others {
-  margin-top: 2px;
-  padding-top: 4px;
-  border-top: 1px solid @caper_border;
+/* Away from your call's card: who else is there, opening the people list. */
+.call-card button.call-others {
+  margin: 0 -4px;
+  padding: 5px 4px 0;
+  min-height: 0;
+  border-radius: 0;
+  border-top: 1px solid @caper_border_subtle;
+  background: none;
+}
+
+.call-card button.call-others:hover label {
+  color: @caper_text;
+}
+
+.call-card .call-people {
+  padding-top: 2px;
+}
+
+/* With your call's card in view: one slim row, dot, #channel, Share, Leave. */
+.call-card .call-upper.slim {
+  padding: 6px 8px 6px 12px;
 }
 
 .call-card .call-deck {
@@ -3453,8 +3594,8 @@ button.space-header .space-name {
 }
 
 .call-card button.call-toggle {
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 26px;
+  min-height: 26px;
   padding: 0;
   border-radius: 8px;
   background: transparent;
@@ -3466,8 +3607,8 @@ button.space-header .space-name {
 }
 
 .call-card button.call-leave {
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 26px;
+  min-height: 26px;
   padding: 0;
   border-radius: 8px;
   background: alpha(#eb5265, 0.15);
@@ -3686,15 +3827,6 @@ flowboxchild:selected:hover .share-picker-card {
   background: @caper_voice_green;
 }
 
-.participant-live {
-  padding: 1px 6px;
-  border-radius: 999px;
-  color: @caper_surface_conversation;
-  background: @caper_voice_green;
-  font-size: 0.6rem;
-  font-weight: 800;
-}
-
 .share-check {
   padding: 12px 14px;
   border: 1px solid @caper_border;
@@ -3858,12 +3990,6 @@ scale highlight {
   padding: 2px 12px;
 }
 
-.call-card button.voice-person-button {
-  padding: 0 4px;
-  min-height: 0;
-  margin: 0 -4px;
-}
-
 /* Checkbox items (Hide muted channels): web's trailing box, filled with
    the accent and a chalk tick when on. `ui::menu_icons` moves it last. */
 window.caper popover.menu check {
@@ -3944,17 +4070,12 @@ window.caper popover.menu check:checked {
   background: alpha(@caper_voice_off, 0.3);
 }
 
-.voice-roster .voice-timer {
-  color: #4aa86b;
-  font-feature-settings: "tnum";
-  font-weight: 500;
-}
-
-.voice-roster button.room-action {
-  min-height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
-  font-weight: 700;
+.channel-card button.room-action {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* The attachment editor: a blackout stage between a top bar and the tools. */
@@ -4768,40 +4889,29 @@ button.history-button {
   font-size: 12px;
 }
 
-/* Overlapping avatars inside the nested channel voice sub-row. */
+/* Overlapping faces on a live channel's card and the call drawer. */
 .room-faces .avatar {
   border-radius: 9999px;
   box-shadow: 0 0 0 2px @caper_surface_sidebar;
 }
 
-.voice-roster.own .room-faces .avatar {
-  box-shadow: 0 0 0 2px #142219;
+.channel-card.own .room-faces .avatar {
+  box-shadow: 0 0 0 1.5px #142219;
 }
 
-.voice-roster.own .room-faces .speaking > .avatar {
+.channel-card.own .room-faces .speaking > .avatar {
   box-shadow: 0 0 0 2px @caper_voice_green;
 }
 
-/* Others' faces in your call open their audio: bare avatars, not chips. */
-.room-faces button.room-face {
-  padding: 0;
-  min-width: 0;
-  min-height: 0;
-  border: none;
-  border-radius: 999px;
-  background: none;
-  box-shadow: none;
-}
-
 .room-more {
-  min-width: 19px;
-  min-height: 19px;
+  min-width: 18px;
+  min-height: 18px;
   padding: 0 4px;
-  border-radius: 999px;
-  background: @caper_surface_raised;
+  border-radius: 4px;
+  background: @caper_surface_composer;
   color: @caper_text_muted;
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 9px;
+  font-weight: 600;
 }
 
 /* Direct messages: your notes' unread dot. */

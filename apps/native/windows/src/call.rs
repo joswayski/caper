@@ -1,11 +1,17 @@
-//! Voice calls, as in the egui client: a joined channel's row offers Join
-//! (Switch, from a call elsewhere) while it is hovered, and your call's
-//! card sits at the bottom of the sidebar, above the account footer: where
-//! the call is, its state and running time, who is in it, then Mute,
-//! Deafen and an icon-only Disconnect. A failed join or call shows its
+//! Voice calls. A quiet channel's row offers Join (Switch, from a call
+//! elsewhere) while it is hovered; a live channel becomes one card: its row
+//! with the session's shared timer, then faces, who is there and Join. Your
+//! own call's card opens into everyone's list, where a person's row opens
+//! their volume (yours: Input and Output) as Fill bars. Above the account
+//! footer, a slim row names your call with Share and Leave while its card is
+//! listed; otherwise a drawer says where it is, its state and running time,
+//! and who is in it (opening the same list). A failed join or call shows its
 //! error there instead, with a dismiss button. The shared
 //! `caper_client::voice::Voice`, kept in `Live`, runs the call.
+mod layout;
+
 use crate::avatars::{self, Face};
+use crate::fill_bar::{self, value};
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::icons::{self, Icon};
 use crate::live::{CallView, VoiceAction};
@@ -24,13 +30,17 @@ use windows_numerics::Vector2;
 
 /// Redraws levels and their 180ms speaking release while in a call.
 pub const TIMER_CALL: usize = 12;
+/// Steps the live channels' session timers once a second while one shows.
+pub const TIMER_ROOMS: usize = 67;
 const HEADER_H_FIXED: f32 = 50.0;
-const HEADER_BTN: f32 = 28.0;
+/// The slim row naming your call while its card is listed above.
+const SLIM_H: f32 = 38.0;
+/// Share and Leave beside your call's name.
+const HEADER_BTN: f32 = 26.0;
 const PEOPLE_ROW_H: f32 = 32.0;
 const NARROW_DECK_H: f32 = 42.0;
-const PERSON_H: f32 = 36.0;
-const AUDIO_H: f32 = 104.0;
-const PAGE_H: f32 = 26.0;
+/// The most people a card's list shows before Previous and Next.
+const CARD_SLOTS: usize = 8;
 const ERROR_H: f32 = 60.0;
 /// A sharer's row: \u{201c}Maya is sharing\u{201d} with Watch or Stop sharing.
 const SHARE_H: f32 = 34.0;
@@ -79,6 +89,8 @@ pub enum VPart {
     Join(usize),
     /// The card's text: the call, or the error.
     Status,
+    /// Your call's name in the dock: opens its chat.
+    Open,
     Mute,
     Deafen,
     Leave,
@@ -123,6 +135,7 @@ impl VPart {
             Self::StopCheck => 12,
             Self::OwnPreview => 13,
             Self::TogglePreview => 14,
+            Self::Open => 15,
             Self::Screen(k) => 16 + k,
             Self::Join(i) => 32 + i,
             Self::Person(i) => i,   // Separate UIA runtime-id group.
@@ -156,6 +169,8 @@ pub struct People {
     /// Currently armed `TIMER_CALL` period in ms, so `arm_call_timer` skips
     /// redundant `SetTimer`/`KillTimer` syscalls when nothing changed.
     timer_ms: std::cell::Cell<Option<u32>>,
+    /// Whether `TIMER_ROOMS` is set.
+    room_timer: std::cell::Cell<bool>,
 }
 
 /// What the card shows.
@@ -302,14 +317,7 @@ impl App {
 
     fn call_scrub(&mut self, p: VPart, px: f32, done: bool) {
         if let Some((x, _, w, _)) = self.voice_rect(p) {
-            let v = ((px - x - 8.0) / (w - 16.0)).clamp(0.0, 1.0) * 200.0;
-            // Your own volumes draw to 100% as the Audio test's sliders do.
-            let v = if p != VPart::Volume && (v - 100.0).abs() <= 4.0 {
-                100
-            } else {
-                v.round() as u16
-            };
-            self.set_call_slider(p, v, done);
+            self.set_call_slider(p, value::at(px, x, w), done);
         }
     }
 
@@ -325,16 +333,22 @@ impl App {
     ) -> Option<LRESULT> {
         match msg {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN => {
-                if !self.on_call(x, y) {
+                // The drawer, or your call's card in the channel list (a
+                // channel's Join is the sidebar's).
+                let part = self.voice_at(x, y).filter(|p| !matches!(p, VPart::Join(_)));
+                if !self.on_call(x, y) && part.is_none() {
                     self.call_ui.focus = None;
                     self.call_ui.focus_visible = false;
                     return None;
                 }
                 let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
-                if let Some(p) = self.voice_at(x, y) {
+                if let Some(p) = part {
                     self.focus_voice_inner(p, false);
-                    if matches!(p, VPart::Volume | VPart::InputVolume | VPart::OutputVolume) && left
-                    {
+                    let bar = matches!(p, VPart::Volume | VPart::InputVolume | VPart::OutputVolume);
+                    if bar && msg == WM_LBUTTONDBLCLK {
+                        // A double-click puts a volume back to 100%.
+                        self.set_call_slider(p, value::DEFAULT, true);
+                    } else if bar && left {
                         self.call_ui.dragging = Some(p);
                         unsafe {
                             SetCapture(self.hwnd);
@@ -416,12 +430,15 @@ impl App {
                     {
                         self.call_ui.focus_visible = true;
                         let v = self.call_slider(p)?;
-                        let next = match key {
-                            VK_HOME => 0,
-                            VK_END => 200,
-                            VK_LEFT | VK_DOWN => v.saturating_sub(if shift { 10 } else { 1 }),
-                            _ => v.saturating_add(if shift { 10 } else { 1 }).min(200),
-                        };
+                        let next = value::key(
+                            v,
+                            match key {
+                                VK_HOME => value::Key::Home,
+                                VK_END => value::Key::End,
+                                VK_LEFT | VK_DOWN => value::Key::Down,
+                                _ => value::Key::Up,
+                            },
+                        );
                         self.set_call_slider(p, next, true);
                     }
                     VK_RETURN | VK_SPACE => {
@@ -434,144 +451,6 @@ impl App {
             _ => return None,
         }
         Some(LRESULT(0))
-    }
-
-    /// Channel `i`'s nested voice presence sub-row (client DIPs), directly
-    /// under its main channel row while anyone is in voice there.
-    pub fn channel_presence_rect(&self, i: usize) -> Option<Rect> {
-        if !self.channel_live(i) {
-            return None;
-        }
-        let y = self.channel_top(i)?;
-        let (cx, _, cw, _) = self.channel_rect(i);
-        let indent = 16.0;
-        Some((
-            cx + indent,
-            y + CHANNEL_H,
-            (cw - indent).max(1.0),
-            CHANNEL_PRESENCE_H - 2.0,
-        ))
-    }
-
-    /// Draws channel `i`'s nested voice presence sub-row (sidebar-local DIPs):
-    /// a 2px vertical left accent bar (emerald + subtle emerald wash for your
-    /// active call, neutral border otherwise), up to 3 compact 19px avatars
-    /// with speaking rings, a concise label, and a right-aligned Join/Switch
-    /// pill for other live rooms.
-    pub fn draw_channel_presence(&self, g: &Gfx, dc: &ID2D1DeviceContext, i: usize) -> Result<()> {
-        let Some((cx, y, w, h)) = self.channel_presence_rect(i) else {
-            return Ok(());
-        };
-        let Some((live, id)) = self.live.as_ref().zip(self.ids.channels.get(i)) else {
-            return Ok(());
-        };
-        let people = live.voice_people(id);
-        if people.is_empty() {
-            return Ok(());
-        }
-        let x = cx - RAIL_W;
-        let shown = people.len().min(3);
-        let ax = x + 8.0;
-        let ay = y + (h - 19.0) / 2.0;
-        for (k, p) in people.iter().take(shown).enumerate() {
-            face(
-                g,
-                dc,
-                p,
-                (ax + k as f32 * 22.0, ay, 19.0, 19.0),
-                live.voice_speaking(id, p),
-            )?;
-        }
-        let label_x = ax + shown as f32 * 22.0 + 4.0;
-        let mut label_right = x + w - 6.0;
-        if let Some((switching, enabled)) = self.join_action(i) {
-            let (jx, jy, jw, jh) = self.join_rect(i);
-            let jx = jx - RAIL_W;
-            let b = rect(jx, jy, jx + jw, jy + jh);
-            let hover = self.voice_hover == Some(VPart::Join(i)) && enabled;
-            let (fill_hex, fill_alpha) = if hover {
-                (
-                    crate::theme::voice_green(),
-                    if crate::theme::is_light() { 0.20 } else { 0.22 },
-                )
-            } else {
-                call_button_fill(false)
-            };
-            let (b_hex, b_alpha) = if hover {
-                (crate::theme::voice_green(), 0.45)
-            } else {
-                call_tray_border()
-            };
-            fill_round(dc, b, RADIUS_PILL, &g.solid_alpha(fill_hex, fill_alpha)?);
-            stroke_round(dc, b, RADIUS_PILL, &g.solid_alpha(b_hex, b_alpha)?);
-            let caption = if switching { "Switch" } else { "Join" };
-            let l = g.layout(&gfx::wide(caption), &g.formats.direct_note, jw)?;
-            let m = gfx::metrics(&l);
-            let fg = if !enabled {
-                crate::theme::border()
-            } else if hover {
-                crate::theme::voice_green()
-            } else {
-                crate::theme::text()
-            };
-            text::draw(
-                dc,
-                &l,
-                jx + (jw - m.widthIncludingTrailingWhitespace) / 2.0,
-                jy + (jh - m.height) / 2.0,
-                &g.solid(fg)?,
-            );
-            label_right = jx - 6.0;
-        }
-        let own_call = live.voice.state.active_channel() == Some(id.as_str());
-        let own_pending =
-            own_call && matches!(self.voice_card(), Some(Card::Call(ref c)) if c.status.is_some());
-        let summary = if own_call {
-            if people.len() <= 1 {
-                match self.voice_card() {
-                    Some(Card::Call(c)) => match c.status {
-                        Some(s) => s.to_owned(),
-                        None => "In voice".to_owned(),
-                    },
-                    _ => "In voice".to_owned(),
-                }
-            } else {
-                let names: Vec<&str> = people
-                    .iter()
-                    .map(|p| {
-                        if p.id == live.voice.self_id {
-                            "You"
-                        } else {
-                            p.name.as_str()
-                        }
-                    })
-                    .collect();
-                caper_client::voice::room_names(&names)
-            }
-        } else {
-            // Your account in this call on another device: said instead of names.
-            caper_client::voice::room_line(
-                &people,
-                matches!(live.voice_action(id), VoiceAction::Joining),
-            )
-        };
-        let label_w = (label_right - label_x).max(0.0);
-        if label_w >= 16.0 {
-            label(
-                g,
-                dc,
-                &summary,
-                (label_x, y, label_w, h),
-                if own_pending {
-                    VOICE_AMBER
-                } else if own_call {
-                    crate::theme::voice_green()
-                } else {
-                    crate::theme::text_muted()
-                },
-            )?;
-        }
-        Ok(())
     }
 
     /// The drawer's share block and its Share button.
@@ -953,53 +832,254 @@ impl App {
         Ok(())
     }
 
+    /// Up to three overlapping faces from `x`, centred on `cy`, then a
+    /// \u{201c}+N\u{201d} chip for the rest; returns where they end. Speaking
+    /// rings show only for your own call's `channel`.
+    fn draw_stack(
+        &self,
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        people: &[VoiceOccupant],
+        channel: &str,
+        x: f32,
+        cy: f32,
+    ) -> Result<f32> {
+        let Some(live) = &self.live else {
+            return Ok(x);
+        };
+        let (shown, more) = layout::faces(people.len());
+        let size = layout::FACE;
+        let gap = g.solid(crate::theme::surface_sidebar())?;
+        let mut end = x;
+        for (k, p) in people.iter().take(shown).enumerate() {
+            let fx = x + k as f32 * layout::FACE_STEP;
+            let fy = cy - size / 2.0;
+            if k > 0 {
+                // A thin gap of sidebar between overlapping faces.
+                fill_round(
+                    dc,
+                    rect(fx - 1.5, fy - 1.5, fx + size + 1.5, fy + size + 1.5),
+                    size * 0.3 + 1.5,
+                    &gap,
+                );
+            }
+            face(
+                g,
+                dc,
+                p,
+                (fx, fy, size, size),
+                live.voice_speaking(channel, p),
+            )?;
+            end = fx + size;
+        }
+        if more > 0 {
+            let caption = format!("+{more}");
+            let l = g.layout(&gfx::wide(&caption), &g.formats.admin_badge, 60.0)?;
+            fill_bar::tabular(g, &l, caption.len());
+            let m = gfx::metrics(&l);
+            let w = (m.widthIncludingTrailingWhitespace + 8.0).max(size);
+            let cx = end - 3.0;
+            let chip = rect(cx, cy - size / 2.0, cx + w, cy + size / 2.0);
+            fill_round(
+                dc,
+                rect(
+                    chip.left - 1.5,
+                    chip.top - 1.5,
+                    chip.right + 1.5,
+                    chip.bottom + 1.5,
+                ),
+                RADIUS_SMALL + 1.5,
+                &gap,
+            );
+            fill_round(
+                dc,
+                chip,
+                RADIUS_SMALL,
+                &g.solid(crate::theme::surface_composer())?,
+            );
+            text::draw(
+                dc,
+                &l,
+                cx + (w - m.widthIncludingTrailingWhitespace) / 2.0,
+                cy - m.height / 2.0,
+                &g.brushes.muted,
+            );
+            end = cx + w;
+        }
+        Ok(end)
+    }
+
+    /// The people list's rows, an open row's Fill bars, paging and the
+    /// card's Hide, wherever the list is (your call's card or the drawer),
+    /// on a surface whose left edge is `left` client DIPs.
+    fn draw_people_list(&self, g: &Gfx, dc: &ID2D1DeviceContext, left: f32) -> Result<()> {
+        let spots = self.list_spots();
+        let Some(live) = self.live.as_ref().filter(|_| !spots.is_empty()) else {
+            return Ok(());
+        };
+        let people = self.call_list();
+        let channel = live.voice.state.active_channel().unwrap_or_default();
+        let open = self
+            .call_ui
+            .audio
+            .as_deref()
+            .filter(|_| self.call_audio().is_some() || self.call_self_audio());
+        for (p, (x, y, w, h)) in spots {
+            let x = x - left;
+            let hover = self.voice_hover == Some(p);
+            match p {
+                VPart::Person(k) => {
+                    let Some(person) = people.get(k) else {
+                        continue;
+                    };
+                    let own = person.id == live.voice.self_id;
+                    if hover || open == Some(person.id.as_str()) {
+                        fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    face(
+                        g,
+                        dc,
+                        person,
+                        (x + 4.0, y + (h - 18.0) / 2.0, 18.0, 18.0),
+                        live.voice_speaking(channel, person),
+                    )?;
+                    let mut right = x + w - 6.0;
+                    let mid = y + h / 2.0;
+                    if person.muted {
+                        icons::draw(
+                            dc,
+                            Icon::MicOff,
+                            rect(right - 12.0, mid - 6.0, right, mid + 6.0),
+                            crate::theme::voice_off(),
+                            1.0,
+                        );
+                        right -= 18.0;
+                    }
+                    if person.sharing {
+                        icons::draw(
+                            dc,
+                            Icon::ScreenShare,
+                            rect(right - 12.0, mid - 6.0, right, mid + 6.0),
+                            crate::theme::text_muted(),
+                            1.0,
+                        );
+                        right -= 18.0;
+                    }
+                    label(
+                        g,
+                        dc,
+                        if own { "You" } else { person.name.as_str() },
+                        (x + 29.0, y, (right - x - 33.0).max(1.0), h),
+                        crate::theme::text(),
+                    )?;
+                }
+                VPart::Volume | VPart::InputVolume | VPart::OutputVolume => {
+                    let Some(v) = self.call_slider(p) else {
+                        continue;
+                    };
+                    let caption = match p {
+                        VPart::InputVolume => "Input",
+                        VPart::OutputVolume => "Output",
+                        _ => "Volume",
+                    };
+                    let active = self.call_ui.dragging == Some(p)
+                        || (self.call_ui.focus_visible && self.call_ui.focus == Some(p));
+                    fill_bar::draw(g, dc, (x, y, w, h), caption, v, hover, active, true)?;
+                }
+                VPart::LocalMute => {
+                    let Some(playback) = self.call_playback() else {
+                        continue;
+                    };
+                    let mid = y + h / 2.0;
+                    let check = rect(x + 4.0, mid - 7.0, x + 18.0, mid + 7.0);
+                    stroke_round(
+                        dc,
+                        check,
+                        RADIUS_SMALL,
+                        if hover {
+                            &g.brushes.text
+                        } else {
+                            &g.brushes.muted
+                        },
+                    );
+                    if playback.muted {
+                        fill_round(
+                            dc,
+                            rect(x + 7.5, mid - 3.5, x + 14.5, mid + 3.5),
+                            2.0,
+                            &g.brushes.text,
+                        );
+                    }
+                    label(
+                        g,
+                        dc,
+                        "Mute for me",
+                        (x + 26.0, y, (w - 26.0).max(1.0), h),
+                        crate::theme::text(),
+                    )?;
+                }
+                VPart::Previous | VPart::Next => {
+                    if hover && self.voice_enabled(p) {
+                        fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
+                    }
+                    label(
+                        g,
+                        dc,
+                        if p == VPart::Next { "Next" } else { "Previous" },
+                        (x + 8.0, y, (w - 16.0).max(1.0), h),
+                        if self.voice_enabled(p) {
+                            crate::theme::text()
+                        } else {
+                            crate::theme::border()
+                        },
+                    )?;
+                }
+                // The card's Hide.
+                VPart::People => label(
+                    g,
+                    dc,
+                    "Hide",
+                    (x + 4.0, y, (w - 4.0).max(1.0), h),
+                    if hover {
+                        crate::theme::text()
+                    } else {
+                        crate::theme::text_muted()
+                    },
+                )?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The drawer's row of the others in your call (faces and names), which
+    /// opens the people list under it, while your call's card isn't listed.
     fn draw_call_people(&self, g: &Gfx, dc: &ID2D1DeviceContext, left: f32) -> Result<()> {
-        let people = self.call_people();
-        if people.is_empty() {
+        if !self.show_dock_people() {
             return Ok(());
         }
         let Some(live) = &self.live else {
             return Ok(());
         };
-        let local = |p| self.voice_rect(p).map(|(x, y, w, h)| (x - left, y, w, h));
-        let Some((x, y, w, h)) = local(VPart::People) else {
+        let Some((x, y, w, h)) = self.voice_rect(VPart::People) else {
             return Ok(());
         };
+        let x = x - left;
         if self.voice_hover == Some(VPart::People) {
             fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
         }
-        if self.call_ui.open {
-            let heading = format!("{} in voice", people.len() + 1);
-            label(
-                g,
-                dc,
-                &heading,
-                (x + 8.0, y, (w - 30.0).max(1.0), h),
-                crate::theme::text_muted(),
-            )?;
-        } else {
-            let shown = people.len().min(4);
-            for (k, p) in people.iter().take(shown).enumerate() {
-                face(
-                    g,
-                    dc,
-                    p,
-                    (x + 4.0 + k as f32 * 24.0, y + (h - 22.0) / 2.0, 22.0, 22.0),
-                    live.voice
-                        .speaking(&p.id, p.muted, std::time::Instant::now()),
-                )?;
-            }
-            let fx = x + 8.0 + shown as f32 * 24.0;
-            let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
-            let summary = caper_client::voice::room_names(&names);
-            label(
-                g,
-                dc,
-                &summary,
-                (fx, y, (w - (fx - x) - 22.0).max(1.0), h),
-                crate::theme::text(),
-            )?;
-        }
+        let people = self.call_people();
+        let channel = live.voice.state.active_channel().unwrap_or_default();
+        let end = self.draw_stack(g, dc, &people, channel, x + 6.0, y + h / 2.0)?;
+        let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
+        let fx = end + 8.0;
+        label(
+            g,
+            dc,
+            &caper_client::voice::room_names(&names),
+            (fx, y, (x + w - 22.0 - fx).max(1.0), h),
+            crate::theme::text_muted(),
+        )?;
         icons::draw_posed(
             dc,
             Icon::ChevronDown,
@@ -1012,177 +1092,216 @@ impl App {
             crate::theme::text_muted(),
             1.0,
             crate::icon_motion::Pose {
-                turn: if self.call_ui.open { 180.0 } else { 0.0 },
+                turn: if self.list_open() { 180.0 } else { 0.0 },
                 ..Default::default()
             },
             0.5,
         );
-        if !self.call_ui.open {
+        self.draw_people_list(g, dc, left)
+    }
+
+    /// Live channel `i`'s card behind its row (sidebar-local DIPs): a faint
+    /// wash, or voice green (amber while it connects) for your own call.
+    pub fn draw_channel_card_surface(
+        &self,
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        i: usize,
+    ) -> Result<()> {
+        let Some((cx, cy, cw, ch)) = self.channel_card_rect(i) else {
             return Ok(());
+        };
+        let x = cx - RAIL_W;
+        let r = rect(x, cy, x + cw, cy + ch);
+        let light = crate::theme::is_light();
+        let (wash, border) = match self.card_tone(i) {
+            Some(tone) => ((tone, 0.06), (tone, 0.34)),
+            None if light => ((0x0F172A, 0.03), (0x0F172A, 0.05)),
+            None => ((0xFFFFFF, 0.03), (0xFFFFFF, 0.05)),
+        };
+        fill_round(dc, r, RADIUS, &g.solid_alpha(wash.0, wash.1)?);
+        stroke_round(dc, r, RADIUS, &g.solid_alpha(border.0, border.1)?);
+        Ok(())
+    }
+
+    /// Your own call's card colour: voice green, or amber while it joins or
+    /// reconnects; None on anyone else's card.
+    fn card_tone(&self, i: usize) -> Option<u32> {
+        let live = self.live.as_ref()?;
+        let id = self.ids.channels.get(i)?;
+        if live.voice.state.active_channel() != Some(id.as_str()) {
+            return None;
         }
-        for k in self.call_range() {
-            let p = &people[k];
-            let Some((x, y, w, h)) = local(VPart::Person(k)) else {
-                continue;
-            };
-            let own = p.id == live.voice.self_id;
-            let selected = self.call_audio() == Some(&p.id) || (own && self.call_self_audio());
-            if selected || self.voice_hover == Some(VPart::Person(k)) {
-                fill_round(dc, rect(x, y, x + w, y + h), RADIUS_ITEM, &g.brushes.hover);
+        Some(
+            if matches!(self.voice_card(), Some(Card::Call(c)) if c.status.is_some()) {
+                VOICE_AMBER
+            } else {
+                crate::theme::voice_green()
+            },
+        )
+    }
+
+    /// Live channel `i`'s shared session timer, right-aligned before `right`
+    /// on its row (sidebar-local DIPs, row top `y`, `h` tall): voice green on
+    /// your own call's card, muted on others'. Returns the room left of it.
+    pub fn draw_channel_timer(
+        &self,
+        g: &Gfx,
+        dc: &ID2D1DeviceContext,
+        i: usize,
+        right: f32,
+        y: f32,
+        h: f32,
+    ) -> Result<f32> {
+        let Some(started) = self
+            .live
+            .as_ref()
+            .zip(self.ids.channels.get(i))
+            .and_then(|(live, id)| live.voice_started(id))
+        else {
+            return Ok(right);
+        };
+        let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let shown = caper_client::voice::session_duration(started, now);
+        let l = g.layout(&gfx::wide(&shown), &g.formats.direct_note, 120.0)?;
+        fill_bar::tabular(g, &l, shown.len());
+        let m = gfx::metrics(&l);
+        let x = right - m.widthIncludingTrailingWhitespace;
+        text::draw(
+            dc,
+            &l,
+            x,
+            y + (h - m.height) / 2.0,
+            &g.solid(if self.card_tone(i).is_some() {
+                crate::theme::voice_green()
+            } else {
+                crate::theme::text_muted()
+            })?,
+        );
+        Ok(x - 8.0)
+    }
+
+    /// Live channel `i`'s card under its row (sidebar-local DIPs): faces,
+    /// who is there and Join or Switch; or, on your own call's opened card,
+    /// everyone with their volumes.
+    pub fn draw_channel_card(&self, g: &Gfx, dc: &ID2D1DeviceContext, i: usize) -> Result<()> {
+        let (Some(live), Some(id)) = (self.live.as_ref(), self.ids.channels.get(i)) else {
+            return Ok(());
+        };
+        let own = self.card_tone(i).is_some();
+        if own && self.list_open() {
+            self.draw_people_list(g, dc, RAIL_W)?;
+        } else if let Some((rx, ry, rw, rh)) = self.card_row_rect(i) {
+            let x = rx - RAIL_W;
+            let mut right = x + rw;
+            if own && self.voice_hover == Some(VPart::People) {
+                fill_round(
+                    dc,
+                    rect(x, ry, x + rw, ry + rh),
+                    RADIUS_SMALL,
+                    &g.brushes.hover,
+                );
             }
-            let speaking = live
-                .voice
-                .speaking(&p.id, p.muted, std::time::Instant::now());
-            face(
-                g,
-                dc,
-                p,
-                (x + 6.0, y + (h - 24.0) / 2.0, 24.0, 24.0),
-                speaking,
-            )?;
-            let playback = live.voice.playback(&p.id);
-            let status = if p.sharing && own {
-                "Sharing your screen"
-            } else if p.sharing {
-                "Sharing their screen"
-            } else if playback.muted && !own {
-                "Muted for me"
-            } else if p.deafened {
-                "Deafened"
-            } else if p.muted {
-                "Mic muted"
-            } else {
-                ""
-            };
-            let display_name = if own {
-                format!("{} (you)", p.name)
-            } else {
-                p.name.clone()
-            };
-            if status.is_empty() {
-                label(
-                    g,
-                    dc,
-                    &display_name,
-                    (x + 38.0, y, (w - 68.0).max(1.0), h),
-                    crate::theme::text(),
-                )?;
-            } else {
-                label(
-                    g,
-                    dc,
-                    &display_name,
-                    (x + 38.0, y + 2.0, (w - 68.0).max(1.0), 17.0),
-                    crate::theme::text(),
-                )?;
-                label(
-                    g,
-                    dc,
-                    status,
-                    (x + 38.0, y + 18.0, (w - 68.0).max(1.0), 15.0),
-                    crate::theme::text_muted(),
-                )?;
-            }
-            icons::draw(
-                dc,
-                Icon::Volume,
-                rect(
-                    x + w - 24.0,
-                    y + (h - 16.0) / 2.0,
-                    x + w - 8.0,
-                    y + (h + 16.0) / 2.0,
-                ),
-                if selected {
-                    crate::theme::text()
+            if let Some((switching, enabled)) = self.join_action(i) {
+                let (jx, jy, jw, jh) = self.join_rect(i);
+                let jx = jx - RAIL_W;
+                let b = rect(jx, jy, jx + jw, jy + jh);
+                let hover = self.voice_hover == Some(VPart::Join(i)) && enabled;
+                let (fill_hex, fill_alpha) = if hover {
+                    (
+                        crate::theme::voice_green(),
+                        if crate::theme::is_light() { 0.20 } else { 0.22 },
+                    )
                 } else {
-                    crate::theme::text_muted()
-                },
-                1.0,
-            );
-        }
-        for (p, title) in [(VPart::Previous, "Previous"), (VPart::Next, "Next")] {
-            if let Some((x, y, w, h)) = local(p) {
+                    call_button_fill(false)
+                };
+                let (b_hex, b_alpha) = if hover {
+                    (crate::theme::voice_green(), 0.45)
+                } else {
+                    call_tray_border()
+                };
+                fill_round(dc, b, RADIUS_PILL, &g.solid_alpha(fill_hex, fill_alpha)?);
+                stroke_round(dc, b, RADIUS_PILL, &g.solid_alpha(b_hex, b_alpha)?);
+                let caption = if switching { "Switch" } else { "Join" };
+                let l = g.layout(&gfx::wide(caption), &g.formats.direct_note, jw)?;
+                let m = gfx::metrics(&l);
+                let fg = if !enabled {
+                    crate::theme::border()
+                } else if hover {
+                    crate::theme::voice_green()
+                } else {
+                    crate::theme::text()
+                };
+                text::draw(
+                    dc,
+                    &l,
+                    jx + (jw - m.widthIncludingTrailingWhitespace) / 2.0,
+                    jy + (jh - m.height) / 2.0,
+                    &g.solid(fg)?,
+                );
+                right = jx - 6.0;
+            }
+            let people = live.voice_people(id);
+            let people = if own {
+                layout::you_first(people, |p| p.id == live.voice.self_id)
+            } else {
+                people
+            };
+            let end = self.draw_stack(g, dc, &people, id, x + 3.0, ry + rh / 2.0)?;
+            let pending = match self.voice_card() {
+                Some(Card::Call(c)) if own => c.status,
+                _ => None,
+            };
+            let summary = match pending {
+                Some(status) => status.to_owned(),
+                None if own => {
+                    let names: Vec<&str> = people
+                        .iter()
+                        .map(|p| {
+                            if p.id == live.voice.self_id {
+                                "You"
+                            } else {
+                                p.name.as_str()
+                            }
+                        })
+                        .collect();
+                    layout::own_summary(&names, caper_client::voice::room_names)
+                }
+                // Your account in this call on another device: said instead of names.
+                None => caper_client::voice::room_line(
+                    &people,
+                    matches!(live.voice_action(id), VoiceAction::Joining),
+                ),
+            };
+            let sx = end + 6.0;
+            if right - sx >= 16.0 {
                 label(
                     g,
                     dc,
-                    title,
-                    (x + 8.0, y, w - 16.0, h),
-                    if self.voice_enabled(p) {
-                        crate::theme::text()
+                    &summary,
+                    (sx, ry, right - sx, rh),
+                    if pending.is_some() {
+                        VOICE_AMBER
+                    } else if own {
+                        crate::theme::voice_green()
                     } else {
-                        crate::theme::border()
+                        crate::theme::text_muted()
                     },
                 )?;
             }
         }
-        // Someone's volume under their name, or your own two.
-        for p in [VPart::Volume, VPart::InputVolume, VPart::OutputVolume] {
-            if let (Some((x, y, w, _)), Some(value)) = (local(p), self.call_slider(p)) {
-                let name = match p {
-                    VPart::InputVolume => "Input volume",
-                    VPart::OutputVolume => "Output volume",
-                    _ => people
-                        .iter()
-                        .find(|p| Some(p.id.as_str()) == self.call_audio())
-                        .map_or("", |p| p.name.as_str()),
-                };
-                label(g, dc, name, (x, y, w - 44.0, 20.0), crate::theme::text())?;
-                label(
-                    g,
-                    dc,
-                    &format!("{value}%"),
-                    (x + w - 40.0, y, 40.0, 20.0),
-                    crate::theme::text(),
-                )?;
-                let left = x + 8.0;
-                let knob = left + (w - 16.0) * f32::from(value) / 200.0;
-                fill_round(
-                    dc,
-                    rect(left, y + 33.0, x + w - 8.0, y + 37.0),
-                    2.0,
-                    &g.brushes.border,
-                );
-                fill_round(
-                    dc,
-                    rect(left, y + 33.0, knob, y + 37.0),
-                    2.0,
-                    &g.brushes.text,
-                );
-                fill_round(
-                    dc,
-                    rect(knob - 6.0, y + 29.0, knob + 6.0, y + 41.0),
-                    6.0,
-                    &g.brushes.text,
-                );
-            }
-        }
-        if let Some(playback) = self.call_playback()
-            && let Some((x, y, w, h)) = local(VPart::LocalMute)
+        if own
+            && self.call_ui.focus_visible
+            && let Some(p) = self.call_ui.focus.filter(|&p| self.in_card(p))
+            && let Some((x, y, w, h)) = self.voice_rect(p)
         {
-            let check = rect(x, y + 5.0, x + 16.0, y + 21.0);
-            stroke_round(dc, check, RADIUS_SMALL, &g.brushes.text);
-            if playback.muted {
-                fill_round(
-                    dc,
-                    rect(x + 4.0, y + 9.0, x + 12.0, y + 17.0),
-                    2.0,
-                    &g.brushes.text,
-                );
-            }
-            label(
-                g,
+            let x = x - RAIL_W;
+            stroke_round(
                 dc,
-                "Mute for me",
-                (x + 24.0, y, w - 24.0, h),
-                crate::theme::text(),
-            )?;
-            label(
-                g,
-                dc,
-                "Only changes what you hear.",
-                (x, y + h, w, 18.0),
-                crate::theme::text_muted(),
-            )?;
+                rect(x, y, x + w, y + h),
+                RADIUS_ITEM,
+                &g.brushes.terracotta,
+            );
         }
         Ok(())
     }
@@ -1238,8 +1357,14 @@ impl App {
         !(same_id || same_name)
     }
 
+    /// The drawer's top: a slim row naming your call while its card is
+    /// listed above, else where the call is, its state and time.
     fn call_header_h(&self, _call: &CallView) -> f32 {
-        HEADER_H_FIXED
+        if self.call_card().is_some() {
+            SLIM_H
+        } else {
+            HEADER_H_FIXED
+        }
     }
 
     /// The open controls' identity must still belong to this call, and
@@ -1266,19 +1391,76 @@ impl App {
         Some(self.live.as_ref()?.voice.playback(self.call_audio()?))
     }
 
+    /// Everyone in your call, you first: the people list's rows.
+    fn call_list(&self) -> Vec<VoiceOccupant> {
+        let Some(live) = self.live.as_ref().filter(|_| self.c.is_live()) else {
+            return vec![];
+        };
+        if matches!(
+            live.voice.state.phase,
+            caper_client::state::Phase::Joining(_)
+        ) {
+            return vec![];
+        }
+        live.voice
+            .state
+            .active_channel()
+            .map_or_else(Vec::new, |id| {
+                layout::you_first(live.voice_people(id), |p| p.id == live.voice.self_id)
+            })
+    }
+
+    /// Your call's channel `i` while its card is listed in the shown space
+    /// (live channels are never hidden by a collapsed category), so the card
+    /// carries the timer and people and the dock only names the call.
+    pub fn call_card(&self) -> Option<usize> {
+        if !self.navigation_shown() {
+            return None;
+        }
+        let live = self.live.as_ref().filter(|_| self.c.is_live())?;
+        if live.voice.direct {
+            return None;
+        }
+        let active = live.voice.state.active_channel()?;
+        let i = self.ids.channels.iter().position(|id| id == active)?;
+        self.channel_live(i).then_some(i)
+    }
+
+    /// Whether part `p` is drawn on your call's card rather than the drawer.
+    fn in_card(&self, p: VPart) -> bool {
+        matches!(
+            p,
+            VPart::People
+                | VPart::Person(_)
+                | VPart::Volume
+                | VPart::LocalMute
+                | VPart::InputVolume
+                | VPart::OutputVolume
+                | VPart::Previous
+                | VPart::Next
+        ) && self.call_card().is_some()
+    }
+
+    /// Whether the people list shows: on your call's card, or under the
+    /// drawer's row of the others.
+    fn list_open(&self) -> bool {
+        self.call_ui.open
+            && !self.call_list().is_empty()
+            && (self.call_card().is_some() || !self.call_people().is_empty())
+    }
+
     fn call_slots(&self) -> usize {
-        let n = self.call_people().len();
-        if !self.call_ui.open || n == 0 {
+        let n = self.call_list().len();
+        if !self.list_open() {
             return 0;
         }
-        let audio = if self.call_audio().is_some() || self.call_self_audio() {
-            AUDIO_H
+        if self.call_card().is_some() {
+            return n.min(CARD_SLOTS);
+        }
+        let open = if self.call_audio().is_some() || self.call_self_audio() {
+            layout::OPEN_H
         } else {
             0.0
-        };
-        let header_h = match self.voice_card() {
-            Some(Card::Call(c)) => self.call_header_h(&c),
-            _ => HEADER_H_FIXED,
         };
         let deck_h = if self.is_narrow() { NARROW_DECK_H } else { 0.0 };
         let available = self.h
@@ -1286,74 +1468,153 @@ impl App {
             - self.update_dock_h()
             - HEADER_H
             - 24.0
-            - header_h
+            - HEADER_H_FIXED
             - PEOPLE_ROW_H
             - 6.0
-            - PAGE_H
+            - layout::PAGE_H
             - self.share_section_h()
             - deck_h
-            - audio;
-        ((available / PERSON_H).floor().clamp(1.0, 4.0) as usize).min(n)
+            - open;
+        ((available / layout::PERSON_H).floor().clamp(1.0, 6.0) as usize).min(n)
     }
 
     fn call_paged(&self) -> bool {
-        self.call_ui.open && self.call_people().len() > self.call_slots()
+        self.list_open() && self.call_list().len() > self.call_slots()
     }
 
     fn call_range(&self) -> std::ops::Range<usize> {
-        let n = self.call_people().len();
+        let n = self.call_list().len();
         let slots = self.call_slots();
         let start = self.call_ui.start.min(n.saturating_sub(slots));
         start..start + slots
     }
 
-    fn call_extra(&self) -> f32 {
-        if !self.call_ui.open || self.call_people().is_empty() {
+    /// What the people list shows, wherever it is.
+    fn list_spec(&self) -> layout::List {
+        let people = self.call_list();
+        let me = self.live.as_ref().map(|l| l.voice.self_id.as_str());
+        let open = self
+            .call_ui
+            .audio
+            .as_deref()
+            .filter(|_| self.call_audio().is_some() || self.call_self_audio())
+            .and_then(|id| people.iter().position(|p| p.id == id))
+            .map(|k| (k, Some(people[k].id.as_str()) == me));
+        layout::List {
+            range: self.call_range(),
+            open,
+            paged: self.call_paged(),
+            hide: self.call_card().is_some(),
+        }
+    }
+
+    /// The open people list's height; 0 when closed.
+    fn list_h(&self) -> f32 {
+        if self.list_open() {
+            layout::list(&self.list_spec(), 0.0, 0.0, 1.0).1
+        } else {
+            0.0
+        }
+    }
+
+    /// The open people list's parts (client DIPs): rows, an open row's
+    /// controls, paging, and the card's Hide (`People`).
+    fn list_spots(&self) -> Vec<(VPart, Rect)> {
+        if !self.list_open() {
+            return Vec::new();
+        }
+        let (x, y, w) = if let Some(i) = self.call_card() {
+            let Some((cx, cy, cw, _)) = self.channel_card_rect(i) else {
+                return Vec::new();
+            };
+            (
+                cx + layout::INSET,
+                cy + layout::ROW1_H,
+                cw - 2.0 * layout::INSET,
+            )
+        } else {
+            let (Some((dx, dy, dw, _)), Some(Card::Call(call))) =
+                (self.call_rect(), self.voice_card())
+            else {
+                return Vec::new();
+            };
+            (
+                dx + 8.0,
+                dy + self.call_header_h(&call) + PEOPLE_ROW_H + 2.0,
+                dw - 16.0,
+            )
+        };
+        let (spots, _) = layout::list(&self.list_spec(), x, y, w);
+        spots
+            .into_iter()
+            .map(|(slot, r)| {
+                (
+                    match slot {
+                        layout::Slot::Person(k) => VPart::Person(k),
+                        layout::Slot::Input => VPart::InputVolume,
+                        layout::Slot::Output => VPart::OutputVolume,
+                        layout::Slot::Volume => VPart::Volume,
+                        layout::Slot::LocalMute => VPart::LocalMute,
+                        layout::Slot::Previous => VPart::Previous,
+                        layout::Slot::Next => VPart::Next,
+                        layout::Slot::Hide => VPart::People,
+                    },
+                    r,
+                )
+            })
+            .collect()
+    }
+
+    /// How far live channel `i` reaches below its row: its card's second
+    /// row, or (your own call's, opened) everyone in it; 0 while quiet.
+    pub fn channel_extra(&self, i: usize) -> f32 {
+        if !self.channel_live(i) {
             return 0.0;
         }
-        2.0 + self.call_slots() as f32 * PERSON_H
-            + if self.call_paged() { PAGE_H } else { 0.0 }
-            + if self.call_audio().is_some() || self.call_self_audio() {
-                AUDIO_H
-            } else {
-                0.0
-            }
+        let list = (self.call_card() == Some(i) && self.list_open()).then(|| self.list_h());
+        layout::card_pitch(list) - CHANNEL_H
     }
 
-    /// Whether the active voice channel's presence sub-row is already visible
-    /// in the current sidebar, so the dock does not need to repeat the roster
-    /// until the user explicitly opens it to adjust volume or mute.
-    fn call_channel_in_sidebar(&self) -> bool {
-        if !self.navigation_shown() {
-            return false;
+    /// Live channel `i`'s card (client DIPs), from the top of its row; None
+    /// while nobody is in voice there.
+    pub fn channel_card_rect(&self, i: usize) -> Option<Rect> {
+        if !self.channel_live(i) {
+            return None;
         }
-        let Some(active) = self
-            .live
-            .as_ref()
-            .and_then(|l| l.voice.state.active_channel())
-        else {
-            return false;
-        };
-        self.ids
-            .channels
-            .iter()
-            .position(|id| id == active)
-            .is_some_and(|i| self.channel_live(i) && self.channel_shown(i))
+        let top = self.channel_top(i)?;
+        Some((
+            RAIL_W + 12.0,
+            top,
+            self.sidebar_w() - 24.0,
+            CHANNEL_H + self.channel_extra(i) - layout::GAP,
+        ))
     }
 
-    /// Whether the dock shows the participant strip: only when there are other
-    /// people in voice and either the user opened it (e.g. clicked a face in
-    /// the channel sub-row) or the active voice channel is not visible in the
-    /// current sidebar.
+    /// A folded card's second row (client DIPs): faces, who is there, and
+    /// Join or Switch on the right.
+    fn card_row_rect(&self, i: usize) -> Option<Rect> {
+        let (cx, cy, cw, _) = self.channel_card_rect(i)?;
+        Some((
+            cx + layout::INSET,
+            cy + layout::ROW2_Y,
+            cw - 2.0 * layout::INSET,
+            layout::ROW2_H,
+        ))
+    }
+
+    /// Whether the drawer shows the row of the others in your call: only
+    /// while your call's card isn't listed to carry them.
     fn show_dock_people(&self) -> bool {
-        !self.call_people().is_empty() && (self.call_ui.open || !self.call_channel_in_sidebar())
+        self.call_card().is_none() && !self.call_people().is_empty()
     }
 
     fn call_people_h(&self) -> f32 {
         if !self.show_dock_people() {
             0.0
+        } else if self.list_open() {
+            PEOPLE_ROW_H + 4.0 + 2.0 + self.list_h()
         } else {
-            PEOPLE_ROW_H + 4.0 + self.call_extra()
+            PEOPLE_ROW_H + 4.0
         }
     }
 
@@ -1440,14 +1701,14 @@ impl App {
     }
 
     /// Channel `i`'s Join/Switch button (client DIPs): a right-aligned pill
-    /// inside its nested presence sub-row while voice is active there, or the
-    /// hover headphones icon left of its options button when quiet.
+    /// on its card's second row while voice is active there, or the hover
+    /// headphones icon left of its options button when quiet.
     pub fn join_rect(&self, i: usize) -> Rect {
-        if let Some((px, py, pw, ph)) = self.channel_presence_rect(i) {
+        if let Some((px, py, pw, ph)) = self.card_row_rect(i) {
             let switching = self.join_action(i).is_some_and(|(s, _)| s);
             let bw = join_pill_w(switching);
             let bh = 20.0;
-            return (px + pw - bw - 4.0, py + (ph - bh) / 2.0, bw, bh);
+            return (px + pw - bw, py + (ph - bh) / 2.0, bw, bh);
         }
         let (x, y, w, h) = self.channel_rect(i);
         (x + w - 58.0, y + (h - 24.0) / 2.0, 24.0, 24.0)
@@ -1458,20 +1719,23 @@ impl App {
         match self.voice_card() {
             None => Vec::new(),
             Some(Card::Call(call)) => {
-                let mut parts = vec![VPart::Status];
+                let mut parts = Vec::new();
+                let card = self.call_card().is_some();
+                // Your call's card in the channel list comes first: its
+                // faces (which open everyone), or everyone and then Hide.
+                if card && !self.call_list().is_empty() {
+                    if self.list_open() {
+                        parts.extend(self.list_spots().into_iter().map(|(p, _)| p));
+                    } else {
+                        parts.push(VPart::People);
+                    }
+                }
+                // The slim row's name opens the call's chat; the drawer's
+                // text says where the call is.
+                parts.push(if card { VPart::Open } else { VPart::Status });
                 if self.show_dock_people() {
                     parts.push(VPart::People);
-                    if self.call_ui.open {
-                        parts.extend(self.call_range().map(VPart::Person));
-                        if self.call_paged() {
-                            parts.extend([VPart::Previous, VPart::Next]);
-                        }
-                        if self.call_audio().is_some() {
-                            parts.extend([VPart::Volume, VPart::LocalMute]);
-                        } else if self.call_self_audio() {
-                            parts.extend([VPart::InputVolume, VPart::OutputVolume]);
-                        }
-                    }
+                    parts.extend(self.list_spots().into_iter().map(|(p, _)| p));
                 }
                 if call.own_share.is_some() {
                     // Put TogglePreview before OwnPreview so hit-testing hits the eye button first.
@@ -1509,6 +1773,21 @@ impl App {
                 .filter(|_| self.navigation_shown() && self.channel_shown(i))
                 .map(|_| self.join_rect(i));
         }
+        if self.in_card(p) {
+            let i = self.call_card()?;
+            if !self.list_open() {
+                return if p == VPart::People {
+                    self.card_row_rect(i)
+                } else {
+                    None
+                };
+            }
+            return self
+                .list_spots()
+                .into_iter()
+                .find(|(q, _)| *q == p)
+                .map(|(_, r)| r);
+        }
         let card = self.voice_card()?;
         let (x, y, w, h) = self.call_rect()?;
         let Card::Call(call) = card else {
@@ -1519,6 +1798,7 @@ impl App {
             });
         };
         let narrow = self.is_narrow();
+        let slim = self.call_card().is_some();
         let header_h = self.call_header_h(&call);
         let has_people = self.show_dock_people();
         let people_y = y + header_h;
@@ -1551,46 +1831,30 @@ impl App {
         } else {
             ((if share { share_x } else { leave_x }) - 6.0 - (x + 10.0)).max(1.0)
         };
-        let audio_y = people_y
-            + PEOPLE_ROW_H
-            + 2.0
-            + self.call_slots() as f32 * PERSON_H
-            + if self.call_paged() { PAGE_H } else { 0.0 };
         Some(match p {
-            VPart::Status => (x + 10.0, y, status_w, header_h),
-            VPart::People if has_people => (x + 8.0, people_y, w - 16.0, PEOPLE_ROW_H),
-            VPart::Person(k)
-                if has_people && self.call_ui.open && self.call_range().contains(&k) =>
-            {
-                (
-                    x + 8.0,
-                    people_y + PEOPLE_ROW_H + 2.0 + (k - self.call_range().start) as f32 * PERSON_H,
-                    w - 16.0,
-                    PERSON_H,
-                )
-            }
-            VPart::Previous | VPart::Next if has_people && self.call_paged() => (
-                x + 8.0
-                    + if p == VPart::Next {
-                        (w - 16.0) / 2.0
-                    } else {
-                        0.0
-                    },
-                people_y + PEOPLE_ROW_H + 2.0 + self.call_slots() as f32 * PERSON_H,
-                (w - 16.0) / 2.0,
-                PAGE_H,
+            VPart::Status if !slim => (x + 10.0, y, status_w, header_h),
+            // Past the dot, up to Share (or Leave).
+            VPart::Open if slim => (
+                x + 20.0,
+                y + 6.0,
+                (status_w - 10.0).max(1.0),
+                header_h - 12.0,
             ),
-            VPart::Volume if has_people && self.call_ui.open && self.call_audio().is_some() => {
-                (x + 12.0, audio_y + 4.0, w - 24.0, 48.0)
-            }
-            VPart::LocalMute if has_people && self.call_ui.open && self.call_audio().is_some() => {
-                (x + 12.0, audio_y + 56.0, w - 24.0, 26.0)
-            }
-            VPart::InputVolume if has_people && self.call_ui.open && self.call_self_audio() => {
-                (x + 12.0, audio_y + 4.0, w - 24.0, 48.0)
-            }
-            VPart::OutputVolume if has_people && self.call_ui.open && self.call_self_audio() => {
-                (x + 12.0, audio_y + 52.0, w - 24.0, 48.0)
+            VPart::People if has_people => (x + 8.0, people_y, w - 16.0, PEOPLE_ROW_H),
+            VPart::Person(_)
+            | VPart::Previous
+            | VPart::Next
+            | VPart::Volume
+            | VPart::LocalMute
+            | VPart::InputVolume
+            | VPart::OutputVolume
+                if has_people =>
+            {
+                return self
+                    .list_spots()
+                    .into_iter()
+                    .find(|(q, _)| *q == p)
+                    .map(|(_, r)| r);
             }
             VPart::OwnPreview if own_share && !self.call_ui.preview_hidden => {
                 (x + 10.0, shares_block_y + 2.0, w - 20.0, PREVIEW_H - 8.0)
@@ -1656,73 +1920,51 @@ impl App {
         {
             return None;
         }
-        let rows = self.channel_layout().rows;
-        rows.iter()
-            .enumerate()
-            .find(|&(i, top)| {
-                top.is_some_and(|t| {
-                    y >= t
-                        && y < t + CHANNEL_H + CHANNEL_PRESENCE_H
-                        && contains(self.join_rect(i), x, y)
-                        && self.join_action(i).is_some()
-                })
+        // Your call's card: its faces, or everyone and their volumes.
+        if let Some(p) = self
+            .voice_parts()
+            .into_iter()
+            .find(|&p| self.in_card(p) && self.voice_rect(p).is_some_and(|r| contains(r, x, y)))
+        {
+            return Some(p);
+        }
+        (0..self.ids.channels.len())
+            .find(|&i| {
+                self.join_action(i).is_some()
+                    && self.channel_shown(i)
+                    && contains(self.join_rect(i), x, y)
             })
-            .map(|(i, _)| VPart::Join(i))
+            .map(VPart::Join)
     }
 
-    /// A press on your own call's presence sub-row opens the drawer's list:
-    /// a face opens that person's volume (your own, your input and output
-    /// volume), as does the row when only one other person is there, or your
-    /// own when you're alone. Returns whether it handled the press.
-    pub fn open_call_people_at(&mut self, x: f32, y: f32) -> bool {
+    /// A press on your own call's card below its row (a right-click
+    /// anywhere on it) opens everyone in it, with your own volumes open
+    /// while you're alone. Returns whether it handled the press.
+    pub fn open_call_people_at(&mut self, x: f32, y: f32, row_too: bool) -> bool {
         if !self.navigation_shown() || self.on_account_panel(x, y) {
             return false;
         }
-        let Some(live) = self.live.as_ref() else {
-            return false;
-        };
-        let Some(active) = live.voice.state.active_channel() else {
-            return false;
-        };
-        let Some(i) = self.ids.channels.iter().position(|id| id == active) else {
-            return false;
-        };
-        let Some((cx, _, _, _)) = self
-            .channel_presence_rect(i)
-            .filter(|&r| self.channel_shown(i) && contains(r, x, y))
+        let Some((cx, cy, cw, ch)) = self.call_card().and_then(|i| self.channel_card_rect(i))
         else {
             return false;
         };
-        let people = self.call_people();
+        let top = if row_too { cy } else { cy + CHANNEL_H - 2.0 };
+        if !contains((cx, top, cw, cy + ch - top), x, y) {
+            return false;
+        }
+        let people = self.call_list();
         if people.is_empty() {
             return false;
         }
-        let me = &live.voice.self_id;
-        let others: Vec<&VoiceOccupant> = people.iter().filter(|p| &p.id != me).collect();
-        // The faces as `draw_channel_presence` lays them out: 19px, 22px apart.
-        let face = ((x - cx - 8.0) / 22.0).floor();
-        let pressed = if (0.0..3.0).contains(&face) && x - cx - 8.0 - face * 22.0 <= 19.0 {
-            live.voice_people(active)
-                .into_iter()
-                .nth(face as usize)
-                .map(|p| p.id)
-        } else {
-            None
-        };
-        let audio = pressed.or_else(|| match others.as_slice() {
-            [] => Some(me.clone()),
-            [one] => Some(one.id.clone()),
-            _ => None,
-        });
-        if let Some(k) = audio
-            .as_ref()
-            .and_then(|id| people.iter().position(|p| &p.id == id))
-        {
-            self.call_ui.start = k;
+        if !self.call_ui.open {
+            self.call_ui.open = true;
+            self.call_ui.start = 0;
+            self.call_ui.audio = match people.as_slice() {
+                [you] => Some(you.id.clone()),
+                _ => None,
+            };
+            self.voice_changed();
         }
-        self.call_ui.open = true;
-        self.call_ui.audio = audio;
-        self.voice_changed();
         true
     }
 
@@ -1734,7 +1976,7 @@ impl App {
     pub fn voice_enabled(&self, p: VPart) -> bool {
         match p {
             VPart::Join(i) => self.join_action(i).is_some_and(|(_, on)| on),
-            VPart::Person(k) => self.call_people().get(k).is_some(),
+            VPart::Person(k) => self.call_list().get(k).is_some(),
             VPart::Volume | VPart::LocalMute => self.call_audio().is_some(),
             VPart::InputVolume | VPart::OutputVolume => self.call_self_audio(),
             VPart::Share => matches!(
@@ -1742,7 +1984,7 @@ impl App {
                 Some(Card::Call(call)) if call.share == Some(true) || !call.shares_full
             ),
             VPart::Previous => self.call_range().start > 0,
-            VPart::Next => self.call_range().end < self.call_people().len(),
+            VPart::Next => self.call_range().end < self.call_list().len(),
             // Without Speak the microphone stays muted.
             VPart::Mute => !self.live.as_ref().is_some_and(|l| l.speech_denied()),
             _ => true,
@@ -1795,11 +2037,12 @@ impl App {
             VPart::Deafen => "Deafen audio".into(),
             VPart::Leave => "Disconnect".into(),
             VPart::Dismiss => "Dismiss voice error".into(),
+            VPart::Open => call.map_or_else(String::new, |c| format!("Open {}", c.channel)),
             VPart::People => format!(
                 "{} call participants",
                 if self.call_ui.open { "Hide" } else { "Show" }
             ),
-            VPart::Person(k) => self.call_people().get(k).map_or_else(String::new, |p| {
+            VPart::Person(k) => self.call_list().get(k).map_or_else(String::new, |p| {
                 let live = self.live.as_ref().unwrap();
                 let speaking = live
                     .voice
@@ -1825,14 +2068,11 @@ impl App {
                     .into_iter()
                     .find(|p| Some(p.id.as_str()) == self.call_audio())
                     .map_or_else(String::new, |p| p.name);
-                format!(
-                    "{}: {name}",
-                    if p == VPart::Volume {
-                        "User volume"
-                    } else {
-                        "Mute for me"
-                    }
-                )
+                if p == VPart::Volume {
+                    value::accessible_name(&name)
+                } else {
+                    format!("Mute for me: {name}")
+                }
             }
             VPart::InputVolume => "Input volume".into(),
             VPart::OutputVolume => "Output volume".into(),
@@ -1880,7 +2120,7 @@ impl App {
                 }
             }
             VPart::Person(k) => {
-                if let Some(person) = self.call_people().get(k) {
+                if let Some(person) = self.call_list().get(k) {
                     self.call_ui.audio = (self.call_ui.audio.as_deref() != Some(&person.id))
                         .then(|| person.id.clone());
                 }
@@ -1908,6 +2148,13 @@ impl App {
             VPart::TogglePreview => {
                 self.call_ui.preview_hidden = !self.call_ui.preview_hidden;
                 self.voice_changed();
+                return;
+            }
+            // Your call's chat, listed in the space shown.
+            VPart::Open => {
+                if let Some(i) = self.call_card() {
+                    self.select_channel(i);
+                }
                 return;
             }
             _ => {}
@@ -1965,6 +2212,7 @@ impl App {
             self.call_ui = People {
                 generation,
                 timer_ms: std::cell::Cell::new(timer_ms),
+                room_timer: self.call_ui.room_timer.clone(),
                 ..Default::default()
             };
         }
@@ -1972,7 +2220,7 @@ impl App {
             self.call_ui.preview_bitmap = None;
             self.call_ui.preview_popout = false;
         }
-        if self.call_people().is_empty() {
+        if self.call_list().is_empty() {
             self.call_ui.open = false;
             self.call_ui.audio = None;
             self.call_ui.dragging = None;
@@ -2038,6 +2286,7 @@ impl App {
         let visible = calling
             && unsafe { !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() };
         let desired = visible.then_some(if live_preview { 33 } else { 1_000 });
+        self.arm_room_timer();
         if self.call_ui.timer_ms.get() == desired {
             return;
         }
@@ -2049,6 +2298,60 @@ impl App {
             }
         }
         self.call_ui.timer_ms.set(desired);
+    }
+
+    /// Whether a listed channel's card, or a narrow chat's voice strip,
+    /// shows a running session timer.
+    fn rooms_timed(&self) -> bool {
+        let Some(live) = &self.live else {
+            return false;
+        };
+        let strip = self.is_narrow()
+            && !self.browsing()
+            && self.c.direct.is_none()
+            && self
+                .ids
+                .channels
+                .get(self.c.channel)
+                .is_some_and(|id| live.voice_started(id).is_some());
+        strip
+            || (self.navigation_shown()
+                && self.ids.channels.iter().enumerate().any(|(i, id)| {
+                    self.channel_live(i)
+                        && self.channel_shown(i)
+                        && live.voice_started(id).is_some()
+                }))
+    }
+
+    /// The cards' timers step once a second, only while one shows and the
+    /// window is visible and not minimized.
+    pub fn arm_room_timer(&self) {
+        let want = self.rooms_timed()
+            && unsafe { !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() };
+        if want == self.call_ui.room_timer.get() {
+            return;
+        }
+        self.call_ui.room_timer.set(want);
+        unsafe {
+            if want {
+                SetTimer(Some(self.hwnd), TIMER_ROOMS, 1_000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ROOMS);
+            }
+        }
+    }
+
+    /// The cards' one-second step.
+    pub fn room_tick(&mut self) {
+        if self.rooms_timed()
+            && unsafe { !IsIconic(self.hwnd).as_bool() && IsWindowVisible(self.hwnd).as_bool() }
+        {
+            self.dirty.sidebar = true;
+            self.dirty.narrow |= self.is_narrow();
+            self.need = true;
+        } else {
+            self.arm_room_timer();
+        }
     }
 
     /// The 80 ms step: the sidebar redraws only when the drawer's clock or
@@ -2430,6 +2733,68 @@ impl App {
                     }
                 }
 
+                // While your call's card is listed: a dot and its name, which
+                // opens its chat; the card carries the time and people.
+                if let Some((nx, ny, nw, nh)) = local(VPart::Open) {
+                    let mid = ny + nh / 2.0;
+                    unsafe {
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    X: x + 13.0,
+                                    Y: mid,
+                                },
+                                radiusX: 3.0,
+                                radiusY: 3.0,
+                            },
+                            &g.solid(if pending {
+                                VOICE_AMBER
+                            } else {
+                                crate::theme::voice_green()
+                            })?,
+                        );
+                    }
+                    let hover = self.voice_hover == Some(VPart::Open);
+                    if hover {
+                        fill_round(
+                            dc,
+                            rect(nx - 4.0, ny, nx + nw, ny + nh),
+                            RADIUS_ITEM,
+                            &g.brushes.hover,
+                        );
+                    }
+                    let nl = g.layout(
+                        &gfx::wide(&call.channel),
+                        &g.formats.direct_unread,
+                        nw.max(1.0),
+                    )?;
+                    unsafe {
+                        nl.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                        let ellipsis = g
+                            .dwrite
+                            .CreateEllipsisTrimmingSign(&g.formats.direct_unread)?;
+                        nl.SetTrimming(
+                            &DWRITE_TRIMMING {
+                                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                                delimiter: 0,
+                                delimiterCount: 0,
+                            },
+                            &ellipsis,
+                        )?;
+                    }
+                    crate::emoji::apply(&nl, &call.channel, 13.0, 1.0)?;
+                    let nm = gfx::metrics(&nl);
+                    unsafe {
+                        dc.PushAxisAlignedClip(
+                            &rect(nx, ny, nx + nw, ny + nh),
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        );
+                    }
+                    text::draw(dc, &nl, nx, mid - nm.height / 2.0, &g.brushes.text);
+                    unsafe {
+                        dc.PopAxisAlignedClip();
+                    }
+                }
                 self.draw_call_people(g, dc, left)?;
                 if narrow {
                     let deck_y = cy + ch - NARROW_DECK_H;
@@ -2556,7 +2921,7 @@ impl App {
             }
         }
         if self.call_ui.focus_visible
-            && let Some(p) = self.call_ui.focus
+            && let Some(p) = self.call_ui.focus.filter(|&p| !self.in_card(p))
             && !self.composer.focused
             && !self.thread.as_ref().is_some_and(|t| t.composer.focused)
             && let Some((x, y, w, h)) = local(p)

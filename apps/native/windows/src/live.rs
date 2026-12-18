@@ -6158,6 +6158,21 @@ impl Live {
             .collect()
     }
 
+    /// When channel `id`'s voice session started (ms since the epoch), for
+    /// its card's shared timer: your call's clock once it is connected, else
+    /// the gateway's for anyone else's room. None while you are joining.
+    pub fn voice_started(&self, id: &str) -> Option<u64> {
+        if self.own_call(id) {
+            return self
+                .voice
+                .session_started_at
+                .filter(|_| matches!(self.voice.state.phase, Phase::Connected(_)));
+        }
+        self.rosters
+            .get(id)
+            .and_then(|(people, started)| started.filter(|_| !people.is_empty()))
+    }
+
     pub fn voice_speaking(&self, channel: &str, p: &core::VoiceOccupant) -> bool {
         self.own_call(channel) && self.voice.speaking(&p.id, p.muted, Instant::now())
     }

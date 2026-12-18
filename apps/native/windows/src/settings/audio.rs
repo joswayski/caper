@@ -7,6 +7,7 @@
 //! `"audio-preferences-v1"`, and only against the production server, as Launch
 //! at login.
 use super::{Builder, Item, Page, SPart, Settings, Style, Tab, launch_allowed};
+use crate::fill_bar::value;
 use crate::gfx::{self, Gfx, fill_round, rect, stroke_round};
 use crate::overlay::Rect;
 use crate::{App, text};
@@ -348,15 +349,22 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// A slider: a volume is a Fill bar carrying its own label and percent;
+    /// Voice enhancement keeps its label row over a track.
     pub(super) fn slider_in(&mut self, part: SPart, label: &str, x: f32, w: f32) {
+        let h = if part.is_volume() {
+            crate::fill_bar::HEIGHT
+        } else {
+            SLIDER_H
+        };
         self.items.push(Item {
             part,
-            rect: (x, self.y, w, SLIDER_H),
+            rect: (x, self.y, w, h),
             text: label.into(),
             style: Style::Label,
             face: None,
         });
-        self.y += SLIDER_H;
+        self.y += h;
     }
 
     /// A line of text at `rect` (body-local), outside the stack.
@@ -596,6 +604,10 @@ impl Settings {
     pub fn gauge_at(&self, part: SPart, px: f32) -> Option<u16> {
         let (x, _, w, _) = self.part_rect(part)?;
         let (_, max, home) = self.gauge(part)?;
+        // A volume's whole bar is its track: steps of 5, drawn to 100%.
+        if part.is_volume() {
+            return Some(value::at(px, x, w));
+        }
         let (left, right) = track(x, w);
         let max = f32::from(max);
         let v = ((px - left) / (right - left)).clamp(0.0, 1.0) * max;
@@ -617,6 +629,20 @@ impl Settings {
             return Ok(());
         };
         let enabled = self.enabled(item.part);
+        if item.part.is_volume() {
+            let active = self.pressed == Some(item.part)
+                || (self.focus == Some(item.part) && !self.pointer_focus);
+            return crate::fill_bar::draw(
+                g,
+                dc,
+                (x, y, w, crate::fill_bar::HEIGHT),
+                &item.text,
+                value,
+                self.hover == Some(item.part),
+                active,
+                enabled,
+            );
+        }
         let lit = enabled && (self.hover == Some(item.part) || self.pressed == Some(item.part));
         let label = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, w * 0.7)?;
         let brush = if enabled {

@@ -151,7 +151,9 @@ pub fn set_expanded(widget: &gtk::Widget, open: bool) {
     apply_accessibility(widget, &format!("<state name=\"expanded\">{open}</state>"));
 }
 
-fn apply_accessibility(widget: &gtk::Widget, inner: &str) {
+/// Applies accessible properties or states (`inner`, a template's
+/// `<accessibility>` contents) to an existing widget.
+pub fn apply_accessibility(widget: &gtk::Widget, inner: &str) {
     let class = widget.type_();
     let parent = class.parent().unwrap_or(gtk::Widget::static_type());
     let xml = format!(
@@ -1021,6 +1023,8 @@ pub struct App {
     /// `render_voice` toggles in place: the avatar, its person and muted.
     speaking_rings: RefCell<Vec<(gtk::Widget, String, bool)>>,
     voice_timer: RefCell<Option<gtk::Label>>,
+    /// Which of your call's people lists are open, and whose volume.
+    voice_lists: RefCell<call::VoiceLists>,
     /// Screen shares above the call's conversation (`screens`).
     screens: RefCell<screens::Screens>,
     audio: RefCell<Option<audio::AudioDialog>>,
@@ -1245,6 +1249,7 @@ pub fn start(
         rendered_card: RefCell::default(),
         speaking_rings: RefCell::default(),
         voice_timer: RefCell::default(),
+        voice_lists: RefCell::default(),
         screens: RefCell::default(),
         audio: RefCell::default(),
         room_timers: RefCell::default(),
@@ -9731,14 +9736,27 @@ impl App {
                         .copied()
                         .unwrap_or_default();
                     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    let (own_call, pending_call) = roster
+                        .as_ref()
+                        .map_or((false, false), |card| (card.own, card.pending));
                     line.append(&self.images.icon_image(
                         if channel.private {
                             Icon::Lock
                         } else {
                             Icon::Hash
                         },
-                        // As desktop: the open channel's mark is terracotta.
-                        if open { "#db6849" } else { "#b9bcbe" },
+                        // Your call's mark is voice green (amber while it
+                        // connects); as desktop, the open channel's is
+                        // terracotta.
+                        if pending_call {
+                            "#d8a64f"
+                        } else if own_call {
+                            "#4cc970"
+                        } else if open {
+                            "#db6849"
+                        } else {
+                            "#b9bcbe"
+                        },
                         14,
                     ));
                     let name = label(&channel.name, &[]);
@@ -9776,11 +9794,15 @@ impl App {
                             spoken.push("mentions you".into());
                         }
                     }
-                    if let Some((_, people, _)) = &roster {
-                        spoken.push(format!("{people} in voice"));
+                    if let Some(card) = &roster {
+                        spoken.push(format!("{} in voice", card.people));
                     }
-                    // Live channels put their presence and Join/Switch in the nested
-                    // sub-row below; quiet rows keep the headphones shortcut.
+                    // A live channel is one card: its session timer ends this
+                    // first row, and its faces, names and Join/Switch follow
+                    // below; quiet rows keep the headphones shortcut.
+                    if let Some(timer) = roster.as_ref().and_then(|card| card.timer.as_ref()) {
+                        line.append(timer);
+                    }
                     if roster.is_none()
                         && channel.joined
                         && let Some(join) = self.row_join(&state, &channel.id, &channel.name)
@@ -9797,11 +9819,18 @@ impl App {
                     self.scope_menu_on(&line, scope);
                     let row: gtk::ListBoxRow = named("GtkListBoxRow", &spoken.join(", "));
                     match roster {
-                        Some((roster, _, _)) => {
-                            let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                            entry.add_css_class("channel-live");
+                        Some(card) => {
+                            let entry = gtk::Box::new(gtk::Orientation::Vertical, 5);
+                            entry.add_css_class("channel-card");
+                            if card.own {
+                                entry.add_css_class("own");
+                            }
+                            if card.pending {
+                                entry.add_css_class("pending");
+                            }
                             entry.append(&line);
-                            entry.append(&roster);
+                            entry.append(&card.body);
+                            row.add_css_class("live-card");
                             row.set_child(Some(&entry));
                         }
                         None => row.set_child(Some(&line)),

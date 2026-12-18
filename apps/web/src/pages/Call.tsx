@@ -66,7 +66,7 @@ import type { ChatAuthor, GeneralChatHistory } from "../chat/types";
 import { getVoiceSendOnStop, setVoiceSendOnStop, subscribeVoiceSendOnStop } from "../chat/voice.ts";
 import type { MentionCandidate } from "../chat/mentions";
 import type { Space } from "../spaces/client";
-import Slider from "../components/Slider";
+import VolumeBar from "../components/VolumeBar";
 import PresenceDot from "../components/PresenceDot";
 import Avatar, { type AvatarPerson } from "../components/Avatar";
 import Tooltip from "../components/Tooltip";
@@ -203,11 +203,12 @@ function getSessionClockSnapshot() {
   return sessionClockNow;
 }
 
-function VoiceSessionTimer({ startedAt }: { startedAt: number }) {
+function VoiceSessionTimer({ startedAt, muted }: { startedAt: number; muted?: boolean }) {
   const now = useSyncExternalStore(subscribeSessionClock, getSessionClockSnapshot, getSessionClockSnapshot);
   return (
     <span
       className="voice-session-timer"
+      data-muted={muted ? "" : undefined}
       role="timer"
       aria-live="off"
       aria-label="Voice session duration"
@@ -1161,6 +1162,8 @@ export default function Call({
   // Your call card's full list of people (with per-person audio), opened by a
   // right-click or long press on its faces; a plain press opens the call's chat.
   const [everyoneOpen, setEveryoneOpen] = useState(false);
+  // Your call's card lists everyone inline, each with their volume under their name.
+  const [cardExpanded, setCardExpanded] = useState(false);
   const everyoneRef = useRef<HTMLDivElement>(null);
   const [publicParticipants, setPublicParticipants] = useState<Record<string, PublicPresence>>({});
   const [channelRosters, setChannelRosters] = useState<Record<string, PublicPresence>>({});
@@ -1353,7 +1356,10 @@ export default function Call({
     };
   }, [everyoneOpen, volumeParticipant]);
   useEffect(() => {
-    if (idle) setEveryoneOpen(false);
+    if (idle) {
+      setEveryoneOpen(false);
+      setCardExpanded(false);
+    }
   }, [idle]);
 
   useEffect(() => {
@@ -2040,9 +2046,12 @@ export default function Call({
     person.id === state.selfId
       ? !!state.screenShare?.published
       : !!person.sharing || !!person.tracks?.some((track) => track.kind === "screen");
-  const renderRoster = (people: typeof roster, own: boolean, label: string) => (
+  const renderRoster = (people: typeof roster, own: boolean, label: string, inline = false) => (
     <ul
-      className={own && volumeParticipant ? "volume-menu-open" : undefined}
+      className={
+        [inline && "channel-people", own && volumeParticipant && "volume-menu-open"].filter(Boolean).join(" ") ||
+        undefined
+      }
       aria-label={`People in voice in ${label}`}
     >
       {people.map((participant) => {
@@ -2092,7 +2101,12 @@ export default function Call({
                     {participantName}
                     {self ? " (you)" : ""}
                   </strong>
-                  {isSharing(participant) && <span className="participant-live">Live</span>}
+                  {isSharing(participant) && (
+                    <span className="participant-status participant-sharing" title="Sharing their screen">
+                      <ScreenShare aria-hidden="true" />
+                      <span className="sr-only">Sharing their screen</span>
+                    </span>
+                  )}
                   {participantStatus && (
                     <span className="participant-status" title={participantStatus}>
                       {participantListening ? (
@@ -2129,53 +2143,33 @@ export default function Call({
             )}
             {own && self && volumeParticipant === participant.id && (
               <div
-                ref={placeVolumeMenu}
-                className="participant-volume"
-                popover="manual"
+                ref={inline ? undefined : placeVolumeMenu}
+                className={`participant-volume${inline ? " participant-volume-inline" : ""}`}
+                popover={inline ? undefined : "manual"}
                 role="group"
                 aria-label="Your audio settings"
               >
-                <div>
-                  <strong>Input volume</strong>
-                  <output>{state.inputVolume}%</output>
-                </div>
-                <Slider
-                  label="Input volume"
+                <VolumeBar
+                  label="Input"
+                  name="Input volume"
                   value={state.inputVolume}
-                  max={200}
-                  defaultValue={100}
                   onChange={(value) => clientRef.current?.setInputVolume(value)}
                 />
-                <div>
-                  <strong>Output volume</strong>
-                  <output>{outputVolume}%</output>
-                </div>
-                <Slider
-                  label="Output volume"
-                  value={outputVolume}
-                  max={200}
-                  defaultValue={100}
-                  onChange={setOutputVolume}
-                />
+                <VolumeBar label="Output" name="Output volume" value={outputVolume} onChange={setOutputVolume} />
               </div>
             )}
             {own && !self && volumeParticipant === participant.id && (
               <div
-                ref={placeVolumeMenu}
-                className="participant-volume"
-                popover="manual"
+                ref={inline ? undefined : placeVolumeMenu}
+                className={`participant-volume${inline ? " participant-volume-inline" : ""}`}
+                popover={inline ? undefined : "manual"}
                 role="group"
                 aria-label={`${participant.name} local audio settings`}
               >
-                <div>
-                  <strong>User volume</strong>
-                  <output>{participantVolumes[participant.id] ?? 100}%</output>
-                </div>
-                <Slider
-                  label={`${participant.name} volume`}
+                <VolumeBar
+                  label="Volume"
+                  name={`${participant.name} volume`}
                   value={participantVolumes[participant.id] ?? 100}
-                  max={200}
-                  defaultValue={100}
                   onChange={(value) => setParticipantVolumes((current) => ({ ...current, [participant.id]: value }))}
                 />
                 <label className="participant-mute">
@@ -2246,9 +2240,13 @@ export default function Call({
       id: channelId,
       name: channelLabel(channelId),
     };
+    const joiningHere = isOwnCall && state.phase === "joining";
+    const timer = joiningHere
+      ? connectingSignal
+      : startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted={!isOwnCall} />;
     if (isOwnCall) {
       return {
-        live: null,
+        live: timer,
         join: null,
         card: "call",
         frame: (line: ReactNode) => channelSubRow(item, people, startedAt, true, line),
@@ -2256,7 +2254,7 @@ export default function Call({
     }
     if (people.length > 0) {
       return {
-        live: null,
+        live: timer,
         join: null,
         card: "room",
         frame: (line: ReactNode) => channelSubRow(item, people, startedAt, false, line),
@@ -2541,7 +2539,17 @@ export default function Call({
   const openEveryone = (personId?: string) => {
     const { own } = callPeople();
     if (!own) return;
+    setCardExpanded(false);
     setEveryoneOpen(true);
+    setVolumeParticipant(personId);
+  };
+  // Wide sidebars expand your call's card in place; phones keep the sheet.
+  const expandCard = (personId?: string) => {
+    if (narrow) return openEveryone(personId);
+    const { own } = callPeople();
+    if (!own) return;
+    setEveryoneOpen(false);
+    setCardExpanded(true);
     setVolumeParticipant(personId);
   };
   /**
@@ -2565,11 +2573,11 @@ export default function Call({
       isOwn && people.length <= 1
         ? state.phase === "joining"
           ? "Connecting…"
-          : "In voice"
+          : "Just you"
         : !isOwn && onAnotherDevice(people)
           ? ANOTHER_DEVICE
           : liveNames(names);
-    const others = isOwn ? people.filter((person) => person.id !== state.selfId) : [];
+    const expanded = isOwn && cardExpanded && !narrow && !ownPending;
     return (
       <div className={`channel-card${isOwn ? " channel-card-own" : " channel-card-live"}`}>
         {line ?? (
@@ -2583,43 +2591,57 @@ export default function Call({
             >
               <span>{item.name}</span>
             </button>
+            {startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted={!isOwn} />}
           </div>
         )}
-        <div
-          role="group"
-          className="channel-voice-sub"
-          data-own={isOwn ? "" : undefined}
-          data-pending={ownPending ? "" : undefined}
-          aria-label={`Voice in #${item.name}, ${people.length} in voice${isOwn ? ". Open volume controls" : ""}`}
-          onClick={(event) => {
-            if (cardControl(event.target)) return;
-            // In your call, a face opens that person's volume (yours: your input and output);
-            // the rest of the row lists everyone, or opens the only other person's, or yours alone.
-            if (isOwn) {
-              const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
-              openEveryone(
-                face ?? (others.length === 0 ? state.selfId : others.length === 1 ? others[0].id : undefined),
-              );
-            } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
-          }}
-          onContextMenu={(event) => {
-            if (!isOwn) return;
-            event.preventDefault();
-            openEveryone();
-          }}
-        >
-          <span className="live-stack" aria-hidden="true">
-            {people.slice(0, 3).map(liveFace)}
-            {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
-          </span>
-          <span className="channel-voice-sub-label">
-            <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
-              {summary}
+        {expanded ? (
+          <div className="channel-people-wrap">
+            {renderRoster(people, true, `#${item.name}`, true)}
+            <button
+              type="button"
+              className="channel-people-hide"
+              onClick={() => {
+                setCardExpanded(false);
+                setVolumeParticipant(undefined);
+              }}
+            >
+              Hide
+            </button>
+          </div>
+        ) : (
+          <div
+            role="group"
+            className="channel-voice-sub"
+            data-own={isOwn ? "" : undefined}
+            data-pending={ownPending ? "" : undefined}
+            aria-label={`Voice in #${item.name}, ${people.length} in voice${isOwn ? ". Open volume controls" : ""}`}
+            onClick={(event) => {
+              if (cardControl(event.target)) return;
+              // In your call, a face opens that person's volume (yours: your input and output);
+              // the rest of the row lists everyone, or opens the only other person's, or yours alone.
+              if (isOwn) {
+                const face = (event.target as Element).closest<HTMLElement>("[data-person]")?.dataset.person;
+                expandCard(face);
+              } else if (item.id && item.id !== channel?.id) onOpenChannel?.(spaceId, item.id);
+            }}
+            onContextMenu={(event) => {
+              if (!isOwn) return;
+              event.preventDefault();
+              openEveryone();
+            }}
+          >
+            <span className="live-stack" aria-hidden="true">
+              {people.slice(0, 3).map(liveFace)}
+              {people.length > 3 && <span className="live-chip">+{people.length - 3}</span>}
             </span>
-            {!isOwn && startedAt != null && <VoiceSessionTimer startedAt={startedAt} />}
-          </span>
-          {!isOwn && voiceAction(item.id, "card")}
-        </div>
+            <span className="channel-voice-sub-label">
+              <span className="channel-voice-sub-names" data-wrap={summary === ANOTHER_DEVICE ? "" : undefined}>
+                {summary}
+              </span>
+            </span>
+            {!isOwn && voiceAction(item.id, "card")}
+          </div>
+        )}
       </div>
     );
   };
@@ -2639,7 +2661,11 @@ export default function Call({
     const joining = state.phase === "joining";
     const leaving = state.phase === "leaving";
     const statusText = callStatusText();
-    const showTimer = !joining && !leaving && startedAt != null;
+    // While your call's card is listed above, it carries the timer and the people;
+    // the dock keeps only the channel, Share and Leave.
+    const cardShown =
+      voiceHere && !voiceChannel?.direct && !narrow && !!voiceChannels?.some((item) => item.id === voiceChannel?.id);
+    const showTimer = !cardShown && !joining && !leaving && startedAt != null;
     const quietStatus = leaving || statusText === "No answer";
     const liveStatus = statusText === "Calling…" || statusText === "Listening only";
     return (
@@ -2647,6 +2673,7 @@ export default function Call({
         role="group"
         className="voice-drawer"
         data-phase={state.phase}
+        data-compact={cardShown ? "" : undefined}
         data-quiet={quietStatus ? "" : undefined}
         aria-label={`Your call in ${place}`}
         onContextMenu={(event) => {
@@ -2663,44 +2690,47 @@ export default function Call({
             onClick={openCallChat}
           >
             <span className="voice-drawer-title">
+              {cardShown && <span className="voice-drawer-dot" aria-hidden="true" />}
               <strong>{place}</strong>
             </span>
-            <span className="voice-drawer-meta">
-              <span className="voice-drawer-dot" aria-hidden="true" />
-              {statusText ? (
-                <span
-                  className="live-status"
-                  data-quiet={quietStatus ? "" : undefined}
-                  data-live={liveStatus ? "" : undefined}
-                >
-                  {statusText}
-                </span>
-              ) : (
-                !showTimer && (
-                  <span className="live-status" data-live="">
-                    In voice
+            {!cardShown && (
+              <span className="voice-drawer-meta">
+                <span className="voice-drawer-dot" aria-hidden="true" />
+                {statusText ? (
+                  <span
+                    className="live-status"
+                    data-quiet={quietStatus ? "" : undefined}
+                    data-live={liveStatus ? "" : undefined}
+                  >
+                    {statusText}
                   </span>
-                )
-              )}
-              {showTimer && (
-                <>
-                  {statusText && (
+                ) : (
+                  !showTimer && (
+                    <span className="live-status" data-live="">
+                      In voice
+                    </span>
+                  )
+                )}
+                {showTimer && (
+                  <>
+                    {statusText && (
+                      <span className="voice-drawer-sep" aria-hidden="true">
+                        ·
+                      </span>
+                    )}
+                    <VoiceSessionTimer startedAt={startedAt} />
+                  </>
+                )}
+                {elsewhere && voiceSpaceName && (
+                  <>
                     <span className="voice-drawer-sep" aria-hidden="true">
                       ·
                     </span>
-                  )}
-                  <VoiceSessionTimer startedAt={startedAt} />
-                </>
-              )}
-              {elsewhere && voiceSpaceName && (
-                <>
-                  <span className="voice-drawer-sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <small className="voice-drawer-space">{voiceSpaceName}</small>
-                </>
-              )}
-            </span>
+                    <small className="voice-drawer-space">{voiceSpaceName}</small>
+                  </>
+                )}
+              </span>
+            )}
           </button>
           <div className="voice-drawer-actions">
             {narrow && muteToggle}
@@ -2709,7 +2739,7 @@ export default function Call({
             {cardLeaveControl}
           </div>
         </div>
-        {!joining && otherPeople.length > 0 && (
+        {!cardShown && !joining && otherPeople.length > 0 && (
           <button
             type="button"
             className="voice-drawer-others"
@@ -2858,7 +2888,7 @@ export default function Call({
       );
     }
     if (voiceless || !channelJoined) return null;
-    const { people } = helpers.rosterFor(channel?.id);
+    const { people, startedAt } = helpers.rosterFor(channel?.id);
     if (!people.length) return null;
     const elsewhere = helpers.onAnotherDevice(people);
     return (
@@ -2867,6 +2897,7 @@ export default function Call({
           <AudioLines className="live-wave" aria-hidden="true" />
           {/* Your other device's call: the message replaces the count and names. */}
           {!elsewhere && <strong>{people.length} talking</strong>}
+          {startedAt != null && <VoiceSessionTimer startedAt={startedAt} muted />}
           <span className="live-stack" aria-hidden="true">
             {people.slice(0, 3).map(helpers.liveFace)}
           </span>
@@ -3382,14 +3413,10 @@ export default function Call({
                         }}
                       />
                       <div className="volume-control output-volume">
-                        <span>
-                          Input volume <output>{state.inputVolume}%</output>
-                        </span>
-                        <Slider
-                          label="Input volume"
+                        <VolumeBar
+                          label="Input"
+                          name="Input volume"
                           value={state.inputVolume}
-                          max={200}
-                          defaultValue={100}
                           onChange={(value) => clientRef.current?.setInputVolume(value)}
                         />
                       </div>
@@ -3424,14 +3451,10 @@ export default function Call({
                         <p className="noise-status">Switch speakers in your system audio settings.</p>
                       )}
                       <div className="volume-control output-volume">
-                        <span>
-                          Output volume <output>{outputVolume}%</output>
-                        </span>
-                        <Slider
-                          label="Output volume"
+                        <VolumeBar
+                          label="Output"
+                          name="Output volume"
                           value={outputVolume}
-                          max={200}
-                          defaultValue={100}
                           onChange={setOutputVolume}
                         />
                       </div>
@@ -3725,14 +3748,10 @@ export default function Call({
                           }}
                         />
                         <div className="volume-control">
-                          <span>
-                            Input volume <output>{state.inputVolume}%</output>
-                          </span>
-                          <Slider
-                            label="Input volume"
+                          <VolumeBar
+                            label="Input"
+                            name="Input volume"
                             value={state.inputVolume}
-                            max={200}
-                            defaultValue={100}
                             onChange={(value) => clientRef.current?.setInputVolume(value)}
                           />
                         </div>
@@ -3749,14 +3768,10 @@ export default function Call({
                           <p className="noise-status">Switch speakers in your system audio settings.</p>
                         )}
                         <div className="volume-control">
-                          <span>
-                            Output volume <output>{outputVolume}%</output>
-                          </span>
-                          <Slider
-                            label="Output volume"
+                          <VolumeBar
+                            label="Output"
+                            name="Output volume"
                             value={outputVolume}
-                            max={200}
-                            defaultValue={100}
                             onChange={setOutputVolume}
                           />
                         </div>

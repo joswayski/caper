@@ -422,6 +422,14 @@ impl SPart {
         )
     }
 
+    /// The input and output volumes, drawn as Fill bars.
+    pub fn is_volume(self) -> bool {
+        matches!(
+            self,
+            Self::MicVolume | Self::SpeakerVolume | Self::InputVolume | Self::OutputVolume
+        )
+    }
+
     pub fn is_slider(self) -> bool {
         matches!(
             self,
@@ -4020,6 +4028,14 @@ impl App {
             // The window takes double-clicks (CS_DBLCLKS), so a quick second
             // click on a part, such as a switch turned straight back, arrives
             // as one; it presses again.
+            // A double-click puts a volume back to 100%.
+            WM_LBUTTONDBLCLK if s.hit(x, y).is_some_and(SPart::is_volume) => {
+                let p = s.hit(x, y).unwrap_or(SPart::MicVolume);
+                s.focus = Some(p);
+                s.pointer_focus = true;
+                self.set_gauge(p, crate::fill_bar::value::DEFAULT, true);
+                done
+            }
             WM_LBUTTONDBLCLK if s.hit(x, y).is_some() => {
                 self.settings_input(WM_LBUTTONDOWN, wp, x, y)
             }
@@ -4037,7 +4053,26 @@ impl App {
             }
             WM_KEYDOWN => {
                 let page = s.body.3 - 48.0;
-                match VIRTUAL_KEY(wp.0 as u16) {
+                let key = VIRTUAL_KEY(wp.0 as u16);
+                // A focused volume steps by 5 with the arrows, Home and End.
+                if let Some(p) = s.focus.filter(|p| p.is_volume())
+                    && let Some((v, ..)) = s.gauge(p)
+                {
+                    use crate::fill_bar::value::{self, Key};
+                    let step = match key {
+                        VK_LEFT | VK_DOWN => Some(Key::Down),
+                        VK_RIGHT | VK_UP => Some(Key::Up),
+                        VK_HOME => Some(Key::Home),
+                        VK_END => Some(Key::End),
+                        _ => None,
+                    };
+                    if let Some(step) = step {
+                        s.pointer_focus = false;
+                        self.set_gauge(p, value::key(v, step), true);
+                        return done;
+                    }
+                }
+                match key {
                     VK_TAB => {
                         let backwards = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                         s.tab(backwards);

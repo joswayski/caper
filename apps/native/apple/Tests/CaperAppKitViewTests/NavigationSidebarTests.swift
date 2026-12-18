@@ -222,8 +222,7 @@ import XCTest
         XCTAssertNil(button("voice-call-deafen"), "macOS attached drawer must not duplicate Deafen")
         let drawerChannel = try XCTUnwrap(button("voice-call-channel"))
         XCTAssertEqual(drawerChannel.accessibilityLabel(), "#design", "Same-space call hides redundant space subtitle")
-        let othersStrip = try XCTUnwrap(button("voice-drawer-others"))
-        XCTAssertFalse(othersStrip.accessibilityLabel()?.contains("Person 3") ?? false, "Others strip excludes self")
+        XCTAssertNil(button("voice-drawer-others"), "Same-space call: the card carries the people; the dock is one slim row")
 
         let deafen = try XCTUnwrap(button("deafen-toggle"))
         XCTAssertTrue(window.makeFirstResponder(deafen))
