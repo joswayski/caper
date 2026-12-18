@@ -30,15 +30,44 @@ export class Arrivals {
     const previous = this.lists.get(scope);
     // The same (memoized) list again can hold no arrivals; skip rebuilding it.
     if (previous && previous.source === ids && previous.key === key && previous.live === live) return;
-    const next: List = { key, source: ids, ids: new Set(ids), last: ids.at(-1), live };
-    this.lists.set(scope, next);
-    if (!previous || previous.key !== key || !previous.last || !previous.live || !live) return;
-    // Only rows after the previous newest row are arrivals; prepended history is not.
+    const last = ids.at(-1);
+    if (!previous || previous.key !== key || !previous.last || !previous.live || !live) {
+      this.lists.set(scope, { key, source: ids, ids: new Set(ids), last, live });
+      return;
+    }
+    // Common case: live reactions/edits produce a new array with identical IDs,
+    // or new messages append at the tail. Update the existing Set incrementally
+    // instead of rebuilding a 2,000-entry Set on every event.
+    if (ids.length === previous.source.length && last === previous.last && ids[0] === previous.source[0]) {
+      let same = true;
+      for (let i = ids.length - 1; i >= 0; i--) {
+        if (ids[i] !== previous.source[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        previous.source = ids;
+        return;
+      }
+    }
     const tail = ids.lastIndexOf(previous.last);
-    if (tail < 0) return;
-    const at = this.now();
-    for (const id of ids.slice(tail + 1)) if (!previous.ids.has(id) && !this.arrived.has(id)) this.arrived.set(id, at);
-    for (const [id, time] of this.arrived) if (at - time > ARRIVAL_MS) this.arrived.delete(id);
+    if (tail >= 0) {
+      const at = this.now();
+      for (let i = tail + 1; i < ids.length; i++) {
+        const id = ids[i];
+        if (!previous.ids.has(id) && !this.arrived.has(id)) this.arrived.set(id, at);
+      }
+      for (const [id, time] of this.arrived) if (at - time > ARRIVAL_MS) this.arrived.delete(id);
+      // Fast-path pure tail append (every prior item kept at the same prefix).
+      if (tail === previous.source.length - 1 && ids[0] === previous.source[0]) {
+        for (let i = tail + 1; i < ids.length; i++) previous.ids.add(ids[i]);
+        previous.source = ids;
+        previous.last = last;
+        return;
+      }
+    }
+    this.lists.set(scope, { key, source: ids, ids: new Set(ids), last, live });
   }
 
   has(id: string) {

@@ -549,6 +549,8 @@ function Chat({
   const keyboardDismiss = useTimelineKeyboardDismiss("chat-message");
   const [hasDraft, setHasDraft] = useState(false);
   const [replyTargets, setReplyTargets] = useState<Record<string, ChatReplyReference | undefined>>({});
+  const replyTargetsRef = useRef(replyTargets);
+  replyTargetsRef.current = replyTargets;
   const setReplyTarget = (root: string, reference?: ChatReplyReference) =>
     setReplyTargets((current) => ({ ...current, [root]: reference }));
   useLayoutEffect(() => {
@@ -556,10 +558,12 @@ function Chat({
   }, [state.pendingSend?.clientMessageId]);
   // Clear a reply target automatically if the referenced message is deleted while drafting.
   useEffect(() => {
-    setReplyTargets((current) => {
+    const current = replyTargetsRef.current;
+    if (!Object.values(current).some(Boolean)) return;
+    setReplyTargets((prev) => {
       let changed = false;
-      const next = { ...current };
-      for (const [key, reference] of Object.entries(current)) {
+      const next = { ...prev };
+      for (const [key, reference] of Object.entries(prev)) {
         if (!reference) continue;
         const message = state.messages.find((item) => item.id === reference.id);
         if (message?.deletedAt) {
@@ -567,7 +571,7 @@ function Chat({
           changed = true;
         }
       }
-      return changed ? next : current;
+      return changed ? next : prev;
     });
   }, [state.messages]);
   const clientRef = useRef<ChatClient | undefined>(undefined);
@@ -712,7 +716,7 @@ function Chat({
     document.addEventListener("keydown", resetClick, true);
     document.addEventListener("click", suppressReleaseClick, true);
     window.addEventListener("blur", cancelPress);
-    window.addEventListener("scroll", cancelPress, true);
+    window.addEventListener("scroll", cancelPress, { capture: true, passive: true });
     return () => {
       cancelPress();
       document.removeEventListener("pointerdown", resetClick, true);
@@ -2570,30 +2574,6 @@ function Chat({
     [channelId],
   );
   const sendOnStop = useSyncExternalStore(subscribeVoiceSendOnStop, getVoiceSendOnStop, () => false);
-  const voiceFor = (threadRootId?: string): VoiceComposer | undefined => {
-    if (!signedIn || readOnly) return;
-    const key = threadRootId ?? "channel";
-    const status = voiceSends[key];
-    const staged = drafts.filter((draft) => draft.threadRootId === threadRootId);
-    return {
-      // Read at the moment recording stops, so a changed preference applies at once.
-      onRecorded: (recording, options) =>
-        getVoiceSendOnStop()
-          ? recordVoice(recording, threadRootId, options?.broadcast)
-          : stageVoice(recording, threadRootId),
-      onSendVoice: (recording, options) => recordVoice(recording, threadRootId, options?.broadcast),
-      sendOnStop,
-      blockedReason: staged.some((draft) => draft.voice)
-        ? "Remove the voice message to record another"
-        : staged.length >= MAX_ATTACHMENTS
-          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
-          : undefined,
-      sending: !!status && !status.error,
-      error: status?.error,
-      onRetry: () => void sendVoice(key),
-      onDiscard: () => discardVoice(key),
-    };
-  };
 
   /** A KLIPY GIF goes on its own, replying where the composer would; drafts stay. */
   const sendGif = async (gif: ChatGif, query: string, threadRootId?: string, broadcast = false) => {
@@ -3171,6 +3151,108 @@ function Chat({
       draftEditing,
       channelVoice,
       channelEditVoice,
+    ],
+  );
+  const threadLoading = !!state.thread?.loading;
+  const threadCallbacks = useLatestActions({
+    onEditLast: () => (threadRootId ? editLast(threadRootId) : false),
+    onSend: (text: string, broadcast?: boolean, preview?: { suppressEmbeds?: boolean; embeds?: ChatEmbed[] }) =>
+      sendDraft(text, threadRootId, broadcast, preview),
+    onSendGif: (gif: Parameters<typeof sendGif>[0], query: string, broadcast?: boolean) =>
+      sendGif(gif, query, threadRootId, broadcast),
+    onAdd: (files: File[]) => addFiles(files, threadRootId),
+    onReplyChange: (reference?: ChatReplyReference) => {
+      if (threadRootId) setReplyTarget(threadRootId, reference);
+    },
+    onVoiceRecorded: (recording: Parameters<typeof recordVoice>[0], options?: { broadcast?: boolean }) =>
+      getVoiceSendOnStop()
+        ? recordVoice(recording, threadRootId, options?.broadcast)
+        : stageVoice(recording, threadRootId),
+    onSendVoice: (recording: Parameters<typeof recordVoice>[0], options?: { broadcast?: boolean }) =>
+      recordVoice(recording, threadRootId, options?.broadcast),
+    onVoiceRetry: () => {
+      if (threadRootId) void sendVoice(threadRootId);
+    },
+    onVoiceDiscard: () => {
+      if (threadRootId) discardVoice(threadRootId);
+    },
+  });
+  const threadVoiceStatus = threadRootId ? voiceSends[threadRootId] : undefined;
+  const threadVoiceBlockedReason = useMemo(
+    () =>
+      threadDrafts.some((draft) => draft.voice)
+        ? "Remove the voice message to record another"
+        : threadDrafts.length >= MAX_ATTACHMENTS
+          ? `You can attach up to ${MAX_ATTACHMENTS} files.`
+          : undefined,
+    [threadDrafts],
+  );
+  const threadVoice = useMemo<VoiceComposer | undefined>(() => {
+    if (!threadRootId || !signedIn || readOnly) return undefined;
+    return {
+      onRecorded: threadCallbacks.onVoiceRecorded,
+      onSendVoice: threadCallbacks.onSendVoice,
+      sendOnStop,
+      blockedReason: threadVoiceBlockedReason,
+      sending: !!threadVoiceStatus && !threadVoiceStatus.error,
+      error: threadVoiceStatus?.error,
+      onRetry: threadCallbacks.onVoiceRetry,
+      onDiscard: threadCallbacks.onVoiceDiscard,
+    };
+  }, [threadRootId, signedIn, readOnly, threadCallbacks, sendOnStop, threadVoiceBlockedReason, threadVoiceStatus]);
+  const threadEditVoice = useMemo(() => editVoiceFor(threadEditing), [threadEditing, signedIn, readOnly, addEditVoice]);
+  const threadAttachmentsActive =
+    (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length > 0 : threadDrafts.length > 0);
+  const threadAttachmentsError = threadEditing
+    ? threadEditing.attachError
+    : threadRootId
+      ? attachErrors[threadRootId]
+      : undefined;
+  const threadSendWaiting = threadEditing ? !!threadEditing.waiting : !!(threadRootId && uploadWaiting[threadRootId]);
+  const threadAttachments = useMemo(
+    () =>
+      threadAttachmentsActive
+        ? threadEditing
+          ? {
+              enabled: canAttach && !threadLoading,
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: threadEditing.attachments,
+              error: threadAttachmentsError,
+              sendWaiting: threadSendWaiting,
+              onAdd: addEditFiles,
+              onRemove: removeEditAttachment,
+              onRetry: retryEditAttachment,
+              onToggleSpoiler: toggleEditSpoiler,
+              voice: threadEditVoice,
+            }
+          : {
+              enabled: canAttach && !threadLoading,
+              disabledReason: channelAttachmentsDisabledReason,
+              drafts: threadDrafts,
+              error: threadAttachmentsError,
+              sendWaiting: threadSendWaiting,
+              onAdd: threadCallbacks.onAdd,
+              onRemove: removeDraft,
+              onRetry: retryUpload,
+              onToggleSpoiler: toggleSpoiler,
+              editing: channelHasPendingSend ? undefined : draftEditing,
+              voice: threadVoice,
+            }
+        : undefined,
+    [
+      threadAttachmentsActive,
+      threadEditing,
+      canAttach,
+      threadLoading,
+      channelAttachmentsDisabledReason,
+      threadDrafts,
+      threadAttachmentsError,
+      threadSendWaiting,
+      threadCallbacks,
+      channelHasPendingSend,
+      draftEditing,
+      threadVoice,
+      threadEditVoice,
     ],
   );
   const markListReady = useCallback(() => setListReady(true), []);
@@ -4118,7 +4200,7 @@ function Chat({
             <ThreadPanelView
               accountId={accountId}
               state={state}
-              onEditLast={() => !!state.thread && editLast(state.thread.rootId)}
+              onEditLast={threadCallbacks.onEditLast}
               edit={threadEdit}
               client={clientRef.current}
               channelName={channelName}
@@ -4129,54 +4211,11 @@ function Chat({
               mentionPeople={mentionPeople}
               specialMentions={!direct}
               replyTo={replyTargets[state.thread.rootId]}
-              onSend={(text, broadcast, preview) => sendDraft(text, state.thread?.rootId, broadcast, preview)}
+              onSend={threadCallbacks.onSend}
               linkPreviews={signedIn}
-              onSendGif={
-                signedIn && canSend && access.attach
-                  ? (gif, query, broadcast) => sendGif(gif, query, state.thread?.rootId, broadcast)
-                  : undefined
-              }
-              attachments={
-                (signedIn && access.attach) || (threadEditing ? threadEditing.attachments.length : threadDrafts.length)
-                  ? threadEditing
-                    ? {
-                        enabled: canAttach && !state.thread.loading,
-                        disabledReason: !access.attach
-                          ? "You can’t attach files in this channel."
-                          : compression === null || state.phase === "error" || readOnly || !signedIn
-                            ? "File uploads are unavailable"
-                            : "Checking file uploads…",
-                        drafts: threadEditing.attachments,
-                        error: threadEditing.attachError,
-                        sendWaiting: !!threadEditing.waiting,
-                        onAdd: addEditFiles,
-                        onRemove: removeEditAttachment,
-                        onRetry: retryEditAttachment,
-                        onToggleSpoiler: toggleEditSpoiler,
-                        voice: editVoiceFor(threadEditing),
-                      }
-                    : {
-                        enabled: canAttach && !state.thread.loading,
-                        disabledReason: !access.attach
-                          ? "You can’t attach files in this channel."
-                          : compression === null || state.phase === "error" || readOnly || !signedIn
-                            ? "File uploads are unavailable"
-                            : "Checking file uploads…",
-                        drafts: threadDrafts,
-                        error: attachErrors[state.thread.rootId],
-                        sendWaiting: !!uploadWaiting[state.thread.rootId],
-                        onAdd: (files) => addFiles(files, state.thread?.rootId),
-                        onRemove: removeDraft,
-                        onRetry: retryUpload,
-                        onToggleSpoiler: toggleSpoiler,
-                        editing: state.pendingSend ? undefined : draftEditing,
-                        voice: voiceFor(state.thread.rootId),
-                      }
-                  : undefined
-              }
-              onReplyChange={(reference) => {
-                if (state.thread) setReplyTarget(state.thread.rootId, reference);
-              }}
+              onSendGif={signedIn && canSend && access.attach ? threadCallbacks.onSendGif : undefined}
+              attachments={threadAttachments}
+              onReplyChange={threadCallbacks.onReplyChange}
               blockedIds={blockedIds}
               renderMessage={renderMessage}
               arrivals={arrivals.current}

@@ -113,13 +113,18 @@ const initialState: ChatViewState = {
 /** Ids of attachments the server is still processing. */
 /** The same list when `map` keeps every item, so unchanged timelines keep their identity. */
 function sameOrMapped<T>(items: T[], map: (item: T) => T) {
-  let changed = false;
-  const mapped = items.map((item) => {
+  let mapped: T[] | undefined;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
     const next = map(item);
-    if (next !== item) changed = true;
-    return next;
-  });
-  return changed ? mapped : items;
+    if (mapped) {
+      mapped[i] = next;
+    } else if (next !== item) {
+      mapped = items.slice();
+      mapped[i] = next;
+    }
+  }
+  return mapped ?? items;
 }
 
 function processingIds(messages: ChatMessage[]) {

@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useSyncExternalStore } from "react";
+import { memo, useCallback, useRef, useSyncExternalStore, type CSSProperties } from "react";
 import { avatarUrl } from "../account/avatar";
 import { getRememberedAccount, subscribeAccount } from "../account/client";
 import { withPicture, type PersonPicture } from "../account/pictures";
@@ -19,9 +19,43 @@ export interface AvatarPerson extends PersonPicture {
 const noSubscribe = () => () => {};
 const getServerUndefined = () => undefined;
 
+const AVATAR_BASE_STYLE: CSSProperties = {
+  position: "relative",
+  display: "grid",
+  placeItems: "center",
+  width: "100%",
+  height: "100%",
+  borderRadius: "inherit",
+  backgroundColor: "var(--surface-composer)",
+  backgroundSize: "100% 100%",
+  backgroundRepeat: "no-repeat",
+};
+const avatarStyles = new Map<string, CSSProperties>();
+function styleForAvatar(url?: string): CSSProperties {
+  if (!url) return AVATAR_BASE_STYLE;
+  let cached = avatarStyles.get(url);
+  if (!cached) {
+    cached = {
+      position: "relative",
+      display: "grid",
+      placeItems: "center",
+      width: "100%",
+      height: "100%",
+      borderRadius: "inherit",
+      backgroundImage: `url('${url}')`,
+      backgroundSize: "100% 100%",
+      backgroundRepeat: "no-repeat",
+    };
+    avatarStyles.set(url, cached);
+  }
+  return cached;
+}
+
 /** Decorative; the adjacent account/member/author name supplies the label. */
 const Avatar = memo(function Avatar({ person, name }: { person?: AvatarPerson | null; name: string }) {
   const personId = person?.id;
+  const remembered = personId ? getRememberedAccount() : undefined;
+  const watchAccount = !!personId && (!remembered || remembered.id === personId);
   const accountSnap = useRef<PersonPicture | undefined>(undefined);
   const getAccountPicture = useCallback(() => {
     if (!personId) return undefined;
@@ -42,7 +76,7 @@ const Avatar = memo(function Avatar({ person, name }: { person?: AvatarPerson | 
     });
   }, [personId]);
   const accountPicture = useSyncExternalStore(
-    personId ? subscribeAccount : noSubscribe,
+    watchAccount ? subscribeAccount : noSubscribe,
     getAccountPicture,
     getServerUndefined,
   );
@@ -89,18 +123,7 @@ const Avatar = memo(function Avatar({ person, name }: { person?: AvatarPerson | 
       aria-hidden="true"
       data-avatar-id={url ? shown?.avatarId : undefined}
       data-avatar-asset={shown?.avatarAsset || undefined}
-      style={{
-        position: "relative",
-        display: "grid",
-        placeItems: "center",
-        width: "100%",
-        height: "100%",
-        borderRadius: "inherit",
-        backgroundColor: url ? undefined : "var(--surface-composer)",
-        backgroundImage: url ? `url('${url}')` : undefined,
-        backgroundSize: "100% 100%",
-        backgroundRepeat: "no-repeat",
-      }}
+      style={styleForAvatar(url)}
     >
       {url ? null : initial(name)}
       <Picture asset={shown?.avatarAsset} url={shown?.avatarUrl} />

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { PersonSuggestion } from "../components/PeopleSuggestions";
 import type { ComposerInput } from "./MentionTextarea.tsx";
 import { emojiAsset } from "./emoji.ts";
@@ -60,8 +60,21 @@ export function useComposerSuggestions({
   const [dismissed, setDismissed] = useState<string>();
   const [selected, setSelected] = useState(0);
   const selectionKey = `${draft}:${selection.start}:${selection.end}`;
-  const suggesting = focused && !composing && dismissed !== selectionKey;
-  const maySuggest = suggesting && (draft.includes(":") || draft.includes("@"));
+  const suggesting = focused && !composing && dismissed !== selectionKey && selection.start === selection.end;
+  // Scan backwards from the caret before running `formattedMessage(draft)`:
+  // drafts containing URLs (`https://`) or times (`10:30`) shouldn't re-parse
+  // Markdown on every subsequent keystroke far away from any `:` or `@` token.
+  const nearTrigger = (() => {
+    if (!suggesting) return false;
+    const caret = Math.min(selection.start, draft.length);
+    for (let i = caret - 1, scanned = 0; i >= 0 && scanned < 64; i--, scanned++) {
+      const ch = draft[i];
+      if (ch === ":" || ch === "@") return true;
+      if (ch === " " || ch === "\n" || ch === "\t" || ch === "\r") return false;
+    }
+    return false;
+  })();
+  const maySuggest = nearTrigger;
   const projection = useMemo(() => (maySuggest ? formattedMessage(draft) : undefined), [maySuggest, draft]);
   const visible = useMemo(() => (projection ? projection.runs.map((run) => run.text).join("") : ""), [projection]);
   const start = projection ? countLessThan(projection.sourceIndices, selection.start) : 0;
@@ -114,14 +127,19 @@ export function useComposerSuggestions({
       active = false;
     };
   }, [emojiOpen, emojiChoices]);
+  const lastTracked = useRef<{ value: string; start: number; end: number } | undefined>(undefined);
   const track = (element: ComposerInput) => {
     const value = element.value;
     if (!value.includes(":") && !value.includes("@")) {
+      lastTracked.current = undefined;
       setDismissed((current) => (current === undefined ? current : undefined));
       return;
     }
     const start = element.selectionStart;
     const end = element.selectionEnd;
+    const prev = lastTracked.current;
+    if (prev && prev.value === value && prev.start === start && prev.end === end) return;
+    lastTracked.current = { value, start, end };
     setSelection((cur) => (cur.start === start && cur.end === end ? cur : { start, end }));
     const nextKey = `${value}:${start}:${end}`;
     setDismissed((current) => (current === nextKey ? current : undefined));

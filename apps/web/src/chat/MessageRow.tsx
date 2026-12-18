@@ -22,7 +22,7 @@ import { fullTimestamp, messageFullTime, messageTime, parseTimestamp, type Forma
 import { ReplyContext } from "./Replies.tsx";
 import LinkedText from "./LinkedText.tsx";
 import FormattedText, { CodeBlockView, QuoteBlock, quoteBlocks } from "./FormattedText.tsx";
-import { formattedRuns } from "./formatting.ts";
+import { formattedRuns, hasFormatTrigger } from "./formatting.ts";
 import { parseMessageFences } from "./code-blocks.ts";
 import {
   attachmentsOf,
@@ -157,6 +157,18 @@ export const MessageText = memo(function MessageText({
   mentionNames?: ReadonlyMap<string, string>;
   actions?: Pick<RowActions, "openMention">;
 }) {
+  // Fast path: plain text with no Markdown delimiters, mentions, or autolinks
+  // needs no fence/run/quote/link parsing or nested wrapper components.
+  if (
+    (!mentions || mentions.length === 0) &&
+    !text.includes("@") &&
+    !text.includes("```") &&
+    !hasFormatTrigger(text) &&
+    !text.includes("://") &&
+    !/www\./i.test(text)
+  ) {
+    return <>{text}</>;
+  }
   return parseMessageFences(text).map((messageBlock) => {
     if (messageBlock.kind === "code") return <CodeBlockView key={messageBlock.start} block={messageBlock} />;
     const runs = formattedRuns(messageBlock.text);
@@ -658,6 +670,8 @@ function MessageRowView({
           className={`chat-message${join ? " chat-message-join" : ""}${grouped ? " chat-message-grouped" : ""}${continued ? " chat-message-continued" : ""}${pending ? " chat-message-pending" : ""}${!pending && message.pin ? ` chat-message-pinned${message.pin.author.id === viewerId ? " chat-message-pinned-own" : ""}` : ""}${arriving ? " chat-message-arrive" : ""}${jumpAt !== undefined ? " chat-message-jump-target" : ""}${!pending && !message.pin && mentionsAccount(message, ownId) ? " chat-message-mentioned" : ""}${threadActive ? " chat-message-thread-active" : ""}${editing ? " chat-message-editing" : ""}`}
           data-message-key={message.clientMessageId}
           data-message-id={"id" in message ? message.id : undefined}
+          data-has-reply={message.replyTo && !deleted ? "" : undefined}
+          data-menu-open={actionMode ? "" : undefined}
           data-reply-to-me={
             !pending && !deleted && !!viewerId && message.replyTo?.author.id === viewerId && author?.id !== viewerId
           }
@@ -974,7 +988,18 @@ const MessageTools = memo(function MessageTools({
   // hidden until the pointer or focus is in it. Their icons were a third of each
   // row's elements, so only a row that shows its buttons draws them.
   const [engaged, setEngaged] = useState(false);
-  useImperativeHandle(ref, () => ({ setEngaged }), []);
+  const engagedRef = useRef(false);
+  useImperativeHandle(
+    ref,
+    () => ({
+      setEngaged(next: boolean) {
+        if (engagedRef.current === next) return;
+        engagedRef.current = next;
+        setEngaged(next);
+      },
+    }),
+    [],
+  );
   const tools = useSyncExternalStore(subscribeToolsShown, toolsAlwaysShown, () => false) || engaged || !!actionMode;
   const latestQuick = useQuickReactions();
   // A new quick-reaction list waits until the pointer and focus leave, so a

@@ -361,8 +361,12 @@ const ThreadComposer = memo(function ThreadComposer({
     if (!input) return;
     baseHeightRef.current = 0;
     const key = `${rootId}:${readOnly}:${threadHasNewer}`;
-    const resizeInput = () => {
+    let prevInputValue = input.value;
+    const resizeInput = (widthChanged = false) => {
       const sameContext = sizedFor.current === key;
+      const curValue = input.value;
+      const prevValue = prevInputValue;
+      prevInputValue = curValue;
       const height = input.offsetHeight;
       const clientHeight = input.clientHeight;
       const scrollHeight = input.scrollHeight;
@@ -380,6 +384,15 @@ const ThreadComposer = memo(function ThreadComposer({
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         return;
       }
+      if (
+        sameContext &&
+        !widthChanged &&
+        prevValue.length > 0 &&
+        curValue.length >= prevValue.length &&
+        (curValue.startsWith(prevValue) || curValue.endsWith(prevValue))
+      ) {
+        return;
+      }
       const form = input.closest("form");
       if (form) form.style.minHeight = `${form.offsetHeight}px`;
       input.style.height = "0px";
@@ -390,13 +403,13 @@ const ThreadComposer = memo(function ThreadComposer({
       if (input.style.height !== before && followRef.current && scrollRef.current && !threadHasNewer)
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     };
-    resizeComposer.current = resizeInput;
-    resizeInput();
+    resizeComposer.current = () => resizeInput(false);
+    resizeInput(true);
     let width = input.clientWidth;
     const observer = new ResizeObserver(() => {
       if (input.clientWidth === width) return;
       width = input.clientWidth;
-      resizeInput();
+      resizeInput(true);
     });
     observer.observe(input);
     return () => {

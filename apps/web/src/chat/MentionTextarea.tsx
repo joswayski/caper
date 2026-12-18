@@ -16,7 +16,7 @@ import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap } from "prosemirror-commands";
 import { Bold, Code, EyeOff, Italic, SquareCode, TextQuote, Underline } from "lucide-react";
-import type { FormatStyle } from "./formatting.ts";
+import { splitsLink, type FormatStyle } from "./formatting.ts";
 import { Strikethrough } from "../../../../shared/message-icons.ts";
 import { emojiSegments } from "./emoji.ts";
 import { emojiName } from "./reactors.ts";
@@ -102,10 +102,15 @@ export default function MentionTextarea({
   useImperativeHandle(ref, () => input.current!, []);
   const [selection, setSelection] = useState(false);
   const [, renderSelection] = useState(0);
-  const formatOpen = selection && !disabled && !readOnly;
+  const formatOpen = selection && !disabled && !readOnly && value.length > 0;
   const [formatMounted, setFormatMounted] = useState(false);
   const formatExitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const formatSnapshot = useRef<Partial<Record<FormatStyle, { pressed: boolean; allowed: boolean }>>>({});
+  const formatToolbarCache = useRef<{
+    doc: EditorState["doc"];
+    from: number;
+    to: number;
+    entries: Record<FormatStyle, { pressed: boolean; allowed: boolean }>;
+  }>(undefined);
   const formatting = useFloating({
     open: formatOpen,
     placement: "top",
@@ -571,6 +576,33 @@ export default function MentionTextarea({
             const formatState = formatOpen ? (formatting.isPositioned ? "open" : "measuring") : "closing";
             const closing = formatState === "closing";
             const state = view.current.state;
+            const styles = [
+              ["bold", "Bold", Bold, "B"],
+              ["italic", "Italic", Italic, "I"],
+              ["underline", "Underline", Underline, "U"],
+              ["strikethrough", "Strikethrough", Strikethrough, "Shift+X"],
+              ["code", "Inline code", Code, "E"],
+              ["quote", "Quote", TextQuote, "Shift+>"],
+              ["codeBlock", "Code block", SquareCode, "Shift+C"],
+              ["spoiler", "Spoiler", EyeOff, undefined],
+            ] as const;
+            let entries = formatToolbarCache.current?.entries;
+            if (!closing) {
+              const { from, to } = state.selection;
+              const cached = formatToolbarCache.current;
+              if (!cached || cached.doc !== state.doc || cached.from !== from || cached.to !== to) {
+                const blockedByLink = from === to || splitsLink(state.doc.textContent, from, to);
+                const computed = {} as Record<FormatStyle, { pressed: boolean; allowed: boolean }>;
+                for (const [style] of styles) {
+                  computed[style] = {
+                    allowed: blockedByLink ? false : formatComposer(style)(state),
+                    pressed: state.doc.rangeHasMark(from, to, state.schema.marks[style]),
+                  };
+                }
+                formatToolbarCache.current = { doc: state.doc, from, to, entries: computed };
+                entries = computed;
+              }
+            }
             return (
               <div
                 ref={formatting.refs.setFloating}
@@ -594,25 +626,9 @@ export default function MentionTextarea({
                   }
                 }}
               >
-                {(
-                  [
-                    ["bold", "Bold", Bold, "B"],
-                    ["italic", "Italic", Italic, "I"],
-                    ["underline", "Underline", Underline, "U"],
-                    ["strikethrough", "Strikethrough", Strikethrough, "Shift+X"],
-                    ["code", "Inline code", Code, "E"],
-                    ["quote", "Quote", TextQuote, "Shift+>"],
-                    ["codeBlock", "Code block", SquareCode, "Shift+C"],
-                    ["spoiler", "Spoiler", EyeOff, undefined],
-                  ] as const
-                ).map(([style, label, Icon, shortcut]) => {
-                  const allowed = closing
-                    ? (formatSnapshot.current[style]?.allowed ?? true)
-                    : formatComposer(style)(state);
-                  const pressed = closing
-                    ? (formatSnapshot.current[style]?.pressed ?? false)
-                    : state.doc.rangeHasMark(state.selection.from, state.selection.to, state.schema.marks[style]);
-                  if (!closing) formatSnapshot.current[style] = { pressed, allowed };
+                {styles.map(([style, label, Icon, shortcut]) => {
+                  const allowed = entries?.[style]?.allowed ?? true;
+                  const pressed = entries?.[style]?.pressed ?? false;
                   return (
                     <Fragment key={style}>
                       {style === "quote" && <span className="chat-format-divider" aria-hidden="true" />}

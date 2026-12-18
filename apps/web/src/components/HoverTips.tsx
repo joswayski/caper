@@ -67,7 +67,9 @@ export default function HoverTips() {
       }
     };
     const hide = () => {
+      if (!anchor && timer === undefined) return;
       clearTimeout(timer);
+      timer = undefined;
       stopWatching();
       anchor = undefined;
       if (open()) {
@@ -162,7 +164,7 @@ export default function HoverTips() {
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("blur", hide);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", hide, { capture: true, passive: true });
     window.addEventListener("resize", hide);
     return () => {
       hide();

@@ -77,30 +77,43 @@ const isWordChar = (ch: string | undefined) => !!ch && /[A-Za-z0-9_@]/.test(ch);
 
 /** The doc's characters (UTF-16 units) and their style bits. */
 function characters(doc: Node) {
+  const total = doc.content.size;
+  const styles = new Uint8Array(total);
   let text = "";
-  const styles: number[] = [];
+  let offset = 0;
   doc.forEach((node) => {
-    text += node.text!;
-    styles.push(...Array<number>(node.text!.length).fill(markBits(node.marks)));
+    const chunk = node.text!;
+    text += chunk;
+    const bits = markBits(node.marks);
+    if (bits) styles.fill(bits, offset, offset + chunk.length);
+    offset += chunk.length;
   });
   return { text, styles };
 }
 
 /** The lines of `text` as [start, end, quoted, codeBlock], without their newlines. */
-function lines(text: string, styles: number[]) {
+function lines(text: string, styles: ArrayLike<number>) {
   const out: [number, number, boolean, boolean][] = [];
   for (let start = 0; ;) {
     const newline = text.indexOf("\n", start);
     const end = newline < 0 ? text.length : newline;
-    const codeBlock = styles.slice(start, end).some((style) => style & styleBits.codeBlock);
-    const quoted = !codeBlock && styles.slice(start, end).some((style) => style & styleBits.quote);
+    let codeBlock = false;
+    let quoted = false;
+    for (let i = start; i < end; i++) {
+      if (styles[i] & styleBits.codeBlock) {
+        codeBlock = true;
+        break;
+      }
+      if (styles[i] & styleBits.quote) quoted = true;
+    }
+    if (codeBlock) quoted = false;
     out.push([start, end, quoted, codeBlock]);
     if (newline < 0) return out;
     start = end + 1;
   }
 }
 
-function encode(text: string, styles: number[]) {
+function encode(text: string, styles: ArrayLike<number>) {
   type Token = { text: string; index?: number; mark?: StyleRange };
   const write = (start: number, end: number, removed: number): Token[] => {
     const style = (index: number) => styles[index] & ~removed;
@@ -203,9 +216,15 @@ function encode(text: string, styles: number[]) {
   return { source, indices, delimiters };
 }
 
+const ENCODING_CACHE = new WeakMap<Node, ReturnType<typeof encode>>();
+
 function composerEncoding(doc: Node) {
+  const cached = ENCODING_CACHE.get(doc);
+  if (cached) return cached;
   const { text, styles } = characters(doc);
-  return encode(text, styles);
+  const encoded = encode(text, styles);
+  ENCODING_CACHE.set(doc, encoded);
+  return encoded;
 }
 
 export function displayedOffset(source: string, offset: number) {
@@ -227,7 +246,7 @@ export function sourceOffset(source: string, offset: number, end = false) {
   return end && offset > 0 ? indices[offset - 1] + 1 : (indices[offset] ?? (indices.at(-1) ?? -1) + 1);
 }
 
-function docFromStyles(text: string, styles: number[]) {
+function docFromStyles(text: string, styles: ArrayLike<number>) {
   const nodes: Node[] = [];
   for (let start = 0; start < text.length;) {
     let end = start + 1;
