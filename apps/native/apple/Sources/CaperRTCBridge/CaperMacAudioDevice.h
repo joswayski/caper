@@ -70,8 +70,8 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 /// The audio device of a screen share's sound connection. It records only what
-/// `appendSampleBuffer:` hands it (ScreenCaptureKit's 48 kHz float PCM, mixed
-/// to mono) and plays nothing. It needs its own peer connection factory: a
+/// `appendSampleBuffer:` hands it (ScreenCaptureKit's 48 kHz float PCM, sent
+/// as 16-bit stereo) and plays nothing. It needs its own peer connection factory: a
 /// factory's audio device feeds every audio sender on its connections.
 @interface CaperScreenAudioDevice : NSObject
 /// Call on one serial queue. Dropped unless WebRTC is recording.

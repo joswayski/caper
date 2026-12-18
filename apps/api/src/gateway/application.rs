@@ -2408,6 +2408,7 @@ async fn execute(
                     | "close"
                     | "share"
                     | "share-audio"
+                    | "share-audio-restart"
                     | "share-confirm"
                     | "share-stop"
                     | "turn"

@@ -26,6 +26,8 @@ struct Mock {
     closes: Mutex<Vec<(String, String)>>,
     /// (operation, provider session) for track and negotiation requests.
     session_calls: std::sync::Mutex<Vec<(&'static str, String)>>,
+    /// Provider sessions whose ICE was restarted.
+    restarted: std::sync::Mutex<Vec<String>>,
     /// The publisher session of every track pulled.
     pulled_from: std::sync::Mutex<Vec<String>>,
     revocations: Mutex<Vec<String>>,
@@ -50,6 +52,7 @@ impl Mock {
             closes: Mutex::new(vec![]),
             session_calls: std::sync::Mutex::new(vec![]),
             pulled_from: std::sync::Mutex::new(vec![]),
+            restarted: std::sync::Mutex::new(vec![]),
             revocations: Mutex::new(vec![]),
             remote_offer: AtomicBool::new(true),
             block_provision: AtomicBool::new(false),
@@ -169,8 +172,14 @@ impl Provider for Mock {
             Ok(json!({"tracks":tracks,"sessionDescription":{"type":"answer","sdp":"answer"}}))
         }
     }
-    async fn restart_ice(&self, _: &Config, _: &str, body: Value) -> Result<Value, ProviderError> {
+    async fn restart_ice(
+        &self,
+        _: &Config,
+        session: &str,
+        body: Value,
+    ) -> Result<Value, ProviderError> {
         assert_eq!(body["autoDiscover"], true);
+        self.restarted.lock().unwrap().push(session.into());
         if self.block_restart.load(Ordering::SeqCst) {
             self.restart_started.notify_one();
             self.restart_resume.notified().await;

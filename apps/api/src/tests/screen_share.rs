@@ -304,6 +304,40 @@ async fn mac_share_sound_publishes_from_its_own_session() {
         StatusCode::CONFLICT
     );
 
+    // Fresh TURN credentials restart ICE on the sound's own session, and only
+    // with the call's current TURN generation.
+    let restart = |generation: &Value| json!({"generation":generation,"sessionDescription":{"type":"offer","sdp":"v=0"}});
+    let stale = json!(Uuid::new_v4());
+    assert_eq!(
+        post(&s, "share-audio-restart", ta, restart(&stale)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, restarted) = post(
+        &s,
+        "share-audio-restart",
+        ta,
+        restart(&a["turn"]["generation"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restarted}");
+    assert_eq!(restarted["sessionDescription"]["type"], "answer");
+    assert_eq!(
+        *mock.restarted.lock().unwrap(),
+        std::slice::from_ref(&sound_session)
+    );
+    // Someone without share sound has nothing to restart.
+    let (status, body) = post(
+        &s,
+        "share-audio-restart",
+        tb,
+        restart(&b["turn"]["generation"]),
+    )
+    .await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::NOT_FOUND, &json!("not_sharing"))
+    );
+
     // Watchers pull the sound from the session that sends it.
     let (status, pulled) = post(&s, "subscribe", tb, json!({"trackId":sound_track})).await;
     assert_eq!(status, StatusCode::OK, "{pulled}");

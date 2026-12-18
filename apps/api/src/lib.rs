@@ -1538,6 +1538,7 @@ fn media_routes() -> Router<AppState> {
         .route("/api/media/close", post(close))
         .route("/api/media/share", post(share))
         .route("/api/media/share-audio", post(share_audio))
+        .route("/api/media/share-audio-restart", post(share_audio_restart))
         .route("/api/media/share-confirm", post(share_confirm))
         .route("/api/media/share-stop", post(share_stop))
         .route("/api/media/state", post(update_state))
@@ -4060,6 +4061,81 @@ async fn share_audio(
         object.insert("audioTrackId".into(), json!(track));
     }
     Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ShareAudioRestartInput {
+    /// The TURN generation the offer's credentials came from.
+    generation: Uuid,
+    session_description: Sdp,
+}
+/// Restarts ICE on the sound connection of the caller's share (`share_audio`)
+/// after the call's TURN credentials rotated, as `restart_ice` does for the
+/// call's own session, so the sound keeps flowing once the old ones are revoked.
+/// Its session holds one track, so an offer is answered or not, never replayed.
+async fn share_audio_restart(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(i): Json<ShareAudioRestartInput>,
+) -> Result<Json<Value>, ApiError> {
+    ensure_enabled(&s)?;
+    if !matches!(i.session_description.ty, SdpType::Offer)
+        || !valid_text(&i.session_description.sdp, 200_000)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid request"));
+    }
+    let token = bearer(&headers)?;
+    let session = s
+        .update(|r| {
+            let id = authenticate(r, token)?;
+            let p = r.participants.get_mut(&id).unwrap();
+            let session = p
+                .tracks
+                .values()
+                .filter(|t| t.kind == Kind::ScreenAudio)
+                .find_map(|t| t.sender.as_ref().map(|sender| sender.session.clone()))
+                .ok_or_else(|| {
+                    ApiError::new(StatusCode::NOT_FOUND, "no share sound").with_code("not_sharing")
+                })?;
+            if p.turn.as_ref().is_none_or(|t| t.generation != i.generation) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "TURN generation mismatch",
+                ));
+            }
+            record_operation(p)?;
+            Ok(session)
+        })
+        .await?;
+    let result = s
+        .provider
+        .restart_ice(
+            &s.config,
+            &session,
+            json!({"sessionDescription":{"type":"offer","sdp":i.session_description.sdp},"autoDiscover":true}),
+        )
+        .await;
+    // As for the call's session: no track may be added this way.
+    let valid = result.as_ref().is_ok_and(|v| {
+        validate_provider_envelope(v).is_ok()
+            && v.get("tracks")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            && v.pointer("/sessionDescription/type")
+                .and_then(Value::as_str)
+                == Some("answer")
+            && v.pointer("/sessionDescription/sdp")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+    });
+    if !valid {
+        return Err(match result {
+            Err(error) => ApiError::from(error),
+            Ok(_) => ApiError::new(StatusCode::BAD_GATEWAY, "invalid ICE restart answer"),
+        });
+    }
+    Ok(Json(result.unwrap()))
 }
 
 /// "Still sharing?" answered: the share runs another check period.

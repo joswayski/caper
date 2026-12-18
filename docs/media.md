@@ -328,6 +328,11 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   like any share sound. Errors: 404 `not_sharing`, 409 when the share already
   has sound, and 403 without Stream; a failure leaves the share running without
   sound. Stopping the share or leaving closes the sound on its own session.
+  When the call's TURN credentials rotate, the client restarts ICE on that
+  connection too, with `share-audio-restart` (the new TURN `generation` and an
+  offer). The API restarts ICE on the sound's session, as `restart-ice` does on
+  the call's, refusing a stale generation (409) or a caller without share sound
+  (404 `not_sharing`).
 - **Stopping.** `share-stop` (or closing the screen MID) closes both share
   tracks and every subscription to them; the microphone stays. Leaving the call
   also ends the share. Clients compare their own share with the roster and stop
@@ -361,10 +366,11 @@ API sets for every share: 1080 lines, 60 frames per second and 8 Mbit/s
   conversation. Sound can't share that connection, whose custom audio device
   feeds every audio sender the microphone, so ScreenCaptureKit captures the
   shared content's sound with Caper's own output (the call) excluded, and a
-  second factory whose audio device records only that sound (48 kHz, mixed to
-  mono, no echo cancellation or gain control) sends it from its own send-only
-  connection with `share-audio` once the video is live. If that fails the share
-  carries on without sound and says so. iPhone and iPad
+  second factory whose audio device records only that sound (48 kHz stereo, as
+  Windows and Linux capture it, with no echo cancellation or gain control)
+  sends it from its own send-only connection with `share-audio` once the video
+  is live, and moves it to fresh TURN credentials after each renewal. If
+  publishing fails the share carries on without sound and says so. iPhone and iPad
   watch only (sharing would need a broadcast upload extension). Both pull a
   share only while it is open, play its sound with the call's audio, and show it
   full screen on request.

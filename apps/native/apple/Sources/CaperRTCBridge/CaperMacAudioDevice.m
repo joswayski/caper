@@ -845,7 +845,7 @@ enum { kCaperScreenChunk = 2048 };
     _Atomic bool _recording;
     _Atomic bool _playoutInitialized;
     _Atomic bool _playing;
-    int16_t _mono[kCaperScreenChunk];
+    int16_t _stereo[kCaperScreenChunk * 2];
 }
 
 - (instancetype)init {
@@ -855,7 +855,8 @@ enum { kCaperScreenChunk = 2048 };
 
 - (double)deviceInputSampleRate { return kCaperSampleRate; }
 - (NSTimeInterval)inputIOBufferDuration { return 0.01; }
-- (NSInteger)inputNumberOfChannels { return 1; }
+// Stereo, as the desktop clients' 48 kHz two-channel share sound.
+- (NSInteger)inputNumberOfChannels { return 2; }
 - (NSTimeInterval)inputLatency { return 0; }
 - (double)deviceOutputSampleRate { return kCaperSampleRate; }
 - (NSTimeInterval)outputIOBufferDuration { return 0.01; }
@@ -930,20 +931,30 @@ enum { kCaperScreenChunk = 2048 };
         __unsafe_unretained RTC_OBJC_TYPE(RTCAudioDeviceDeliverRecordedDataBlock) deliver = _deliverRecordedData;
         for (CMItemCount offset = 0; deliver && atomic_load(&_recording) && offset < frames; offset += kCaperScreenChunk) {
             UInt32 count = (UInt32)MIN((CMItemCount)kCaperScreenChunk, frames - offset);
+            // Interleaved left and right; mono sound plays on both sides.
             for (UInt32 i = 0; i < count; i++) {
-                float sum = 0;
-                for (UInt32 c = 0; c < channels; c++) {
-                    sum += interleaved ? ((const float *)list->mBuffers[0].mData)[(offset + i) * channels + c]
-                                       : ((const float *)list->mBuffers[c].mData)[offset + i];
+                for (UInt32 side = 0; side < 2; side++) {
+                    UInt32 c = MIN(side, channels - 1);
+                    float sample = (interleaved ? ((const float *)list->mBuffers[0].mData)[(offset + i) * channels + c]
+                                                : ((const float *)list->mBuffers[c].mData)[offset + i]) * 32767.0f;
+                    _stereo[i * 2 + side] = (int16_t)(sample > 32767.0f ? 32767.0f : sample < -32768.0f ? -32768.0f : sample);
                 }
-                float sample = sum / channels * 32767.0f;
-                _mono[i] = (int16_t)(sample > 32767.0f ? 32767.0f : sample < -32768.0f ? -32768.0f : sample);
             }
-            AudioBufferList chunk = {.mNumberBuffers = 1,
-                .mBuffers = {{.mNumberChannels = 1, .mDataByteSize = count * sizeof(int16_t), .mData = _mono}}};
+            // WebRTC reads only one channel from `inputData`, so it renders
+            // both channels through this block into a buffer it sizes.
+            int16_t *pcm = _stereo;
+            UInt32 bytes = count * 2 * sizeof(int16_t);
+            RTC_OBJC_TYPE(RTCAudioDeviceRenderRecordedDataBlock) render =
+                ^OSStatus(AudioUnitRenderActionFlags *renderFlags, const AudioTimeStamp *renderTime, NSInteger bus,
+                          UInt32 renderFrames, AudioBufferList *data, void *context) {
+                    if (renderFrames != count || data->mNumberBuffers < 1 || !data->mBuffers[0].mData ||
+                        data->mBuffers[0].mDataByteSize < bytes) { return kAudio_ParamError; }
+                    memcpy(data->mBuffers[0].mData, pcm, bytes);
+                    return noErr;
+                };
             AudioUnitRenderActionFlags flags = 0;
             AudioTimeStamp time = {0};
-            deliver(&flags, &time, 1, count, &chunk, NULL, NULL);
+            deliver(&flags, &time, 1, count, NULL, NULL, render);
         }
         os_unfair_lock_unlock(&_lock);
     }
