@@ -96,26 +96,25 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         MenuButton("Audio diagnostics") { open(AudioPanel.Diagnostics) }
 }
 
-/** Settings → About: the installed version (a tap copies it), What’s new, an interactive squishy Caper, and the legal links under it. */
+/** Settings → About: the installed version (a tap copies it), What’s new, and an interactive squishy Caper. */
 @Composable internal fun AboutSettings(
     openWhatsNew: () -> Unit,
     onReportSquishes: (Int, Int) -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
     InstalledVersionControl()
     MenuButton("What’s new", action = openWhatsNew)
     Box(
-        Modifier.fillMaxWidth().padding(top = 32.dp),
+        Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         SquishyCaperMascot(size = 120.dp, onReportSquishes = onReportSquishes)
     }
-    // Privacy and Terms sit under the mascot, apart from the app actions.
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+}
+
+/** About's Privacy and Terms, pinned below its scrolling content, apart from the app actions. */
+@Composable internal fun AboutLegalLinks(modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             { runCatching { uriHandler.openUri(PRIVACY_URL) } },
             Modifier.heightIn(min = 48.dp),

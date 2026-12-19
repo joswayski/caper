@@ -205,7 +205,7 @@ export default function Settings({
         )}
 
         {currentTab === "about" && account && (
-          <div className="settings-pane">
+          <div className="settings-pane settings-about">
             <section className="privacy-settings" aria-labelledby="settings-about">
               <h3 id="settings-about">About</h3>
               <p className="settings-version">

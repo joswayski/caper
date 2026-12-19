@@ -94,6 +94,8 @@ internal enum class SettingsPage(val title: String) {
                     }
                 }
             }
+            // About's legal links rest at the bottom of the screen, under its scrolling content.
+            if (page == SettingsPage.About) AboutLegalLinks(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp).align(Alignment.CenterHorizontally))
         }
     }
 }

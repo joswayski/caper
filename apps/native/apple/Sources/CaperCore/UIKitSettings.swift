@@ -38,6 +38,8 @@ import UIKit
     private let menuStack = UIStackView()
     private var backButton: UIButton!
     private var categoryStacks: [Category: UIStackView] = [:]
+    /// Privacy and Terms, pinned under the scrolling About content.
+    private let aboutLegal = UIView()
     private let avatar = UIKitAvatar(side: 44)
     private let name = UIKitMessageDialog.label("", size: 15, bold: true)
     private let username = UIKitMessageDialog.label("", size: 12)
@@ -352,11 +354,12 @@ import UIKit
         // About
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
-        // Privacy and Terms are quiet text links under the mascot, apart from the app actions.
+        // Privacy and Terms are quiet text links pinned to the bottom of About, apart from the app actions.
         func legalLink(_ title: String, _ url: URL) -> UIButton {
             var config = UIButton.Configuration.plain()
             config.title = title
             config.baseForegroundColor = UIColor(CaperTheme.muted)
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var attributes = incoming
                 attributes.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont(name: "Figtree-Medium", size: 13) ?? .systemFont(ofSize: 13))
@@ -371,22 +374,29 @@ import UIKit
         let termsLink = legalLink("Terms", PrivacySettings.termsURL)
         termsLink.accessibilityIdentifier = "about-terms-link"
         let legalRow = UIStackView(arrangedSubviews: [privacyLink, termsLink])
-        legalRow.axis = .horizontal; legalRow.spacing = 8
+        legalRow.axis = .horizontal; legalRow.spacing = 20
         legalRow.translatesAutoresizingMaskIntoConstraints = false
+        aboutLegal.addSubview(legalRow)
+        NSLayoutConstraint.activate([
+            legalRow.leadingAnchor.constraint(equalTo: aboutLegal.leadingAnchor, constant: 16),
+            legalRow.topAnchor.constraint(equalTo: aboutLegal.topAnchor, constant: 4),
+            legalRow.bottomAnchor.constraint(equalTo: aboutLegal.bottomAnchor, constant: -4),
+        ])
+        // The footer stack collapses to nothing while About's links are hidden.
+        let legalFooter = UIStackView(arrangedSubviews: [aboutLegal])
+        legalFooter.axis = .vertical
+        setFooter(legalFooter)
         let aboutHeading = Self.label("About", size: 12, bold: true)
         aboutHeading.textColor = UIColor(CaperTheme.muted); aboutHeading.accessibilityTraits = .header
         let aboutCaperWrap = UIView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
         aboutCaperWrap.addSubview(aboutCaper)
-        aboutCaperWrap.addSubview(legalRow)
         NSLayoutConstraint.activate([
             aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 32),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
+            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
-            legalRow.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            legalRow.topAnchor.constraint(equalTo: aboutCaper.bottomAnchor, constant: 12),
-            legalRow.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -4),
         ])
         let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, aboutCaperWrap])
         aboutStack.axis = .vertical; aboutStack.spacing = 8
@@ -409,6 +419,7 @@ import UIKit
         for cat in Category.allCases {
             categoryStacks[cat]?.isHidden = cat != next
         }
+        aboutLegal.isHidden = next != .about
         aboutCaper.isActive = next == .about && view.window != nil
     }
 

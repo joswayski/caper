@@ -419,6 +419,8 @@ import SwiftUI
     private let sidebarDivider = NSView()
     private let sidebarFooterRule = AppKitKit.divider()
     private let paneContainer = NSView()
+    /// Privacy and Terms, pinned to the About pane's bottom edge level with Log out.
+    private var aboutLegalLinks: NSView?
 
     private lazy var header = AppKitDialogHeader(title: "Settings", closeLabel: "Close settings") { [weak self] in self?.onClose() }
     private lazy var obsidianCard = AppKitThemePresetCard(preset: .obsidian) { [weak self] in
@@ -596,22 +598,19 @@ import SwiftUI
         let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)
         termsLink.setAccessibilityIdentifier("about-terms-link")
         let legalLinks = row([privacyLink, termsLink])
-        legalLinks.spacing = 16
+        legalLinks.spacing = 20
+        legalLinks.translatesAutoresizingMaskIntoConstraints = false
+        aboutLegalLinks = legalLinks
         let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
         let aboutCaperWrap = NSView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
         aboutCaperWrap.addSubview(aboutCaper)
-        // Privacy and Terms sit under the mascot, apart from the update controls.
-        legalLinks.translatesAutoresizingMaskIntoConstraints = false
-        aboutCaperWrap.addSubview(legalLinks)
         NSLayoutConstraint.activate([
             aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 32),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
+            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
-            legalLinks.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            legalLinks.topAnchor.constraint(equalTo: aboutCaper.bottomAnchor, constant: 20),
-            legalLinks.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
         ])
         let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
         AppKitKit.fillWidth(aboutCaperWrap, of: about)
@@ -694,6 +693,13 @@ import SwiftUI
         shell.addSubview(sidebarView)
         shell.addSubview(sidebarDivider)
         shell.addSubview(scroll)
+        if let aboutLegalLinks {
+            shell.addSubview(aboutLegalLinks)
+            NSLayoutConstraint.activate([
+                aboutLegalLinks.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 24),
+                aboutLegalLinks.centerYAnchor.constraint(equalTo: logOut.centerYAnchor),
+            ])
+        }
         NSLayoutConstraint.activate([
             sidebarView.leadingAnchor.constraint(equalTo: shell.leadingAnchor),
             sidebarView.topAnchor.constraint(equalTo: shell.topAnchor),
@@ -743,6 +749,7 @@ import SwiftUI
         }
         logOut.isHidden = !signedIn
         sidebarFooterRule.isHidden = !signedIn
+        aboutLegalLinks?.isHidden = activeCategory != .about
         syncAboutCaperActivity()
     }
 

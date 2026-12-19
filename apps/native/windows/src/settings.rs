@@ -1134,8 +1134,21 @@ impl Settings {
                 b.text(&self.notice, Style::Detail)?;
             }
         }
-        let content_h = b.y;
+        let mut content_h = b.y;
         let card_h = card_height(self.page, content_h, h);
+        // About's legal links rest on the pane's bottom edge, centered on Log
+        // out's row (12 above the card's bottom), unless the content reaches it.
+        let about = self.page == Page::Settings && self.tab == Tab::About;
+        let body_bottom = if about { 12.0 } else { PAD };
+        if about {
+            let center = card_h - HEAD_H - 12.0 - NAV_ITEM_H / 2.0;
+            for item in &mut b.items {
+                if matches!(item.part, SPart::PrivacyPolicy | SPart::Terms) {
+                    item.rect.1 = item.rect.1.max(center - item.rect.3 / 2.0);
+                    content_h = content_h.max(item.rect.1 + item.rect.3);
+                }
+            }
+        }
         let cx = ((w - card_w) / 2.0).round();
         let cy = match self.top {
             Some((page, tw, th, top))
@@ -1152,7 +1165,7 @@ impl Settings {
             cx + nav_w,
             cy + HEAD_H,
             card_w - nav_w,
-            card_h - HEAD_H - PAD,
+            card_h - HEAD_H - body_bottom,
         );
         self.items = b.items;
         self.separators = b.separators;
@@ -1597,22 +1610,14 @@ impl Builder<'_> {
                     style: Style::Label,
                     face: None,
                 });
-                b.y += MASCOT_SIZE + 16.0;
-                // Privacy and Terms sit centered under the mascot, apart from the update controls.
-                const LINK_GAP: f32 = 24.0;
-                let links = [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")];
-                let mut sizes = Vec::with_capacity(links.len());
-                for (_, label) in links {
-                    sizes.push((
-                        b.width(label, Style::Label)?,
-                        b.measure(label, Style::Label, b.inner)?,
-                    ));
-                }
-                let total =
-                    sizes.iter().map(|(w, _)| w).sum::<f32>() + LINK_GAP * (links.len() - 1) as f32;
-                let mut lx = ((b.inner - total) / 2.0).max(0.0);
+                b.y += MASCOT_SIZE + 12.0;
+                // Privacy and Terms follow the content here; layout then pins
+                // them to the pane's bottom edge, level with Log out.
+                let mut lx = 0.0;
                 let mut link_h = 0.0_f32;
-                for ((part, label), (w, h)) in links.into_iter().zip(sizes) {
+                for (part, label) in [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")] {
+                    let h = b.measure(label, Style::Label, b.inner)?;
+                    let w = b.width(label, Style::Label)?;
                     b.items.push(Item {
                         part,
                         rect: (lx, b.y, w, h),
@@ -1620,10 +1625,10 @@ impl Builder<'_> {
                         style: Style::Label,
                         face: None,
                     });
-                    lx += w + LINK_GAP;
+                    lx += w + 20.0;
                     link_h = link_h.max(h);
                 }
-                b.y += link_h + 12.0;
+                b.y += link_h;
             }
         }
         Ok(())
