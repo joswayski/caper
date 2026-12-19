@@ -52,6 +52,8 @@ internal class VoiceSounds(context: Context) {
     private val lock = Any()
     private val loaded = HashSet<Int>()
     private val pending = HashMap<Int, Float>()
+    /** Streams a load completion started, by sample, so [stop] can still reach them. */
+    private val deferred = HashMap<Int, Int>()
     private var released = false
     private val pool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(
         AudioAttributes.Builder()
@@ -61,12 +63,15 @@ internal class VoiceSounds(context: Context) {
     ).build().apply {
         setOnLoadCompleteListener { pool, sampleId, status ->
             if (status != 0) return@setOnLoadCompleteListener
-            val volume = synchronized(lock) {
-                if (released) return@synchronized null
+            // Under the lock, so a stop that races the load either cancels the play or sees its stream.
+            synchronized(lock) {
+                if (released) return@synchronized
                 loaded.add(sampleId)
-                pending.remove(sampleId)
+                val volume = pending.remove(sampleId) ?: return@synchronized
+                if (volume <= 0f) return@synchronized
+                val stream = runCatching { pool.play(sampleId, volume, volume, 1, 0, 1f) }.getOrDefault(0)
+                if (stream != 0) deferred[sampleId] = stream
             }
-            if (volume != null && volume > 0f) runCatching { pool.play(sampleId, volume, volume, 1, 0, 1f) }
         }
     }
     private val ids = VoiceSound.entries.associateWith { sound -> context.assets.openFd(sound.asset).use { pool.load(it, 1) } }
@@ -91,13 +96,16 @@ internal class VoiceSounds(context: Context) {
         return runCatching { pool.play(id, volume, volume, 1, 0, 1f) }.getOrDefault(0)
     }
 
-    /** Stops an active ring pulse and cancels any pending play for [sound]. */
+    /** Stops an active ring pulse and cancels any pending play for [sound], or stops it if its load already started it. */
     fun stop(streamId: Int, sound: VoiceSound? = null) {
-        val isReleased = synchronized(lock) {
-            if (sound != null) pending.remove(ids.getValue(sound))
-            released
+        val (isReleased, started) = synchronized(lock) {
+            val id = sound?.let { ids.getValue(it) }
+            if (id != null) pending.remove(id)
+            released to id?.let { deferred.remove(it) }
         }
-        if (!isReleased && streamId != 0) runCatching { pool.stop(streamId) }
+        if (isReleased) return
+        if (streamId != 0) runCatching { pool.stop(streamId) }
+        if (started != null) runCatching { pool.stop(started) }
     }
 
     /** Releases native SoundPool buffers once idle. Further plays on this instance are ignored. */
@@ -107,6 +115,7 @@ internal class VoiceSounds(context: Context) {
             released = true
             loaded.clear()
             pending.clear()
+            deferred.clear()
         }
         runCatching { pool.release() }
     }

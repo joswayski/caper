@@ -8640,6 +8640,7 @@ impl Live {
         let Some(ring) = self.ring.take() else {
             return;
         };
+        caper_client::voice::VoiceSound::stop_ringtone();
         self.open_direct(ring.conversation.clone());
         self.call_answer = Some(ring.conversation);
         self.load_directs();
@@ -8650,6 +8651,7 @@ impl Live {
     /// Decline: the call card goes; nothing is sent.
     pub fn decline_call(&mut self) {
         if self.ring.take().is_some() {
+            caper_client::voice::VoiceSound::stop_ringtone();
             self.queued.push(Update::Voice);
         }
     }
@@ -8703,6 +8705,7 @@ impl Live {
             }
             _ => {
                 self.ring = None;
+                caper_client::voice::VoiceSound::stop_ringtone();
                 out.push(Update::Voice);
             }
         }

@@ -5188,6 +5188,10 @@ extension AppModel {
     public func dismissIncomingCall() {
         incomingCallTimeout?.cancel(); incomingCallTimeout = nil
         incomingSounds.stopRing()
+        // The call's push, if one arrived, goes too, so its own ringtone stops with the card's.
+        if let notificationID = incomingCall?.notificationID, Bundle.main.bundleURL.pathExtension == "app" {
+            Task { await NotificationRetraction.remove(callNotificationID: notificationID) }
+        }
         incomingCall = nil
     }
 

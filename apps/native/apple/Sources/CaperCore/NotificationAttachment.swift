@@ -181,4 +181,13 @@ public enum NotificationRetraction {
             .map(\.identifier)
         if !pending.isEmpty { center.removePendingNotificationRequests(withIdentifiers: pending) }
     }
+
+    /// Removes a declined or answered call's delivered push, which stops its ringtone.
+    public static func remove(callNotificationID: String) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+            .filter { IncomingCall(userInfo: $0.request.content.userInfo)?.notificationID == callNotificationID }
+            .map(\.request.identifier)
+        if !delivered.isEmpty { center.removeDeliveredNotifications(withIdentifiers: delivered) }
+    }
 }

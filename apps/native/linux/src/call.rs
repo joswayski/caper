@@ -2290,7 +2290,10 @@ impl App {
         }
         let card = &self.ui.incoming_call;
         let Some(ring) = state.calls.ring.clone() else {
-            state.calls.ring_shown = None;
+            // Accept, Decline or the ring ending: the ringtone stops mid-pulse.
+            if state.calls.ring_shown.take().is_some() {
+                VoiceSound::stop_ringtone();
+            }
             card.set_visible(false);
             return;
         };

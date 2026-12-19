@@ -12,7 +12,7 @@ use media::{
 use serde::{Deserialize, Serialize};
 use state::{CallContext, CallState, Phase};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -262,12 +262,29 @@ impl VoiceSound {
             Self::Ringtone => include_bytes!("../../../../shared/sounds/voice-ringtone.wav"),
             Self::NoAnswer => include_bytes!("../../../../shared/sounds/voice-no-answer.wav"),
         };
-        voice_sound_player(wav, volume_percent);
+        let ringtone =
+            (self == Self::Ringtone).then(|| RINGTONE_GENERATION.load(Ordering::Relaxed));
+        sound_player(Some((
+            std::borrow::Cow::Borrowed(wav),
+            f32::from(volume_percent) / 100.0,
+            ringtone,
+        )));
+    }
+
+    /// Cuts a playing ringtone short (Accept, Decline, or the call ending),
+    /// so it doesn't play out its pulse.
+    pub fn stop_ringtone() {
+        RINGTONE_GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-/// A sound's encoded bytes and its volume.
-type Sound = (std::borrow::Cow<'static, [u8]>, f32);
+/// Bumped by [`VoiceSound::stop_ringtone`]; a ringtone plays while it holds
+/// the value it started with.
+static RINGTONE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A sound's encoded bytes, its volume, and the ringtone generation it
+/// belongs to (`None` for sounds that always play out).
+type Sound = (std::borrow::Cow<'static, [u8]>, f32, Option<u64>);
 
 /// One shared sound player thread for voice chimes and Squishy Caper taps so
 /// both reuse a single audio output stream and idle-close timer.
@@ -288,10 +305,26 @@ fn sound_player(sound: Option<Sound>) {
                     };
                     stream.log_on_drop(false);
                     loop {
-                        if let Some((bytes, gain)) = next
+                        if let Some((bytes, gain, ringtone)) = next
                             && let Ok(source) = rodio::Decoder::new(std::io::Cursor::new(bytes))
                         {
-                            stream.mixer().add(rodio::Source::amplify(source, gain));
+                            let source = rodio::Source::amplify(source, gain);
+                            match ringtone {
+                                Some(generation) => {
+                                    stream.mixer().add(rodio::Source::periodic_access(
+                                        rodio::Source::stoppable(source),
+                                        Duration::from_millis(10),
+                                        move |source| {
+                                            if RINGTONE_GENERATION.load(Ordering::Relaxed)
+                                                != generation
+                                            {
+                                                source.stop();
+                                            }
+                                        },
+                                    ))
+                                }
+                                None => stream.mixer().add(source),
+                            }
                         }
                         next = match rx.recv_timeout(IDLE_CLOSE) {
                             Ok(more) => more,
@@ -304,13 +337,6 @@ fn sound_player(sound: Option<Sound>) {
         tx
     });
     let _ = player.send(sound);
-}
-
-fn voice_sound_player(wav: &'static [u8], volume_percent: u16) {
-    sound_player(Some((
-        std::borrow::Cow::Borrowed(wav),
-        f32::from(volume_percent) / 100.0,
-    )));
 }
 
 /// Plays a tiny subtle Squishy Caper interaction sound on the default output
@@ -335,6 +361,7 @@ pub fn play_squishy_sound(sound: crate::squishy::SquishySound, poke_index: u32) 
     sound_player(Some((
         std::borrow::Cow::Owned(crate::squishy::synthesize_wav(sound, poke_index)),
         0.85,
+        None,
     )));
 }
 
