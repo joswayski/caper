@@ -369,8 +369,7 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         if event.type == .leftMouseDown,
            let textResponder = firstResponder as? NSTextView,
            let contentView {
-            let pt = contentView.convert(event.locationInWindow, from: nil)
-            if let hit = contentView.hitTest(pt) {
+            if let hit = contentView.hitTest(hitPoint(event, in: contentView)) {
                 let insideText = hit === textResponder
                     || hit.isDescendant(of: textResponder)
                     || hit is NSTextView
@@ -388,10 +387,17 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         super.sendEvent(event)
     }
 
+    /// hitTest takes a point in the view's superview. The content view is
+    /// flipped and zoom-scaled, so its own coordinates would probe a mirrored
+    /// spot: a click on a composer suggestion then resigned the composer,
+    /// closing the popup before the click reached it.
+    private func hitPoint(_ event: NSEvent, in contentView: NSView) -> NSPoint {
+        contentView.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+    }
+
     private func isOverMediaViewer(_ event: NSEvent) -> Bool {
         guard let contentView else { return false }
-        let pt = contentView.convert(event.locationInWindow, from: nil)
-        var view = contentView.hitTest(pt)
+        var view = contentView.hitTest(hitPoint(event, in: contentView))
         while let current = view {
             if current.accessibilityIdentifier() == "media-viewer" { return true }
             view = current.superview
