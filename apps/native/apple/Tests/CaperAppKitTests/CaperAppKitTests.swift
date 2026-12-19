@@ -842,7 +842,8 @@ import XCTest
         XCTAssertTrue(app.buttons["join-channel"].waitForExistence(timeout: 10)); XCTAssertFalse(composer.exists)
         let previewBody = app.textViews["message-\(firstChannel)m01"]
         XCTAssertTrue(previewBody.waitForExistence(timeout: 5)); previewBody.rightClick()
-        XCTAssertFalse(messageMenuItem("Add reaction…", app: app, body: previewBody).isEnabled)
+        // Without permission to react, the menu leaves the action out (aef03be65).
+        XCTAssertFalse(app.menuItems["Add reaction…"].exists)
         let previewForward = messageMenuItem("Forward message", app: app, body: previewBody)
         XCTAssertTrue(previewForward.waitForExistence(timeout: 5)); XCTAssertTrue(previewForward.isEnabled); previewForward.click()
         XCTAssertTrue(note.waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["join-channel"].exists)
@@ -1122,7 +1123,8 @@ import XCTest
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: pin)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed); pin.click()
         XCTAssertTrue(error.waitForExistence(timeout: 10))
-        XCTAssertEqual(error.value as? String, "Couldn’t pin message. Try again.")
+        // A failed pin shows the server's reason (d420e7254).
+        XCTAssertEqual(error.value as? String, "TEST FIXTURE: requested failure.")
         XCTAssertFalse(badge.exists, "A failed pin rolls back its optimistic identity")
         try await storedPin(id, authorID: nil)
         capture("pin failed and rolled back wide", app: app)
@@ -1156,7 +1158,7 @@ import XCTest
         try await Self.control(["failure": ["path": "\(path)/\(id)/pin", "method": "PUT", "status": 503]])
         options(); messageMenuItem("Unpin message", app: app, body: body).click()
         XCTAssertTrue(error.waitForExistence(timeout: 10))
-        XCTAssertEqual(error.value as? String, "Couldn’t unpin message. Try again.")
+        XCTAssertEqual(error.value as? String, "TEST FIXTURE: requested failure.")
         XCTAssertTrue(badge.exists); XCTAssertEqual(badge.label, "Open profile for Fixture Owner")
         try await storedPin(id, authorID: "owner0000001")
         let beforeDismiss = try await Self.fixtureGET(path)
@@ -2182,7 +2184,7 @@ import XCTest
         }
         copy("Copy text", original, "Copy text preserves asymmetric Unicode and line breaks")
         // Fixture message IDs start with their channel's.
-        options(); copy("Copy link", "https://caper.chat/m/\(id.prefix(12))/\(id)")
+        options(); copy("Copy link", "https://caper.chat/m/chan00000001/\(id)")
         body.rightClick()
         XCTAssertTrue(item("Copy link address").waitForExistence(timeout: 5))
         // Check the real Open target's availability, but never launch an external browser.
@@ -2272,7 +2274,7 @@ import XCTest
         }
         capture("tombstone options menu narrow", app: app)
         NSPasteboard.general.clearContents(); item("Copy link").click()
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "https://caper.chat/m/\(id.prefix(12))/\(id)")
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "https://caper.chat/m/chan00000001/\(id)")
         body.rightClick()
         XCTAssertTrue(item("Copy link").waitForExistence(timeout: 5))
         // Native text-selection commands may remain for the placeholder. Only
@@ -3251,8 +3253,9 @@ import XCTest
         for (id, title) in [("chan00000002m01", "Unpin message"), ("chan00000002m02", "Pin message")] {
             let body = app.textViews["message-\(id)"]
             app.descendants(matching: .any)["message-row-\(id)"].hover()
-            app.buttons["add-reaction-\(id)"].hover(); app.buttons["message-options-\(id)"].hover()
-            app.buttons["message-options-\(id)"].click()
+            // A preview cannot react, so its hover bar has no Add reaction (aef03be65).
+            XCTAssertFalse(app.buttons["add-reaction-\(id)"].exists)
+            app.buttons["message-options-\(id)"].hover(); app.buttons["message-options-\(id)"].click()
             let option = messageMenuItem(title, app: app, body: body)
             XCTAssertTrue(option.waitForExistence(timeout: 5)); XCTAssertFalse(option.isEnabled, "Preview options cannot mutate pins")
             app.typeKey(.escape, modifierFlags: [])
@@ -3825,7 +3828,7 @@ import XCTest
         // accepted non-self DM peers. The 96pt direct pane below forces those
         // real rows to overflow; there is no invented many-DMs control.
         var extraChannels: [String] = []
-        for suffix in ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"] {
+        for suffix in ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo"] {
             let channel = try await Self.fixturePOST("/api/spaces/space0000001/channels",
                 body: ["name": "sidebar-fixture-\(suffix)", "private": false], status: 201)
             XCTAssertEqual(channel["joined"] as? Bool, true)
@@ -3839,7 +3842,7 @@ import XCTest
         try await Self.control(["messageRequest": ["text": "TEST FIXTURE — sidebar request stays pending"],
             "channelReads": ["chan00000002": "0"]])
         let detail = try await Self.fixtureGET("/api/spaces/space0000001")
-        XCTAssertEqual((detail["channels"] as? [[String: Any]])?.count, 15)
+        XCTAssertEqual((detail["channels"] as? [[String: Any]])?.count, 21)
         let historyPath = "/api/chat/channels/chan00000001/messages"
         let historyBefore = try await Self.fixtureGET(historyPath)
         let app = launch(fixture: "voice-crowd", clearingDefaults: ["caper.channelSidebarChannelsShare"])
