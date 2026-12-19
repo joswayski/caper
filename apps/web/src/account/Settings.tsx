@@ -225,6 +225,9 @@ export default function Settings({
                   </button>
                 </div>
               )}
+              <div className="settings-about-caper">
+                <SquishyCaper size={116} showCaption={false} reportClient="web" />
+              </div>
               <div className="settings-legal-links">
                 <a href="/privacy" target="_blank" rel="noreferrer">
                   Privacy
@@ -234,9 +237,6 @@ export default function Settings({
                   Terms
                   <ExternalLink size={12} aria-hidden="true" />
                 </a>
-              </div>
-              <div className="settings-about-caper">
-                <SquishyCaper size={116} showCaption={false} reportClient="web" />
               </div>
             </section>
           </div>

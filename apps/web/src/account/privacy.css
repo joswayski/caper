@@ -344,10 +344,13 @@
     transition: none;
   }
 }
+/* Privacy and Terms sit centered under the mascot, apart from the app actions. */
 .settings-legal-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  justify-content: center;
+  gap: 24px;
+  margin-top: -12px;
 }
 .settings-legal-links a {
   display: inline-flex;
@@ -373,7 +376,7 @@
 .settings-about-caper {
   display: flex;
   justify-content: center;
-  padding: 28px 0 12px;
+  padding-top: 16px;
 }
 /* Typing status: bordered card matching Profile and Do Not Disturb cards. */
 .typing-status-card {

@@ -510,7 +510,7 @@ impl App {
     }
 
     /// Settings' About section: the version, Check for updates, What's new,
-    /// and an interactive squishy Caper.
+    /// an interactive squishy Caper, and the legal links under it.
     pub(super) fn updates_section(self: &Rc<Self>, root: &gtk::Box) -> UpdatesRow {
         let rule = gtk::Separator::new(gtk::Orientation::Horizontal);
         rule.add_css_class("settings-rule");
@@ -534,7 +534,7 @@ impl App {
         status.set_xalign(0.0);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         root.append(&status);
-        let legal = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        let legal = gtk::Box::new(gtk::Orientation::Horizontal, 24);
         for (title, uri) in [("Privacy", PRIVACY_URL), ("Terms", TERMS_URL)] {
             let link: gtk::LinkButton = named("GtkLinkButton", title);
             link.set_uri(uri);
@@ -546,11 +546,14 @@ impl App {
             link.set_halign(gtk::Align::Start);
             legal.append(&link);
         }
-        root.append(&legal);
         let about_caper = crate::squishy::build_squishy_area(116, self.squish_reporter());
-        about_caper.set_margin_top(20);
-        about_caper.set_margin_bottom(8);
+        about_caper.set_margin_top(24);
         root.append(&about_caper);
+        // Privacy and Terms sit centered under the mascot, apart from the update controls.
+        legal.set_halign(gtk::Align::Center);
+        legal.set_margin_top(12);
+        legal.set_margin_bottom(8);
+        root.append(&legal);
         let app = Rc::downgrade(self);
         check.connect_clicked(move |_| {
             if let Some(app) = app.upgrade() {

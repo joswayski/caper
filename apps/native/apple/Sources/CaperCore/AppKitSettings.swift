@@ -601,14 +601,19 @@ import SwiftUI
         let aboutCaperWrap = NSView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
         aboutCaperWrap.addSubview(aboutCaper)
+        // Privacy and Terms sit under the mascot, apart from the update controls.
+        legalLinks.translatesAutoresizingMaskIntoConstraints = false
+        aboutCaperWrap.addSubview(legalLinks)
         NSLayoutConstraint.activate([
             aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
-            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 32),
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
+            legalLinks.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
+            legalLinks.topAnchor.constraint(equalTo: aboutCaper.bottomAnchor, constant: 20),
+            legalLinks.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
         ])
-        let about = AppKitKit.stack([aboutHeading, version, buttons, status, legalLinks, aboutCaperWrap], spacing: 12)
+        let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
         AppKitKit.fillWidth(aboutCaperWrap, of: about)
         let aboutPane = AppKitKit.stack([about], spacing: 18)
 

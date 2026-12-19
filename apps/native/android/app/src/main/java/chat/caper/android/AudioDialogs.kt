@@ -96,7 +96,7 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
         MenuButton("Audio diagnostics") { open(AudioPanel.Diagnostics) }
 }
 
-/** Settings → About: the installed version (a tap copies it), What’s new, legal links, and an interactive squishy Caper. */
+/** Settings → About: the installed version (a tap copies it), What’s new, an interactive squishy Caper, and the legal links under it. */
 @Composable internal fun AboutSettings(
     openWhatsNew: () -> Unit,
     onReportSquishes: (Int, Int) -> Unit,
@@ -104,7 +104,18 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     val uriHandler = LocalUriHandler.current
     InstalledVersionControl()
     MenuButton("What’s new", action = openWhatsNew)
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Box(
+        Modifier.fillMaxWidth().padding(top = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        SquishyCaperMascot(size = 120.dp, onReportSquishes = onReportSquishes)
+    }
+    // Privacy and Terms sit under the mascot, apart from the app actions.
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         TextButton(
             { runCatching { uriHandler.openUri(PRIVACY_URL) } },
             Modifier.heightIn(min = 48.dp),
@@ -117,12 +128,6 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
             shape = MaterialTheme.shapes.small,
             colors = neutralTextButtonColors(),
         ) { Text("Terms", color = TextMuted) }
-    }
-    Box(
-        Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        SquishyCaperMascot(size = 120.dp, onReportSquishes = onReportSquishes)
     }
 }
 

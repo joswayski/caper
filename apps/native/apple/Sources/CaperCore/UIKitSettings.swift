@@ -352,25 +352,43 @@ import UIKit
         // About
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
-        let privacyLink = Self.button("Privacy") { UIApplication.shared.open(PrivacySettings.privacyURL) }
+        // Privacy and Terms are quiet text links under the mascot, apart from the app actions.
+        func legalLink(_ title: String, _ url: URL) -> UIButton {
+            var config = UIButton.Configuration.plain()
+            config.title = title
+            config.baseForegroundColor = UIColor(CaperTheme.muted)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var attributes = incoming
+                attributes.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont(name: "Figtree-Medium", size: 13) ?? .systemFont(ofSize: 13))
+                return attributes
+            }
+            let button = UIButton(configuration: config, primaryAction: UIAction { _ in UIApplication.shared.open(url) })
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            return button
+        }
+        let privacyLink = legalLink("Privacy", PrivacySettings.privacyURL)
         privacyLink.accessibilityIdentifier = "about-privacy-link"
-        let termsLink = Self.button("Terms") { UIApplication.shared.open(PrivacySettings.termsURL) }
+        let termsLink = legalLink("Terms", PrivacySettings.termsURL)
         termsLink.accessibilityIdentifier = "about-terms-link"
         let legalRow = UIStackView(arrangedSubviews: [privacyLink, termsLink])
-        legalRow.axis = .horizontal; legalRow.spacing = 8; legalRow.distribution = .fillEqually
+        legalRow.axis = .horizontal; legalRow.spacing = 8
+        legalRow.translatesAutoresizingMaskIntoConstraints = false
         let aboutHeading = Self.label("About", size: 12, bold: true)
         aboutHeading.textColor = UIColor(CaperTheme.muted); aboutHeading.accessibilityTraits = .header
         let aboutCaperWrap = UIView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
         aboutCaperWrap.addSubview(aboutCaper)
+        aboutCaperWrap.addSubview(legalRow)
         NSLayoutConstraint.activate([
             aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
-            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
+            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 32),
             aboutCaper.widthAnchor.constraint(equalToConstant: 120),
             aboutCaper.heightAnchor.constraint(equalToConstant: 120),
+            legalRow.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
+            legalRow.topAnchor.constraint(equalTo: aboutCaper.bottomAnchor, constant: 12),
+            legalRow.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -4),
         ])
-        let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, legalRow, aboutCaperWrap])
+        let aboutStack = UIStackView(arrangedSubviews: [aboutHeading, version, whatsNew, aboutCaperWrap])
         aboutStack.axis = .vertical; aboutStack.spacing = 8
         aboutStackOuter.addArrangedSubview(aboutStack)
 

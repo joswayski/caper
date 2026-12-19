@@ -1587,24 +1587,8 @@ impl Builder<'_> {
                 if !message.is_empty() {
                     b.text(&message, Style::Status(error))?;
                 }
-                let mut lx = 0.0;
-                let mut link_h = 0.0_f32;
-                for (part, label) in [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")] {
-                    let h = b.measure(label, Style::Label, b.inner)?;
-                    let w = b.width(label, Style::Label)?;
-                    b.items.push(Item {
-                        part,
-                        rect: (lx, b.y + 4.0, w, h),
-                        text: label.into(),
-                        style: Style::Label,
-                        face: None,
-                    });
-                    lx += w + 16.0;
-                    link_h = link_h.max(h);
-                }
-                b.y += link_h + 10.0;
                 const MASCOT_SIZE: f32 = 120.0;
-                b.y += 20.0;
+                b.y += 24.0;
                 let mx = ((b.inner - MASCOT_SIZE) / 2.0).max(0.0);
                 b.items.push(Item {
                     part: SPart::AboutMascot,
@@ -1613,7 +1597,33 @@ impl Builder<'_> {
                     style: Style::Label,
                     face: None,
                 });
-                b.y += MASCOT_SIZE + 12.0;
+                b.y += MASCOT_SIZE + 16.0;
+                // Privacy and Terms sit centered under the mascot, apart from the update controls.
+                const LINK_GAP: f32 = 24.0;
+                let links = [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")];
+                let mut sizes = Vec::with_capacity(links.len());
+                for (_, label) in links {
+                    sizes.push((
+                        b.width(label, Style::Label)?,
+                        b.measure(label, Style::Label, b.inner)?,
+                    ));
+                }
+                let total =
+                    sizes.iter().map(|(w, _)| w).sum::<f32>() + LINK_GAP * (links.len() - 1) as f32;
+                let mut lx = ((b.inner - total) / 2.0).max(0.0);
+                let mut link_h = 0.0_f32;
+                for ((part, label), (w, h)) in links.into_iter().zip(sizes) {
+                    b.items.push(Item {
+                        part,
+                        rect: (lx, b.y, w, h),
+                        text: label.into(),
+                        style: Style::Label,
+                        face: None,
+                    });
+                    lx += w + LINK_GAP;
+                    link_h = link_h.max(h);
+                }
+                b.y += link_h + 12.0;
             }
         }
         Ok(())
