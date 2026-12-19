@@ -2225,7 +2225,8 @@ import XCTest
         let latest = original + "\nTEST FIXTURE — changed in another client"
         try await Self.control(["incomingEdit": ["channelId": "chan00000001", "messageId": id, "text": latest]])
         save.click()
-        let conflict = app.staticTexts["message changed; reload it before editing again"]
+        // Inline editing shows the server's reason as a sentence (de4bf8c23).
+        let conflict = app.staticTexts["Message changed. Reload it before editing again."]
         XCTAssertTrue(conflict.waitForExistence(timeout: 10), "The fixture must reject the stale expectedRevision")
         XCTAssertEqual(composer.value as? String, edited, "A conflict must not discard the local draft")
         capture("message edit conflict wide", app: app)
@@ -3114,7 +3115,11 @@ import XCTest
         XCTAssertEqual(beforeCancel.count, 1, "Picking a suggestion adds a pill; it is not permission to create a DM")
         capture("New message suggestion chosen as a pill without creating a conversation", app: app)
         username.typeKey(.delete, modifierFlags: [])
-        XCTAssertTrue(mayaPill.waitForNonExistence(timeout: 5), "Backspace in the empty field removes the last pill")
+        if !mayaPill.waitForNonExistence(timeout: 5) {
+            // Name what had focus, so a CI-only failure is diagnosable.
+            let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+            XCTFail("Backspace in the empty field removes the last pill; focus: \(focused.exists ? "\(focused.elementType.rawValue) '\(focused.identifier)'" : "none"), field: \(String(describing: username.value))")
+        }
         XCTAssertFalse(submit.isEnabled)
         app.buttons["Close"].hover(); app.buttons["Close"].click()
         XCTAssertTrue(username.waitForNonExistence(timeout: 5))
@@ -3287,13 +3292,14 @@ import XCTest
             // A preview cannot react, so its hover bar has no Add reaction (aef03be65).
             XCTAssertFalse(app.buttons["add-reaction-\(id)"].exists)
             app.buttons["message-options-\(id)"].hover(); app.buttons["message-options-\(id)"].click()
-            let option = messageMenuItem(title, app: app, body: body)
-            XCTAssertTrue(option.waitForExistence(timeout: 5)); XCTAssertFalse(option.isEnabled, "Preview options cannot mutate pins")
+            // Without permission to pin, the menus leave Pin and Unpin out (aef03be65).
+            XCTAssertTrue(messageMenuItem("Copy link", app: app, body: body).waitForExistence(timeout: 5))
+            XCTAssertFalse(app.menuItems[title].exists, "Preview options cannot mutate pins")
             app.typeKey(.escape, modifierFlags: [])
             body.rightClick()
-            let context = messageMenuItem(title, app: app, body: body)
-            XCTAssertTrue(context.waitForExistence(timeout: 5)); XCTAssertFalse(context.isEnabled, "Right-click cannot bypass preview restrictions")
-            capture("preview disabled \(title) context menu", app: app)
+            XCTAssertTrue(messageMenuItem("Copy link", app: app, body: body).waitForExistence(timeout: 5))
+            XCTAssertFalse(app.menuItems[title].exists, "Right-click cannot bypass preview restrictions")
+            capture("preview \(title) left out of the context menu", app: app)
             app.typeKey(.escape, modifierFlags: [])
         }
         app.buttons["toggle-members"].hover(); app.buttons["channel-pins"].hover(); app.buttons["channel-pins"].click()
