@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 
 /// The voice chimes (shared/sounds): yours as you join or leave, distinct
 /// quieter cues as others come and go while you are in and not deafened,
@@ -26,19 +26,34 @@ final class VoiceSounds: NSObject, AVAudioPlayerDelegate {
     private var ringPlayer: AVAudioPlayer?
     var isRinging: Bool { ringTask != nil }
 
+    /// Starting a player waits for the output device, which can take minutes
+    /// when the device is stalled, so players start and stop here, in order,
+    /// never on the main thread: leaving a call must not freeze the app.
+    private static let output = DispatchQueue(label: "chat.caper.voice-sounds", qos: .userInitiated)
+
     /// Plays `sound` at the call's output gain (0–200%, capped at full volume).
     func play(_ sound: Sound, gain: Int) {
-        playing.removeAll { !$0.isPlaying }
         guard let player = makePlayer(sound, gain: gain) else { return }
         player.delegate = self
-        if player.play() { playing.append(player) }
+        // Referenced until it finishes, or fails to start.
+        playing.append(player)
+        let id = ObjectIdentifier(player)
+        Self.output.async { [weak self] in
+            guard !player.play() else { return }
+            Task { @MainActor [weak self] in self?.playing.removeAll { ObjectIdentifier($0) == id } }
+        }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let id = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            self?.playing.removeAll { ObjectIdentifier($0) == id || !$0.isPlaying }
+            self?.playing.removeAll { ObjectIdentifier($0) == id }
         }
+    }
+
+    private static func stop(_ player: AVAudioPlayer?) {
+        guard let player else { return }
+        output.async { player.stop() }
     }
 
     /// Repeats `sound` (the gentle pulse while you call someone, the ringtone
@@ -50,10 +65,11 @@ final class VoiceSounds: NSObject, AVAudioPlayerDelegate {
                 try? await Task.sleep(for: .seconds(initialDelay))
             }
             while !Task.isCancelled, let self {
-                self.ringPlayer?.stop()
+                Self.stop(self.ringPlayer)
                 self.ringPlayer = nil
-                if let player = self.makePlayer(sound, gain: gain()), player.play() {
+                if let player = self.makePlayer(sound, gain: gain()) {
                     self.ringPlayer = player
+                    Self.output.async { _ = player.play() }
                 }
                 try? await Task.sleep(for: .seconds(interval))
             }
@@ -63,7 +79,7 @@ final class VoiceSounds: NSObject, AVAudioPlayerDelegate {
     func stopRing() {
         ringTask?.cancel()
         ringTask = nil
-        ringPlayer?.stop()
+        Self.stop(ringPlayer)
         ringPlayer = nil
     }
 
