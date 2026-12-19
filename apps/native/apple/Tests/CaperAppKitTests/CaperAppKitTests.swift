@@ -239,6 +239,11 @@ import XCTest
             XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
             XCTAssertTrue(composer.isHittable); XCTAssertEqual(composer.value as? String, draft)
             app.typeText(" after Settings"); draft += " after Settings"
+            if composer.value as? String != draft {
+                // Name what kept focus, so a CI-only failure is diagnosable.
+                let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+                XCTFail("Typing missed the composer; focus: \(focused.exists ? "\(focused.elementType.rawValue) '\(focused.identifier)'" : "none"), windows: \(app.windows.allElementsBoundByIndex.map(\.identifier))")
+            }
             XCTAssertEqual(composer.value as? String, draft, "Closing restores editing focus, not just draft text")
 
             // Reopen through the main menu after Close, not only while visible.
@@ -280,11 +285,11 @@ import XCTest
         app.typeKey(",", modifierFlags: .command)
         XCTAssertFalse(app.windows["caper-appkit-settings"].exists)
         XCTAssertTrue(preview.exists, "Opening Settings must not replace or acknowledge a presented release sheet")
-        for width in [CGFloat(1280), CGFloat(900)] {
-            resize(app, width: width)
-            close.hover(); done.hover(); close.hover()
-            capture("What's new labelled preview main \(Int(width))", app: app)
-        }
+        // A mouse-down on the window behind closes What's new and goes no
+        // further (dad2575db), so its edge cannot be dragged to resize while
+        // the sheet is up; the reopened sheet is checked at 1280 and 900 below.
+        close.hover(); done.hover(); close.hover()
+        capture("What's new labelled preview main", app: app)
         // A click on the window behind the sheet closes it.
         main.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.97)).click()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5)); XCTAssertFalse(preview.exists)
@@ -1966,7 +1971,9 @@ import XCTest
         XCTAssertFalse(members.exists); XCTAssertEqual(pane.frame.width, 760, accuracy: 1)
         XCTAssertEqual(editor.value as? String, threadDraft)
 
-        try await Self.control(["failure": ["path": path, "method": "POST", "status": 503,
+        // A 5xx send retries by itself (3efc643fc); keep failing until cleared
+        // so the reply stays unresolved while the other root is checked.
+        try await Self.control(["failure": ["path": path, "method": "POST", "status": 503, "persistent": true,
             "error": "TEST FIXTURE: reply send unavailable."]])
         send.click()
         let pending = pane.groups.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pending-message-")).firstMatch
@@ -1982,13 +1989,17 @@ import XCTest
         back.click(); openOtherRoot()
         XCTAssertEqual(editor.value as? String, otherDraft)
         XCTAssertFalse(pending.exists, "Another root must not show the first root's failed message")
-        XCTAssertFalse(send.isEnabled, "An unresolved send cannot be resubmitted as a different root's draft")
+        // Send here queues this root's own draft behind the one in flight
+        // (3efc643fc, scoped per root by d420e7254); it never resubmits the
+        // first root's failed reply, which stays out of this root.
         back.click()
         XCTAssertTrue(composer.waitForExistence(timeout: 5)); XCTAssertEqual(composer.value as? String, channelDraft)
         XCTAssertFalse(channel.groups.matching(NSPredicate(format: "identifier BEGINSWITH %@", "pending-message-")).firstMatch.exists)
+        try await Self.control(["clearFailures": true])
         summary.click()
-        XCTAssertTrue(retrySend.waitForExistence(timeout: 5)); retrySend.click()
-        XCTAssertTrue(pending.waitForNonExistence(timeout: 10))
+        // An automatic retry may land first; otherwise Retry sends it.
+        if retrySend.waitForExistence(timeout: 2), retrySend.isHittable { retrySend.click() }
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 40))
         let privateBody = timeline.textViews.matching(NSPredicate(format: "value == %@", threadDraft)).firstMatch
         XCTAssertTrue(privateBody.waitForExistence(timeout: 10))
         let privateID = String(privateBody.identifier.dropFirst("message-".count))
@@ -2329,9 +2340,29 @@ import XCTest
         let options = app.buttons["message-options-\(id)"]
         XCTAssertLessThanOrEqual(quick[2].frame.maxX, add.frame.minX)
         XCTAssertLessThanOrEqual(add.frame.maxX, options.frame.minX)
-        let thumbBefore = quick[0].screenshot().pngRepresentation
+        // A highlight is a background wash, so compare the neighbor's edge
+        // pixels around its glyph once the hover motion has settled, rather
+        // than whole PNGs, whose bytes also change with glyph antialiasing.
+        func edges(_ shot: XCUIScreenshot) throws -> [NSColor] {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+            let w = bitmap.pixelsWide, h = bitmap.pixelsHigh
+            let points = [(2, 2), (w / 2, 2), (w - 3, 2), (2, h / 2), (w - 3, h / 2), (2, h - 3), (w / 2, h - 3), (w - 3, h - 3)]
+            return try points.map { try XCTUnwrap(bitmap.colorAt(x: $0.0, y: $0.1)?.usingColorSpace(.deviceRGB)) }
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        let thumbBefore = quick[0].screenshot()
         quick[1].hover()
-        XCTAssertEqual(quick[0].screenshot().pngRepresentation, thumbBefore, "Hover must not highlight its neighbor")
+        try await Task.sleep(for: .milliseconds(400))
+        let thumbAfter = quick[0].screenshot()
+        let changed = zip(try edges(thumbBefore), try edges(thumbAfter)).contains { a, b in
+            max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent)) > 0.04
+        }
+        if changed {
+            for (name, shot) in [("neighbor before hover", thumbBefore), ("neighbor after hover", thumbAfter)] {
+                let attachment = XCTAttachment(screenshot: shot); attachment.name = name; attachment.lifetime = .keepAlways; self.add(attachment)
+            }
+        }
+        XCTAssertFalse(changed, "Hover must not highlight its neighbor")
         capture("quick reaction artwork and neighbor hover wide", app: app)
         let thumb = app.buttons["reaction-\(id)-👍"]
         XCTAssertEqual(thumb.label, "👍 1")
@@ -3682,6 +3713,11 @@ import XCTest
         let maya = app.buttons["mention-suggestion-maya"]
         XCTAssertTrue(maya.waitForExistence(timeout: 5))
         app.buttons["composer-emoji"].hover(); maya.hover(); maya.click()
+        if composer.value as? String != "👩‍💻 @maya  tail" {
+            // Name what took the click, so a CI-only failure is diagnosable.
+            let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+            XCTFail("The click did not insert; keyboard focus: \(focused.exists ? "\(focused.elementType.rawValue) '\(focused.identifier)'" : "none"), suggestion still shown: \(maya.exists)")
+        }
         XCTAssertEqual(composer.value as? String, "👩‍💻 @maya  tail", "UTF-16 replacement preserves the Unicode prefix and suffix")
         composer.typeText("next")
         XCTAssertEqual(composer.value as? String, "👩‍💻 @maya next tail", "The caret remains just after the inserted separator")
