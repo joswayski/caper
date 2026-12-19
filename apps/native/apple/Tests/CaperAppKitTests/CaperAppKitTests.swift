@@ -1656,6 +1656,13 @@ import XCTest
         let seedID = try XCTUnwrap(seed["id"] as? String)
         let seedText = try XCTUnwrap((seed["content"] as? [String: Any])?["text"] as? String)
         let seedAuthor = try XCTUnwrap((seed["author"] as? [String: Any])?["name"] as? String)
+        // Before launch, and persistent: since c38976101, hovering a message or
+        // opening its menu preloads the thread. A preload that succeeds before
+        // the failure is injected is cached, so opening the thread would never
+        // show the error, depending on where the pointer travels. Failed
+        // preloads stay silent, and opening the thread retries explicitly.
+        try await Self.control(["failure": ["path": threadPath, "method": "GET", "status": 503, "persistent": true,
+            "error": "TEST FIXTURE: thread history unavailable."]])
         let app = launch()
         defer { app.terminate() }
         let composer = app.textViews["message-composer"]
@@ -1684,10 +1691,6 @@ import XCTest
             XCTAssertTrue(link.waitForExistence(timeout: 5)); link.click()
             XCTAssertTrue(editor.waitForExistence(timeout: 5))
         }
-        // Persistent: opening the message menu preloads the thread and would
-        // consume a one-shot failure silently.
-        try await Self.control(["failure": ["path": threadPath, "method": "GET", "status": 503, "persistent": true,
-            "error": "TEST FIXTURE: thread history unavailable."]])
         let root = channel.textViews["message-\(rootID)"]
         XCTAssertTrue(members.waitForExistence(timeout: 5), "1280 docks the member list before a thread opens")
         XCTAssertTrue(root.waitForExistence(timeout: 5)); root.rightClick()
