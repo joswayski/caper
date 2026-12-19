@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// Calling in DMs. A DM's call is its voice room on the per-channel media API,
 /// with the conversation's id as the channel; anyone in the DM can join or
@@ -140,5 +141,18 @@ public struct IncomingCall: Equatable, Identifiable, Sendable {
         let age = now.timeIntervalSince(createdAt)
         guard age < DirectCall.ringSeconds + DirectCall.clockSkew else { return nil }
         return min(DirectCall.ringSeconds, max(DirectCall.shortestRing, DirectCall.ringSeconds - age))
+    }
+}
+
+// Lives beside IncomingCall rather than in NotificationAttachment.swift, which
+// the notification service extension compiles on its own without this file.
+extension NotificationRetraction {
+    /// Removes a declined or answered call's delivered push, which stops its ringtone.
+    public static func remove(callNotificationID: String) async {
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+            .filter { IncomingCall(userInfo: $0.request.content.userInfo)?.notificationID == callNotificationID }
+            .map(\.request.identifier)
+        if !delivered.isEmpty { center.removeDeliveredNotifications(withIdentifiers: delivered) }
     }
 }
