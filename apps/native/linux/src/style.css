@@ -956,7 +956,7 @@ popover.search-scope-menu > contents {
 .search-history-tokens {
   font-size: 11px;
   color: @caper_accent_soft_text;
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
 }
 
 .search-empty-prompt {
@@ -980,7 +980,7 @@ popover.search-scope-menu > contents {
   background: @caper_surface_raised;
   color: @caper_text_muted;
   font-size: 12px;
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
 }
 
 .search-status {
@@ -2672,7 +2672,7 @@ button.video-expand {
 }
 
 .video-time {
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
   font-size: 12px;
 }
 
@@ -3248,7 +3248,7 @@ button.space-header .space-name {
 }
 
 .monospace {
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
 }
 
 .invite-link {
@@ -4476,7 +4476,7 @@ button.edited:hover {
   border: 1px solid @caper_border;
   border-radius: 8px;
   background: @caper_surface_raised;
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
   font-size: 12px;
 }
 
@@ -5024,7 +5024,7 @@ box.message-code-header {
 }
 
 label.message-code-lang {
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
   font-size: 11px;
   color: @caper_muted;
 }
@@ -5043,7 +5043,7 @@ button.message-code-copy:hover {
 }
 
 label.message-code-body {
-  font-family: monospace;
+  font-family: "Paper Mono", monospace;
   font-size: 13px;
   padding: 10px 12px;
 }

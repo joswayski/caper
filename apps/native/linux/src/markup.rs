@@ -58,7 +58,7 @@ fn with_theme_spans<R>(f: impl FnOnce(&ThemeSpans) -> R) -> R {
                         "background=\"{border}\" foreground=\"{border}\" fgalpha=\"1\" underline=\"none\""
                     ),
                     revealed: format!("background=\"{reveal_bg}\" bgalpha=\"5%\""),
-                    inline_code: format!("font_family=\"monospace\" background=\"{code_bg}\""),
+                    inline_code: format!("font_family=\"Paper Mono,monospace\" background=\"{code_bg}\""),
                     is_light,
                 };
                 *slot.borrow_mut() = Some((theme.id.clone(), spans));

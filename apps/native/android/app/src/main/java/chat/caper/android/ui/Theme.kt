@@ -98,6 +98,12 @@ private val Nunito = FontFamily(
     Font(R.font.nunito_extrabold, FontWeight.ExtraBold),
     Font(R.font.nunito_extrabold, FontWeight.Black),
 )
+/** Paper Mono, for code, invite links and other fixed-width text. */
+val PaperMono = FontFamily(
+    Font(R.font.papermono_regular, FontWeight.Normal),
+    Font(R.font.papermono_medium, FontWeight.Medium),
+    Font(R.font.papermono_bold, FontWeight.Bold),
+)
 
 data class CaperThemePalette(
     val id: String,

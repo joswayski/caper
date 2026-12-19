@@ -93,7 +93,7 @@ import AppKit
                     add(comparison(before: before, after: version, current: false))
                 } else {
                     add(AppKitKit.label(version.revision == 1 ? "Original version" : "Version \(version.revision)"))
-                    add(selectable(version.content.text, font: .monospacedSystemFont(ofSize: 12, weight: .regular)))
+                    add(selectable(version.content.text, font: CaperFontLoader.mono(12)))
                     if version.revision > 1 && more {
                         add(AppKitKit.label("Load older versions to compare this change.", color: AppKitKit.muted))
                     }
@@ -139,7 +139,7 @@ import AppKit
     private func comparison(before: MessageVersion, after: MessageVersion, current: Bool) -> NSView {
         let diff = messageDiff(before: before.content.text, after: after.content.text)
         func column(_ version: MessageVersion, title: String, tokens: [MessageDiffToken], color: NSColor) -> NSView {
-            let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            let font = CaperFontLoader.mono(12)
             let text = NSMutableAttributedString()
             for token in tokens {
                 var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: AppKitKit.text]

@@ -1026,14 +1026,14 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 SpanKind::Underline => text.SetUnderline(true, r)?,
                 SpanKind::Strikethrough => text.SetStrikethrough(true, r)?,
                 SpanKind::Code => {
-                    text.SetFontCollection(None, r)?;
-                    text.SetFontFamilyName(w!("Consolas"), r)?;
+                    text.SetFontCollection(&g.fonts, r)?;
+                    text.SetFontFamilyName(w!("Paper Mono"), r)?;
                     text.SetFontSize(13.0, r)?;
                     gfx::join_range(&mut codes, s, l);
                 }
                 SpanKind::CodeBlock => {
-                    text.SetFontCollection(None, r)?;
-                    text.SetFontFamilyName(w!("Consolas"), r)?;
+                    text.SetFontCollection(&g.fonts, r)?;
+                    text.SetFontFamilyName(w!("Paper Mono"), r)?;
                     text.SetFontSize(13.0, r)?;
                     gfx::join_range(&mut code_blocks, s, l);
                 }

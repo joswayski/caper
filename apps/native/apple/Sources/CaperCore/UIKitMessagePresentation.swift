@@ -488,7 +488,7 @@ import Observation
     }
     private func text(_ value: String, tokens: [MessageDiffToken]? = nil, color: UIColor = .clear) -> UITextView {
         let view = UITextView(); view.isEditable = false; view.isScrollEnabled = false; view.backgroundColor = .clear
-        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular); view.textColor = UIColor(CaperTheme.text)
+        view.font = CaperFontLoader.mono(12); view.textColor = UIColor(CaperTheme.text)
         if let tokens {
             let text = NSMutableAttributedString(string: "")
             for token in tokens {

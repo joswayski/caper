@@ -60,6 +60,7 @@ case "$MODE" in
     test -f "$ROOT/dist/Caper.app/Contents/Resources/Fonts-OFL.txt"
     for font in Regular Medium Bold Black; do test -f "$ROOT/dist/Caper.app/Contents/Resources/Figtree-$font.ttf"; done
     for font in Bold ExtraBold; do test -f "$ROOT/dist/Caper.app/Contents/Resources/Nunito-$font.ttf"; done
+    for font in Regular Medium Bold; do test -f "$ROOT/dist/Caper.app/Contents/Resources/PaperMono-$font.ttf"; done
     lipo -archs "$ROOT/dist/Caper.app/Contents/MacOS/Caper" | tr ' ' '\n' | grep -qx "$mac_arch"
     lipo -archs "$ROOT/dist/Caper.app/Contents/Frameworks/WebRTC.framework/WebRTC" | tr ' ' '\n' | grep -qx "$mac_arch"
     lipo -archs "$ROOT/dist/Caper.app/Contents/Frameworks/CaperRTCBridge.framework/CaperRTCBridge" | tr ' ' '\n' | grep -qx "$mac_arch"
@@ -93,6 +94,7 @@ case "$MODE" in
     test -f "$ROOT/dist/Caper.app/Fonts-OFL.txt"
     for font in Regular Medium Bold Black; do test -f "$ROOT/dist/Caper.app/Figtree-$font.ttf"; done
     for font in Bold ExtraBold; do test -f "$ROOT/dist/Caper.app/Nunito-$font.ttf"; done
+    for font in Regular Medium Bold; do test -f "$ROOT/dist/Caper.app/PaperMono-$font.ttf"; done
     lipo -archs "$ROOT/dist/Caper.app/Caper" | tr ' ' '\n' | grep -qx arm64
     lipo -archs "$ROOT/dist/Caper.app/Frameworks/WebRTC.framework/WebRTC" | tr ' ' '\n' | grep -qx arm64
     lipo -archs "$ROOT/dist/Caper.app/Frameworks/CaperRTCBridgeIOS.framework/CaperRTCBridgeIOS" | tr ' ' '\n' | grep -qx arm64

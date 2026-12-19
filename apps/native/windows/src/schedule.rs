@@ -2115,8 +2115,8 @@ impl Inline {
                     l.SetStrikethrough(true, r)?;
                 }
                 if style & (CODE | CODE_BLOCK) != 0 {
-                    l.SetFontCollection(None, r)?;
-                    l.SetFontFamilyName(windows::core::w!("Consolas"), r)?;
+                    l.SetFontCollection(&g.fonts, r)?;
+                    l.SetFontFamilyName(windows::core::w!("Paper Mono"), r)?;
                     l.SetFontSize(11.5, r)?;
                 }
                 if style & SPOILER != 0 {

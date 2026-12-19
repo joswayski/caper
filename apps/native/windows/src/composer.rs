@@ -989,8 +989,8 @@ impl Composer {
                         layout.SetStrikethrough(true, range)?;
                     }
                     if style & (formatting::CODE | formatting::CODE_BLOCK) != 0 {
-                        layout.SetFontCollection(None, range)?;
-                        layout.SetFontFamilyName(w!("Consolas"), range)?;
+                        layout.SetFontCollection(&g.fonts, range)?;
+                        layout.SetFontFamilyName(w!("Paper Mono"), range)?;
                         layout.SetFontSize(13.0, range)?;
                         gfx::join_range(&mut codes, a, b - a);
                     }

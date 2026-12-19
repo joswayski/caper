@@ -523,13 +523,13 @@ private final class MessageFontCache: @unchecked Sendable {
     func codeFont(size: CGFloat, bold: Bool) -> PlatformFont {
         let style: UInt8 = bold ? 16 : 17
         return cached(size: size, style: style) {
-            PlatformFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: bold ? .bold : .regular)
+            CaperFontLoader.mono(max(12, size - 1), weight: bold ? .bold : .regular)
         }
     }
 
     func codeBlockLabelFont(size: CGFloat) -> PlatformFont {
         cached(size: size, style: 18) {
-            PlatformFont.monospacedSystemFont(ofSize: max(10, size - 3), weight: .medium)
+            CaperFontLoader.mono(max(10, size - 3), weight: .medium)
         }
     }
 

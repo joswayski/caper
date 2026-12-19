@@ -23,7 +23,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -230,7 +229,7 @@ internal fun lastEditableMessage(messages: List<ChatMessage>, authorId: String?,
                         if (previous != null) VersionComparison(previous, version)
                         else {
                             Text(if (version.revision == 1) "Original version" else "Version ${version.revision}")
-                            Text(version.content.text, fontFamily = FontFamily.Monospace)
+                            Text(version.content.text, fontFamily = PaperMono)
                             if (version.revision > 1 && more) Text("Load older versions to compare this change.", color = TextMuted)
                         }
                     }
@@ -264,7 +263,7 @@ private fun versionLabel(version: MessageVersion): String {
                     tokens.forEach { token ->
                         withStyle(SpanStyle(background = if (token.changed) (if (index == 0) Terracotta else CaperGreen).copy(alpha = .3f) else Color.Transparent)) { append(token.text) }
                     }
-                }, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }, fontFamily = PaperMono, fontSize = 12.sp)
             }
         }
     }

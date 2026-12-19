@@ -1,6 +1,6 @@
 .docs-root {
   --docs-header-h: 56px;
-  --docs-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --docs-mono: var(--font-mono);
   --api-tone-discovery: #a78bfa;
   --api-tone-discovery-bg: rgb(167 139 250 / 12%);
   --api-tone-discovery-border: rgb(167 139 250 / 28%);

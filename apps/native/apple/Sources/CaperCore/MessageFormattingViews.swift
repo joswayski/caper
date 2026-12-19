@@ -209,7 +209,7 @@ extension MessageFormatting {
                     if segment.highlighted { part = part.fontWeight(.medium) }
                 } else if run.code {
                     var span = AttributedString(text)
-                    span.font = .system(size: 13, design: .monospaced)
+                    span.font = CaperTheme.monoFont(13)
                     span.backgroundColor = CaperTheme.raised
                     part = Text(span)
                 } else if segment.highlighted {

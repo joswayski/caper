@@ -1,4 +1,5 @@
-//! Inrond 40 for Pango, through fontconfig.
+//! Caper's bundled fonts (Figtree, Nunito and Paper Mono) for Pango, through
+//! fontconfig.
 //!
 //! GTK 4.8's Pango (1.50) cannot add a font file to its font map, and this
 //! crate forbids the unsafe fontconfig calls that could. Instead the bundled
@@ -11,7 +12,7 @@
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
-const FONTS: [(&str, &[u8]); 6] = [
+const FONTS: [(&str, &[u8]); 9] = [
     (
         "Figtree-Regular.ttf",
         include_bytes!("../../../../shared/fonts/Figtree-Regular.ttf"),
@@ -36,6 +37,18 @@ const FONTS: [(&str, &[u8]); 6] = [
         "Nunito-ExtraBold.ttf",
         include_bytes!("../../../../shared/fonts/Nunito-ExtraBold.ttf"),
     ),
+    (
+        "PaperMono-Regular.ttf",
+        include_bytes!("../../../../shared/fonts/PaperMono-Regular.ttf"),
+    ),
+    (
+        "PaperMono-Medium.ttf",
+        include_bytes!("../../../../shared/fonts/PaperMono-Medium.ttf"),
+    ),
+    (
+        "PaperMono-Bold.ttf",
+        include_bytes!("../../../../shared/fonts/PaperMono-Bold.ttf"),
+    ),
 ];
 
 /// Set on the re-executed process.
@@ -50,7 +63,7 @@ const PREPARED: &str = "CAPER_LINUX_FONTS";
 const ARENAS: (&str, &str) = ("MALLOC_ARENA_MAX", "2");
 
 /// Returns only when the fonts are configured, or when they cannot be (the
-/// client then falls back to the system's sans-serif).
+/// client then falls back to the system's fonts).
 pub fn prepare() {
     if std::env::var_os(PREPARED).is_some() {
         return;

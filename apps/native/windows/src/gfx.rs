@@ -146,7 +146,7 @@ pub struct Formats {
     /// wraps when narrow, and its bold button.
     pub toast: IDWriteTextFormat,
     pub toast_button: IDWriteTextFormat,
-    /// Message history's compared text: egui's 12px monospace.
+    /// Message history's compared text: 12px Paper Mono.
     pub mono: IDWriteTextFormat,
     /// An attachment card's name and its detail line (one line each).
     pub file_name: IDWriteTextFormat,
@@ -188,14 +188,18 @@ pub struct Gfx {
     solids_alpha: std::cell::RefCell<std::collections::HashMap<(u32, u8), ID2D1SolidColorBrush>>,
 }
 
-/// Figtree (UI/chat) and Nunito (display), the app fonts (see shared/fonts/README.md).
-const APP_FONTS: [&[u8]; 6] = [
+/// Figtree (UI/chat), Nunito (display) and Paper Mono (code), the app fonts
+/// (see shared/fonts/README.md).
+const APP_FONTS: [&[u8]; 9] = [
     include_bytes!("../../../../shared/fonts/Figtree-Regular.ttf"),
     include_bytes!("../../../../shared/fonts/Figtree-Medium.ttf"),
     include_bytes!("../../../../shared/fonts/Figtree-Bold.ttf"),
     include_bytes!("../../../../shared/fonts/Figtree-Black.ttf"),
     include_bytes!("../../../../shared/fonts/Nunito-Bold.ttf"),
     include_bytes!("../../../../shared/fonts/Nunito-ExtraBold.ttf"),
+    include_bytes!("../../../../shared/fonts/PaperMono-Regular.ttf"),
+    include_bytes!("../../../../shared/fonts/PaperMono-Medium.ttf"),
+    include_bytes!("../../../../shared/fonts/PaperMono-Bold.ttf"),
 ];
 
 /// The web app's wordmark, drawn with Direct2D's SVG renderer.
@@ -371,8 +375,8 @@ impl Gfx {
                 toast: fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 toast_button: fmt(13.0, DWRITE_FONT_WEIGHT_BOLD)?,
                 mono: dwrite.CreateTextFormat(
-                    w!("Consolas"),
-                    None,
+                    w!("Paper Mono"),
+                    &fonts,
                     DWRITE_FONT_WEIGHT_NORMAL,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,

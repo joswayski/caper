@@ -214,7 +214,7 @@ import Observation
     }
     private func row(_ link: InviteLink, main: Bool) -> UIView {
         let url = UITextView(); url.isEditable = false; url.isScrollEnabled = false; url.text = state.model.inviteLinkURL(link.code)
-        url.font = .monospacedSystemFont(ofSize: 12, weight: .regular); url.textColor = UIColor(CaperTheme.text); url.backgroundColor = .clear; url.textContainerInset = .zero
+        url.font = CaperFontLoader.mono(12); url.textColor = UIColor(CaperTheme.text); url.backgroundColor = .clear; url.textContainerInset = .zero
         let meta = UIKitMessageDialog.label(InviteLinks.meta(for: link, now: Date()), size: 11); if main { meta.accessibilityIdentifier = "default-invite-link-summary" }
         let copied = state.copied == link.code
         let copy = UIKitMessageDialog.button(copied ? "Copied" : main ? "Copy link" : "Copy", primary: main, icon: "doc.on.doc") { [state] in state.copy(link, briefly: !main) }

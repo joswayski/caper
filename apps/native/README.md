@@ -287,8 +287,8 @@ trusts only the public keys compiled into it.
 
 ## Comparing native screens with the web
 
-The web UI is the visual reference. Every client uses the committed Figtree and Nunito
-fonts in [shared/fonts](../../shared/fonts/README.md).
+The web UI is the visual reference. Every client uses the committed Figtree, Nunito and
+Paper Mono fonts in [shared/fonts](../../shared/fonts/README.md).
 
 The parity fixture is a disposable, loopback-only fake API. After `npm ci`, run
 with Node 26:

@@ -264,11 +264,11 @@ pub fn attach(view: &gtk::TextView, anchor: &gtk::Box) -> Rc<Rich> {
             .build(),
         gtk::TextTag::builder().left_margin(QUOTE_INDENT).build(),
         gtk::TextTag::builder()
-            .family("monospace")
+            .family("Paper Mono,monospace")
             .background(&theme.surfaces.raised)
             .build(),
         gtk::TextTag::builder()
-            .family("monospace")
+            .family("Paper Mono,monospace")
             .background(&theme.surfaces.frame)
             .build(),
     ];

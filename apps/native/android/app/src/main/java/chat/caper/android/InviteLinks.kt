@@ -22,7 +22,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -85,7 +84,7 @@ import kotlinx.coroutines.delay
     Text("New links allow 100 joins for 30 days.", color = TextMuted, fontSize = 11.sp)
     if (preparing) Text("Preparing link…", color = TextMuted, fontSize = 12.sp)
     if (link != null) {
-        Text(viewModel.inviteUrl(link.code), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        Text(viewModel.inviteUrl(link.code), fontFamily = PaperMono, fontSize = 12.sp)
         Text(inviteLinkMeta(link, now), color = TextMuted, fontSize = 11.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button({
@@ -313,7 +312,7 @@ import kotlinx.coroutines.delay
         key(link.code) {
             Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(viewModel.inviteUrl(link.code), fontFamily = FontFamily.Monospace, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(viewModel.inviteUrl(link.code), fontFamily = PaperMono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(inviteLinkMeta(link, now), color = TextMuted, fontSize = 10.sp)
                 }
                 TextButton({ copy(link.code) }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, enabled = !state.busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) {

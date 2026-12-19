@@ -138,6 +138,11 @@ public enum CaperTheme {
         return .custom(name, size: size)
     }
 
+    /// Paper Mono at a fixed size, like the system monospaced text it replaces.
+    public static func monoFont(_ size: CGFloat) -> Font {
+        .custom("PaperMono-Regular", fixedSize: size)
+    }
+
     public static func displayFont(_ size: CGFloat, weight: Font.Weight = .bold) -> Font {
         let name = switch weight {
         case .black, .heavy: "Nunito-ExtraBold"
@@ -9633,7 +9638,7 @@ private struct DefaultInviteLinkSection: View {
             Text("Anyone with this link can join. Up to 100 total joins, valid for 30 days from creation.")
                 .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             if let link {
-                Text(model.inviteLinkURL(link.code)).font(.system(size: 12, design: .monospaced))
+                Text(model.inviteLinkURL(link.code)).font(CaperTheme.monoFont(12))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 TimelineView(.everyMinute) { context in
                     Text(InviteLinks.meta(for: link, now: context.date)).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
@@ -9870,7 +9875,7 @@ private struct InviteLinksSection: View {
     private func row(_ link: InviteLink) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(model.inviteLinkURL(link.code)).font(.system(size: 12, design: .monospaced))
+                Text(model.inviteLinkURL(link.code)).font(CaperTheme.monoFont(12))
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 TimelineView(.everyMinute) { context in
                     Text(InviteLinks.meta(for: link, now: context.date)).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
@@ -11183,7 +11188,7 @@ private struct AudioDiagnosticsView: View {
                     }
                     Text(copyStatus).font(CaperTheme.font(11))
                 }
-                Text(report).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                Text(report).font(CaperTheme.monoFont(11)).textSelection(.enabled)
             }.accessibilityIdentifier("audio-diagnostics")
         }
     }

@@ -38,7 +38,6 @@ import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.ResolvedTextDirection
@@ -54,6 +53,7 @@ import chat.caper.android.data.languageDisplayName
 import chat.caper.android.ui.Border
 import chat.caper.android.ui.CaperThemeStore
 import chat.caper.android.ui.LinkBlue
+import chat.caper.android.ui.PaperMono
 import kotlinx.coroutines.delay
 import chat.caper.android.ui.ItemShape
 import chat.caper.android.ui.RadiusSmall
@@ -179,7 +179,7 @@ internal fun FormattedRun.spanStyle(): SpanStyle? {
     return SpanStyle(
         fontWeight = if (bold) FontWeight.Bold else null,
         fontStyle = if (italic) FontStyle.Italic else null,
-        fontFamily = if (code || codeBlock) FontFamily.Monospace else null,
+        fontFamily = if (code || codeBlock) PaperMono else null,
         background = if (code || codeBlock) InlineCodeBg else Color.Unspecified,
         textDecoration = listOfNotNull(TextDecoration.Underline.takeIf { underline }, TextDecoration.LineThrough.takeIf { strikethrough })
             .takeIf { it.isNotEmpty() }?.let { TextDecoration.combine(it) },
@@ -273,7 +273,7 @@ private fun cachedHighlightCode(code: String, languageId: Int): List<chat.caper.
                 Text(
                     highlighted,
                     color = palette.text,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = PaperMono,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp,
                     softWrap = false,

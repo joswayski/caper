@@ -386,7 +386,7 @@ import AppKit
             status,
         ]
         if debugEnabled {
-            diagnostics.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            diagnostics.font = CaperFontLoader.mono(11)
             diagnostics.isSelectable = true
             let diagToggle = AppKitKitButton("Audio diagnostics") { [weak self] in
                 self?.showDiagnostics.toggle()

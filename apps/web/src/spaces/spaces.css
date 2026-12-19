@@ -2645,7 +2645,7 @@ html[data-resizing-sections] * {
   display: grid;
 }
 .invite-link-row strong {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   font-weight: 500;
 }
 .member-manager.invite-links li small {

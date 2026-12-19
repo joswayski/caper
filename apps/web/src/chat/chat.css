@@ -3808,7 +3808,7 @@ button.chat-mention-card-avatar {
 /* Inline code & fenced code blocks (Obsidian dark & Paper light palettes). */
 .chat-inline-code,
 .chat-code-draft {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 0.875em;
   padding: 1px 5px;
   border-radius: var(--radius-small);
@@ -3818,7 +3818,7 @@ button.chat-mention-card-avatar {
   -webkit-box-decoration-break: clone;
 }
 .chat-code-block-draft {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 0.875em;
   background: color-mix(in srgb, var(--surface-raised) 75%, transparent);
   border-radius: var(--radius-item);
@@ -3868,7 +3868,7 @@ button.chat-mention-card-avatar {
   color: var(--text-muted);
 }
 .chat-code-lang {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-weight: 500;
   letter-spacing: 0.01em;
 }
@@ -3895,7 +3895,7 @@ button.chat-mention-card-avatar {
   margin: 0;
   padding: 10px 12px;
   overflow-x: auto;
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
   tab-size: 2;
@@ -7098,7 +7098,7 @@ a.chat-draft-preview {
   border-top: 1px solid var(--border);
 }
 .chat-code-diff {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.6;
 }

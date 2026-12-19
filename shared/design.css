@@ -111,6 +111,7 @@
   --motion-hover: 180ms;
   --font-sans: "Figtree", "Figtree Fallback", system-ui, "Segoe UI", sans-serif;
   --font-display: "Nunito", "Nunito Fallback", "Figtree", "Figtree Fallback", system-ui, sans-serif;
+  --font-mono: "Paper Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   font-family: var(--font-sans);
   color: var(--text);
   background: var(--blackout);

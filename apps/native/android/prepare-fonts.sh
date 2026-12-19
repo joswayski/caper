@@ -13,4 +13,7 @@ for weight in Regular Medium Bold Black; do
 done
 cp "$FONTS/Nunito-Bold.ttf" "$GENERATED/res/font/nunito_bold.ttf"
 cp "$FONTS/Nunito-ExtraBold.ttf" "$GENERATED/res/font/nunito_extrabold.ttf"
+for weight in Regular Medium Bold; do
+  cp "$FONTS/PaperMono-$weight.ttf" "$GENERATED/res/font/papermono_$(printf %s "$weight" | tr "[:upper:]" "[:lower:]").ttf"
+done
 cp "$FONTS/OFL.txt" "$GENERATED/assets/NOTICE-Fonts-OFL.txt"

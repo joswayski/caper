@@ -5,7 +5,7 @@ The shipping macOS app is the AppKit client (`CaperMacAppKit`, below); the shipp
 ## Features
 
 - Email sign-in and onboarding with no Guest/General fallback. Sessions restore through the origin-namespaced Keychain; logout returns to sign-in.
-- The caper.chat shell at desktop and narrow widths: space rail, channel sidebar, responsive member panel, Browse navigation, Figtree/Nunito typography and the web color/spacing tokens.
+- The caper.chat shell at desktop and narrow widths: space rail, channel sidebar, responsive member panel, Browse navigation, Figtree/Nunito/Paper Mono typography and the web color/spacing tokens.
 - Space management follows the viewer's permission bits from the API (`docs/media.md`, "Space permissions"; `SpacePermissions.swift` mirrors `shared/permissions/permissions.json`): rename spaces and create/rename/delete channels (Manage space, Manage channels), add/remove existing accounts by username, private channels and grants. Only the owner deletes the space, and the owner can't leave or be removed.
 - Roles: Space settings lists roles highest first (create from a template or blank, name, color, permission toggles grouped Space and Channels, delete, reorder), member menus and Space settings assign roles, and member lists color names by the highest colored role. Channel settings has Permissions (deny / inherit / allow per channel bit for `@everyone`, roles and members, and Make read-only); Space settings has an Audit log for View audit log. A channel's bits hide the composer (a muted line instead), attach, reactions and pins, allow deleting others' messages, and gate joining, speaking and screen sharing in voice. The `profiles` feed's `space.permissions` reloads the space and the spaces list.
 - Channel categories: people with Manage channels create, rename and delete categories (a name and an optional emoji from the reaction picker) and pick a channel's category when creating it or in Channel settings. The sidebar lists uncategorized channels under Channels, then each category under its own collapsible heading; members see only categories holding channels they joined. Collapsed categories are remembered on the device.
@@ -35,7 +35,7 @@ The shipping macOS app is the AppKit client (`CaperMacAppKit`, below); the shipp
 
 ## Fonts and licenses
 
-`prepare.sh` copies the committed Figtree and Nunito TTFs and their SIL OFL licenses from [`shared/fonts`](../../../shared/fonts/README.md) into the ignored `Resources/Fonts/`. Both app archives also contain, from `Resources/`:
+`prepare.sh` copies the committed Figtree, Nunito and Paper Mono TTFs and their SIL OFL licenses from [`shared/fonts`](../../../shared/fonts/README.md) into the ignored `Resources/Fonts/`. Both app archives also contain, from `Resources/`:
 
 - `WebRTC-LICENSE.txt`;
 - `libwebp-LICENSE.txt` (libwebp 1.6.0 via `SDWebImage/libwebp-Xcode`, BSD-3-Clause plus the WebM patent grant);

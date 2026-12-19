@@ -130,7 +130,7 @@ struct MessageHistoryView: View {
                         if let before = versions.first(where: { $0.revision == selected - 1 }) { MessageVersionComparison(before: before, after: version) }
                         else {
                             Text(version.revision == 1 ? "Original version" : "Version \(version.revision)")
-                            Text(version.content.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                            Text(version.content.text).font(CaperTheme.monoFont(12)).textSelection(.enabled)
                             if version.revision > 1 && more { Text("Load older versions to compare this change.").foregroundStyle(CaperTheme.muted) }
                         }
                     }
@@ -189,7 +189,7 @@ private struct MessageVersionComparison: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(title).font(CaperTheme.font(14, weight: .bold))
             Text(versionLabel(version)).font(CaperTheme.font(10)).foregroundStyle(CaperTheme.muted)
-            Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(CaperTheme.monoFont(12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

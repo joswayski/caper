@@ -1066,7 +1066,7 @@
 .search-history-tokens {
   font-size: 0.76rem;
   color: var(--accent-soft-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1132,7 +1132,7 @@
   background: var(--surface-raised);
   color: var(--text-muted);
   font-size: 0.78rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
   cursor: pointer;
   transition:
     color 120ms ease-out,

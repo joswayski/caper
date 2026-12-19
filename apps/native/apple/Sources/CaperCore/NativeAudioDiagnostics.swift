@@ -76,7 +76,7 @@ import AppKit
             self.status.stringValue = NSPasteboard.general.setString(self.text, forType: .string)
                 ? (self.kind == .connection ? "Copied connection details" : "Copied diagnostics") : "Copy failed; select the report below."
         }
-        report.font = .monospacedSystemFont(ofSize: 11, weight: .regular); report.isSelectable = true
+        report.font = CaperFontLoader.mono(11); report.isSelectable = true
         setRows([rows, copy, status, report]); if kind == .processing { preferHeight(560) }
         observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
     }
@@ -155,7 +155,7 @@ import UIKit
             guard let self else { return }; UIPasteboard.general.string = self.text
             self.status.text = self.kind == .connection ? "Copied connection details" : "Copied diagnostics"
         }
-        report.font = .monospacedSystemFont(ofSize: 11, weight: .regular); report.textColor = UIColor(CaperTheme.text)
+        report.font = CaperFontLoader.mono(11); report.textColor = UIColor(CaperTheme.text)
         report.backgroundColor = .clear; report.isEditable = false; report.isScrollEnabled = false
         [rows, copy!, status, report].forEach(body.addArrangedSubview); observe()
     }

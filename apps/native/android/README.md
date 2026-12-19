@@ -35,7 +35,7 @@ The checked-in wrapper pins Gradle 9.1.0 and verifies the official distribution 
 
 The build:
 
-1. copies the committed Figtree and Nunito TTFs and their SIL OFL licenses from [`shared/fonts`](../../../shared/fonts/README.md);
+1. copies the committed Figtree, Nunito and Paper Mono TTFs and their SIL OFL licenses from [`shared/fonts`](../../../shared/fonts/README.md);
 2. validates the checked-in DPDFNet-8 HR model and downloads SHA-256-pinned RNNoise source/model archives for native microphone processing (DPDFNet itself runs in `libcaper_mobile.so`, Caper's own engine in [`../denoise`](../denoise));
 3. runs `prepare-avif.sh`, which builds the AVIF photo encoder from pinned libaom 3.15.1 (SHA-256) and libavif 1.4.2 (commit) sources (BSD-2-Clause; notices in `third_party/`);
 4. builds `libcaper_mobile.so`, the shared Rust logic in [`../mobile`](../mobile/README.md) including the DPDFNet denoiser that `libcaper_audio.so` links, with cargo-ndk for every ABI (and once for this machine, for the unit tests);

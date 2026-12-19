@@ -314,8 +314,8 @@ public typealias PlatformComposerFont = NSFont
 @MainActor private enum ComposerDraftFonts {
     static let regular: PlatformComposerFont = PlatformComposerFont(name: "Figtree-Regular", size: 14) ?? PlatformComposerFont.systemFont(ofSize: 14)
     static let bold: PlatformComposerFont = PlatformComposerFont(name: "Figtree-Bold", size: 14) ?? regular
-    static let mono: PlatformComposerFont = PlatformComposerFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-    static let monoBold: PlatformComposerFont = PlatformComposerFont.monospacedSystemFont(ofSize: 13, weight: .bold)
+    static let mono: PlatformComposerFont = CaperFontLoader.mono(13)
+    static let monoBold: PlatformComposerFont = CaperFontLoader.mono(13, weight: .bold)
 }
 
 /// Attribute-only rendering preserves the wire draft and native editing transactions.
