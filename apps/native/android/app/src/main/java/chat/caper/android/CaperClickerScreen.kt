@@ -2,6 +2,8 @@ package chat.caper.android
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -650,18 +653,7 @@ internal fun CaperClickerDialog(
                             }
                         }
 
-                        engine.banner?.let { msg ->
-                            Text(
-                                msg,
-                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TerracottaBright,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             SquishyCaperMascot(
                                 size = 200.dp,
                                 onReportSquishes = onReportSquishes,
@@ -670,6 +662,26 @@ internal fun CaperClickerDialog(
                                     revision++
                                 },
                             )
+                            // Floats over the empty top of the mascot, so arriving and leaving never moves the caper.
+                            // It has no pointer input, so squishes underneath still reach the mascot.
+                            engine.banner?.let { msg ->
+                                val still = reducedMotion()
+                                val arrival = remember { Animatable(if (still) 1f else 0f) }
+                                LaunchedEffect(Unit) {
+                                    if (!still) arrival.animateTo(1f, tween(MOTION_BASE, easing = EaseOut))
+                                }
+                                Text(
+                                    msg,
+                                    Modifier
+                                        .align(Alignment.TopCenter)
+                                        .graphicsLayer { alpha = arrival.value }
+                                        .semantics { liveRegion = LiveRegionMode.Polite },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TerracottaBright,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                             engine.golden?.let { g ->
                                 Surface(
                                     modifier = Modifier

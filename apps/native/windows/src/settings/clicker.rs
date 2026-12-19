@@ -346,10 +346,17 @@ impl Builder<'_> {
             rate.push_str(&combo);
         }
         self.centered(&rate, Style::Center)?;
-        self.centered(&state.banner, Style::Pop)?;
-        self.y += 2.0;
+        // The banner's slot is always one line, whatever it says: a longer
+        // banner wraps over the mascot's empty top, as web's floats over it,
+        // so a banner coming or going never moves the mascot.
+        let banner_top = self.y;
+        let line = self.measure("Ag", Style::Pop, self.inner)?;
+        let banner_h = self
+            .measure(&state.banner, Style::Pop, self.inner)?
+            .max(line);
+        self.y += line + 4.0;
 
-        // The mascot; a Golden Caper floats over its top, as on web.
+        // The mascot; the banner and a Golden Caper float over its top, as on web.
         let mx = ((self.inner - MASCOT_SIZE) / 2.0).max(0.0);
         let mascot_top = self.y;
         self.items.push(Item {
@@ -359,6 +366,16 @@ impl Builder<'_> {
             style: Style::Label,
             face: None,
         });
+        // After the mascot, so it draws over the caper; text never takes the
+        // pointer, so squishes still reach the mascot under it.
+        self.items.push(Item {
+            part: SPart::Text(self.texts),
+            rect: (0.0, banner_top, self.inner, banner_h),
+            text: state.banner.clone(),
+            style: Style::Pop,
+            face: None,
+        });
+        self.texts += 1;
         if let Some(golden) = &g.golden {
             let label = format!("Golden Caper! ({}s)", golden.remaining_sec.ceil() as u32);
             let w = self.width(&label, Style::Label)? + 24.0;

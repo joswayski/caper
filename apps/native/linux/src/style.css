@@ -4261,6 +4261,22 @@ window.caper button.wordmark-egg:active {
   box-shadow: none;
 }
 
+/* Caper Clicker's banner floats over the top of the caper (clicker.rs): it
+   fades in (--motion-base, --ease-out) and goes at once. */
+label.clicker-banner {
+  padding: 8px 12px;
+  border: 1px solid mix(@caper_border, @caper_pin_gold, 0.45);
+  border-radius: 10px;
+  background-color: mix(@caper_surface_raised, @caper_pin_gold, 0.1);
+  color: @caper_text;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+label.clicker-banner.arriving {
+  animation: caper-fade-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Caper Clicker's badges: one card per achievement, locked ones dimmed. */
 .clicker-badge {
   padding: 8px 10px;

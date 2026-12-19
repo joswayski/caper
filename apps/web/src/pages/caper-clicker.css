@@ -88,6 +88,7 @@
 }
 
 .clicker-scoreboard {
+  width: 100%;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -237,8 +238,17 @@
   }
 }
 
+/* Floats over the empty top of the arena, so arriving and leaving never moves the caper. */
 .clicker-banner {
-  width: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  pointer-events: none;
   text-align: center;
   padding: 8px 12px;
   border-radius: 10px;
@@ -537,9 +547,52 @@
   color: var(--text-muted);
 }
 
+/* The server can't read the saved jar, so it renders a fresh one. Hide everything the save changes until it
+   loads, then let it arrive in place instead of jumping from 0 capers. */
+.clicker-page:not(.is-loaded)
+  :is(
+    .clicker-count,
+    .clicker-rates,
+    .clicker-tip,
+    .clicker-footer-stats > span,
+    .clicker-store-card,
+    .clicker-achievements
+  ) {
+  visibility: hidden;
+}
+
+.clicker-page.is-loaded
+  :is(
+    .clicker-count,
+    .clicker-rates,
+    .clicker-tip,
+    .clicker-footer-stats > span,
+    .clicker-store-card,
+    .clicker-achievements
+  ),
+.clicker-banner {
+  animation: clicker-arrive var(--motion-base, 200ms) var(--ease-out, ease-out);
+}
+
+@keyframes clicker-arrive {
+  from {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .clicker-floater,
-  .clicker-golden {
+  .clicker-golden,
+  .clicker-page.is-loaded
+    :is(
+      .clicker-count,
+      .clicker-rates,
+      .clicker-tip,
+      .clicker-footer-stats > span,
+      .clicker-store-card,
+      .clicker-achievements
+    ),
+  .clicker-banner {
     animation: none;
   }
 }

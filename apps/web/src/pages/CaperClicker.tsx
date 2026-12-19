@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { Link } from "@tanstack/react-router";
 import { Sparkles, Volume2, VolumeX } from "lucide-react";
 import AccountNav from "../account/AccountNav";
-import { getAccount, type Account } from "../account/client";
+import type { Account } from "../account/client";
 import SquishyCaper, { type SquishyInteractionEvent } from "../components/SquishyCaper";
 import { playSquishySound } from "../components/squishy-sounds";
 import Wordmark from "../components/Wordmark";
@@ -52,8 +52,7 @@ interface FloatingPop {
   power: number;
 }
 
-export default function CaperClickerPage() {
-  const [account, setAccount] = useState<Account | null>();
+export default function CaperClickerPage({ account }: { account: Account | null | undefined }) {
   const [game, setGame] = useState<ClickerState>(() => createClickerState());
   const [hydrated, setHydrated] = useState(false);
   const [buyMode, setBuyMode] = useState<1 | 10 | "max">(1);
@@ -76,17 +75,6 @@ export default function CaperClickerPage() {
   const commit = useCallback((next: ClickerState) => {
     gameRef.current = next;
     setGame(next);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    getAccount().then(
-      (result) => active && setAccount(result),
-      () => active && setAccount(null),
-    );
-    return () => {
-      active = false;
-    };
   }, []);
 
   // Load saved game on client mount and mark Caper Clicker as discovered in Settings.
@@ -257,7 +245,7 @@ export default function CaperClickerPage() {
   const availableUpgrades = visibleUpgrades(game);
 
   return (
-    <main className="clicker-page">
+    <main className={`clicker-page${hydrated ? " is-loaded" : ""}`}>
       <div className="clicker-shell">
         <header className="clicker-header">
           <Wordmark />
@@ -275,7 +263,7 @@ export default function CaperClickerPage() {
               {muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
               {muted ? "Muted" : "Sound"}
             </button>
-            {account !== undefined && <AccountNav account={account} />}
+            <AccountNav account={account} />
           </div>
         </header>
 
@@ -304,13 +292,12 @@ export default function CaperClickerPage() {
               {combo && <span className="clicker-pill is-combo">{combo}</span>}
             </div>
 
-            {banner && (
-              <div className="clicker-banner" role="status">
-                {banner}
-              </div>
-            )}
-
             <div className="clicker-arena">
+              {banner && (
+                <div className="clicker-banner" role="status">
+                  {banner}
+                </div>
+              )}
               <ArenaCaper
                 size={224}
                 showCaption={false}

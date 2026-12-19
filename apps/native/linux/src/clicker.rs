@@ -176,17 +176,25 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
     rate_label.set_halign(gtk::Align::Center);
     root.append(&rate_label);
 
-    let status_label = crate::ui::label("", &["small"]);
+    // The banner floats over the empty top of the caper's area (added with
+    // it below), so arriving and leaving never moves anything; squishes pass
+    // through it to the caper.
+    let status_label = crate::ui::label("", &["clicker-banner"]);
     status_label.set_halign(gtk::Align::Center);
+    status_label.set_valign(gtk::Align::Start);
     status_label.set_wrap(true);
+    status_label.set_max_width_chars(40);
     status_label.set_justify(gtk::Justification::Center);
+    status_label.set_can_target(false);
     status_label.set_visible(false);
-    root.append(&status_label);
+    crate::ui::arrive(&status_label);
 
+    // Floats over the caper's top too, as on web, so it never moves the caper.
     let golden_btn = gtk::Button::with_label("Golden Caper!");
     golden_btn.set_halign(gtk::Align::Center);
+    golden_btn.set_valign(gtk::Align::Start);
+    golden_btn.set_margin_top(24);
     golden_btn.set_visible(false);
-    root.append(&golden_btn);
 
     let tip_label = crate::ui::label("", &["muted", "small"]);
     tip_label.set_halign(gtk::Align::Center);
@@ -195,7 +203,18 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
 
     let earned_label = crate::ui::label("", &["muted", "small"]);
     earned_label.set_halign(gtk::Align::Center);
-    earned_label.set_visible(false);
+    earned_label.set_valign(gtk::Align::Center);
+    // The squish pop's slot is always as tall as its biggest pop (1.5×, see
+    // the squish below), so neither the first pop nor a harder squish's
+    // bigger text moves what follows.
+    let earned_slot = gtk::Overlay::new();
+    let earned_sizer = crate::ui::label(" ", &["muted", "small"]);
+    let sizer_attrs = gtk::pango::AttrList::new();
+    sizer_attrs.insert(gtk::pango::AttrFloat::new_scale(1.5));
+    earned_sizer.set_attributes(Some(&sizer_attrs));
+    earned_sizer.set_opacity(0.0);
+    earned_slot.set_child(Some(&earned_sizer));
+    earned_slot.add_overlay(&earned_label);
 
     let upgrades_heading = crate::ui::label("UPGRADES", &["settings-section"]);
     upgrades_heading.set_xalign(0.0);
@@ -352,14 +371,7 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
                     None => status_label.set_visible(false),
                 }
 
-                let earned = earned_text.borrow();
-                if earned.is_empty() {
-                    earned_label.set_visible(false);
-                } else {
-                    earned_label.set_text(&earned);
-                    earned_label.set_visible(true);
-                }
-                drop(earned);
+                earned_label.set_text(&earned_text.borrow());
 
                 if let Some(golden) = &g.golden {
                     golden_btn.set_label(&format!(
@@ -564,9 +576,13 @@ pub fn open_window(parent: &gtk::Window, on_report: Rc<dyn Fn(u32, u32)>) {
             }),
         )
     };
-    root.append(&squishy_area);
+    let arena = gtk::Overlay::new();
+    arena.set_child(Some(&squishy_area));
+    arena.add_overlay(&status_label);
+    arena.add_overlay(&golden_btn);
+    root.append(&arena);
     root.append(&tip_label);
-    root.append(&earned_label);
+    root.append(&earned_slot);
     root.append(&upgrades_heading);
     root.append(&upgrades_box);
     root.append(&generators_head);

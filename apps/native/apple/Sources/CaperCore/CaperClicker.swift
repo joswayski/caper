@@ -531,11 +531,6 @@ public struct CaperClickerView: View {
                                 .clipShape(Capsule())
                         }
                     }
-                    if let banner = engine.banner {
-                        Text(banner)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(CaperTheme.terracottaBright)
-                    }
                 }
 
                 ZStack {
@@ -548,6 +543,20 @@ public struct CaperClickerView: View {
                         }
                     )
                     .frame(width: 200, height: 200)
+
+                    // Floats over the empty top of the Caper, so arriving and leaving never moves it;
+                    // squishes pass through to the Caper underneath.
+                    if let banner = engine.banner {
+                        Text(banner)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(CaperTheme.terracottaBright)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 200, alignment: .top)
+                            .allowsHitTesting(false)
+                            .modifier(Entrance(animation: CaperMotion.easeOut(CaperMotion.base)))
+                    }
 
                     if let golden = engine.golden {
                         Button(action: {

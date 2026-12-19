@@ -1,4 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { getRememberedAccount } from "../account/client";
+import { getInitialAccount } from "../account/server";
 import CaperClickerPage from "../pages/CaperClicker";
 
 export const Route = createFileRoute("/clicker")({
@@ -11,5 +13,13 @@ export const Route = createFileRoute("/clicker")({
       { property: "og:description", content: "Squish the Caper, unlock brine upgrades, and harvest capers." },
     ],
   }),
-  component: CaperClickerPage,
+  // Render the header's account links on the server, so they don't push Stats and Sound aside after hydration.
+  loader: async () => ({
+    account: (typeof window === "undefined" ? undefined : getRememberedAccount()) ?? (await getInitialAccount()),
+  }),
+  component: ClickerRoute,
 });
+
+function ClickerRoute() {
+  return <CaperClickerPage account={Route.useLoaderData().account} />;
+}
