@@ -16,7 +16,7 @@ $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static".Trim()
 $env:LK_CUSTOM_WEBRTC = python (Join-Path $Native "voice-spike\fetch_libwebrtc.py") --platform windows
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_48khz_hr.onnx') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f20e17fc0da9ad5c87cb4d5f81170862d43c1fb663e3bde7a7afd489bcdf9da') {
+if ((Get-FileHash (Join-Path $Root 'apps\web\public\audio\dpdfnet8-v2\dpdfnet8_48khz_hr.onnx') -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631') {
   throw 'DPDFNet model hash mismatch'
 }
 
