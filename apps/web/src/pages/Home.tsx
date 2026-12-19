@@ -69,12 +69,6 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
         ? mobileBetas[platform]
         : downloads[platform];
   const joinTo = !account ? "/login" : account.username && account.displayName ? "/spaces" : "/profile";
-  const webActionLabel = !account
-    ? "Open in browser"
-    : account.username && account.displayName
-      ? "Open Caper"
-      : "Finish setup";
-  const hasPrimaryDownload = isLinux || (!!download && platform !== "android");
   const downloadSize = download && downloadSizes[download.url];
 
   useEffect(() => {
@@ -130,10 +124,6 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
                   {downloadSize && <small className="download-size">{formatDownloadSize(downloadSize)}</small>}
                 </a>
               )}
-              <a className={hasPrimaryDownload ? "source-button" : "download-button"} href={joinTo}>
-                <span>{webActionLabel}</span>
-                <ArrowRight aria-hidden="true" />
-              </a>
               <a className="source-button" href={repositoryUrl} target="_blank" rel="noreferrer">
                 <GitHubIcon />
                 View source

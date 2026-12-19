@@ -498,7 +498,6 @@ export default function LiveWindow({ joinTo }: { joinTo: "/login" | "/profile" |
           </span>
         </Link>
       </div>
-      <p className="live-caption">Simulated conversation</p>
       {fxVisible && (
         <>
           <div className="live-loader" data-live-control aria-hidden={phase === "revealed"}>

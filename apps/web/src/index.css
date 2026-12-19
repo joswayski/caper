@@ -382,10 +382,15 @@
   box-shadow: var(--btn-secondary-shadow-active);
   transform: translateY(1px) scale(0.985);
 }
+.app-downloads .download-button > span {
+  line-height: 1;
+}
 .download-size {
   font-size: 0.75rem;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
+  transform: translateY(0.5px);
   opacity: 0.6;
 }
 .download-actions svg {

@@ -133,6 +133,7 @@
 .orbit-slot {
   position: absolute;
   transform: translate(-50%, -50%);
+  will-change: transform;
   pointer-events: auto;
 }
 
@@ -276,6 +277,12 @@
   color: #f0be74;
 }
 
+.home-search-input-mirror .cql-user.is-hovered {
+  text-decoration: underline;
+  text-decoration-color: rgb(240 190 116 / 65%);
+  text-underline-offset: 3px;
+}
+
 .home-search-input-mirror .cql-channel {
   color: #6cd4b8;
 }
@@ -321,6 +328,10 @@
   caret-color: var(--text);
 }
 
+.home-search-input-stack input[data-hover-user="true"] {
+  cursor: pointer;
+}
+
 .home-search-input-stack input:focus,
 .home-search-input-stack input:focus-visible {
   outline: none;
@@ -351,6 +362,138 @@
 .home-search-clear:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+/* Slack-style person profile card when hovering a user token in the search bar */
+.home-user-card {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 45;
+  width: 268px;
+  padding: 12px;
+  border-radius: var(--radius-menu, 13px);
+  border: 1px solid var(--border-solid, var(--border));
+  background: var(--surface-raised);
+  box-shadow: 0 16px 38px rgb(0 0 0 / 54%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-user-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.home-user-card-avatar {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-sidebar);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.home-user-card-avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  object-fit: cover;
+  display: block;
+}
+
+.home-user-card-online {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: #4cc970;
+  border: 2px solid var(--surface-raised);
+}
+
+.home-user-card-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.home-user-card-meta strong {
+  color: var(--text);
+  font-size: 0.92rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-user-card-meta span {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.home-user-card-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+
+.home-user-card-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.home-user-card-primary,
+.home-user-card-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-item, 8px);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background 120ms ease-out,
+    opacity 120ms ease-out;
+}
+
+.home-user-card-primary {
+  background: var(--text, #f4f4f6);
+  color: var(--bg, #090a0c);
+  border: 0;
+}
+
+.home-user-card-primary:hover {
+  opacity: 0.9;
+}
+
+.home-user-card-secondary {
+  background: var(--surface-sidebar);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.home-user-card-secondary:hover {
+  background: var(--surface-hover);
 }
 
 /* Live typeahead popover (matches real `search.css`) */

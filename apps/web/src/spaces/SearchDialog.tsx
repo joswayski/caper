@@ -1,4 +1,15 @@
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import {
   ArrowRight,
   Check,
@@ -14,7 +25,9 @@ import {
   User,
   X,
 } from "lucide-react";
+import { avatarUrl } from "../account/avatar";
 import { gifOf } from "../chat/klipy";
+import Picture from "../components/Picture";
 import { useBackdropDismiss } from "../components/dialogBackdrop";
 import { dialogKeyDown } from "../components/dialogKeyboard";
 import { detectCaperQLTypos, tokenizeCaperQLForHighlight, type CaperQLDidYouMean } from "./caperql";
@@ -60,6 +73,7 @@ interface SearchDialogProps {
   members: Member[];
   onClose: () => void;
   onOpenHit: (hit: SearchHit) => void;
+  onOpenMemberProfile?: (member: Member) => void;
 }
 
 const MATCH_KIND_LABELS: Record<string, string> = {
@@ -545,9 +559,13 @@ export function SearchDialog({
   members,
   onClose,
   onOpenHit,
+  onOpenMemberProfile,
 }: SearchDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const inputAnchorRef = useRef<HTMLDivElement>(null);
+  const [hoveredMember, setHoveredMember] = useState<{ member: Member; left: number; tokenText: string } | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
   const listId = useId();
   const backdrop = useBackdropDismiss(onClose);
   const [anchorStyle, setAnchorStyle] = useState<{
@@ -997,7 +1015,7 @@ export function SearchDialog({
       {...backdrop}
     >
       <div className="search-header">
-        <div className="search-input-anchor">
+        <div ref={inputAnchorRef} className="search-input-anchor">
           <div className="search-input-wrap">
             <Search aria-hidden="true" />
             <label className="sr-only" htmlFor={`${listId}-input`}>
@@ -1006,7 +1024,13 @@ export function SearchDialog({
             <div className="search-input-stack">
               <div ref={mirrorRef} className="search-input-mirror" aria-hidden="true">
                 {highlightSpans.map((span, idx) => (
-                  <span key={idx} className={`cql-${span.kind}`}>
+                  <span
+                    key={idx}
+                    data-user={span.kind === "user" ? span.text : undefined}
+                    className={`cql-${span.kind}${
+                      span.kind === "user" && hoveredMember?.tokenText === span.text ? " is-hovered" : ""
+                    }`}
+                  >
                     {span.text}
                   </span>
                 ))}
@@ -1025,6 +1049,55 @@ export function SearchDialog({
                       : "Search everywhere — try from:, in:, has:video, OR, -exclude"
                 }
                 value={query}
+                data-hover-user={hoveredMember ? "true" : undefined}
+                onMouseMove={(event: ReactMouseEvent<HTMLInputElement>) => {
+                  const mirror = mirrorRef.current;
+                  const anchor = inputAnchorRef.current;
+                  if (!mirror || !anchor) return;
+                  const userEls = mirror.querySelectorAll<HTMLElement>("[data-user]");
+                  for (const el of userEls) {
+                    const rect = el.getBoundingClientRect();
+                    if (
+                      event.clientX >= rect.left - 2 &&
+                      event.clientX <= rect.right + 2 &&
+                      event.clientY >= rect.top - 4 &&
+                      event.clientY <= rect.bottom + 4
+                    ) {
+                      const tokenText = el.dataset.user ?? "";
+                      const clean = tokenText.replace(/^@/, "").replace(/^"|"$/g, "").trim().toLowerCase();
+                      const match =
+                        members.find(
+                          (m) => m.username.toLowerCase() === clean || m.displayName.toLowerCase() === clean,
+                        ) ??
+                        (clean.length >= 2
+                          ? members.find((m) => m.username.toLowerCase().startsWith(clean))
+                          : undefined);
+                      if (match) {
+                        if (hoverCloseTimerRef.current !== null) {
+                          window.clearTimeout(hoverCloseTimerRef.current);
+                          hoverCloseTimerRef.current = null;
+                        }
+                        const anchorRect = anchor.getBoundingClientRect();
+                        const maxLeft = Math.max(0, anchorRect.width - 268);
+                        const left = Math.max(0, Math.min(maxLeft, rect.left - anchorRect.left));
+                        setHoveredMember((prev) =>
+                          prev && prev.member.id === match.id && Math.abs(prev.left - left) < 4
+                            ? prev
+                            : { member: match, left, tokenText },
+                        );
+                        return;
+                      }
+                    }
+                  }
+                  if (hoveredMember) {
+                    if (hoverCloseTimerRef.current !== null) window.clearTimeout(hoverCloseTimerRef.current);
+                    hoverCloseTimerRef.current = window.setTimeout(() => setHoveredMember(null), 180);
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (hoverCloseTimerRef.current !== null) window.clearTimeout(hoverCloseTimerRef.current);
+                  hoverCloseTimerRef.current = window.setTimeout(() => setHoveredMember(null), 180);
+                }}
                 onScroll={(event) => {
                   if (mirrorRef.current) mirrorRef.current.scrollLeft = event.currentTarget.scrollLeft;
                 }}
@@ -1033,6 +1106,7 @@ export function SearchDialog({
                   setCursorPos(event.target.selectionStart ?? event.target.value.length);
                   setTypeaheadDismissed(false);
                   setSuggestionIndex(0);
+                  setHoveredMember(null);
                 }}
                 onClick={(event) => {
                   const target = event.currentTarget;
@@ -1108,6 +1182,71 @@ export function SearchDialog({
               </button>
             )}
           </div>
+
+          {hoveredMember && !(suggestionGroup && suggestionGroup.items.length > 0) && (
+            <div
+              className="search-user-card"
+              style={{ left: `${hoveredMember.left}px` }}
+              role="dialog"
+              aria-label={`${hoveredMember.member.displayName} profile`}
+              onMouseEnter={() => {
+                if (hoverCloseTimerRef.current !== null) {
+                  window.clearTimeout(hoverCloseTimerRef.current);
+                  hoverCloseTimerRef.current = null;
+                }
+              }}
+              onMouseLeave={() => {
+                if (hoverCloseTimerRef.current !== null) window.clearTimeout(hoverCloseTimerRef.current);
+                hoverCloseTimerRef.current = window.setTimeout(() => setHoveredMember(null), 180);
+              }}
+            >
+              <div className="search-user-card-head">
+                <div className="search-user-card-avatar">
+                  {avatarUrl(hoveredMember.member.avatarId) ? (
+                    <img src={avatarUrl(hoveredMember.member.avatarId)} alt="" />
+                  ) : (
+                    <span>{hoveredMember.member.displayName.slice(0, 1).toUpperCase()}</span>
+                  )}
+                  <Picture asset={hoveredMember.member.avatarAsset} url={hoveredMember.member.avatarUrl} />
+                </div>
+                <div className="search-user-card-meta">
+                  <strong>{hoveredMember.member.displayName}</strong>
+                  <span>@{hoveredMember.member.username}</span>
+                </div>
+              </div>
+              {(hoveredMember.member.owner || hoveredMember.member.admin) && (
+                <div className="search-user-card-role">{hoveredMember.member.owner ? "Space owner" : "Admin"}</div>
+              )}
+              <div className="search-user-card-actions">
+                {onOpenMemberProfile && (
+                  <button
+                    type="button"
+                    className="search-user-card-primary"
+                    onClick={() => {
+                      const target = hoveredMember.member;
+                      setHoveredMember(null);
+                      onOpenMemberProfile(target);
+                    }}
+                  >
+                    Message
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="search-user-card-secondary"
+                  onClick={() => {
+                    const next = `from:@${hoveredMember.member.username} `;
+                    setQuery(next);
+                    setCursorPos(next.length);
+                    setHoveredMember(null);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  Filter messages
+                </button>
+              </div>
+            </div>
+          )}
 
           {suggestionGroup && suggestionGroup.items.length > 0 && (
             <div className="search-typeahead" role="listbox" aria-label={suggestionGroup.heading}>

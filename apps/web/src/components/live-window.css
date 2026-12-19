@@ -24,20 +24,6 @@
   cursor: grabbing;
 }
 
-.live-caption {
-  position: absolute;
-  right: 12px;
-  bottom: -20px;
-  margin: 0;
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  opacity: 0.72;
-  pointer-events: none;
-}
-.live-stage:not([data-demo-state="revealed"]) .live-caption {
-  opacity: 0;
-}
-
 .live-scene {
   --depth: 1;
   --counter-scale: 1.4;

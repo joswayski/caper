@@ -1,5 +1,16 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { ArrowRight, FileText, Film, Mic, Pause, Play, Search, X } from "lucide-react";
+import { avatarUrl } from "../account/avatar";
 import type { DraftAttachment } from "../chat/Attachments";
 import Composer, { type ComposerAttachments, type ComposerHandle } from "../chat/Composer";
 import "../chat/chat.css";
@@ -654,6 +665,9 @@ interface DemoUserHint {
   username: string;
   displayName: string;
   space: string;
+  channel?: string;
+  avatarId?: number;
+  online?: boolean;
 }
 
 interface DemoChannelHint {
@@ -665,15 +679,37 @@ const DEMO_USERS: readonly DemoUserHint[] = (() => {
   const seen = new Set<string>();
   const list: DemoUserHint[] = [];
   for (const show of shows) {
-    for (const p of show.people) {
+    const onlineSet = new Set(show.initialOnline);
+    const mainChannel = show.channels[0]?.name;
+    show.people.forEach((p, idx) => {
       const key = p.username.toLowerCase();
-      if (seen.has(key)) continue;
+      if (seen.has(key)) return;
       seen.add(key);
-      list.push({ username: p.username, displayName: p.displayName, space: show.space.name });
-    }
+      list.push({
+        username: p.username,
+        displayName: p.displayName,
+        space: show.space.name,
+        channel: mainChannel ? `#${mainChannel}` : undefined,
+        avatarId: p.avatarId,
+        online: onlineSet.has(idx),
+      });
+    });
   }
   return list;
 })();
+
+function resolveDemoUser(rawToken: string): DemoUserHint | null {
+  const clean = rawToken.replace(/^@/, "").replace(/^"|"$/g, "").trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === "me" || clean === "you") {
+    return { username: "me", displayName: "You", space: "Your session", online: true };
+  }
+  return (
+    DEMO_USERS.find((u) => u.username.toLowerCase() === clean || u.displayName.toLowerCase() === clean) ??
+    DEMO_USERS.find((u) => u.username.toLowerCase().startsWith(clean) && clean.length >= 2) ??
+    null
+  );
+}
 
 const DEMO_CHANNELS: readonly DemoChannelHint[] = (() => {
   const seen = new Set<string>();
@@ -701,7 +737,7 @@ const HAS_FILTERS: ReadonlyArray<{ id: HasFilter; value: string | null; label: s
 const QUICK_QUERIES = [
   "from:(ron OR leslie)",
   "staying alive",
-  "waffles OR bacon",
+  '"marine biologist"',
   "has:image",
   "magnets",
   "pivot",
@@ -915,18 +951,37 @@ interface ArrivalRipple {
   t: number;
 }
 
-const SCRIPTED_MESSAGES: ReadonlyArray<{ from: number; targets: readonly number[] }> = [
-  { from: 0, targets: [1, 3] }, // Mac -> Server -> Windows + iPhone
-  { from: 3, targets: [0, 2] }, // iPhone -> Server -> Mac + Linux
-  { from: 2, targets: [4, 0] }, // Linux -> Server -> Android + Mac
-  { from: 4, targets: [1, 3] }, // Android -> Server -> Windows + iPhone
-  { from: 1, targets: [0, 2, 4] }, // Windows -> Server -> Mac + Linux + Android
-  { from: 0, targets: [4] }, // Mac -> Server -> Android
-  { from: 3, targets: [1, 2] }, // iPhone -> Server -> Windows + Linux
-  { from: 2, targets: [0, 3] }, // Linux -> Server -> Mac + iPhone
-  { from: 4, targets: [0, 2] }, // Android -> Server -> Mac + Linux
-  { from: 1, targets: [3] }, // Windows -> Server -> iPhone
-];
+function pickRandomMessage(lastSender: number): { from: number; targets: number[] } {
+  const count = ORBIT_PLATFORMS.length;
+  // ~18% chance of a natural double-text from the same device, otherwise pick another device
+  let from = Math.floor(Math.random() * count);
+  if (lastSender >= 0 && from === lastSender && Math.random() > 0.18) {
+    from = (from + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  }
+  const pool = ORBIT_PLATFORMS.map((_, i) => i).filter((i) => i !== from);
+  // Fisher-Yates shuffle
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  // Weighted fanout: 35% DM (1 target), 40% small group (2), 18% channel (3), 7% all 4
+  const roll = Math.random();
+  const fanCount = roll < 0.35 ? 1 : roll < 0.75 ? 2 : roll < 0.93 ? 3 : 4;
+  return { from, targets: pool.slice(0, fanCount) };
+}
+
+function nextOrganicDelay(): number {
+  const roll = Math.random();
+  if (roll < 0.22) {
+    // Quick conversational burst
+    return 0.16 + Math.random() * 0.2;
+  }
+  if (roll > 0.86) {
+    // Brief quiet breather
+    return 1.35 + Math.random() * 0.75;
+  }
+  return 0.38 + Math.random() * 0.88;
+}
 
 function easeInOutQuad(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
@@ -990,10 +1045,22 @@ function NativeCircleSection() {
     let rafId = 0;
     let visible = true;
     let lastTime = performance.now();
-    let spawnTimer = 0.22;
-    let msgIdx = 0;
+    let spawnTimer = 0.18 + Math.random() * 0.35;
+    let lastSender = -1;
     let hubPulse = 0;
     let orbitAngle = 0;
+    let stageWidth = stageRef.current?.clientWidth || 460;
+    let stageHeight = stageRef.current?.clientHeight || 460;
+
+    const updateStageMetrics = () => {
+      const el = stageRef.current;
+      if (!el) return;
+      stageWidth = el.clientWidth || 460;
+      stageHeight = el.clientHeight || 460;
+    };
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined" && stageRef.current ? new ResizeObserver(updateStageMetrics) : undefined;
+    if (stageRef.current) resizeObserver?.observe(stageRef.current);
 
     const packets: NetworkPacket[] = [
       { from: 0, to: 0, leg: "inbound", fanout: [1, 3], strength: 0.9, t: 0.28, duration: 0.68 },
@@ -1051,17 +1118,27 @@ function NativeCircleSection() {
     };
 
     const render = () => {
+      const useOrbitTransform = window.innerWidth > 600 && stageWidth > 0 && stageHeight > 0;
       for (let i = 0; i < ORBIT_PLATFORMS.length; i++) {
         const pt = orbitNodePoint(i, orbitAngle);
         const spoke = spokeRefs.current[i];
         if (spoke) {
-          spoke.setAttribute("x2", pt.x.toFixed(1));
-          spoke.setAttribute("y2", pt.y.toFixed(1));
+          spoke.setAttribute("x2", pt.x.toFixed(2));
+          spoke.setAttribute("y2", pt.y.toFixed(2));
         }
         const slot = slotRefs.current[i];
         if (slot) {
-          slot.style.left = `${((pt.x / 460) * 100).toFixed(3)}%`;
-          slot.style.top = `${((pt.y / 460) * 100).toFixed(3)}%`;
+          if (useOrbitTransform) {
+            const px = (pt.x / 460) * stageWidth;
+            const py = (pt.y / 460) * stageHeight;
+            if (slot.style.left !== "0px") slot.style.left = "0px";
+            if (slot.style.top !== "0px") slot.style.top = "0px";
+            slot.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) translate(-50%, -50%)`;
+          } else {
+            slot.style.left = "";
+            slot.style.top = "";
+            slot.style.transform = "";
+          }
         }
       }
 
@@ -1121,18 +1198,18 @@ function NativeCircleSection() {
 
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
-        const next = SCRIPTED_MESSAGES[msgIdx % SCRIPTED_MESSAGES.length];
-        msgIdx += 1;
+        const next = pickRandomMessage(lastSender);
+        lastSender = next.from;
         pushPacket({
           from: next.from,
           to: next.from,
           leg: "inbound",
           fanout: next.targets,
-          strength: 0.9,
+          strength: 0.78 + Math.random() * 0.3,
           t: 0,
-          duration: 0.66 + (msgIdx % 3) * 0.06,
+          duration: 0.48 + Math.random() * 0.34,
         });
-        spawnTimer = 0.62;
+        spawnTimer = nextOrganicDelay();
       }
 
       for (let i = packets.length - 1; i >= 0; i--) {
@@ -1151,7 +1228,7 @@ function NativeCircleSection() {
                 leg: "outbound",
                 strength: impact,
                 t: 0,
-                duration: 0.6 + (target % 2) * 0.06,
+                duration: 0.46 + Math.random() * 0.36,
               });
             }
           } else {
@@ -1209,6 +1286,7 @@ function NativeCircleSection() {
     return () => {
       sendFromRef.current = () => {};
       broadcastAllRef.current = () => {};
+      resizeObserver?.disconnect();
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       stop();
@@ -1223,7 +1301,7 @@ function NativeCircleSection() {
       </div>
 
       <div ref={stageRef} className="orbit-stage" aria-label="Caper on Mac, Windows, Linux, iPhone, and Android">
-        <svg className="orbit-rings" viewBox="0 0 460 460" aria-hidden="true">
+        <svg className="orbit-rings" viewBox="0 0 460 460" shapeRendering="geometricPrecision" aria-hidden="true">
           {/* Outer device frame ring + hub-and-spoke relay spokes (zero crossing pentagram chords!) */}
           <circle cx={ORBIT_CX} cy={ORBIT_CY} r={ORBIT_R} className="orbit-ring-outer" />
           <circle cx={ORBIT_CX} cy={ORBIT_CY} r={92} className="orbit-ring-inner" />
@@ -1533,6 +1611,9 @@ function LiveSearchShowcase() {
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [semanticHits, setSemanticHits] = useState<Record<string, { score: number; matchSource: string }>>({});
   const [semanticSearching, setSemanticSearching] = useState(false);
+  const [hoveredUser, setHoveredUser] = useState<{ user: DemoUserHint; left: number; tokenText: string } | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
   const sessionIdRef = useRef<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<ComposerHandle>(null);
@@ -2029,6 +2110,63 @@ function LiveSearchShowcase() {
     [drafts, handleAddFiles, handleRemoveDraft, handleSendVoice],
   );
 
+  const clearHoverCloseTimer = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    clearHoverCloseTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredUser(null);
+    }, 180);
+  }, [clearHoverCloseTimer]);
+
+  const handleSearchInputMouseMove = useCallback(
+    (event: MouseEvent<HTMLInputElement>) => {
+      const mirror = mirrorRef.current;
+      const anchor = anchorRef.current;
+      if (!mirror || !anchor) return;
+      const userEls = mirror.querySelectorAll<HTMLElement>("[data-user]");
+      for (const el of userEls) {
+        const rect = el.getBoundingClientRect();
+        if (
+          event.clientX >= rect.left - 2 &&
+          event.clientX <= rect.right + 2 &&
+          event.clientY >= rect.top - 4 &&
+          event.clientY <= rect.bottom + 4
+        ) {
+          const tokenText = el.dataset.user ?? "";
+          const resolved = resolveDemoUser(tokenText);
+          if (resolved) {
+            clearHoverCloseTimer();
+            const anchorRect = anchor.getBoundingClientRect();
+            const maxLeft = Math.max(0, anchorRect.width - 276);
+            const left = Math.max(0, Math.min(maxLeft, rect.left - anchorRect.left));
+            setHoveredUser((prev) =>
+              prev && prev.user.username === resolved.username && Math.abs(prev.left - left) < 4
+                ? prev
+                : { user: resolved, left, tokenText },
+            );
+            return;
+          }
+        }
+      }
+      if (hoveredUser) scheduleHoverClose();
+    },
+    [clearHoverCloseTimer, hoveredUser, scheduleHoverClose],
+  );
+
+  const hoveredUserMessageCount = useMemo(() => {
+    if (!hoveredUser) return 0;
+    const target = hoveredUser.user.username.toLowerCase();
+    return corpus.filter((item) =>
+      target === "me" ? Boolean(item.isUserAdded) : item.authorHandle.toLowerCase() === target,
+    ).length;
+  }, [corpus, hoveredUser]);
+
   const clearUserUploads = () => {
     setCorpus((prev) => prev.filter((item) => !item.isUserAdded));
     setSemanticHits({});
@@ -2056,13 +2194,19 @@ function LiveSearchShowcase() {
 
       <div className="home-search-dialog">
         <div className="home-search-header">
-          <div className="home-search-anchor">
+          <div ref={anchorRef} className="home-search-anchor">
             <div className="home-search-input-wrap">
               <Search size={16} aria-hidden="true" />
               <div className="home-search-input-stack">
                 <div ref={mirrorRef} className="home-search-input-mirror" aria-hidden="true">
                   {highlightSpans.map((span, idx) => (
-                    <span key={idx} className={`cql-${span.kind}`}>
+                    <span
+                      key={idx}
+                      data-user={span.kind === "user" ? span.text : undefined}
+                      className={`cql-${span.kind}${
+                        span.kind === "user" && hoveredUser?.tokenText === span.text ? " is-hovered" : ""
+                      }`}
+                    >
                       {span.text}
                     </span>
                   ))}
@@ -2073,6 +2217,9 @@ function LiveSearchShowcase() {
                   autoComplete="off"
                   spellCheck={false}
                   value={query}
+                  data-hover-user={hoveredUser ? "true" : undefined}
+                  onMouseMove={handleSearchInputMouseMove}
+                  onMouseLeave={scheduleHoverClose}
                   onFocus={(event) => {
                     setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
                     setTypeaheadOpen(true);
@@ -2087,6 +2234,7 @@ function LiveSearchShowcase() {
                     setTypeaheadOpen(true);
                     setTypeaheadIdx(0);
                     setShowAll(false);
+                    setHoveredUser(null);
                   }}
                   onClick={(event) => {
                     setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
@@ -2119,6 +2267,7 @@ function LiveSearchShowcase() {
                     setQuery("");
                     setCursorPos(0);
                     setShowAll(false);
+                    setHoveredUser(null);
                     inputRef.current?.focus();
                   }}
                 >
@@ -2126,6 +2275,60 @@ function LiveSearchShowcase() {
                 </button>
               )}
             </div>
+
+            {hoveredUser && !(typeahead && typeahead.items.length > 0) && (
+              <div
+                className="home-user-card"
+                style={{ left: `${hoveredUser.left}px` }}
+                role="dialog"
+                aria-label={`${hoveredUser.user.displayName} profile`}
+                onMouseEnter={clearHoverCloseTimer}
+                onMouseLeave={scheduleHoverClose}
+              >
+                <div className="home-user-card-head">
+                  <div className="home-user-card-avatar">
+                    {avatarUrl(hoveredUser.user.avatarId) ? (
+                      <img src={avatarUrl(hoveredUser.user.avatarId)} alt="" />
+                    ) : (
+                      <span>{hoveredUser.user.displayName.slice(0, 1).toUpperCase()}</span>
+                    )}
+                    {hoveredUser.user.online && <span className="home-user-card-online" aria-hidden="true" />}
+                  </div>
+                  <div className="home-user-card-meta">
+                    <strong>{hoveredUser.user.displayName}</strong>
+                    <span>@{hoveredUser.user.username}</span>
+                  </div>
+                </div>
+                <div className="home-user-card-sub">
+                  <span>
+                    {hoveredUser.user.space}
+                    {hoveredUser.user.channel ? ` · ${hoveredUser.user.channel}` : ""}
+                  </span>
+                  <span>
+                    {hoveredUserMessageCount} {hoveredUserMessageCount === 1 ? "message" : "messages"}
+                  </span>
+                </div>
+                <div className="home-user-card-actions">
+                  <a href="/demo" className="home-user-card-primary">
+                    View profile
+                  </a>
+                  <button
+                    type="button"
+                    className="home-user-card-secondary"
+                    onClick={() => {
+                      const next = `from:${hoveredUser.user.username}`;
+                      setQuery(next);
+                      setCursorPos(next.length);
+                      setShowAll(false);
+                      setHoveredUser(null);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    Filter messages
+                  </button>
+                </div>
+              </div>
+            )}
 
             {typeahead && typeahead.items.length > 0 && (
               <div className="home-search-typeahead" role="listbox" aria-label={typeahead.heading}>

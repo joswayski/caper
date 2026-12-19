@@ -7120,6 +7120,12 @@ export default function Spaces({
             onOpenHit={(hit: SearchHit) => {
               void openMessageLink({ channel: hit.channelId, message: hit.message.id });
             }}
+            onOpenMemberProfile={(member) => {
+              setSearchOpen(false);
+              void createDirectConversation(member.username)
+                .then((conversation) => openDirect(conversation))
+                .catch(() => {});
+            }}
           />
         </LazyBoundary>
       )}
