@@ -53,6 +53,19 @@ pub const CHANNEL_MASK: u64 = 1023;
 
 /// Replaces the composer in a channel without Send messages.
 pub const SEND_DENIED: &str = "You don't have permission to send messages in this channel.";
+/// [`SEND_DENIED`] for the app-review account, which only reads spaces it
+/// doesn't own.
+pub const REVIEW_SEND_DENIED: &str = "We got complaints from a few people, so this review account can only read spaces it doesn't own. Create your own space to test sending messages.";
+
+/// The line that replaces the composer without Send messages, for an
+/// account flagged `reviewAccount` or not.
+pub fn send_denied(review_account: bool) -> &'static str {
+    if review_account {
+        REVIEW_SEND_DENIED
+    } else {
+        SEND_DENIED
+    }
+}
 /// Voice's join button without Connect.
 pub const CONNECT_DENIED: &str = "You don't have permission to join voice in this channel.";
 /// The microphone button without Speak.

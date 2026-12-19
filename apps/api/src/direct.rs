@@ -45,7 +45,7 @@ fn not_accepting() -> ApiError {
 fn review_account_limited() -> ApiError {
     ApiError::new(
         StatusCode::FORBIDDEN,
-        "This review account can only message the Caper team. Please message @grok.",
+        "We got complaints from a few people, so this review account can only message the Caper team. Please message @grok.",
     )
     .with_code("dm_review_account")
 }

@@ -1568,7 +1568,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
         // Without Send messages the composer becomes a muted line.
         let noSend = isLive && !model.previewingChannel && !chat.canSendMessages
         let ready = isLive && chat.canInteract && !model.previewingChannel && !noSend
-        composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
+        composer.showBlocked(noSend ? SpacePermissions.cannotSend(model.account) : nil)
         composer.setAttachAllowed(!isLive || chat.canAttachFiles)
         renderDirectBar()
         let editing = chat.isEditing(inThread: false)

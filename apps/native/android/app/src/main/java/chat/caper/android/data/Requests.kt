@@ -79,7 +79,7 @@ internal const val DM_REVIEW_ACCOUNT = "dm_review_account"
 internal fun directMessageError(code: String?): String? = when (code) {
     DM_NOT_ACCEPTED -> "This person isn't accepting direct messages."
     DM_BLOCKED -> "You blocked this person. Unblock them to message them."
-    DM_REVIEW_ACCOUNT -> "This review account can only message the Caper team. Please message @grok."
+    DM_REVIEW_ACCOUNT -> "We got complaints from a few people, so this review account can only message the Caper team. Please message @grok."
     else -> null
 }
 

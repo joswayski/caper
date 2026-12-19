@@ -58,6 +58,9 @@ public struct Account: Codable, Equatable, Sendable {
     /// `true` for Caper's feedback team, who get the Feedback inbox. Absent for
     /// everyone else.
     public var feedbackTeam: Bool? = nil
+    /// `true` for the app-review account, which only reads spaces it doesn't
+    /// own. Absent for everyone else.
+    public var reviewAccount: Bool? = nil
     /// The custom profile picture (`avatarAsset`/`avatarUrl`); absent for the saved mascot.
     public var avatarAsset: String? = nil
     public var avatarUrl: String? = nil
@@ -68,6 +71,7 @@ public struct Account: Codable, Equatable, Sendable {
     public var typingStatus: TypingStatus? = nil
 
     public var isFeedbackTeam: Bool { feedbackTeam == true }
+    public var isReviewAccount: Bool { reviewAccount == true }
 
     public static let defaultQuickReactions = ["👍", "❤️", "😂"]
     /// Always three: the server's list, filled from the defaults.

@@ -1529,11 +1529,11 @@ import QuartzCore
         status.setAccessibilityIdentifier(inThread ? (error == nil ? "thread-status" : "thread-error") : (error == nil ? "conversation-status" : "conversation-error"))
         status.textColor = error == nil ? NativeStyle.muted : NSColor(CaperTheme.error)
         status.stringValue = error
-            ?? (inThread ? (chat.threadLoading ? "" : !chat.canSendMessages ? SpacePermissions.cannotSend
+            ?? (inThread ? (chat.threadLoading ? "" : !chat.canSendMessages ? SpacePermissions.cannotSend(model.account)
                     : chat.threadMessages.isEmpty ? "No replies yet. Start the thread." : "")
                 : model.previewingChannel ? "Preview · Join #\(chat.channelName) to send messages."
                 // Without Send messages the composer is replaced by this line.
-                : !chat.canSendMessages ? SpacePermissions.cannotSend : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : typing.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
+                : !chat.canSendMessages ? SpacePermissions.cannotSend(model.account) : chat.loading ? "Loading messages…" : chat.loadingOlder ? "Loading older messages…" : typing.isEmpty ? (model.selectedDirectMessage?.status == .outgoing ? model.selectedDirectMessage.flatMap(NativePresentation.directMessageNotice) ?? "" : "")
                     : typing.label)
         // A short confirmation, such as joining the official space, shows here for a few seconds.
         if error == nil, !inThread, let notice = model.spaceNotice { status.stringValue = notice }

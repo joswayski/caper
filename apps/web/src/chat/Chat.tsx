@@ -31,6 +31,7 @@ import {
   rememberedAccountSession,
   type PendingChatMessage,
 } from "./client.ts";
+import { getRememberedAccount, subscribeAccount } from "../account/client.ts";
 import { subscribeProfiles } from "../account/profiles.ts";
 import { setConversationTitle } from "../account/app-badge.ts";
 import { shellPoll, wakeGapMs } from "../account/shell-poll.ts";
@@ -203,6 +204,9 @@ export interface MessageAccess {
 }
 const FULL_ACCESS: MessageAccess = { send: true, attach: true, react: true, pin: true, manageMessages: false };
 const SEND_DENIED = "You don’t have permission to send messages in this channel.";
+/** In place of [SEND_DENIED] for the app-review account, which only reads spaces it doesn’t own. */
+const REVIEW_SEND_DENIED =
+  "We got complaints from a few people, so this review account can only read spaces it doesn’t own. Create your own space to test sending messages.";
 
 /** Whether keys at this element belong to something other than the composer:
  * another field, a dialog, an open menu, or a focused interactive control. */
@@ -555,6 +559,12 @@ function Chat({
   }, [signedIn, readOnly]);
   const viewerId = accountId ?? state.author?.id;
   const canSend = !readOnly && access.send;
+  const reviewAccount = useSyncExternalStore(
+    subscribeAccount,
+    () => !!getRememberedAccount()?.reviewAccount,
+    () => false,
+  );
+  const sendDenied = reviewAccount ? REVIEW_SEND_DENIED : SEND_DENIED;
   const canReact = !readOnly && access.react;
   const [showConnectionStatus, setShowConnectionStatus] = useState(false);
   const [firstItemIndex, setFirstItemIndex] = useState(INITIAL_ITEM_INDEX);
@@ -4173,7 +4183,7 @@ function Chat({
             </div>
           ) : !canSend ? (
             <div className="chat-composer chat-composer-denied" ref={setComposerFrame}>
-              <p role="status">{SEND_DENIED}</p>
+              <p role="status">{sendDenied}</p>
             </div>
           ) : (
             <div className="chat-composer" ref={setComposerFrame}>
@@ -4238,7 +4248,7 @@ function Chat({
               channelName={channelName}
               direct={direct}
               readOnly={!canSend}
-              readOnlyNotice={readOnly ? undefined : SEND_DENIED}
+              readOnlyNotice={readOnly ? undefined : sendDenied}
               readActive={readActive}
               mentionPeople={mentionPeople}
               specialMentions={!direct}

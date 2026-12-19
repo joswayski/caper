@@ -263,6 +263,10 @@ pub struct Account {
     /// omits it for everyone else. Shows the Feedback inbox.
     #[serde(default)]
     pub feedback_team: bool,
+    /// The app-review account: `GET /api/account/me` sends `true`, and omits
+    /// it for everyone else. Read-only channels say why it can't post.
+    #[serde(default)]
+    pub review_account: bool,
     /// The hover bar's reactions: the account's most used in the last 30
     /// days, then defaults. Old servers omit it; read it with
     /// [`Account::quick_reactions`].

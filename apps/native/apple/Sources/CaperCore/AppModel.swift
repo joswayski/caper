@@ -5740,7 +5740,7 @@ public final class ChatModel {
     /// The open conversation's bits: every bit outside a space.
     public var permissions: Int64 { channelID.flatMap(spacePermissionBits) ?? SpacePermissions.all }
     public func allows(_ permission: Int64) -> Bool { SpacePermissions.has(permissions, permission) }
-    /// Without Send messages the composer becomes `SpacePermissions.cannotSend`.
+    /// Without Send messages the composer becomes `SpacePermissions.cannotSend(_:)`.
     public var canSendMessages: Bool { allows(Permission.sendMessages) }
     /// Attachments and GIFs.
     public var canAttachFiles: Bool { canSendMessages && allows(Permission.attachFiles) }

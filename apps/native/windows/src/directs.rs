@@ -746,8 +746,8 @@ pub enum BarKind {
     Blocked,
     /// A channel you haven't joined, open from Browse: Join channel.
     Preview,
-    /// A channel without Send messages: a muted line, no composer.
-    NoSend,
+    /// A channel without Send messages: this muted line, no composer.
+    NoSend(&'static str),
 }
 
 /// What replaces the composer in a DM, as egui's `request_bar` and
@@ -799,7 +799,7 @@ impl Bar {
             BarKind::Preview => {
                 format!("Preview\nJoin #{} to interact with people here", self.name)
             }
-            BarKind::NoSend => caper_client::permissions::SEND_DENIED.into(),
+            BarKind::NoSend(line) => line.into(),
         }
     }
 
@@ -869,7 +869,7 @@ impl Bar {
         let mut parts = Vec::new();
         let mut y;
         match self.kind {
-            BarKind::NoSend => {
+            BarKind::NoSend(_) => {
                 parts.push((BarPart::Text, (0.0, 0.0, w, m.height)));
                 y = m.height;
             }

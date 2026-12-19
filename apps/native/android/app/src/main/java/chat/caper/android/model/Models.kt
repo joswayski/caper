@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonTransformingSerializer
 @Serializable data class MediaStatus(val enabled: Boolean = false)
 /**
  * [feedbackTeam]: a Caper feedback team member, who gets the Feedback inbox; absent (false) for everyone else.
+ * [reviewAccount]: the app-review account, which only reads spaces it doesn't own; absent (false) for everyone else.
  * [avatarAsset]/[avatarUrl]: a custom picture in place of the saved mascot (see [pictureOf]); every
  * person object below that carries `avatarId` may carry them too.
  * [quickReactions]: the account's most used reactions in the last 30 days, then defaults; old servers
@@ -28,6 +29,7 @@ import kotlinx.serialization.json.JsonTransformingSerializer
 @Serializable data class Account(
     val id: String, val username: String? = null, val displayName: String? = null, val debugEnabled: Boolean = false, val avatarId: Int? = null,
     val feedbackTeam: Boolean = false,
+    val reviewAccount: Boolean = false,
     val avatarAsset: String? = null, val avatarUrl: String? = null,
     val quickReactions: List<String> = emptyList(),
 ) {

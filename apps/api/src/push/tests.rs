@@ -2392,6 +2392,19 @@ async fn review_account_messages_and_calls_alert_nobody(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    // Only the review account learns it is one, so clients can say why it's limited.
+    for (who, flagged) in [(&review, true), (&bob, false)] {
+        let (_, me) = call(
+            &h.app,
+            "GET",
+            "/api/account/me",
+            Some(&who.token),
+            None,
+            json!(null),
+        )
+        .await;
+        assert_eq!(me.get("reviewAccount") == Some(&json!(true)), flagged);
+    }
     let quiet = send(&h, &review, &from_review, "are you up?", None).await;
     let heard = send(&h, &bob, &from_bob, "are you up?", None).await;
     expand(&h).await;

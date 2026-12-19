@@ -5943,8 +5943,11 @@ class CaperViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyOwnAccount(saved: Account) {
         val current = mutable.value.account ?: return
         if (saved.id != current.id) return
-        // Only `GET /api/account/me` reports the feedback team; a picture change keeps it.
-        mutable.value = mutable.value.copy(account = saved.copy(feedbackTeam = saved.feedbackTeam || current.feedbackTeam))
+        // Only `GET /api/account/me` reports the feedback team and review account; a picture change keeps them.
+        mutable.value = mutable.value.copy(account = saved.copy(
+            feedbackTeam = saved.feedbackTeam || current.feedbackTeam,
+            reviewAccount = saved.reviewAccount || current.reviewAccount,
+        ))
     }
 
     /** A space whose icon changed: its rail tile and, when it is open, the open space (Manage space, header). */

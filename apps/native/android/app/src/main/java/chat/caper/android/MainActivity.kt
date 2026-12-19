@@ -2909,7 +2909,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                         DraftCounter(activeDraft.text)
                         if (edit == null && state.pendingMessage?.rejected == true && pending == null) Text("Edit or dismiss the unsent message first.", color = TextMuted)
                     } } else Text(when {
-                        state.canParticipate -> "You don’t have permission to send messages in this channel."
+                        state.canParticipate -> sendDenied(state.account)
                         state.selectedDirect?.incoming == true -> "Accept the request to reply."
                         direct -> "You can’t reply in this conversation."
                         else -> "Join the channel to reply."
@@ -3273,7 +3273,7 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
                     // above the field matches the 16dp below it (and the account bar's bottom inset). Drawn before a voice error
                     // above it, so the typing row's backdrop, easing in over the 12dp above the row, passes under the banner.
                     // Without Send messages the composer is a muted line (docs/media.md "Space permissions").
-                    else if (joined && !state.channelAllows(Permission.SEND_MESSAGES)) Text("You don’t have permission to send messages in this channel.",
+                    else if (joined && !state.channelAllows(Permission.SEND_MESSAGES)) Text(sendDenied(state.account),
                         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 20.dp), color = TextMuted, fontSize = 13.sp)
                     // 12dp + the inner composer box's 4dp padding keeps the 16dp bottom inset matching AccountBar.
                     else if (joined) Column(Modifier.zIndex(-1f).padding(start = 18.dp, end = 18.dp, bottom = 12.dp)) { OwnRecomposeScope {
@@ -7340,3 +7340,11 @@ private fun DirectUnreadBadge(count: Long?) {
         Box(Modifier.size(8.dp).background(TerracottaBright, CircleShape).semantics { contentDescription = "Unread" })
     }
 }
+
+/** What replaces the composer without Send messages. The app-review account, which only reads spaces it doesn’t own, is told why. */
+private fun sendDenied(account: Account?) =
+    if (account?.reviewAccount == true) {
+        "We got complaints from a few people, so this review account can only read spaces it doesn’t own. Create your own space to test sending messages."
+    } else {
+        "You don’t have permission to send messages in this channel."
+    }

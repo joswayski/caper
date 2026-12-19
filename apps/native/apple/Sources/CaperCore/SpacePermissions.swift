@@ -98,8 +98,13 @@ public enum SpacePermissions {
     /// The bits a channel overwrite shows, in order.
     public static var channelPermissions: [PermissionInfo] { permissions.filter { $0.scope == .channel } }
 
-    /// The composer's replacement without Send messages.
-    public static let cannotSend = "You don't have permission to send messages in this channel."
+    /// The composer's replacement without Send messages. The app-review
+    /// account, which only reads spaces it doesn't own, is told why.
+    public static func cannotSend(_ account: Account?) -> String {
+        account?.isReviewAccount == true
+            ? "We got complaints from a few people, so this review account can only read spaces it doesn't own. Create your own space to test sending messages."
+            : "You don't have permission to send messages in this channel."
+    }
 
     /// A decimal string of bits; nil when absent or unreadable (keep what you had).
     public static func parse(_ value: String?) -> Int64? {

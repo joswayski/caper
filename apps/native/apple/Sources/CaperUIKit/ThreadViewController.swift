@@ -551,7 +551,7 @@ final class ThreadViewController: UIViewController, UICollectionViewDelegate {
         // Without Send messages the composer becomes a muted line.
         let noSend = !chat.isPreview && !chat.canSendMessages
         let ready = chat.threadRootID != nil && chat.canInteract && !chat.isPreview && !noSend
-        composer.showBlocked(noSend ? SpacePermissions.cannotSend : nil)
+        composer.showBlocked(noSend ? SpacePermissions.cannotSend(model.account) : nil)
         composer.setAttachAllowed(chat.canAttachFiles)
         let editing = chat.isEditing(inThread: true)
         let editBlocksAttach = chat.editBlocksAttachments(inThread: true)

@@ -95,7 +95,7 @@ public struct BlockTarget: Equatable, Identifiable, Sendable {
 enum DirectMessageErrors {
     static let notAccepted = "This person isn't accepting direct messages."
     static let blocked = "You blocked this person. Unblock them to message them."
-    static let reviewAccount = "This review account can only message the Caper team. Please message @grok."
+    static let reviewAccount = "We got complaints from a few people, so this review account can only message the Caper team. Please message @grok."
 
     /// The client's wording for the DM privacy and block error codes.
     static func message(code: String?) -> String? {

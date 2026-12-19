@@ -874,6 +874,8 @@ pub struct Live {
     pub account_id: Option<String>,
     pub account_name: String,
     pub feedback_team: bool,
+    /// The app-review account, whose read-only channels say why.
+    pub review_account: bool,
     pub debug_enabled: bool,
     pub feedback: caper_client::feedback::Inbox,
     pub feedback_waiting: u64,
@@ -1319,6 +1321,7 @@ impl Live {
             account_id: None,
             account_name: String::new(),
             feedback_team: false,
+            review_account: false,
             debug_enabled: false,
             feedback: Default::default(),
             feedback_waiting: 0,
@@ -2268,6 +2271,7 @@ impl Live {
         let was_unset = self.needs_profile();
         let update = core::PersonUpdate::from(account);
         self.feedback_team = account.feedback_team;
+        self.review_account = account.review_account;
         self.debug_enabled = account.debug_enabled;
         self.account_avatar = account.avatar();
         self.username.clone_from(&account.username);
@@ -2336,6 +2340,7 @@ impl Live {
         crate::actions::set_quick(account.quick_reactions());
         crate::actions::settle_quick();
         self.feedback_team = account.feedback_team;
+        self.review_account = account.review_account;
         self.debug_enabled = account.debug_enabled;
         self.account_avatar = account.avatar();
         self.username.clone_from(&account.username);
@@ -2919,7 +2924,7 @@ impl Live {
             && !self.can_here(permissions::SEND_MESSAGES)
         {
             return Some(Bar {
-                kind: BarKind::NoSend,
+                kind: BarKind::NoSend(permissions::send_denied(self.review_account)),
                 name: String::new(),
                 username: String::new(),
                 busy: None,
@@ -2947,7 +2952,7 @@ impl Live {
             error: match kind {
                 BarKind::Request => self.answer_error.clone(),
                 BarKind::Blocked | BarKind::Preview => self.block_error.clone(),
-                BarKind::NoSend => None,
+                BarKind::NoSend(_) => None,
             },
         })
     }
@@ -4879,7 +4884,7 @@ impl Live {
             Some(BarKind::Request | BarKind::Blocked) => {
                 Some("You can\u{2019}t reply in this conversation.")
             }
-            _ if !self.can_react() => Some(permissions::SEND_DENIED),
+            _ if !self.can_react() => Some(permissions::send_denied(self.review_account)),
             _ => None,
         }
     }

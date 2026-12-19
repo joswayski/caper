@@ -1817,14 +1817,15 @@ pub(crate) async fn own_account(state: &AppState, user: &accounts::User) -> Valu
     // Team members get the feedback inbox; quick reactions follow what the
     // account uses. A database outage only hides the inbox and keeps defaults.
     if let Some(pool) = &state.database
-        && let Ok((team, mut quick, emojis, verb)) =
-            sqlx::query_as::<_, (bool, Vec<String>, Vec<String>, Option<String>)>(
+        && let Ok((team, mut quick, emojis, verb, reviewer)) =
+            sqlx::query_as::<_, (bool, Vec<String>, Vec<String>, Option<String>, bool)>(
                 "SELECT EXISTS(SELECT 1 FROM public.feedback_team WHERE user_id=$1 AND deleted_at IS NULL),
                         ARRAY(SELECT emoji FROM public.message_reactions
                               WHERE user_id=$1 AND created_at > now() - interval '30 days' AND emoji NOT LIKE 'custom:%'
                               GROUP BY emoji ORDER BY count(DISTINCT message_id) DESC, max(created_at) DESC LIMIT 3),
                         u.typing_emojis,
-                        u.typing_verb
+                        u.typing_verb,
+                        u.review_account
                  FROM public.users u WHERE u.id=$1",
             )
             .bind(user.id)
@@ -1833,6 +1834,10 @@ pub(crate) async fn own_account(state: &AppState, user: &accounts::User) -> Valu
     {
         if team {
             account["feedbackTeam"] = json!(true);
+        }
+        // The app-review account: clients explain its limits where it meets them.
+        if reviewer {
+            account["reviewAccount"] = json!(true);
         }
         accounts::fill_default_quick_reactions(&mut quick);
         account["quickReactions"] = json!(quick);

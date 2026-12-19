@@ -8623,6 +8623,12 @@ impl App {
         // Without Send messages a muted line replaces the composer.
         let send_denied =
             joined && state.channel.is_some() && !state.can_here(permissions::SEND_MESSAGES);
+        let denied_line = permissions::send_denied(
+            state
+                .account
+                .as_ref()
+                .is_some_and(|account| account.review_account),
+        );
         let can_send = state.session.is_some() && !send_denied;
         let replaced = self.render_request_bar(&state);
         ui.composer
@@ -8661,7 +8667,7 @@ impl App {
         );
         ui.join.set_visible(!joined);
         ui.join_label.set_label(&if joined {
-            permissions::SEND_DENIED.to_owned()
+            denied_line.to_owned()
         } else {
             format!(
                 "You’re previewing #{}. Join to send messages and react.",
@@ -8806,7 +8812,7 @@ impl App {
                 "Join the channel to reply."
             }
         } else if send_denied {
-            permissions::SEND_DENIED
+            denied_line
         } else {
             "Reply to thread…"
         });
