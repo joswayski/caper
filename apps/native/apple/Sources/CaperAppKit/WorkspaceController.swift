@@ -640,7 +640,11 @@ import QuartzCore
                 visible = (root.flatMap { id in projected.first { $0.id == id }.map { [$0] } } ?? [])
                     + projected.filter { ids.contains($0.id) }
             } else {
-                visible = chat.displayedChannelMessages
+                // Not displayedChannelMessages: that drops deleted rows, but the
+                // Mac timeline keeps them as tombstones (c66f9d206), and a deleted
+                // root keeps "View thread" to its replies (6b99a6a3f).
+                let ids = Set(chat.channelMessages.map(\.id))
+                visible = chat.displayedMessages.filter { ids.contains($0.id) }
             }
             let identity = [self.dialogs.conversationContext, root ?? "channel"].joined(separator: ":")
             let newMessagesID = self.inThread ? nil : self.model.channelNewMessagesDividerID()

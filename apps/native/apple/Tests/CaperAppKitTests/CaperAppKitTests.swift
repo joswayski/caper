@@ -2273,11 +2273,28 @@ import XCTest
         XCTAssertEqual(body.value as? String, edited, "A rejected deletion must not manufacture a tombstone")
         capture("delete request failed narrow", app: app)
         options(); item("Delete message").click(); app.buttons["Delete"].click()
-        // Deleted rows leave the timeline on every client (d0bfb9142); the
-        // AppKit channel timeline follows since df5fc4338, so there is no
-        // tombstone row or tombstone menu left to inspect.
-        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "A deleted message leaves the timeline")
-        XCTAssertFalse(body.exists); XCTAssertFalse(history.exists)
+        let deleted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "This message was deleted."), object: body)
+        XCTAssertEqual(XCTWaiter.wait(for: [deleted], timeout: 10), .completed)
+        XCTAssertTrue(row.exists, "Deletion keeps the server row as a tombstone")
+        XCTAssertFalse(history.exists)
+        options()
+        XCTAssertTrue(item("Copy link").waitForExistence(timeout: 5))
+        let tombstoneMenu = app.menus.containing(.menuItem, identifier: "Copy link").firstMatch
+        XCTAssertEqual(tombstoneMenu.menuItems.allElementsBoundByIndex.map(\.label), ["Copy link"])
+        for title in ["Add reaction…", "Forward message", "Edit message", "Message history", "Copy text", "Open link", "Copy link address", "Mark unread", "Delete message", "Pin message", "Unpin message"] {
+            XCTAssertFalse(item(title).exists, "A tombstone only offers Copy link")
+        }
+        capture("tombstone options menu narrow", app: app)
+        NSPasteboard.general.clearContents(); item("Copy link").click()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "https://caper.chat/m/chan00000001/\(id)")
+        body.rightClick()
+        XCTAssertTrue(item("Copy link").waitForExistence(timeout: 5))
+        // Native text-selection commands may remain for the placeholder. Only
+        // message actions are restricted; they must not resurrect deleted text.
+        for title in ["Add reaction…", "Forward message", "Edit message", "Message history", "Copy text", "Open link", "Copy link address", "Mark unread", "Delete message", "Pin message", "Unpin message"] {
+            XCTAssertFalse(item(title).exists, "Right-click must not restore actions on deleted content")
+        }
+        app.typeKey(.escape, modifierFlags: [])
         let peer = app.textViews["message-chan00000001m02"] // Maya, not the signed-in owner.
         XCTAssertTrue(peer.waitForExistence(timeout: 5)); peer.rightClick()
         XCTAssertTrue(messageMenuItem("Copy text", app: app, body: peer).waitForExistence(timeout: 5))
