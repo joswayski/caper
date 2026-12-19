@@ -322,7 +322,8 @@ import XCTest
             XCTAssertTrue(close.waitForNonExistence(timeout: 5))
             XCTAssertTrue(composer.waitForExistence(timeout: 5)); XCTAssertEqual(composer.value as? String, draft)
 
-            account.click(); app.menus["caper-menu"].menuItems["Settings…"].click()
+            // The gear opens Settings directly since 34c19a370; it has no menu.
+            account.click()
             let settings = app.windows["caper-appkit-settings"]
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
             XCTAssertEqual(app.windows.matching(identifier: "caper-appkit-settings").count, 1)
@@ -2300,9 +2301,12 @@ import XCTest
         XCTAssertTrue(messageMenuItem("Copy text", app: app, body: peer).waitForExistence(timeout: 5))
         XCTAssertTrue(messageMenuItem("Add reaction…", app: app, body: peer).exists)
         XCTAssertTrue(messageMenuItem("Block Maya…", app: app, body: peer).exists)
-        for title in ["Edit message", "Delete message", "Message history"] {
+        for title in ["Edit message", "Message history"] {
             XCTAssertFalse(messageMenuItem(title, app: app, body: peer).exists, "Ownership must be checked for the menu's target")
         }
+        // The signed-in owner has Manage messages, which deletes anyone's
+        // message in a space channel since aef03be65.
+        XCTAssertTrue(messageMenuItem("Delete message", app: app, body: peer).exists, "Manage messages deletes other people's messages")
         capture("peer context menu narrow", app: app)
         app.typeKey(.escape, modifierFlags: [])
     }
