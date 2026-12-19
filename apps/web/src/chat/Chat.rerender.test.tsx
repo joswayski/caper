@@ -611,6 +611,8 @@ test("join notifications render individually and allow reactions, replies and th
   expect(rows).toHaveLength(2);
   expect(rows[0].textContent).toContain("Viewer joined the space.");
   expect(rows[1].textContent).toContain("Other joined the space.");
+  // The newcomer's picture opens their profile, like any author's.
+  expect(rows[1].querySelector(".chat-author-profile")?.getAttribute("aria-label")).toBe("Open profile for Other");
   // Reactions and thread summary render inside the join row.
   expect(rows[0].querySelector(".chat-reactions")?.textContent).toContain("1");
   expect(rows[0].querySelector(".chat-thread-summary")?.textContent).toContain("2 replies");

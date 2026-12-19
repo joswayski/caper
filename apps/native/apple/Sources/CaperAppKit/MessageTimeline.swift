@@ -982,8 +982,6 @@ enum PendingAction { case retry, edit, dismiss }
     private var isJoin = false
     private var joinInPins = false
     private let joinIcon = NSImageView()
-    /// Created lazily so ordinary message rows don't allocate an unused avatar view.
-    private var joinFace: NativeAvatar?
     private var blockedRun: BlockedRun?
     private var revealedBlocked = false
     private var toggleBlocked: (() -> Void)?
@@ -1319,7 +1317,6 @@ enum PendingAction { case retry, edit, dismiss }
         day.stringValue = ""; day.isHidden = true
         unread.isHidden = true
         joinIcon.isHidden = true
-        joinFace?.isHidden = true; joinFace?.update(name: "", avatarId: nil, picture: nil)
         editedButton?.isHidden = true
         pinnedByButton?.isHidden = true
         threadButton?.isHidden = true
@@ -1690,7 +1687,8 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.isHidden = grouped || message.author.isGuest
         avatarAction.setAccessibilityLabel("Open profile for \(message.author.name)")
         avatarAction.setAccessibilityIdentifier("profile-avatar-\(message.id)")
-        avatarAction.isHidden = authorAction.isHidden
+        // A join line keeps the newcomer's picture, which opens their card.
+        avatarAction.isHidden = (grouped && !isJoin) || message.author.isGuest
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
         if grouped && callLine == nil {
@@ -1702,9 +1700,6 @@ enum PendingAction { case retry, edit, dismiss }
         }
         joinIcon.isHidden = !isJoin
         if isJoin {
-            let face = ensureJoinFace()
-            face.isHidden = false
-            face.update(name: message.author.name, avatarId: message.author.avatarId, picture: message.author.avatarPicture)
             body.linkTextAttributes = Self.joinLinkAttributes
             body.textStorage?.setAttributedString(joinText(message, includingDate: inPins))
             body.configureMentions([])
@@ -1727,7 +1722,7 @@ enum PendingAction { case retry, edit, dismiss }
         avatar.update(
             name: message.author.name,
             avatarId: message.author.avatarId,
-            picture: grouped ? nil : message.author.avatarPicture
+            picture: grouped && !isJoin ? nil : message.author.avatarPicture
         )
         let previousReactions = reactions
         reactions = (message.isDeleted || callLine != nil ? [] : message.reactions ?? []).map { reaction in
@@ -1939,21 +1934,10 @@ enum PendingAction { case retry, edit, dismiss }
         needsLayout = true
     }
 
-    private func ensureJoinFace() -> NativeAvatar {
-        if let joinFace { return joinFace }
-        let face = NativeAvatar()
-        face.isHidden = true; face.setAccessibilityElement(false)
-        addSubview(face, positioned: .below, relativeTo: controls)
-        joinFace = face
-        return face
-    }
-
     /// Back from a join line to an ordinary row: the next configure fills it in.
     private func leaveJoin() {
         guard isJoin else { return }
         isJoin = false; joinInPins = false; joinIcon.isHidden = true
-        joinFace?.isHidden = true
-        joinFace?.update(name: "", avatarId: nil, picture: nil)
         body.linkTextAttributes = [.foregroundColor: NativeStyle.link, .cursor: NSCursor.pointingHand]
         body.setAccessibilityCustomActions([])
     }
@@ -1963,9 +1947,11 @@ enum PendingAction { case retry, edit, dismiss }
     private static var joinLinkAttributes: [NSAttributedString.Key: Any] {
         [.foregroundColor: NativeStyle.text, .cursor: NSCursor.pointingHand]
     }
-    /// The picture starts where message text does; the sentence 10 after it.
-    private var joinFacesX: CGFloat { compact ? 24 : textInset }
-    private var joinTextX: CGFloat { joinFacesX + 22 + 10 }
+    /// The newcomer's picture sits in the avatar column; the user-plus starts
+    /// where message text does (after the picture when compact), the sentence
+    /// 8 after it.
+    private var joinIconX: CGFloat { compact ? 64 : textInset }
+    private var joinTextX: CGFloat { joinIconX + 18 + 8 }
     private var joinTextWidth: CGFloat { max(40, layoutWidth - joinTextX - 20) }
 
     private func joinText(_ message: ChatMessage, includingDate: Bool) -> NSAttributedString {
@@ -2001,7 +1987,7 @@ enum PendingAction { case retry, edit, dismiss }
             } else {
                 measured = NativePresentation.textHeight(body.attributedString(), width: textWidth)
             }
-            textHeight = max(isJoin ? 22 : 20, measured) + (!isJoin && editedFrame(width: textWidth)?.ownLine == true ? 18 : 0)
+            textHeight = max(isJoin ? 36 : 20, measured) + (!isJoin && editedFrame(width: textWidth)?.ownLine == true ? 18 : 0)
         }
         let avatarMinHeight = grouped ? 0 : topInset + pinHeight + quoteHeight + 4 + 36 + bottomPadding
         let height = max(avatarMinHeight, textTop + textHeight + attachmentHeight + reactionHeight + failureHeight + threadHeight + bottomPadding)
@@ -2049,7 +2035,7 @@ enum PendingAction { case retry, edit, dismiss }
         blockedBar.frame = NSRect(x: 0, y: messageRect.minY, width: 2, height: messageRect.height)
         CATransaction.commit()
         if trackingRect != messageRect { updateTrackingAreas() }
-        avatar.isHidden = grouped; author.isHidden = grouped; timestamp.isHidden = grouped
+        avatar.isHidden = grouped && !isJoin; author.isHidden = grouped; timestamp.isHidden = grouped
         adminBadge.isHidden = grouped || !showsAdmin
         guestBadge.isHidden = grouped || !showsGuest
         if blockedRun != nil {
@@ -2105,13 +2091,14 @@ enum PendingAction { case retry, edit, dismiss }
         let top = textTop
         if isJoin {
             let lineWidth = max(40, bounds.width - joinTextX - 20)
-            let bodyHeight = max(22, bounds.height - top - footer - bottomPadding)
+            let bodyHeight = max(36, bounds.height - top - footer - bottomPadding)
             let lineHeight = ceil(body.layoutManager?.defaultLineHeight(for: NativeStyle.font(13, bold: true)) ?? 20)
-            let textOffset = max(0, floor((22 - lineHeight) / 2))
+            let textOffset = max(0, floor((36 - lineHeight) / 2))
             body.frame = NSRect(x: joinTextX, y: top + textOffset, width: lineWidth, height: max(0, bodyHeight - textOffset))
-            let center = top + max(22, lineHeight) / 2
-            joinIcon.frame = NSRect(x: compact ? 2 : 29, y: center - 9, width: 18, height: 18)
-            joinFace?.frame = NSRect(x: joinFacesX, y: center - 11, width: 22, height: 22)
+            let center = top + max(36, lineHeight) / 2
+            joinIcon.frame = NSRect(x: joinIconX, y: center - 9, width: 18, height: 18)
+            avatar.frame = NSRect(x: 20, y: center - 18, width: 36, height: 36)
+            avatarAction.frame = avatar.frame
         } else {
             body.frame = NSRect(x: textInset, y: top, width: textWidth, height: max(0, bounds.height - top - footer - bottomPadding))
         }

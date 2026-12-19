@@ -180,38 +180,32 @@ pub struct Row {
     pub call: Option<caper_client::calls::CallLine>,
 }
 
-/// "Ana joined the space.": the newcomer, the line as Pango markup (their name
-/// a link to their profile card) and as plain text, and their small picture.
+/// "Ana joined the space.": the newcomer, and the line as Pango markup (their
+/// name a link to their profile card) and as plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinLine {
     pub person: Author,
     pub markup: String,
     pub text: String,
-    /// The newcomer's avatar, and whether its uploaded picture has loaded, so
-    /// the row is filled again when it arrives.
-    pub face: (crate::images::Avatar, bool),
 }
 
-/// The newcomer's picture edge, and the line's centre is its.
-const JOIN_FACE: i32 = 22;
+/// The newcomer's picture edge (an author's), and the line's centre is its.
+const JOIN_FACE: i32 = 34;
 
 /// A join line's name link.
 const JOIN_LINK: &str = "caper-join:";
 
 impl JoinLine {
-    pub fn new(person: Author, images: &crate::images::Images) -> Self {
+    pub fn new(person: Author) -> Self {
         let markup = format!(
             "<a href=\"{JOIN_LINK}\"><b>{}</b></a>{}",
             glib::markup_escape_text(&person.name),
             glib::markup_escape_text(caper_client::joins::SUFFIX),
         );
-        let avatar = author_avatar(&person);
-        let ready = images.picture_ready(&avatar);
         Self {
             text: caper_client::joins::sentence(&person.name),
             markup,
             person,
-            face: (avatar, ready),
         }
     }
 }
@@ -1461,7 +1455,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
             thread: act && !viewer.in_thread && message.thread_root_id.is_none(),
         },
         blocked_run: None,
-        join: is_join.then(|| JoinLine::new(message.author.clone(), viewer.images)),
+        join: is_join.then(|| JoinLine::new(message.author.clone())),
         blocked,
         arriving: false,
         call,
@@ -1666,11 +1660,10 @@ struct Widgets {
     blocked: gtk::Box,
     blocked_label: gtk::Label,
     blocked_toggle: gtk::Button,
-    /// A join line inside `card`: its icon (overlay in the avatar column),
-    /// the newcomer's picture, name link, time and pin label.
+    /// A join line inside `card` (the newcomer's picture is the row's
+    /// avatar): its icon, name link, time and pin label.
     join: gtk::Box,
     join_icon: gtk::Box,
-    join_face: AvatarView,
     join_text: gtk::Label,
     join_time: gtk::Label,
     join_pinned: gtk::Label,
@@ -1767,7 +1760,6 @@ fn reset_widgets(widgets: &Widgets) {
     }
     widgets.avatar.clear();
     widgets.quote_avatar.clear();
-    widgets.join_face.clear();
     for face in &widgets.replies_avatars {
         face.clear();
     }
@@ -2040,22 +2032,16 @@ fn build_widgets() -> Widgets {
     replies.add_css_class("flat");
     replies.add_css_class("replies");
     replies.set_halign(gtk::Align::Start);
-    // As web: the icon centred in the avatars' 34px column, the newcomer's
-    // picture where message text starts (10px on), the sentence 10px after it,
-    // all inside `card` so hover tools, reactions, replies and pins share it.
-    let join = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    // As web: the newcomer's picture is the row's avatar (opening their
+    // profile, as an author's), then the icon where message text starts and
+    // the sentence 8px after it, all inside `card` so hover tools,
+    // reactions, replies and pins share it.
+    let join = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     join.add_css_class("join-line");
     join.set_visible(false);
     let join_icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    join_icon.set_size_request(34, JOIN_FACE);
-    join_icon.set_halign(gtk::Align::Start);
     join_icon.set_valign(gtk::Align::Start);
     join_icon.set_can_target(false);
-    join_icon.set_visible(false);
-    let join_face = AvatarView::new(JOIN_FACE, false);
-    join_face.root.add_css_class("join-face");
-    join_face.root.set_valign(gtk::Align::Start);
-    join_face.root.set_can_target(false);
     let join_text = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -2070,7 +2056,7 @@ fn build_widgets() -> Widgets {
     let join_pinned = label("pinned");
     join_pinned.set_valign(gtk::Align::Start);
     join_pinned.set_visible(false);
-    join.append(&join_face.root);
+    join.append(&join_icon);
     join.append(&join_text);
     join.append(&join_time);
     join.append(&join_pinned);
@@ -2102,7 +2088,6 @@ fn build_widgets() -> Widgets {
     overlay.set_child(Some(&content));
     overlay.add_overlay(&avatar.root);
     overlay.add_overlay(&gutter_time);
-    overlay.add_overlay(&join_icon);
     overlay.add_overlay(&slot);
     let blocked = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     blocked.add_css_class("blocked-run");
@@ -2194,7 +2179,6 @@ fn build_widgets() -> Widgets {
         blocked_toggle,
         join,
         join_icon,
-        join_face,
         join_text,
         join_time,
         join_pinned,
@@ -2654,11 +2638,9 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
             toggle(Action::ExpandQuote(id));
         }
     });
-    // A join line: its icon under the avatars, and the name opening the
+    // A join line: its icon before the sentence, and the name opening the
     // newcomer's profile card, as an author's name does.
     let icon = images.icon_image(Icon::UserPlus, "#77a659", 16);
-    // Its 34x22 cell centres the 16px glyph.
-    icon.set_size_request(34, JOIN_FACE);
     widgets.join_icon.append(&icon);
     let (weak, profile) = (Rc::downgrade(widgets), handler.clone());
     widgets.join_text.connect_activate_link(move |label, uri| {
@@ -2693,18 +2675,14 @@ fn connect(widgets: &Rc<Widgets>, images: &Rc<Images>, handler: &Handler) {
     });
 }
 
-/// Drops the join line's parts so the icon, the picture, the first line of the
-/// sentence and the time share one centre: the picture's unless the text's
-/// first line is taller.
+/// Drops the join line's parts so the picture, the icon, the first line of
+/// the sentence and the time share one centre: the picture's unless the
+/// text's first line is taller.
 fn align_join(widgets: &Widgets) {
     let line = |label: &gtk::Label| label.create_pango_layout(Some("Ag")).pixel_size().1;
     let (text, time) = (line(&widgets.join_text), line(&widgets.join_time));
     let centre = JOIN_FACE.max(text) / 2;
-    widgets.join_icon.set_margin_top(centre - JOIN_FACE / 2);
-    widgets
-        .join_face
-        .root
-        .set_margin_top(centre - JOIN_FACE / 2);
+    widgets.join_icon.set_margin_top(centre - 8);
     widgets.join_text.set_margin_top(centre - text / 2);
     widgets.join_time.set_margin_top((centre - time / 2).max(0));
     widgets
@@ -2979,7 +2957,6 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     widgets.beginning.set_visible(row.beginning);
     widgets.blocked.set_visible(row.blocked_run.is_some());
     widgets.join.set_visible(row.join.is_some());
-    widgets.join_icon.set_visible(row.join.is_some());
     widgets.call.set_visible(row.call.is_some());
     widgets
         .card
@@ -3017,11 +2994,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         widgets
             .join_pinned
             .set_label(row.pinned_by.as_deref().unwrap_or_default());
-        widgets.join_face.set(images, &join.face.0);
         align_join(widgets);
     }
     widgets.header.set_visible(!row.grouped && !is_join);
-    widgets.avatar.root.set_visible(!row.grouped && !is_join);
+    widgets.avatar.root.set_visible(!row.grouped);
     widgets.gutter_time.set_visible(row.grouped && !is_join);
     if row.grouped && !is_join {
         // "Yesterday at 9:42 AM" → "9:42", as web's compact time: the clock
@@ -3029,7 +3005,7 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
         let short = row.time.split(' ').rev().nth(1).unwrap_or_default();
         widgets.gutter_time.set_label(short);
     }
-    if !row.grouped && !is_join {
+    if !row.grouped {
         widgets.avatar.set(images, &row.avatar);
     }
     widgets.author.set_label(&row.author);

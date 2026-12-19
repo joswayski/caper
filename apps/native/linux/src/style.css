@@ -2958,9 +2958,9 @@ popover.pins > contents {
   padding: 6px 22px;
 }
 
-/* "Ana joined the space.": one quiet line inside the normal message row, its
-   icon under the avatars, the newcomer's picture where message text starts and
-   the name (profile link) in the text colour, as web. */
+/* "Ana joined the space.": one quiet line inside the normal message row,
+   beside the newcomer's picture (the row's avatar, opening their profile),
+   with the name (profile link) in the text colour, as web. */
 .message.join.flush:not(.grouped) {
   padding-top: 0;
 }
@@ -2971,7 +2971,7 @@ popover.pins > contents {
 }
 
 .join-line {
-  min-height: 22px;
+  min-height: 34px;
   padding: 0;
 }
 

@@ -749,11 +749,7 @@ function MessageRowView({
               onOpen={actions.openReply}
             />
           )}
-          {join ? (
-            <div className="chat-join-icon" aria-hidden="true">
-              <UserPlus size={16} />
-            </div>
-          ) : grouped ? (
+          {grouped ? (
             // The run's avatar is above; show the time here on hover instead.
             <div className="chat-grouped-time" aria-hidden="true">
               <span data-tip={fullTime || undefined}>{compactTime(message.createdAt, timeFormatter)}</span>
@@ -764,9 +760,7 @@ function MessageRowView({
           <div>
             {join && "content" in message ? (
               <div className="chat-join-line">
-                <span className="chat-join-face" aria-hidden="true">
-                  <Avatar person={message.author} name={message.author.name} />
-                </span>
+                <UserPlus className="chat-join-icon" size={16} aria-hidden="true" />
                 <p>
                   <button
                     type="button"

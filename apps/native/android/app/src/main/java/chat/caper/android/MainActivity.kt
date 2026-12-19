@@ -4549,9 +4549,9 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
 )
 
 /**
- * Web's `.chat-message-join`: one quiet line in the message gutter, a user-plus icon under the avatars,
- * the newcomer's 22dp picture where message text starts, then their clickable name, "joined the space."
- * and the time — inside [ReactionMessageRow] so actions, reactions, replies, pins and threads work like
+ * Web's `.chat-message-join`: one quiet line beside the newcomer's 34dp picture (which opens their
+ * profile, as an author's does), then a user-plus icon, their clickable name, "joined the space." and
+ * the time — inside [ReactionMessageRow] so actions, reactions, replies, pins and threads work like
  * normal messages.
  */
 @Composable private fun JoinMessageRow(message: ChatMessage, openAuthor: ((ChatAuthor) -> Unit)?) {
@@ -4559,23 +4559,25 @@ internal fun pageBoundary(before: List<String>, now: List<String>): String? =
     val name = SpanStyle(color = Text, fontWeight = FontWeight.SemiBold)
     val styles = TextLinkStyles(name, hoveredStyle = name.copy(textDecoration = TextDecoration.Underline),
         focusedStyle = name.copy(textDecoration = TextDecoration.Underline))
+    // A guest has no profile card: their name and picture stay plain.
+    val open = openAuthor?.takeIf { !message.author.isGuest }
     val line = buildAnnotatedString {
-        // A guest has no profile card: their name stays plain.
-        if (message.author.isGuest || openAuthor == null) withStyle(name) { append(message.author.name) }
-        else withLink(LinkAnnotation.Clickable("join:${message.id}", styles) { openAuthor(message.author) }) { append(message.author.name) }
+        if (open == null) withStyle(name) { append(message.author.name) }
+        else withLink(LinkAnnotation.Clickable("join:${message.id}", styles) { open(message.author) }) { append(message.author.name) }
         append(" joined the space.")
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp), tint = TerracottaBright)
-        }
+    // As an author's avatar: a round ripple and a 48dp touch target that spills into the row's
+    // padding. TalkBack uses the name link instead.
+    val avatarProfile = if (open == null) Modifier.clearAndSetSemantics {} else Modifier
+        .size(34.dp).wrapContentSize(unbounded = true).minimumInteractiveComponentSize()
+        .clearAndSetSemantics {}.clip(CircleShape)
+        .clickable(role = Role.Button, onClickLabel = "Open profile for ${message.author.name}") { open(message.author) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Avatar(message.author.name, 34.dp, modifier = avatarProfile, avatarId = message.author.avatarId,
+            avatarAsset = message.author.avatarAsset, avatarUrl = message.author.avatarUrl)
         Spacer(Modifier.width(10.dp))
-        // The newcomer's face: decorative, the name stays the link.
-        Box(Modifier.clearAndSetSemantics {}) {
-            Avatar(message.author.name, 22.dp, avatarId = message.author.avatarId,
-                avatarAsset = message.author.avatarAsset, avatarUrl = message.author.avatarUrl)
-        }
-        Spacer(Modifier.width(10.dp))
+        Icon(painterResource(R.drawable.lucide_user_plus), null, Modifier.size(16.dp), tint = TerracottaBright)
+        Spacer(Modifier.width(8.dp))
         Text(line, Modifier.weight(1f, fill = false), color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp)
         Spacer(Modifier.width(8.dp))
         Text(timeLabel(message.createdAt, hour24), color = TextMuted, fontSize = 10.sp, maxLines = 1, softWrap = false)

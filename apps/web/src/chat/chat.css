@@ -1436,6 +1436,13 @@ button.chat-edit-reply-row:focus-visible {
 .chat-pinned-message:has(:focus-visible) {
   background-image: linear-gradient(var(--surface-hover), var(--surface-hover));
 }
+/* A row focused itself (a jump lands on it) shows that with the same wash,
+   not the page's focus ring: the list clips that ring's sides, leaving a
+   stray line above the row. */
+article.chat-message:focus-visible {
+  outline: none;
+  background-image: linear-gradient(var(--surface-hover), var(--surface-hover));
+}
 /* Keep the row marked while its menu or picker is open and the pointer has
    moved into it. Layered as background-image so mention, pin, thread and jump
    tints stay visible underneath. */
@@ -7195,26 +7202,19 @@ a.chat-draft-preview {
 .chat-blocked-hidden {
   height: 1px;
 }
-/* "Ana joined the space.": one quiet line on the normal message grid, its icon
-   centered under the avatars, the newcomer's picture where message text starts,
-   and their name opening their profile card — with normal hover tools,
-   reactions, replies, pins and threads underneath. */
+/* "Ana joined the space.": one quiet line on the normal message grid, beside
+   the newcomer's full-size picture (which opens their profile card, like any
+   author's), with normal hover tools, reactions, replies, pins and threads
+   underneath. */
 .chat-message-join {
   padding-block: 6px;
-}
-.chat-join-icon {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 22px;
-  color: var(--accent-bright);
 }
 .chat-join-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  min-height: 22px;
+  gap: 8px;
+  min-height: 34px;
   padding-right: calc(124px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.86rem;
@@ -7222,12 +7222,9 @@ a.chat-draft-preview {
 .chat-message:where(.chat-thread-panel *) .chat-join-line {
   padding-right: calc(95px + var(--quick-reaction-width, 0px));
 }
-.chat-join-face {
+.chat-join-icon {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
-  overflow: hidden;
-  border-radius: var(--radius-avatar);
+  color: var(--accent-bright);
 }
 .chat-join-line > p {
   margin: 0;
@@ -7258,7 +7255,6 @@ a.chat-draft-preview {
   outline-offset: 2px;
   border-radius: var(--radius-small);
 }
-/* The icon stays centered under the narrower rows' avatars. */
 @media (max-width: 760px) {
   .chat-blocked-run {
     padding-inline: 23px 14px;

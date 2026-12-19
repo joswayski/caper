@@ -109,8 +109,8 @@ pub struct Row {
 
 /// A join run's line: each name's UTF-16 range in the text (in the run's
 /// order), the time after the text (its width and position from the
-/// text's origin), and the stacked pictures before the text: each face's
-/// member (`Conversation::members`) and initials.
+/// text's origin), and the newcomer's picture in the avatar column: each
+/// face's member (`Conversation::members`) and initials.
 pub struct JoinRow {
     pub names: Vec<(u32, u32)>,
     pub time: IDWriteTextLayout,
@@ -118,7 +118,7 @@ pub struct JoinRow {
     pub time_x: f32,
     pub time_y: f32,
     pub faces: Vec<(usize, IDWriteTextLayout)>,
-    /// The text's offset from `BODY_X`: the stack and the 10 DIPs after it.
+    /// The text's offset from `BODY_X`: the user-plus and the 8 DIPs after it.
     pub lead: f32,
 }
 
@@ -126,7 +126,6 @@ pub struct JoinRow {
 const JOIN_SIZE: f32 = 13.5;
 const JOIN_PAD: f32 = 5.0;
 const JOIN_ICON: f32 = 16.0;
-const JOIN_FACE: f32 = 22.0;
 
 impl Row {
     /// The text screen readers read in the row's name: `plain`, with each
@@ -146,7 +145,7 @@ impl Row {
     }
 
     /// Where the text starts, from the row's left: `BODY_X`, or after a
-    /// join line's stacked pictures.
+    /// join line's user-plus.
     pub fn text_x(&self) -> f32 {
         BODY_X + self.join.as_ref().map_or(0.0, |j| j.lead)
     }
@@ -1106,11 +1105,9 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
             }
             let time = g.layout(&gfx::wide(&m.time), &g.formats.time, 10_000.0)?;
             let initials = c.members.get(j.member).map_or("", |p| p.initials.as_str());
-            let l = g.layout(&gfx::wide(initials), &g.formats.quote_initials, JOIN_FACE)?;
-            unsafe {
-                l.SetFontSize(9.0, text_range(0, initials.encode_utf16().count()))?;
-                l.SetMaxHeight(JOIN_FACE)?;
-            }
+            let l = g.layout(&gfx::wide(initials), &g.formats.initials, AVATAR)?;
+            emoji::apply(&l, initials, 13.0, 1.0)?;
+            unsafe { l.SetMaxHeight(AVATAR)? };
             Some(JoinRow {
                 names,
                 time_w: gfx::metrics(&time).widthIncludingTrailingWhitespace,
@@ -1118,7 +1115,7 @@ fn build(g: &Gfx, c: &Conversation, i: usize, width: f32) -> Result<Row> {
                 time_x: 0.0,
                 time_y: 0.0,
                 faces: vec![(j.member, l)],
-                lead: JOIN_FACE + 10.0,
+                lead: JOIN_ICON + 8.0,
             })
         }
         None => None,
@@ -1493,7 +1490,7 @@ fn place(row: &mut Row, m: &crate::model::Message) {
             .widthIncludingTrailingWhitespace
             .min(room);
     }
-    // A join line's text wraps beside its stacked pictures.
+    // A join line's text wraps after its user-plus.
     if let Some(j) = &row.join {
         unsafe {
             let _ = row.text.SetMaxWidth((row.width - j.lead).max(1.0));
@@ -1549,14 +1546,12 @@ fn place(row: &mut Row, m: &crate::model::Message) {
             text_h += time_h + 2.0;
         }
     }
-    // A join line's first line of text drops to the stack's centre when
-    // the pictures are taller, so the row fits them.
-    let join_drop = row.join.as_ref().map_or(0.0, |_| {
-        let line = gfx::range_rects(&row.text, 0, 1)
-            .first()
-            .map_or(JOIN_SIZE * 1.35, |r| r.height);
-        ((JOIN_FACE - line) / 2.0).max(0.0)
-    });
+    // A join line's first line of text drops to the picture's centre, so
+    // the row fits it.
+    let join_drop = row
+        .join
+        .as_ref()
+        .map_or(0.0, |_| ((AVATAR - join_line_h(row)) / 2.0).max(0.0));
     // The quote panel sits 4 DIPs below the row's top and 8 above the
     // message's own header, as in the egui client; positions below are from
     // the content top (`content_top`), so the panel starts above it.
@@ -1950,9 +1945,13 @@ impl Rows {
         let row = self.row(i)?;
         let inside = |l: f32, t: f32, w: f32, h: f32| x >= l && x < l + w && y >= t && y < t + h;
         let top = content_top(grouped);
-        // A join line's names open their cards, like an author's; its
-        // pictures are only decoration.
+        // A join line's picture and names open their cards, like an
+        // author's.
         if let Some(j) = &row.join {
+            let cy = top + row.text_y + join_line_h(row) / 2.0;
+            if inside(PAD_X, cy - AVATAR / 2.0, AVATAR, AVATAR) {
+                return Some(Who::Join(0));
+            }
             let (tx, ty) = (x - row.text_x(), y - (top + row.text_y));
             let p = gfx::hit_text_point(&row.text, tx, ty)?;
             return j
@@ -2244,6 +2243,14 @@ pub fn head_button_rect(g: &Gfx, head: &Head, full: f32) -> Result<Common::D2D_R
 const NEW: &str = "New messages";
 
 const HEAD_ERROR: &str = "Couldn\u{2019}t load older messages.";
+
+/// The height of a join line's first line of text, which its picture and
+/// user-plus centre on.
+fn join_line_h(row: &Row) -> f32 {
+    gfx::range_rects(&row.text, 0, 1)
+        .first()
+        .map_or(JOIN_SIZE * 1.35, |r| r.height)
+}
 
 /// Draws the head with its top-left at (0, y).
 pub fn draw_head(
@@ -3012,16 +3019,12 @@ fn draw_content(
                 l.SetUnderline(false, text_range(0, 8))?;
             }
         }
-        // A join line: the user-plus under the avatars, its people's
-        // pictures stacked where message text starts (each later one over
-        // the one before, in a ring of the conversation's colour), and its
-        // time, all centred on the text's first line.
+        // A join line: the newcomer's picture in the avatar column, a
+        // user-plus where message text starts, and its time, all centred on
+        // the text's first line.
         if let Some(j) = &row.join {
-            let line = gfx::range_rects(&row.text, 0, 1)
-                .first()
-                .map_or(JOIN_SIZE * 1.35, |r| r.height);
-            let cy = ty + line / 2.0;
-            let (ix, iy) = (PAD_X + (AVATAR - JOIN_ICON) / 2.0, cy - JOIN_ICON / 2.0);
+            let cy = ty + join_line_h(row) / 2.0;
+            let (ix, iy) = (BODY_X, cy - JOIN_ICON / 2.0);
             crate::icons::draw(
                 dc,
                 crate::icons::Icon::UserPlus,
@@ -3029,14 +3032,9 @@ fn draw_content(
                 crate::theme::terracotta_bright(),
                 1.0,
             );
-            let radius = JOIN_FACE * 0.3;
+            let radius = AVATAR * 0.3;
             for (member, initials) in &j.faces {
-                let a = rect(
-                    BODY_X,
-                    cy - JOIN_FACE / 2.0,
-                    BODY_X + JOIN_FACE,
-                    cy + JOIN_FACE / 2.0,
-                );
+                let a = rect(PAD_X, cy - AVATAR / 2.0, PAD_X + AVATAR, cy + AVATAR / 2.0);
                 let Some(person) = c.members.get(*member) else {
                     continue;
                 };
