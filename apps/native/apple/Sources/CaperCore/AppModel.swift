@@ -3071,7 +3071,9 @@ public final class AppModel {
         await navigate(space: target.space, channelID: target.channelID)
     }
 
-    private func navigate(space: Space, channelID: String?, contextHistory: ChatHistory? = nil) async {
+    /// `reveal` opens the landing conversation on a phone even when no channel
+    /// was named, as accepting an invitation or joining by link does.
+    private func navigate(space: Space, channelID: String?, contextHistory: ChatHistory? = nil, reveal: Bool = false) async {
         directHistoryTask?.cancel(); directHistoryTask = nil; openingDirectID = nil
         rememberCurrentNavigation()
         navigationGeneration += 1
@@ -3165,8 +3167,8 @@ public final class AppModel {
                 SpaceLanding.save(SpaceLanding(spaceID: space.id, channelID: channel?.id), accountID: accountID, defaults: landingDefaults)
             }
             // A space tile changes the channels shown in Browse. Only an
-            // explicit channel selection should reveal chat on a phone.
-            if channelID != nil || !narrowLayout { navigationOpen = false }
+            // explicit channel selection, or joining the space, reveals chat on a phone.
+            if channelID != nil || (reveal && channel != nil) || !narrowLayout { navigationOpen = false }
             navigationTarget = nil
             if let history {
                 remember(PreparedNavigation(detail: detail, channelID: channel?.id, history: history))
@@ -3694,7 +3696,7 @@ public final class AppModel {
         guard generation == attempt else { throw CancellationError() }
         invitations.removeAll { $0.id == invitation.id }
         spaces.removeAll { $0.id == accepted.id }; spaces.append(accepted)
-        await navigate(space: accepted, channelID: nil)
+        await navigate(space: accepted, channelID: nil, reveal: true)
     }
 
     // MARK: Invite links
@@ -3835,7 +3837,7 @@ public final class AppModel {
         invitations.removeAll { $0.id == result.space.id }
         let space = spaces.first { $0.id == result.space.id } ?? result.space
         if !spaces.contains(where: { $0.id == space.id }) { spaces.append(space) }
-        await navigate(space: space, channelID: result.channelId)
+        await navigate(space: space, channelID: result.channelId, reveal: true)
     }
 
     /// Invite links and pending invitations: View settings, Create invites or Manage invites.

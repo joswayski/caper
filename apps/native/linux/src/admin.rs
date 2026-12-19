@@ -1624,6 +1624,8 @@ impl App {
                     state.spaces.push(space.clone());
                 }
                 self.navigate(state, Some(space.id), None);
+                // Its conversation takes over from narrow Browse once it opens.
+                self.browsing.set(false);
             }
             AdminResult::InvitationDeclined(space) => {
                 admin.invitations.retain(|item| item.id != space);
@@ -1924,6 +1926,8 @@ impl App {
                             state.space = None;
                         }
                         self.navigate(state, Some(space.id), joined.channel_id);
+                        // Its conversation takes over from narrow Browse once it opens.
+                        self.browsing.set(false);
                     }
                     Err(error) => join.error = Some(error),
                 }

@@ -409,14 +409,17 @@ internal class JoinInviteState(opened: InviteLinkRequest?) {
  * previewed before joining. Joining opens the space at the link's channel. A link [opened] from
  * another app starts filled in and loads its preview at once, as if Continue was pressed.
  */
-@Composable internal fun JoinInviteDialog(busy: Boolean, viewModel: CaperViewModel, opened: InviteLinkRequest? = null, close: () -> Unit) {
+@Composable internal fun JoinInviteDialog(busy: Boolean, viewModel: CaperViewModel, opened: InviteLinkRequest? = null, joined: () -> Unit, close: () -> Unit) {
     val join = remember { JoinInviteState(opened) }
     LaunchedEffect(Unit) { if (opened != null) join.submit(viewModel) }
-    CaperDialog(join.title, close, busy = busy || join.checking) { JoinInviteContent(join, busy, viewModel, focus = opened == null, close) }
+    CaperDialog(join.title, close, busy = busy || join.checking) { JoinInviteContent(join, busy, viewModel, focus = opened == null, joined, close) }
 }
 
-/** The form, then the previewed invite with Join; [CaperDialog]'s body, also shown in place of Create a space's. */
-@Composable internal fun ColumnScope.JoinInviteContent(join: JoinInviteState, busy: Boolean, viewModel: CaperViewModel, focus: Boolean, close: () -> Unit) {
+/**
+ * The form, then the previewed invite with Join; [CaperDialog]'s body, also shown in place of Create a space's.
+ * [joined] closes it once the space opens; [close] is Cancel.
+ */
+@Composable internal fun ColumnScope.JoinInviteContent(join: JoinInviteState, busy: Boolean, viewModel: CaperViewModel, focus: Boolean, joined: () -> Unit, close: () -> Unit) {
     val shown = join.preview
     val shownCode = join.code
     val checking = join.checking
@@ -467,7 +470,7 @@ internal class JoinInviteState(opened: InviteLinkRequest?) {
         join.error?.let { SelectionContainer { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = ErrorText, fontSize = 12.sp) } }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close, enabled = !busy, shape = MaterialTheme.shapes.small, colors = neutralTextButtonColors()) { Text("Cancel") }; Spacer(Modifier.width(8.dp))
-            Button({ viewModel.joinInvite(shownCode, close) { join.error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
+            Button({ viewModel.joinInvite(shownCode, joined) { join.error = it } }, enabled = !busy, shape = MaterialTheme.shapes.small, colors = primaryButtonColors()) {
                 PendingLabel(if (shown.alreadyMember) "Open space" else "Join space", if (shown.alreadyMember) "Opening…" else "Joining…", busy)
             }
         }

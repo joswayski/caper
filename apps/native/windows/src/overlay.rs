@@ -3459,7 +3459,16 @@ impl App {
             return;
         };
         match error {
-            None => return self.close_dialog(),
+            None => {
+                // An accepted invitation's space or channel is opening: in the
+                // narrow shell its conversation takes over from Browse.
+                let accepted = d.kind == Kind::Invitation && !d.declining;
+                self.close_dialog();
+                if accepted {
+                    self.set_browsing(false);
+                }
+                return;
+            }
             Some(e) => {
                 d.busy = false;
                 d.declining = false;

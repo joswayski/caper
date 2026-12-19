@@ -534,6 +534,8 @@ internal data class VoiceJoinIntent(
         else if (overlay == null && settingsPage == null && workspaceReady) overlay = Overlay.OfficialOffer
     }
     var navigationOpen by remember { mutableStateOf(false) }
+    // Accepting an invitation or joining by link closes its dialog and, on a phone, the drawer, so the space's conversation shows.
+    val joinedSpace: () -> Unit = { overlay = null; navigationOpen = false }
     LaunchedEffect(state.notificationInvitation, state.notificationBrowseSpace, state.selectedSpace?.space?.id) {
         state.notificationInvitation?.let { overlay = Overlay.Invitation(it); viewModel.consumeNotificationInvitation() }
         if (state.notificationBrowseSpace != null && state.notificationBrowseSpace == state.selectedSpace?.space?.id) {
@@ -643,14 +645,14 @@ internal data class VoiceJoinIntent(
         null -> {}
     }
     when (val shown = overlay) {
-        Overlay.CreateSpace -> CreateSpaceDialog(state.busy, state.error, viewModel::clearError, viewModel, { overlay = null }) { viewModel.createSpace(it) { overlay = null } }
-        Overlay.JoinInvite -> if (state.account != null) JoinInviteDialog(state.busy, viewModel) { overlay = null }
+        Overlay.CreateSpace -> CreateSpaceDialog(state.busy, state.error, viewModel::clearError, viewModel, joinedSpace, { overlay = null }) { viewModel.createSpace(it) { overlay = null } }
+        Overlay.JoinInvite -> if (state.account != null) JoinInviteDialog(state.busy, viewModel, joined = joinedSpace) { overlay = null }
         // Keyed by the opening, so another link starts over even while this one is shown.
         is Overlay.OpenedInviteLink -> if (state.account != null) key(shown.request.id) {
-            JoinInviteDialog(state.busy, viewModel, shown.request) { overlay = null }
+            JoinInviteDialog(state.busy, viewModel, shown.request, joinedSpace) { overlay = null }
         }
         is Overlay.Invitation -> InvitationDialog(shown.space, state.busy, state.error, { overlay = null },
-            { viewModel.acceptInvitation(shown.space) { overlay = null } },
+            { viewModel.acceptInvitation(shown.space, joinedSpace) },
             { viewModel.declineInvitation(shown.space) { overlay = null } })
         Overlay.ManageSpace -> state.selectedSpace?.let { detail -> ManageSpaceDialog(state, detail, viewModel, { overlay = null }) }
         is Overlay.InvitePeople -> state.selectedSpace?.takeIf { state.spaceBits.holds(Permission.CREATE_INVITES) }?.let { detail ->
@@ -6575,7 +6577,7 @@ internal fun counterTone(count: Int): Color {
     }
 }
 
-@Composable private fun CreateSpaceDialog(busy: Boolean, serverError: String?, clearError: () -> Unit, viewModel: CaperViewModel, close: () -> Unit, create: (String) -> Unit) {
+@Composable private fun CreateSpaceDialog(busy: Boolean, serverError: String?, clearError: () -> Unit, viewModel: CaperViewModel, joined: () -> Unit, close: () -> Unit, create: (String) -> Unit) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     // The app-wide error is this dialog's once it has submitted; editing clears it.
@@ -6584,7 +6586,7 @@ internal fun counterTone(count: Int): Color {
     var joining by remember { mutableStateOf(false) }
     val join = remember { JoinInviteState(null) }
     CaperDialog(if (joining) join.title else "Create a space", close, busy = busy || (joining && join.checking)) {
-        if (joining) JoinInviteContent(join, busy, viewModel, focus = true, close) else {
+        if (joining) JoinInviteContent(join, busy, viewModel, focus = true, joined, close) else {
             val field = remember { FocusRequester() }
             LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
             // Web validates on submit and says why (spaces/client.ts spaceNameError).

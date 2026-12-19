@@ -683,7 +683,11 @@ impl App {
                 d.error = None;
                 d.field.focused = false;
             }
-            Ok(None) => return self.close_dialog(),
+            // Joined: the space opens, over Browse in the narrow shell.
+            Ok(None) => {
+                self.close_dialog();
+                return self.set_browsing(false);
+            }
             Err(e) => d.error = Some(e),
         }
         self.dialog_changed();

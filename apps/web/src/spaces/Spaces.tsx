@@ -450,6 +450,8 @@ interface Selection {
   channelId?: string;
   dmId?: string;
   visit?: VisitTarget;
+  /** Shows the space's landing conversation on a phone, as accepting an invitation or joining by link does. */
+  reveal?: boolean;
 }
 
 function selectedFromUrl(): Selection {
@@ -4077,7 +4079,14 @@ export default function Spaces({
     };
   }, []);
 
-  const choose = (spaceId?: string, channelId?: string, replace = false, dmId?: string, visit?: VisitTarget) => {
+  const choose = (
+    spaceId?: string,
+    channelId?: string,
+    replace = false,
+    dmId?: string,
+    visit?: VisitTarget,
+    reveal = false,
+  ) => {
     navigationRevision.current++;
     // Settling the space under an open visit keeps its report in focus.
     if (!visit || !sameVisit(visit, selected.visit)) setFocusMessage(undefined);
@@ -4098,7 +4107,7 @@ export default function Spaces({
       dmId === selected.dmId &&
       sameVisit(visit, selected.visit)
     ) {
-      if (channelId || dmId || visit) setNavigationOpen(false);
+      if (channelId || dmId || visit || reveal) setNavigationOpen(false);
       // Previewing the channel already on screen from Browse still closes it.
       setBrowseOpen(false);
       return;
@@ -4126,7 +4135,7 @@ export default function Spaces({
     if (visit) visitQuery(query, visit);
     if (!embedded)
       window.history[replace ? "replaceState" : "pushState"]({}, "", `/spaces${query.size ? `?${query}` : ""}`);
-    setSelected({ spaceId, channelId, dmId, visit });
+    setSelected({ spaceId, channelId, dmId, visit, reveal });
   };
 
   const openVisit = (report: FeedbackReport) => {
@@ -4709,8 +4718,8 @@ export default function Spaces({
     setError(undefined);
     const cached = navigation.current.peek(selected.spaceId, selected.channelId);
     // Space tiles switch the channel list in Browse; revealing a conversation
-    // requires an explicit channel/DM/visit selection, including cached loads.
-    const openConversation = !!(selected.channelId || selected.dmId || selected.visit);
+    // requires an explicit channel/DM/visit selection or a joined space, including cached loads.
+    const openConversation = !!(selected.channelId || selected.dmId || selected.visit || selected.reveal);
     let busyTimer: ReturnType<typeof setTimeout> | undefined;
     if (cached) {
       setPending(false);
@@ -5530,7 +5539,7 @@ export default function Spaces({
     setInvitations((items) => items.filter((item) => item.id !== space.id));
     setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
     navigation.current.forget(space.id);
-    choose(space.id, undefined, replace);
+    choose(space.id, undefined, replace, undefined, undefined, true);
   };
 
   const openInboxItem = async (item: InboxItem) => {
@@ -5979,7 +5988,7 @@ export default function Spaces({
               setInvitations((items) => items.filter((item) => item.id !== space.id));
               setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
               navigation.current.forget(space.id);
-              choose(space.id, channelId ?? undefined);
+              choose(space.id, channelId ?? undefined, false, undefined, undefined, true);
             }}
           />
           {!canCreateSpace && <small>You have reached your space limit.</small>}
@@ -6978,7 +6987,7 @@ export default function Spaces({
             setSpaces((items) => [...items.filter((item) => item.id !== space.id), space]);
             navigation.current.forget(space.id);
             setDialog(undefined);
-            choose(space.id, channelId ?? undefined);
+            choose(space.id, channelId ?? undefined, false, undefined, undefined, true);
           }}
         />
       )}
