@@ -1689,11 +1689,15 @@ function LiveSearchShowcase() {
               ),
             );
           } else {
+            const payload = (await res.json().catch(() => null)) as { error?: string } | null;
             if (res.status === 429) {
-              const payload = (await res.json().catch(() => null)) as { error?: string } | null;
               setDemoNotice(payload?.error ?? "Demo upload limit reached (12/hour).");
+            } else if (res.status === 413) {
+              setDemoNotice("That file was too large for the homepage demo — try a smaller file.");
             } else if (file && (res.status === 404 || res.status === 503)) {
               setDemoNotice("Live visual & voice transcription needs the Caper API server — showing local search.");
+            } else if (payload?.error) {
+              setDemoNotice(payload.error);
             }
             setCorpus((prev) => prev.map((it) => (it.id === item.id ? { ...it, indexState: "local" } : it)));
           }
@@ -1731,7 +1735,7 @@ function LiveSearchShowcase() {
   };
 
   const hasUserItems = useMemo(() => corpus.some((item) => item.isUserAdded), [corpus]);
-  const hasServerIndexedItems = useMemo(() => corpus.some((item) => item.indexState === "indexed"), [corpus]);
+  const serverIndexedCount = useMemo(() => corpus.filter((item) => item.indexState === "indexed").length, [corpus]);
   const parsed = useMemo(() => parseCaperQL(query), [query]);
   const nonTextAst = useMemo(() => stripPositiveTextPredicates(parsed.ast), [parsed.ast]);
   const semanticQueryText = useMemo(() => parsed.highlightTerms.join(" ").trim(), [parsed.highlightTerms]);
@@ -1744,7 +1748,7 @@ function LiveSearchShowcase() {
 
   // Live real multimodal vector query against `/api/demo/search/query` whenever the user has indexed uploads
   useEffect(() => {
-    if (!hasServerIndexedItems || !semanticQueryText) {
+    if (serverIndexedCount === 0 || !semanticQueryText) {
       setSemanticHits({});
       setSemanticSearching(false);
       return;
@@ -1785,7 +1789,7 @@ function LiveSearchShowcase() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [hasServerIndexedItems, semanticQueryText, getSessionId]);
+  }, [serverIndexedCount, semanticQueryText, getSessionId]);
 
   const indexedCorpus = useMemo(() => corpus.map((item) => ({ item, doc: toEvaluableDoc(item) })), [corpus]);
 

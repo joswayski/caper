@@ -23,11 +23,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr},
     sync::Mutex,
     time::{Duration, Instant},
 };
+use tower_http::limit::RequestBodyLimitLayer;
 
 /// Hardcoded 1-hour retention for all homepage demo uploads.
 pub(crate) const DEMO_TTL: Duration = Duration::from_secs(60 * 60);
@@ -180,7 +181,13 @@ impl DemoStoreInner {
             .retain(|_, (at, _)| now_inst.duration_since(*at) < DEMO_QUERY_CACHE_TTL);
     }
 
-    fn insert(&mut self, session_id: &str, doc: LocalDemoDoc, now_ms: i64) -> Result<(), ApiError> {
+    fn insert_batch(
+        &mut self,
+        session_id: &str,
+        item_id: &str,
+        new_docs: Vec<LocalDemoDoc>,
+        now_ms: i64,
+    ) -> Result<(), ApiError> {
         self.prune_expired(now_ms, Instant::now());
         if self.sessions.len() >= DEMO_MAX_SESSIONS_IN_MEMORY
             && !self.sessions.contains_key(session_id)
@@ -193,14 +200,15 @@ impl DemoStoreInner {
             self.sessions.remove(&oldest);
         }
         let docs = self.sessions.entry(session_id.to_owned()).or_default();
-        docs.retain(|d| d.item_id != doc.item_id);
-        if docs.len() >= DEMO_MAX_ITEMS_PER_SESSION {
+        docs.retain(|d| d.item_id != item_id);
+        let unique_items: HashSet<&str> = docs.iter().map(|d| d.item_id.as_str()).collect();
+        if unique_items.len() >= DEMO_MAX_ITEMS_PER_SESSION {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Demo session holds up to 12 uploads (auto-deleted after 1 hour). Clear uploads to add more.",
             ));
         }
-        docs.push(doc);
+        docs.extend(new_docs);
         Ok(())
     }
 
@@ -215,7 +223,7 @@ impl DemoStoreInner {
             return Vec::new();
         };
         let q_lower = query_text.trim().to_lowercase();
-        let mut hits = Vec::new();
+        let mut best: HashMap<String, DemoRawHit> = HashMap::new();
         for doc in docs {
             if doc.expires_at <= now_ms {
                 continue;
@@ -230,25 +238,49 @@ impl DemoStoreInner {
                     semantic_sim = Some(sim.max(0.0));
                 }
             }
-            match (keyword_hit, semantic_sim) {
-                (true, Some(sim)) => hits.push(DemoRawHit {
+            let candidate = match (keyword_hit, semantic_sim) {
+                (true, Some(sim)) => Some(DemoRawHit {
                     item_id: doc.item_id.clone(),
                     score: 1.0 + sim,
                     matched_by: MatchSource::Hybrid,
                 }),
-                (true, None) => hits.push(DemoRawHit {
+                (true, None) => Some(DemoRawHit {
                     item_id: doc.item_id.clone(),
                     score: 1.0,
                     matched_by: MatchSource::Keyword,
                 }),
-                (false, Some(sim)) => hits.push(DemoRawHit {
+                (false, Some(sim)) => Some(DemoRawHit {
                     item_id: doc.item_id.clone(),
                     score: sim,
                     matched_by: MatchSource::Semantic,
                 }),
-                (false, None) => {}
+                (false, None) => None,
+            };
+            if let Some(hit) = candidate {
+                best.entry(hit.item_id.clone())
+                    .and_modify(|existing| {
+                        let merged_source = match (existing.matched_by, hit.matched_by) {
+                            (MatchSource::Keyword, MatchSource::Semantic)
+                            | (MatchSource::Semantic, MatchSource::Keyword)
+                            | (MatchSource::Hybrid, _)
+                            | (_, MatchSource::Hybrid) => MatchSource::Hybrid,
+                            _ => {
+                                if hit.score > existing.score {
+                                    hit.matched_by
+                                } else {
+                                    existing.matched_by
+                                }
+                            }
+                        };
+                        if hit.score > existing.score {
+                            existing.score = hit.score;
+                        }
+                        existing.matched_by = merged_source;
+                    })
+                    .or_insert(hit);
             }
         }
+        let mut hits: Vec<DemoRawHit> = best.into_values().collect();
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits
     }
@@ -309,14 +341,20 @@ impl DemoSandbox {
     }
 }
 
+/// Mounted after the app-wide 256 KiB `RequestBodyLimitLayer` so base64-encoded
+/// demo photos, voice notes, and PDFs (up to `DEMO_MAX_BODY_BYTES`) aren't rejected
+/// with 413. Route layers only, so unmatched paths keep falling through to 404.
 pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/api/demo/search/index",
-            post(index_demo_item).layer(DefaultBodyLimit::max(DEMO_MAX_BODY_BYTES)),
-        )
+    let index_route = Router::new()
+        .route("/api/demo/search/index", post(index_demo_item))
+        .route_layer(DefaultBodyLimit::disable())
+        .route_layer(RequestBodyLimitLayer::new(DEMO_MAX_BODY_BYTES));
+    let small_routes = Router::new()
         .route("/api/demo/search/query", post(query_demo_items))
         .route("/api/demo/search/session", delete(clear_demo_session))
+        .route_layer(DefaultBodyLimit::disable())
+        .route_layer(RequestBodyLimitLayer::new(64 * 1024));
+    index_route.merge(small_routes)
 }
 
 #[derive(Deserialize)]
@@ -547,11 +585,15 @@ async fn index_demo_item(
 
     // Call Caper's real multimodal embedder (Gemini Embedding 2).
     // For images, normalize to JPEG/PNG and embed PURE visual pixels (`hint = None`) —
-    // matching `worker.rs` so unrelated captions like "jbl on smackdown" never dilute
-    // visual queries like "cowboy hat" or "neck brace" (captions still match via BM25).
+    // matching `worker.rs` so captions never dilute visual queries like "cowboy hat"
+    // or "neck brace". When an image also has a text caption (e.g. "me on smackdown"),
+    // also embed the caption into a companion text row so semantic caption queries
+    // like "WWE" match too, just like the real app's dual-vector message+image indexing.
     let source = json!({ "surface": "homepage_demo", "doc_kind": doc_kind });
+    let mut is_image_upload = false;
     let (vector, calls) = if let Some((bytes, mime)) = decoded_media {
         if mime.starts_with("image/") {
+            is_image_upload = true;
             let (embed_bytes, embed_mime) =
                 normalize_embed_image_for_model(&item_id, bytes, mime).await;
             embedder
@@ -571,7 +613,20 @@ async fn index_demo_item(
         embedder.embed_text(&combined_text, false, source).await
     };
 
-    let has_vector = vector.is_some();
+    let caption_vector = if is_image_upload && !clean_text.is_empty() {
+        let (vec, _caption_calls) = embedder
+            .embed_text(
+                &clean_text,
+                false,
+                json!({ "surface": "homepage_demo", "doc_kind": "message" }),
+            )
+            .await;
+        vec
+    } else {
+        None
+    };
+
+    let has_vector = vector.is_some() || caption_vector.is_some();
     if !has_vector {
         tracing::warn!(
             event_name = "demo_sandbox_embed_empty",
@@ -584,36 +639,57 @@ async fn index_demo_item(
     let now_ms = Utc::now().timestamp_millis();
     let expires_at = now_ms + DEMO_TTL_MS;
 
+    let mut local_docs = vec![LocalDemoDoc {
+        item_id: item_id.clone(),
+        doc_kind: doc_kind.to_owned(),
+        text: combined_text.clone(),
+        expires_at,
+        vector: vector.clone(),
+    }];
+    if let Some(ref cvec) = caption_vector {
+        local_docs.push(LocalDemoDoc {
+            item_id: item_id.clone(),
+            doc_kind: "message".to_owned(),
+            text: clean_text.clone(),
+            expires_at,
+            vector: Some(cvec.clone()),
+        });
+    }
+
     // Store in local 1-hour TTL store (and enforce per-session cap)
     {
         let mut store = search.demo.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.insert(
-            &scoped_session,
-            LocalDemoDoc {
-                item_id: item_id.clone(),
-                doc_kind: doc_kind.to_owned(),
-                text: combined_text.clone(),
-                expires_at,
-                vector: vector.clone(),
-            },
-            now_ms,
-        )?;
+        store.insert_batch(&scoped_session, &item_id, local_docs, now_ms)?;
     }
 
     // Also persist into Turbopuffer's dedicated `{prefix}-demo-sandbox` namespace with 1-hour TTL
     // (skip vectorless rows so the cosine_distance namespace schema stays valid).
     let mut engine = "memory";
     if has_vector && let Some(tpuf) = &search.turbopuffer {
-        let row = DemoSearchRow {
-            id: format!("demo:{scoped_session}:{item_id}"),
-            item_id: item_id.clone(),
-            session_id: scoped_session.clone(),
-            doc_kind: doc_kind.to_owned(),
-            text: combined_text,
-            expires_at,
-            vector,
-        };
-        match tpuf.upsert_demo_doc(&row).await {
+        let mut rows = Vec::new();
+        if vector.is_some() {
+            rows.push(DemoSearchRow {
+                id: format!("demo:{scoped_session}:{item_id}"),
+                item_id: item_id.clone(),
+                session_id: scoped_session.clone(),
+                doc_kind: doc_kind.to_owned(),
+                text: combined_text,
+                expires_at,
+                vector,
+            });
+        }
+        if caption_vector.is_some() {
+            rows.push(DemoSearchRow {
+                id: format!("demo:{scoped_session}:{item_id}:caption"),
+                item_id: item_id.clone(),
+                session_id: scoped_session.clone(),
+                doc_kind: "message".to_owned(),
+                text: clean_text,
+                expires_at,
+                vector: caption_vector,
+            });
+        }
+        match tpuf.upsert_demo_docs(&rows).await {
             Ok(()) => engine = "turbopuffer",
             Err(err) => {
                 tracing::warn!(
@@ -811,28 +887,48 @@ mod tests {
         let mut store = DemoStoreInner::default();
         let t0 = 1_700_000_000_000i64;
         store
-            .insert(
+            .insert_batch(
                 "sess-alpha-1234",
-                LocalDemoDoc {
-                    item_id: "img-1".into(),
-                    doc_kind: "image".into(),
-                    text: "Valparaiso.webp".into(),
-                    expires_at: t0 + DEMO_TTL_MS,
-                    vector: Some(vec![1.0, 0.0, 0.0]),
-                },
+                "img-1",
+                vec![
+                    LocalDemoDoc {
+                        item_id: "img-1".into(),
+                        doc_kind: "image".into(),
+                        text: "me on smackdown Valparaiso.webp".into(),
+                        expires_at: t0 + DEMO_TTL_MS,
+                        vector: Some(vec![1.0, 0.0, 0.0]),
+                    },
+                    LocalDemoDoc {
+                        item_id: "img-1".into(),
+                        doc_kind: "message".into(),
+                        text: "me on smackdown".into(),
+                        expires_at: t0 + DEMO_TTL_MS,
+                        vector: Some(vec![0.0, 1.0, 0.0]),
+                    },
+                ],
                 t0,
             )
             .unwrap();
 
-        // Semantic hit for own session before 1 hour
+        // Semantic hit on pure visual vector for own session before 1 hour
         let hits = store.query_local(
             "sess-alpha-1234",
             t0 + 1000,
-            "ocean",
+            "cowboy hat",
             Some(&[0.9, 0.43, 0.0]),
         );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].item_id, "img-1");
+
+        // Semantic hit on companion caption vector (e.g. "WWE" matching "me on smackdown")
+        let caption_hits = store.query_local(
+            "sess-alpha-1234",
+            t0 + 1000,
+            "WWE",
+            Some(&[0.0, 0.95, 0.31]),
+        );
+        assert_eq!(caption_hits.len(), 1);
+        assert_eq!(caption_hits[0].item_id, "img-1");
 
         // Another session NEVER sees alpha's upload
         let other_hits =
@@ -850,6 +946,61 @@ mod tests {
 
         store.prune_expired(t0 + DEMO_TTL_MS, Instant::now());
         assert!(store.sessions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn demo_index_route_accepts_bodies_above_default_256k_limit() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        let state = AppState::new(
+            crate::Config::test(true),
+            Arc::new(crate::Cloudflare::new()),
+        );
+        let payload = serde_json::to_vec(&json!({
+            "sessionId": "test-session-body-limit",
+            "id": "large-upload-1",
+            "kind": "image",
+            "text": "large photo",
+            "contentType": "image/jpeg",
+            "mediaBase64": "A".repeat(350_000),
+        }))
+        .unwrap();
+        assert!(payload.len() > 256 * 1024);
+
+        let resp = crate::app(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/demo/search/index")
+                    .header("content-type", "application/json")
+                    .header("content-length", payload.len())
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Without a configured search backend in unit tests we expect 503 — never 413.
+        assert_ne!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Over DEMO_MAX_BODY_BYTES is still rejected with 413.
+        let oversized = vec![b' '; DEMO_MAX_BODY_BYTES + 1];
+        let resp = crate::app(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/demo/search/index")
+                    .header("content-type", "application/json")
+                    .header("content-length", oversized.len())
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[test]

@@ -1405,7 +1405,6 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
         .merge(updates::routes())
         .merge(whats_new::routes())
         .merge(stats::routes())
-        .merge(search::demo_routes())
         .merge(limits::routes())
         .merge(public_api::routes())
         .merge(protected)
@@ -1428,6 +1427,7 @@ fn app_router(state: AppState, test_only_routes: Router<AppState>) -> Router {
                 .route_layer(RequestBodyLimitLayer::new(chat::MESSAGE_BODY_LIMIT)),
         )
         .merge(dictation::routes(state.clone()))
+        .merge(search::demo_routes())
         .layer(
             tower_http::compression::CompressionLayer::new().compress_when(
                 tower_http::compression::predicate::Predicate::and(

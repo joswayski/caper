@@ -266,13 +266,17 @@ impl TurbopufferClient {
         format!("{}-demo-sandbox", self.namespace_prefix)
     }
 
-    pub(crate) async fn upsert_demo_doc(&self, row: &DemoSearchRow) -> Result<(), String> {
+    pub(crate) async fn upsert_demo_docs(&self, rows: &[DemoSearchRow]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
         let namespace = self.demo_sandbox_namespace();
+        let has_vectors = rows.iter().any(|r| r.vector.is_some());
         let mut payload = json!({
-            "upsert_rows": [row],
+            "upsert_rows": rows,
             "schema": demo_namespace_schema(),
         });
-        if row.vector.is_some() {
+        if has_vectors {
             payload["distance_metric"] = json!("cosine_distance");
         }
         let status = self.post_write(&namespace, &payload).await?;
