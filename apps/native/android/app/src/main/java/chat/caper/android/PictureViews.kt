@@ -200,14 +200,17 @@ private val FrameSide = 112.dp
     }
     if (!hasPicture) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = draft::previousMascot, enabled = !busy && draft.canGoBack) {
-                Icon(painterResource(R.drawable.lucide_chevron_left), "Previous avatar", Modifier.size(20.dp))
-            }
             IconButton(onClick = { draft.regenerate() }, enabled = !busy) {
                 Icon(painterResource(R.drawable.lucide_rotate_ccw), "Regenerate avatar", Modifier.size(20.dp))
             }
-            IconButton(onClick = draft::nextMascot, enabled = !busy && draft.canGoForward) {
-                Icon(painterResource(R.drawable.lucide_chevron_right), "Next avatar", Modifier.size(20.dp))
+            // The arrows appear after Regenerate once there's another mascot, so Regenerate never moves.
+            if (draft.canGoBack || draft.canGoForward) {
+                IconButton(onClick = draft::previousMascot, enabled = !busy && draft.canGoBack) {
+                    Icon(painterResource(R.drawable.lucide_chevron_left), "Previous avatar", Modifier.size(20.dp))
+                }
+                IconButton(onClick = draft::nextMascot, enabled = !busy && draft.canGoForward) {
+                    Icon(painterResource(R.drawable.lucide_chevron_right), "Next avatar", Modifier.size(20.dp))
+                }
             }
         }
     }

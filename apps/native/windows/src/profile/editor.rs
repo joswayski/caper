@@ -468,9 +468,16 @@ impl Dialog {
             y += PICTURE_CONTROL;
             if !has_picture {
                 y += 12.0;
-                parts.push((Part::Profile(Control::PreviousMascot), (0.0, y, 36.0, 36.0)));
-                parts.push((Part::Profile(Control::Regenerate), (44.0, y, 168.0, 36.0)));
-                parts.push((Part::Profile(Control::NextMascot), (220.0, y, 36.0, 36.0)));
+                parts.push((Part::Profile(Control::Regenerate), (0.0, y, 168.0, 36.0)));
+                // The arrows show after Regenerate once there's another
+                // mascot to go to, so Regenerate never moves.
+                if draft.can_go_back() || draft.can_go_forward() {
+                    parts.push((
+                        Part::Profile(Control::PreviousMascot),
+                        (176.0, y, 36.0, 36.0),
+                    ));
+                    parts.push((Part::Profile(Control::NextMascot), (220.0, y, 36.0, 36.0)));
+                }
                 y += 36.0;
             }
             y += 24.0;

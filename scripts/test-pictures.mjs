@@ -611,6 +611,9 @@ async function checkProfileDraft(browser, narrow) {
     const mascot = profile.locator(".picture-settings [data-avatar-id]");
     await mascot.waitFor();
     const beforeRegenerate = await page.evaluate(() => window.pictureFixture.requests.length);
+    // Back and Forward appear only once there's another mascot to go to.
+    const back = profile.getByRole("button", { name: "Previous avatar" });
+    assert.equal(await back.count(), 0, "no mascot arrows before regenerating");
     let previous = "0";
     for (let index = 0; index < 3; index++) {
       await profile.getByRole("button", { name: "Regenerate avatar" }).click();
@@ -619,6 +622,10 @@ async function checkProfileDraft(browser, narrow) {
       assert.ok(Number.isInteger(Number(next)) && Number(next) >= 0 && Number(next) < 800, "valid mascot ID");
       previous = next;
     }
+    await back.click();
+    assert.notEqual(await mascot.getAttribute("data-avatar-id"), previous, "Back shows the earlier mascot");
+    await profile.getByRole("button", { name: "Next avatar" }).click();
+    assert.equal(await mascot.getAttribute("data-avatar-id"), previous, "Forward returns to the latest mascot");
     assert.deepEqual(
       await page.evaluate(
         (start) =>

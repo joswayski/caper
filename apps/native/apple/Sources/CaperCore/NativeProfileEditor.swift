@@ -133,7 +133,9 @@ private final class NonInteractiveLabel: NSTextField {
         nextMascot = AppKitKitButton("", icon: "chevron.right") { [state] in if !state.busy { state.draft?.nextMascot() } }
         nextMascot.setAccessibilityLabel("Next avatar"); nextMascot.toolTip = "Next avatar"
         nextMascot.setAccessibilityIdentifier("next-avatar")
-        let pictures = AppKitKit.stack([picture, previousMascot, regenerate, nextMascot], spacing: 12)
+        // Regenerate comes first, so it never moves when the arrows appear beside it.
+        let mascotRow = NSStackView(views: [regenerate, previousMascot, nextMascot]); mascotRow.spacing = 8
+        let pictures = AppKitKit.stack([picture, mascotRow], spacing: 12)
         for (field, title) in [(username, "Username"), (displayName, "Display name")] {
             field.delegate = self; field.setAccessibilityLabel(title)
         }
@@ -188,9 +190,12 @@ private final class NonInteractiveLabel: NSTextField {
         hint.textColor = nameError == nil ? AppKitKit.muted : AppKitKit.error
         error.stringValue = state.error ?? (state.pictureBusy ? "Preparing picture…" : ""); error.isHidden = error.stringValue.isEmpty
         unsaved.isHidden = !draft.hasChanges; save.isEnabled = state.canSave; save.title = state.saving ? "Saving…" : "Save profile"
-        header.close.isEnabled = !state.saving; picture.isEnabled = !state.busy; regenerate.isEnabled = !state.busy; regenerate.isHidden = state.hasPicture
-        previousMascot.isEnabled = !state.busy && draft.canGoBack; previousMascot.isHidden = state.hasPicture
-        nextMascot.isEnabled = !state.busy && draft.canGoForward; nextMascot.isHidden = state.hasPicture
+        header.close.isEnabled = !state.saving; picture.isEnabled = !state.busy; regenerate.isEnabled = !state.busy
+        regenerate.superview?.isHidden = state.hasPicture
+        // The arrows show once there's another mascot to go to.
+        let visited = draft.canGoBack || draft.canGoForward
+        previousMascot.isEnabled = !state.busy && draft.canGoBack; previousMascot.isHidden = !visited
+        nextMascot.isEnabled = !state.busy && draft.canGoForward; nextMascot.isHidden = !visited
         badge.layer?.borderColor = AppKitKit.surface.cgColor
         badge.layer?.backgroundColor = (state.busy ? AppKitKit.border : AppKitKit.action).cgColor
         pencil.contentTintColor = state.busy ? AppKitKit.muted : AppKitKit.onAction
@@ -507,7 +512,7 @@ struct NativeProfileForm: UIViewControllerRepresentable {
         ])
         regenerate = Self.button("Regenerate avatar") { [state] in if !state.busy { state.draft?.regenerate() } }; regenerate.accessibilityIdentifier = "regenerate-avatar"
         regenerate.configuration?.image = UIKitVoiceControls.icon("rotate-ccw", size: 16); regenerate.configuration?.imagePadding = 8
-        // Back and Forward through the mascots shown this visit, either side of Regenerate.
+        // Back and Forward through the mascots shown this visit, after Regenerate so it never moves.
         previousMascot = Self.button("", icon: "chevron.left") { [state] in if !state.busy { state.draft?.previousMascot() } }
         previousMascot.accessibilityLabel = "Previous avatar"; previousMascot.accessibilityIdentifier = "previous-avatar"
         nextMascot = Self.button("", icon: "chevron.right") { [state] in if !state.busy { state.draft?.nextMascot() } }
@@ -516,7 +521,7 @@ struct NativeProfileForm: UIViewControllerRepresentable {
             button.configuration?.imagePadding = 0
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true
         }
-        let mascotRow = UIStackView(arrangedSubviews: [previousMascot, regenerate, nextMascot]); mascotRow.spacing = 8
+        let mascotRow = UIStackView(arrangedSubviews: [regenerate, previousMascot, nextMascot]); mascotRow.spacing = 8
         let pictures = UIStackView(arrangedSubviews: [picture, mascotRow]); pictures.axis = .vertical; pictures.spacing = 12; pictures.alignment = .leading
         for (field, label) in [(username, "Username"), (displayName, "Display name")] {
             field.borderStyle = .roundedRect; field.delegate = self; field.accessibilityLabel = label
@@ -564,6 +569,8 @@ struct NativeProfileForm: UIViewControllerRepresentable {
         // The whole row hides with a custom picture, so it doesn't leave a gap.
         previousMascot.isEnabled = !state.busy && draft.canGoBack; nextMascot.isEnabled = !state.busy && draft.canGoForward
         previousMascot.superview?.isHidden = state.hasPicture
+        // The arrows show once there's another mascot to go to.
+        previousMascot.isHidden = !(draft.canGoBack || draft.canGoForward); nextMascot.isHidden = previousMascot.isHidden
         badge.backgroundColor = UIColor(state.busy ? CaperTheme.border : CaperTheme.action)
         // The ink is baked into the image: a tinted template left the chalk badge blank on iPhone.
         pencil.image = UIKitVoiceControls.icon("pencil", size: 15)?

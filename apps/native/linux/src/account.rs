@@ -797,7 +797,10 @@ impl App {
         dialog.picture_menu.set_visible(true);
         dialog.regenerate.set_visible(!custom);
         dialog.regenerate.set_sensitive(idle);
-        dialog.mascot_nav.set_visible(!custom);
+        // The arrows show once there's another mascot to go to.
+        dialog
+            .mascot_nav
+            .set_visible(!custom && (dialog.draft.can_go_back() || dialog.draft.can_go_forward()));
         dialog
             .previous_mascot
             .set_sensitive(idle && dialog.draft.can_go_back());

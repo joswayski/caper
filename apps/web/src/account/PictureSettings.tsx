@@ -64,7 +64,8 @@ function PictureEditor({
   onRemove: () => Promise<void>;
   onHistory?: () => void;
   onRegenerate?: () => Promise<void>;
-  /** Back and Forward through the mascots shown this visit; `undefined` when there's none to go to. */
+  /** Back and Forward through the mascots shown this visit; `undefined` when there's none to go to.
+   * The arrows appear after Regenerate once there's another mascot, so Regenerate never moves. */
   mascotSteps?: { back?: () => void; forward?: () => void };
   localDraft?: boolean;
   onBusyChange?: (busy: boolean) => void;
@@ -333,18 +334,6 @@ function PictureEditor({
       </div>
       {onRegenerate && !removable && (
         <div className="mt-2 flex items-center gap-2">
-          {mascotSteps && (
-            <button
-              type="button"
-              className={stepClass}
-              aria-label="Previous avatar"
-              title="Previous avatar"
-              disabled={busy || !mascotSteps.back}
-              onClick={mascotSteps.back}
-            >
-              <ChevronLeft size={16} aria-hidden="true" />
-            </button>
-          )}
           <button
             type="button"
             className="inline-flex min-h-11 items-center gap-2 rounded-control border border-border bg-surface px-3 text-[.85rem] text-content hover:bg-surface-raised disabled:cursor-wait disabled:text-content-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terracotta"
@@ -372,17 +361,29 @@ function PictureEditor({
             <RefreshCw size={16} aria-hidden="true" />
             Regenerate avatar
           </button>
-          {mascotSteps && (
-            <button
-              type="button"
-              className={stepClass}
-              aria-label="Next avatar"
-              title="Next avatar"
-              disabled={busy || !mascotSteps.forward}
-              onClick={mascotSteps.forward}
-            >
-              <ChevronRight size={16} aria-hidden="true" />
-            </button>
+          {mascotSteps && (mascotSteps.back || mascotSteps.forward) && (
+            <>
+              <button
+                type="button"
+                className={stepClass}
+                aria-label="Previous avatar"
+                title="Previous avatar"
+                disabled={busy || !mascotSteps.back}
+                onClick={mascotSteps.back}
+              >
+                <ChevronLeft size={16} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={stepClass}
+                aria-label="Next avatar"
+                title="Next avatar"
+                disabled={busy || !mascotSteps.forward}
+                onClick={mascotSteps.forward}
+              >
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </>
           )}
         </div>
       )}
