@@ -32,6 +32,10 @@ except ImportError:
 MAX_SNAPSHOT_BYTES = 64 * 1024
 MAX_INPUT_CHARS = 400_000
 MAX_RESPONSE_BYTES = 128 * 1024
+MAX_PATHS_PER_COMMIT = 50
+MAX_NAME_ONLY_BYTES = 16 * 1024 * 1024
+MAX_PATHSPEC_ARGS = 500
+MAX_PATHSPEC_BYTES = 64 * 1024
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 DEFAULT_CLAUDE_EFFORT = "medium"
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -289,6 +293,100 @@ def runtime_path(path):
     )
 
 
+def summarize_paths(paths, limit=MAX_PATHS_PER_COMMIT):
+    """Keep path lists concise by collapsing bulk asset directories first."""
+    if len(paths) <= limit:
+        return list(paths)
+    if limit <= 0:
+        return []
+    # Track (path_or_dir_prefix, file_count, is_collapsed).
+    items = [(path, 1, False) for path in paths]
+    while len(items) > limit:
+        entry_counts = {}
+        file_counts = {}
+        child_counts = {}
+        for prefix, count, _ in items:
+            ancestors = prefix.split("/")[:-1]
+            for depth in range(1, len(ancestors) + 1):
+                directory = "/".join(ancestors[:depth])
+                entry_counts[directory] = entry_counts.get(directory, 0) + 1
+                file_counts[directory] = file_counts.get(directory, 0) + count
+                child = "/".join(ancestors[: depth + 1]) if depth < len(ancestors) else prefix
+                children = child_counts.setdefault(directory, {})
+                children[child] = children.get(child, 0) + 1
+        candidates = [directory for directory, count in entry_counts.items() if count >= 2]
+        if not candidates:
+            break
+        # Prefer tight fan-out directories (where no single child dominates) so bulk
+        # asset folders collapse while sibling source files remain listed verbatim.
+        fanout = [
+            directory for directory in candidates if max(child_counts[directory].values()) * 2 < entry_counts[directory]
+        ]
+        target = max(
+            fanout or candidates,
+            key=lambda directory: (entry_counts[directory], directory.count("/"), directory),
+        )
+        target_prefix = target + "/"
+        merged = False
+        next_items = []
+        for item in items:
+            if item[0].startswith(target_prefix):
+                if not merged:
+                    next_items.append((target, file_counts[target], True))
+                    merged = True
+            else:
+                next_items.append(item)
+        items = next_items
+    rendered = [f"{prefix}/... ({count} files)" if collapsed else prefix for prefix, count, collapsed in items]
+    if len(rendered) > limit:
+        omitted = sum(count for _, count, _ in items[limit - 1 :])
+        rendered = [*rendered[: limit - 1], f"... ({omitted} more files)"]
+    return rendered
+
+
+def path_batches(paths):
+    batch = []
+    batch_bytes = 0
+    for path in paths:
+        size = len(path.encode("utf-8")) + 1
+        if batch and (len(batch) >= MAX_PATHSPEC_ARGS or batch_bytes + size > MAX_PATHSPEC_BYTES):
+            yield batch
+            batch = []
+            batch_bytes = 0
+        batch.append(path)
+        batch_bytes += size
+    if batch:
+        yield batch
+
+
+def commit_diff(repo, sha, paths):
+    """Fetch a commit's runtime-only diff in bounded pathspec batches."""
+    chunks = []
+    remaining = MAX_INPUT_CHARS
+    for batch in path_batches(paths):
+        if remaining <= 0:
+            break
+        chunk = git(
+            repo,
+            "show",
+            "--format=",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--diff-merges=first-parent",
+            "--unified=3",
+            sha,
+            "--",
+            *batch,
+            limit=remaining,
+            truncate=True,
+        )
+        if chunk:
+            chunks.append(chunk)
+            remaining -= len(chunk.encode("utf-8")) + 1
+    return "\n".join(chunks)[:MAX_INPUT_CHARS]
+
+
 def evidence(repo, revision, previous, platforms):
     ranges = {}
     for platform in platforms:
@@ -329,6 +427,7 @@ def evidence(repo, revision, previous, platforms):
                 "--no-renames",
                 "--diff-merges=first-parent",
                 sha,
+                limit=MAX_NAME_ONLY_BYTES,
             ).splitlines()
             if runtime_path(path)
         ]
@@ -336,26 +435,12 @@ def evidence(repo, revision, previous, platforms):
             continue
         eligible = set().union(*(path_platforms(path) for path in paths))
         eligible = {platform for platform in platforms if platform in eligible and sha in ranges[platform]}
-        diff = git(
-            repo,
-            "show",
-            "--format=",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--diff-merges=first-parent",
-            "--unified=3",
-            sha,
-            "--",
-            *paths,
-            limit=MAX_INPUT_CHARS,
-            truncate=True,
-        )
+        diff = commit_diff(repo, sha, paths)
         commits[sha] = {
             "commit": sha,
             "subject": subject,
             "body": body,
-            "paths": paths,
+            "paths": summarize_paths(paths),
             "platforms": sorted(eligible),
             "diff": diff,
         }
@@ -376,15 +461,17 @@ def request_size(prompt):
 
 
 def fit_evidence(ranges, commits, recent):
-    """Serialize the evidence within the request budget, shortening diffs only.
+    """Serialize the evidence within the request budget, shortening diffs then paths.
 
-    Every commit keeps its subject, body and paths. Server-only diffs go first,
-    then every client diff is cut to the same longest length that fits, so a
-    long gap between releases still produces notes instead of failing forever.
+    Every commit keeps its subject and body. Server-only diffs go first, then
+    every client diff is cut to the same longest length that fits; if a long gap
+    still exceeds the budget without diffs, per-commit path lists are summarized
+    more tightly so releases keep publishing instead of failing forever.
     """
     full = {sha: commit["diff"] for sha, commit in commits.items()}
+    full_paths = {sha: list(commit["paths"]) for sha, commit in commits.items()}
 
-    def render(context_cap, client_cap):
+    def render(context_cap, client_cap, path_cap=None):
         for sha, commit in commits.items():
             cap = client_cap if commit["platforms"] else context_cap
             diff = full[sha]
@@ -392,6 +479,7 @@ def fit_evidence(ranges, commits, recent):
             commit.pop("diffTruncated", None)
             if len(diff) > cap:
                 commit["diffTruncated"] = True
+            commit["paths"] = full_paths[sha] if path_cap is None else summarize_paths(full_paths[sha], path_cap)
         return json.dumps(
             {"platformRanges": ranges, "commits": list(commits.values()), "recentHighlights": recent},
             ensure_ascii=False,
@@ -415,6 +503,16 @@ def fit_evidence(ranges, commits, recent):
                 else:
                     high = middle - 1
             return render(context_cap, low)
+    max_paths = max(map(len, full_paths.values()), default=0)
+    if max_paths > 0 and fits(render(0, 0, 0)):
+        low, high = 0, max_paths
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits(render(0, 0, middle)):
+                low = middle
+            else:
+                high = middle - 1
+        return render(0, 0, low)
     raise GenerationError(f"release commit messages exceed {MAX_INPUT_CHARS} input characters even without diffs")
 
 

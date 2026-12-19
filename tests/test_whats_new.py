@@ -962,6 +962,55 @@ class HighlightsTests(unittest.TestCase):
         self.assertNotIn("diffTruncated", evidence["commits"][0])
         self.assertIn("+small();", evidence["commits"][0]["diff"])
 
+    def test_bulk_asset_paths_collapse_without_dropping_code_files_or_platforms(self):
+        self.seed(platforms=PLATFORMS[1:])
+        files = {
+            "apps/native/apple/Sources/CaperCore/AvatarArtwork.swift": "draw();\n",
+            "apps/native/android/app/src/main/java/chat/caper/android/AvatarArtwork.kt": "draw()\n",
+            "apps/native/apple/Sources/CaperMacOS/Retired.swift": "RETIRED-SWIFTUI\n",
+        }
+        assets = "apps/native/apple/Sources/CaperCore/CaperAvatars.xcassets"
+        for index in range(60):
+            files[f"{assets}/avatar-{index}.imageset/Contents.json"] = "{}\n"
+            files[f"{assets}/avatar-{index}.imageset/avatar.svg"] = "<svg/>\n"
+            files[f"apps/native/android/app/src/main/res/drawable/avatar_{index}.xml"] = "<vector/>\n"
+        bulk = self.commit("Bundle avatars as shared designs", files)
+        self.response = {"highlights": [highlight([bulk], ["android", "ios", "macos"])]}
+        with patch.object(notes, "MAX_PATHSPEC_ARGS", 25):
+            result = self.generate(bulk, "native")
+        self.assertEqual(len(self.requests), 1)
+        evidence = json.loads(prompt_of(self.requests[0]))
+        entry = evidence["commits"][0]
+        self.assertEqual(entry["platforms"], ["android", "ios", "macos"])
+        self.assertLessEqual(len(entry["paths"]), notes.MAX_PATHS_PER_COMMIT)
+        self.assertIn("apps/native/apple/Sources/CaperCore/AvatarArtwork.swift", entry["paths"])
+        self.assertIn("apps/native/android/app/src/main/java/chat/caper/android/AvatarArtwork.kt", entry["paths"])
+        self.assertIn("apps/native/apple/Sources/CaperCore/CaperAvatars.xcassets/... (120 files)", entry["paths"])
+        self.assertIn("apps/native/android/app/src/main/res/drawable/... (60 files)", entry["paths"])
+        self.assertNotIn("RETIRED-SWIFTUI", entry["diff"])
+        self.assertIn("+draw();", entry["diff"])
+        self.assertEqual(len(result["android"]["releases"][-1]["highlights"]), 1)
+
+    def test_fit_evidence_tightens_paths_when_many_commits_exceed_budget(self):
+        commits = {
+            f"{index:040x}": {
+                "commit": f"{index:040x}",
+                "subject": f"Update module {index}",
+                "body": "",
+                "paths": [f"apps/web/src/mod_{index}/file_{item}.ts" for item in range(20)],
+                "platforms": ["web"],
+                "diff": "",
+            }
+            for index in range(1, 51)
+        }
+        ranges = {"web": list(commits)}
+        with patch.object(notes, "MAX_INPUT_CHARS", 25_000):
+            prompt = notes.fit_evidence(ranges, commits, {})
+            self.assertLessEqual(notes.request_size(prompt), 25_000)
+        evidence = json.loads(prompt)
+        self.assertEqual(len(evidence["commits"]), 50)
+        self.assertTrue(all(len(item["paths"]) < 20 for item in evidence["commits"]))
+
     def test_commit_messages_over_budget_fail_without_provider_or_publish(self):
         self.seed()
         (self.repo / "apps/web/src/chat.ts").write_text("changed\n")
