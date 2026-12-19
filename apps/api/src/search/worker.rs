@@ -1246,7 +1246,7 @@ async fn normalize_emoji_image_for_model(
 /// Converts oversized (> 2 MiB) or non-PNG/JPEG images (WebP, GIF, AVIF, etc.)
 /// into a compact 768px JPEG transiently via `ffmpeg` so multimodal embedding
 /// APIs (which officially accept only PNG and JPEG) always accept them.
-async fn normalize_embed_image_for_model(
+pub(crate) async fn normalize_embed_image_for_model(
     tag: &str,
     bytes: Vec<u8>,
     mime: String,

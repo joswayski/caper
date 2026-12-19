@@ -1535,9 +1535,9 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** Downscales uploaded photos client-side to <= 768px JPEG so visual embedding is fast and under 1.5 MB. */
+/** Downscales uploaded photos (including WebP/GIF first frame) client-side to <= 768px JPEG for Gemini Embedding 2. */
 async function prepareFileForDemoEmbed(file: File): Promise<{ mediaBase64: string; contentType: string } | null> {
-  if (file.type.startsWith("image/") && file.type !== "image/gif") {
+  if (file.type.startsWith("image/")) {
     try {
       const bitmap = await createImageBitmap(file);
       const maxEdge = 768;
@@ -1664,14 +1664,19 @@ function LiveSearchShowcase() {
             }),
           });
           if (res.ok) {
-            const payload = (await res.json().catch(() => null)) as { transcript?: string | null } | null;
+            const payload = (await res.json().catch(() => null)) as {
+              indexed?: boolean;
+              hasVector?: boolean;
+              transcript?: string | null;
+            } | null;
             const transcript = payload?.transcript?.trim();
+            const isIndexed = payload?.hasVector !== false && payload?.indexed !== false;
             setCorpus((prev) =>
               prev.map((it) =>
                 it.id === item.id
                   ? {
                       ...it,
-                      indexState: "indexed",
+                      indexState: isIndexed ? "indexed" : "local",
                       ...(transcript
                         ? {
                             badge: "Voice transcript",
@@ -2453,7 +2458,6 @@ function LiveSearchShowcase() {
                         </span>
                         {hit.badge && <span className="home-hit-badge">{hit.badge}</span>}
                         {hit.indexState === "indexing" && <span className="home-hit-status">Indexing…</span>}
-                        {hit.indexState === "indexed" && <span className="home-hit-status">Indexed · 1h</span>}
                       </span>
                       <span className="home-hit-meta-right">
                         <time>{hit.time}</time>

@@ -24,6 +24,7 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_TEXT_SEMANTIC_DISTANCE: f64 = 0.34;
 pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
 pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
+pub(crate) const MAX_DEMO_VISUAL_SEMANTIC_DISTANCE: f64 = 0.68;
 pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.68;
 
 pub(crate) fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
@@ -38,6 +39,13 @@ pub(crate) fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>
             }
         }
         _ => MAX_TEXT_SEMANTIC_DISTANCE,
+    }
+}
+
+pub(crate) fn demo_semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
+    match doc_kind.unwrap_or("message") {
+        "image" | "video" | "embed_image" => MAX_DEMO_VISUAL_SEMANTIC_DISTANCE,
+        _ => semantic_distance_limit(doc_kind, text),
     }
 }
 
@@ -703,7 +711,7 @@ fn fuse_demo_hits(bm25_rows: &[DemoQueryRow], ann_rows: &[DemoQueryRow]) -> Vec<
         let Some(item_id) = row.item_id.as_deref() else {
             continue;
         };
-        let limit = semantic_distance_limit(row.doc_kind.as_deref(), row.text.as_deref());
+        let limit = demo_semantic_distance_limit(row.doc_kind.as_deref(), row.text.as_deref());
         let Some(dist) = row.dist.filter(|d| *d <= limit) else {
             continue;
         };

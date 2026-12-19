@@ -7,7 +7,8 @@
 
 use super::{
     Search,
-    turbopuffer::{DemoRawHit, DemoSearchRow, MatchSource, semantic_distance_limit},
+    turbopuffer::{DemoRawHit, DemoSearchRow, MatchSource, demo_semantic_distance_limit},
+    worker::normalize_embed_image_for_model,
 };
 use crate::{ApiError, AppState, auth};
 use axum::{
@@ -224,7 +225,7 @@ impl DemoStoreInner {
             if let (Some(qv), Some(dv)) = (query_vector, doc.vector.as_deref()) {
                 let sim = cosine_similarity(qv, dv);
                 let dist = (1.0 - sim).clamp(0.0, 2.0);
-                let limit = semantic_distance_limit(Some(&doc.doc_kind), Some(&doc.text));
+                let limit = demo_semantic_distance_limit(Some(&doc.doc_kind), Some(&doc.text));
                 if dist <= limit {
                     semantic_sim = Some(sim.max(0.0));
                 }
@@ -544,20 +545,41 @@ async fn index_demo_item(
     }
     let combined_text = text_parts.join(" ");
 
-    // Call Caper's real multimodal embedder (Gemini Embedding 2)
+    // Call Caper's real multimodal embedder (Gemini Embedding 2).
+    // For images, normalize to JPEG/PNG and embed PURE visual pixels (`hint = None`) —
+    // matching `worker.rs` so unrelated captions like "jbl on smackdown" never dilute
+    // visual queries like "cowboy hat" or "neck brace" (captions still match via BM25).
     let source = json!({ "surface": "homepage_demo", "doc_kind": doc_kind });
-    let (vector, _calls) = if let Some((bytes, mime)) = &decoded_media {
-        embedder
-            .embed_media(
-                bytes,
-                mime,
-                (!combined_text.is_empty()).then_some(combined_text.as_str()),
-                source,
-            )
-            .await
+    let (vector, calls) = if let Some((bytes, mime)) = decoded_media {
+        if mime.starts_with("image/") {
+            let (embed_bytes, embed_mime) =
+                normalize_embed_image_for_model(&item_id, bytes, mime).await;
+            embedder
+                .embed_media(&embed_bytes, &embed_mime, None, source)
+                .await
+        } else {
+            embedder
+                .embed_media(
+                    &bytes,
+                    &mime,
+                    (!combined_text.is_empty()).then_some(combined_text.as_str()),
+                    source,
+                )
+                .await
+        }
     } else {
         embedder.embed_text(&combined_text, false, source).await
     };
+
+    let has_vector = vector.is_some();
+    if !has_vector {
+        tracing::warn!(
+            event_name = "demo_sandbox_embed_empty",
+            doc_kind,
+            attempts = calls.len(),
+            "homepage demo embedder returned no vector"
+        );
+    }
 
     let now_ms = Utc::now().timestamp_millis();
     let expires_at = now_ms + DEMO_TTL_MS;
@@ -579,8 +601,9 @@ async fn index_demo_item(
     }
 
     // Also persist into Turbopuffer's dedicated `{prefix}-demo-sandbox` namespace with 1-hour TTL
+    // (skip vectorless rows so the cosine_distance namespace schema stays valid).
     let mut engine = "memory";
-    if let Some(tpuf) = &search.turbopuffer {
+    if has_vector && let Some(tpuf) = &search.turbopuffer {
         let row = DemoSearchRow {
             id: format!("demo:{scoped_session}:{item_id}"),
             item_id: item_id.clone(),
@@ -604,7 +627,8 @@ async fn index_demo_item(
 
     Ok(Json(json!({
         "id": item_id,
-        "indexed": true,
+        "indexed": has_vector,
+        "hasVector": has_vector,
         "engine": engine,
         "transcript": transcript,
         "expiresAt": expires_at,
