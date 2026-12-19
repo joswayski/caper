@@ -178,6 +178,9 @@ import AppKit
 
     @objc private func fire() { handler() }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    /// A Tab stop, but a click leaves focus in the To field so typing and
+    /// Backspace keep working there with Full Keyboard Access on.
+    override var acceptsFirstResponder: Bool { isEnabled && KeyboardTabOrder.keyboardFocusAllowed }
 }
 
 /// New message's To box: everyone chosen as a pill, then the text field in
