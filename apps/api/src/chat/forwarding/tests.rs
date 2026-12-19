@@ -819,12 +819,19 @@ async fn batched_hydration_and_projection_preserve_sources_and_unavailability(po
     }
     let mut channels = Vec::new();
     let mut sources = Vec::new();
-    for (index, space) in [Some(spaces[0]), Some(spaces[0]), Some(spaces[1]), None]
-        .into_iter()
-        .enumerate()
+    for (index, space) in [
+        Some(spaces[0]),
+        Some(spaces[0]),
+        Some(spaces[1]),
+        None,
+        Some(spaces[0]),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let channel: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name,last_seq,private) VALUES($1,$2,$1,$3,true) RETURNING id")
-            .bind(format!("channel-{index}")).bind(space).bind(40 + index as i64).fetch_one(&pool).await.unwrap();
+        // The first source channel is public, so forwards of it name it.
+        let channel: i64 = sqlx::query_scalar("INSERT INTO public.channels(external_id,space_id,name,last_seq,private) VALUES($1,$2,$1,$3,$4) RETURNING id")
+            .bind(format!("channel-{index}")).bind(space).bind(40 + index as i64).bind(index != 0).fetch_one(&pool).await.unwrap();
         channels.push(channel);
         let payload = json!({"id":format!("source-{index}"),"author":{"id":"author","name":"Old name","avatarId":0},
             "content":{"version":1,"type":"text","text":format!("Current source {index}")},
@@ -925,11 +932,18 @@ async fn batched_hydration_and_projection_preserve_sources_and_unavailability(po
             .trim_start_matches("forward-")
             .parse()
             .unwrap();
-        let source = index % 4;
+        let source = index % 5;
         if source == 1 || source == 2 {
             assert_eq!(message["forward"], json!({"message":null,"seq":"0"}));
         } else {
             assert_eq!(message["forward"]["seq"], (40 + source).to_string());
+            // A private channel's or DM's name never reaches the forward.
+            let origin = match source {
+                0 => json!({"kind":"channel","name":"channel-0"}),
+                3 => json!({"kind":"direct"}),
+                _ => json!({"kind":"private"}),
+            };
+            assert_eq!(message["forward"]["origin"], origin);
             let shared = &message["forward"]["message"];
             assert_eq!(shared["id"], format!("source-{source}"));
             assert_eq!(

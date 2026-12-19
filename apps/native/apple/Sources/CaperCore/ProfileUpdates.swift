@@ -287,7 +287,7 @@ extension ChatMessage {
         if let thread, thread.participants.contains(where: { profiles[$0.id] != nil }) {
             result.thread = ThreadSummary(replyCount: thread.replyCount, participants: thread.participants.map { profiles.apply($0) }, seq: thread.seq)
         }
-        if let forward, let original = forward.message { result.forward = MessageForward(message: original.applying(profiles), seq: forward.seq) }
+        if let forward, let original = forward.message { result.forward = MessageForward(message: original.applying(profiles), seq: forward.seq, origin: forward.origin) }
         return result
     }
 }

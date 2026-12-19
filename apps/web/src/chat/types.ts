@@ -195,7 +195,12 @@ export interface ChatMessage {
   threadRootId?: string;
   broadcast?: boolean;
   thread?: ChatThreadSummary;
-  forward?: { message: ChatMessage | null; seq: string };
+  forward?: {
+    message: ChatMessage | null;
+    seq: string;
+    /** Where the original was posted; names only a public channel. */
+    origin?: { kind: "channel"; name: string } | { kind: "private" } | { kind: "direct" };
+  };
   forwardSeq?: string;
   revision?: number;
   editedAt?: string;

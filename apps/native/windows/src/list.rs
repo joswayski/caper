@@ -339,7 +339,7 @@ impl ForwardCard {
             forward.message.as_ref(),
             &m.forward_revealed,
             false,
-            "Forwarded",
+            &forward.label(),
             "View conversation",
             "Original conversation unavailable.",
             width,

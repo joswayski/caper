@@ -12,6 +12,41 @@ pub(crate) const MAX_FORWARDS_PER_ACCOUNT: i64 = 10;
 #[cfg(test)]
 mod tests;
 
+/// Where a forwarded original was posted, as a snapshot's `origin`: a public
+/// channel by name, but never a private channel's or a DM's name, since
+/// everyone reading the forward sees it. `$c` is the source channel's alias.
+macro_rules! origin_sql {
+    ($c:ident) => {
+        concat!(
+            "CASE WHEN ",
+            stringify!($c),
+            ".space_id IS NULL THEN jsonb_build_object('kind','direct') WHEN ",
+            stringify!($c),
+            ".private THEN jsonb_build_object('kind','private') ELSE jsonb_build_object('kind','channel','name',",
+            stringify!($c),
+            ".name) END"
+        )
+    };
+}
+
+/// A forward's view of its original, or a tombstone once the original is gone.
+fn snapshot(
+    original: Option<Value>,
+    head: i64,
+    avatar: Option<i16>,
+    name: Option<&str>,
+    origin: Value,
+) -> Value {
+    match original {
+        Some(original) => json!({
+            "message": shared_message(enrich_author(original, avatar, name)),
+            "seq": head.to_string(),
+            "origin": origin,
+        }),
+        None => json!({"message":null,"seq":"0"}),
+    }
+}
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/forward-destinations", get(destinations))
@@ -332,6 +367,9 @@ fn shared_message(mut message: Value) -> Value {
     message
 }
 
+/// An original's payload, channel head, author avatar and name, and origin.
+type SnapshotRow = (Value, i64, Option<i16>, Option<String>, Value);
+
 async fn source_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     source: i64,
@@ -339,14 +377,24 @@ async fn source_snapshot(
 ) -> Result<Option<Value>, ApiError> {
     // The selected wrapper is the grant, not just a way to find the original.
     // Recheck under channel locks: deletion may have won while we waited.
-    let row: Option<(Value, i64, Option<i16>, Option<String>)> = sqlx::query_as("SELECT m.payload,c.last_seq,u.avatar_id,u.display_name FROM public.messages m JOIN public.messages selected ON selected.external_id=$2 AND selected.deleted_at IS NULL JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.id=$1 AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)")
+    let row: Option<SnapshotRow> = sqlx::query_as(concat!("SELECT m.payload,c.last_seq,u.avatar_id,u.display_name,", origin_sql!(c), " FROM public.messages m JOIN public.messages selected ON selected.external_id=$2 AND selected.deleted_at IS NULL JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL WHERE m.id=$1 AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)"))
         .bind(source).bind(selected).fetch_optional(&mut **tx).await.map_err(database_error)?;
-    Ok(row.map(|(message, head, avatar, name)| json!({"message":shared_message(enrich_author(message,avatar,name.as_deref())),"seq":head.to_string()})))
+    Ok(row.map(|(message, head, avatar, name, origin)| {
+        snapshot(Some(message), head, avatar, name.as_deref(), origin)
+    }))
 }
 
 /// One forward and its source: forward id, source payload (absent when the
-/// source's conversation is gone), source channel head, author avatar and name.
-type ForwardSourceRow = (String, Option<Value>, i64, Option<i16>, Option<String>);
+/// source's conversation is gone), source channel head, author avatar and
+/// name, and where the source was posted.
+type ForwardSourceRow = (
+    String,
+    Option<Value>,
+    i64,
+    Option<i16>,
+    Option<String>,
+    Value,
+);
 
 pub(super) async fn hydrate(
     tx: &mut Transaction<'_, Postgres>,
@@ -362,20 +410,26 @@ pub(super) async fn hydrate(
     }
     // Hydrate the whole page in one round trip, including repeated sources.
     // Keep unavailable sources in the result so cached content is cleared.
-    let rows: Vec<ForwardSourceRow> = sqlx::query_as(
+    let rows: Vec<ForwardSourceRow> = sqlx::query_as(concat!(
         "SELECT f.external_id,
                 CASE WHEN f.deleted_at IS NULL AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL) THEN m.payload END,
-                c.last_seq,u.avatar_id,u.display_name
-         FROM public.messages f JOIN public.messages m ON m.id=f.forward_source_id
+                c.last_seq,u.avatar_id,u.display_name,",
+        origin_sql!(c),
+        " FROM public.messages f JOIN public.messages m ON m.id=f.forward_source_id
          JOIN public.channels c ON c.id=m.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id
          LEFT JOIN public.users u ON u.id=m.user_id AND u.deleted_at IS NULL
-         WHERE f.external_id=ANY($1)")
-        .bind(ids).fetch_all(&mut **tx).await.map_err(database_error)?;
-    let snapshots: std::collections::HashMap<_, _> = rows.into_iter().map(|(id, payload, head, avatar, name)| {
-        let snapshot = payload.map(|payload| json!({"message":shared_message(enrich_author(payload, avatar, name.as_deref())),"seq":head.to_string()}))
-            .unwrap_or_else(|| json!({"message":null,"seq":"0"}));
-        (id, snapshot)
-    }).collect();
+         WHERE f.external_id=ANY($1)"
+    ))
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(database_error)?;
+    let snapshots: std::collections::HashMap<_, _> = rows
+        .into_iter()
+        .map(|(id, payload, head, avatar, name, origin)| {
+            (id, snapshot(payload, head, avatar, name.as_deref(), origin))
+        })
+        .collect();
     for message in messages {
         if let Some(snapshot) = message["id"].as_str().and_then(|id| snapshots.get(id)) {
             message["forward"] = snapshot.clone();
@@ -605,8 +659,9 @@ pub(crate) async fn project_sources(
         i64,
         Option<i16>,
         Option<String>,
+        Value,
     );
-    let forwards: Vec<ProjectionRow> = sqlx::query_as(
+    let forwards: Vec<ProjectionRow> = sqlx::query_as(concat!(
         "WITH matched AS (
              SELECT id, thread_root_id FROM public.messages WHERE external_id=ANY($1)
          ), target_ids AS (
@@ -616,8 +671,9 @@ pub(crate) async fn project_sources(
          )
          SELECT f.id,f.channel_id,c.external_id,f.payload,
                 CASE WHEN source.deleted_at IS NULL AND sc.deleted_at IS NULL AND (sc.space_id IS NULL OR ss.deleted_at IS NULL) THEN source.payload END,
-                sc.last_seq,u.avatar_id,u.display_name
-         FROM public.messages f
+                sc.last_seq,u.avatar_id,u.display_name,",
+        origin_sql!(sc),
+        " FROM public.messages f
          JOIN target_ids t ON f.forward_source_id=t.id
          JOIN public.messages source ON source.id=f.forward_source_id
          JOIN public.channels c ON c.id=f.channel_id LEFT JOIN public.spaces s ON s.id=c.space_id
@@ -625,15 +681,13 @@ pub(crate) async fn project_sources(
          LEFT JOIN public.users u ON u.id=source.user_id AND u.deleted_at IS NULL
          WHERE f.channel_id=ANY($2)
            AND f.deleted_at IS NULL AND c.deleted_at IS NULL AND (c.space_id IS NULL OR s.deleted_at IS NULL)
-         ORDER BY f.channel_id,f.id")
+         ORDER BY f.channel_id,f.id"))
         .bind(targets).bind(&destinations).fetch_all(&mut **tx).await.map_err(database_error)?;
     // Rewrite only forwards whose snapshot changed, in three statements for
     // the whole batch rather than three per forward while holding the locks.
     let mut changed = Vec::new();
-    for (id, channel, external, mut payload, source, head, avatar, name) in forwards {
-        let snapshot = source
-            .map(|source| json!({"message":shared_message(enrich_author(source,avatar,name.as_deref())),"seq":head.to_string()}))
-            .unwrap_or_else(|| json!({"message":null,"seq":"0"}));
+    for (id, channel, external, mut payload, source, head, avatar, name, origin) in forwards {
+        let snapshot = snapshot(source, head, avatar, name.as_deref(), origin);
         if payload["forward"] != snapshot {
             payload["forward"] = snapshot;
             changed.push((id, channel, external, payload));

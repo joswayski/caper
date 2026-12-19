@@ -593,7 +593,18 @@ object MentionListSerializer : JsonTransformingSerializer<List<MessageMention>>(
 /** Who reacted to a message, per emoji in snapshot order and people in reaction order. */
 @Serializable data class ReactorList(val messageId: String, val reactionSeq: String, val reactions: List<ReactorGroup>)
 @Serializable data class MessagePin(val author: ChatAuthor, val createdAt: String)
-@Serializable data class MessageForward(val message: ChatMessage?, val seq: String)
+/** [origin] says where the original was posted; it is absent on an unavailable original. */
+@Serializable data class MessageForward(val message: ChatMessage?, val seq: String, val origin: ForwardOrigin? = null) {
+    /** The card's label, like Slack's: a private channel or DM stays unnamed. */
+    val label: String get() = when (origin?.kind) {
+        "channel" -> origin?.name?.let { "Forwarded from #$it" } ?: "Forwarded"
+        "private" -> "Forwarded from a private channel"
+        "direct" -> "Forwarded from a direct message"
+        else -> "Forwarded"
+    }
+}
+/** `channel` (with its [name]), `private` or `direct`; only a public channel is named. */
+@Serializable data class ForwardOrigin(val kind: String, val name: String? = null)
 @Serializable data class ForwardDestination(val id: String, val name: String, val spaceName: String, val direct: Boolean, val spaceId: String? = null)
 @Serializable data class ForwardDestinations(val destinations: List<ForwardDestination>)
 @Serializable data class ForwardSource(val spaceId: String? = null, val message: ChatMessage)

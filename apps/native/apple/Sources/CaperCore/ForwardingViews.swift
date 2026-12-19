@@ -51,7 +51,7 @@ struct ForwardCardView: View {
     var body: some View {
         if let forward = message.forward {
             VStack(alignment: .leading, spacing: 8) {
-                CaperLabel("Forwarded", icon: "forward", size: 12).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
+                CaperLabel(forward.label, icon: "forward", size: 12).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.muted)
                 if let original = forward.message {
                     SharedOriginalView(message: original, isAvailable: {
                         (chat.displayedMessages + chat.pinnedMessages).contains { $0.id == message.id && !$0.isDeleted && $0.forward?.message != nil }

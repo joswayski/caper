@@ -1052,7 +1052,7 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
         }
         if let pin { result.pin = MessagePin(author: author(pin.author), createdAt: pin.createdAt) }
         if let thread { result.thread = ThreadSummary(replyCount: thread.replyCount, participants: thread.participants.map(author), seq: thread.seq) }
-        if let forward { result.forward = MessageForward(message: forward.message?.withProfile(own), seq: forward.seq) }
+        if let forward { result.forward = MessageForward(message: forward.message?.withProfile(own), seq: forward.seq, origin: forward.origin) }
         return result
     }
 }
@@ -1152,8 +1152,24 @@ enum LastEditableMessage {
 public final class MessageForward: Codable, Equatable, Sendable {
     public let message: ChatMessage?
     public let seq: String
-    public init(message: ChatMessage?, seq: String) { self.message = message; self.seq = seq }
-    public static func == (lhs: MessageForward, rhs: MessageForward) -> Bool { lhs.seq == rhs.seq && lhs.message == rhs.message }
+    /// Where the original was posted; absent on an unavailable original.
+    public let origin: ForwardOrigin?
+    public init(message: ChatMessage?, seq: String, origin: ForwardOrigin? = nil) { self.message = message; self.seq = seq; self.origin = origin }
+    public static func == (lhs: MessageForward, rhs: MessageForward) -> Bool { lhs.seq == rhs.seq && lhs.origin == rhs.origin && lhs.message == rhs.message }
+    /// The card's label, like Slack's: a private channel or DM stays unnamed.
+    public var label: String {
+        switch (origin?.kind, origin?.name) {
+        case ("channel", let name?): "Forwarded from #\(name)"
+        case ("private", _): "Forwarded from a private channel"
+        case ("direct", _): "Forwarded from a direct message"
+        default: "Forwarded"
+        }
+    }
+}
+/// `channel` (with its name), `private` or `direct`; only a public channel is named.
+public struct ForwardOrigin: Codable, Equatable, Sendable {
+    public let kind: String
+    public let name: String?
 }
 public struct ThreadSummary: Codable, Equatable, Sendable {
     public let replyCount: Int

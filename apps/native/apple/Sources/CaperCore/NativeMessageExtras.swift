@@ -24,7 +24,7 @@ import AppKit
             label.setAccessibilityIdentifier("feedback-notified-\(message.id)"); append(label)
         }
         if let forward = message.forward {
-            let card = AppKitKit.stack([AppKitKit.label("Forwarded", size: 11, color: AppKitKit.muted)], spacing: 8)
+            let card = AppKitKit.stack([AppKitKit.label(forward.label, size: 11, color: AppKitKit.muted)], spacing: 8)
             card.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
             card.wantsLayer = true; card.layer?.backgroundColor = AppKitKit.surface.cgColor
             card.layer?.cornerRadius = CaperTheme.Radius.card; card.layer?.borderWidth = 1; card.layer?.borderColor = AppKitKit.border.cgColor
@@ -262,6 +262,7 @@ import UIKit
         if !attachments.isEmpty, let files { rows.append(files) }; if let gif { rows.append(gif) }; if !cards.isEmpty { rows.append(embeds) }
         if let message, !message.isDeleted, MentionAutocomplete.asksFeedback(message) { notified.accessibilityIdentifier = "feedback-notified-\(message.id)"; rows.append(notified) }
         if let message, !message.isDeleted, let source = message.forward {
+            let label = source.label
             if forward == nil {
                 let card = UIStackView(); card.axis = .vertical; card.spacing = 8
                 card.isLayoutMarginsRelativeArrangement = true; card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
@@ -282,12 +283,14 @@ import UIKit
                 forwardButton?.accessibilityIdentifier = "open-forward-\(message.id)"
                 if original?.superview == nil {
                     forward?.arrangedSubviews.forEach { $0.removeFromSuperview() }
-                    forward?.addArrangedSubview(UIKitMessageDialog.label("Forwarded", size: 11)); forward?.addArrangedSubview(original!); forward?.addArrangedSubview(forwardButton!)
+                    forward?.addArrangedSubview(UIKitMessageDialog.label(label, size: 11)); forward?.addArrangedSubview(original!); forward?.addArrangedSubview(forwardButton!)
                 }
+                // A reused card keeps its views: refresh where this forward came from.
+                (forward?.arrangedSubviews.first as? UILabel)?.text = label
             } else {
                 original?.removeFromSuperview(); original = nil; forwardButton = nil
                 forward?.arrangedSubviews.forEach { $0.removeFromSuperview() }
-                forward?.addArrangedSubview(UIKitMessageDialog.label("Forwarded", size: 11)); forward?.addArrangedSubview(UIKitMessageDialog.label("Original conversation unavailable."))
+                forward?.addArrangedSubview(UIKitMessageDialog.label(label, size: 11)); forward?.addArrangedSubview(UIKitMessageDialog.label("Original conversation unavailable."))
             }
             if let forward { rows.append(forward) }
         }

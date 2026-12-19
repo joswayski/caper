@@ -168,7 +168,7 @@ pub struct Row {
     /// Written by someone you blocked (inside a run you chose to show).
     pub blocked: bool,
     /// A forward: its card, with the original when it is still available.
-    pub forward: Option<Option<Original>>,
+    pub forward: Option<(String, Option<Original>)>,
     /// Cards for the message links in its text that have an answer
     /// (`caper_client::link_cards`), as web's `MessageLinkCards`.
     pub links: Vec<LinkCard>,
@@ -1470,7 +1470,7 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
             .as_ref()
             .filter(|_| !deleted)
             .map(|forward| {
-                forward.message.as_ref().map(|original| {
+                let original = forward.message.as_ref().map(|original| {
                     let mut shown = Original::new(
                         original,
                         viewer.images,
@@ -1480,7 +1480,8 @@ fn message_row(message: &Message, blocked: bool, markup: &mut Markup, viewer: &V
                     );
                     shown.markup.quiet();
                     shown
-                })
+                });
+                (forward.label(), original)
             }),
         links: linked(message)
             .into_iter()
@@ -2883,10 +2884,11 @@ fn fill_forward(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Han
         widgets.forward.remove(&child);
     }
     widgets.forward.set_visible(row.forward.is_some());
-    if let Some(original) = &row.forward {
+    if let Some((label, original)) = &row.forward {
         widgets.forward.append(
             &gtk::Label::builder()
-                .label("Forwarded")
+                .label(label)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .xalign(0.0)
                 .css_classes(["muted", "small"])
                 .build(),

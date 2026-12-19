@@ -2591,6 +2591,36 @@ impl MessageReply {
 pub struct MessageForward {
     pub message: Option<Message>,
     pub seq: String,
+    /// Where the original was posted; absent on an unavailable original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ForwardOrigin>,
+}
+
+/// Where a forwarded original was posted. Only a public channel is named:
+/// everyone reading the forward sees this.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ForwardOrigin {
+    Channel {
+        name: String,
+    },
+    Private,
+    Direct,
+    /// A kind this build doesn't know yet.
+    #[serde(other)]
+    Other,
+}
+
+impl MessageForward {
+    /// The forward card's label, such as `Forwarded from #general`.
+    pub fn label(&self) -> String {
+        match &self.origin {
+            Some(ForwardOrigin::Channel { name }) => format!("Forwarded from #{name}"),
+            Some(ForwardOrigin::Private) => "Forwarded from a private channel".into(),
+            Some(ForwardOrigin::Direct) => "Forwarded from a direct message".into(),
+            Some(ForwardOrigin::Other) | None => "Forwarded".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4523,6 +4553,7 @@ mod tests {
         wrapper.forward = Some(Box::new(MessageForward {
             message: Some(original.clone()),
             seq: "2".into(),
+            origin: None,
         }));
         wrapper.thread = Some(ThreadSummary {
             reply_count: 2,
@@ -4846,6 +4877,32 @@ mod tests {
     }
 
     #[test]
+    fn forward_labels_name_only_public_channels() {
+        let label = |origin: serde_json::Value| {
+            serde_json::from_value::<MessageForward>(
+                serde_json::json!({"message":null,"seq":"0","origin":origin}),
+            )
+            .unwrap()
+            .label()
+        };
+        assert_eq!(
+            label(serde_json::json!({"kind":"channel","name":"general"})),
+            "Forwarded from #general"
+        );
+        assert_eq!(
+            label(serde_json::json!({"kind":"private"})),
+            "Forwarded from a private channel"
+        );
+        assert_eq!(
+            label(serde_json::json!({"kind":"direct"})),
+            "Forwarded from a direct message"
+        );
+        // A newer server's kind, or none from an older one, still parses.
+        assert_eq!(label(serde_json::json!({"kind":"thread"})), "Forwarded");
+        assert_eq!(label(serde_json::Value::Null), "Forwarded");
+    }
+
+    #[test]
     fn forward_source_and_destination_revisions_merge_independently() {
         let mut wrapper = message("wrapper", 1);
         let mut source = message("original", 89);
@@ -4853,6 +4910,7 @@ mod tests {
         wrapper.forward = Some(Box::new(MessageForward {
             message: Some(source.clone()),
             seq: "9007199254740995".into(),
+            origin: None,
         }));
         wrapper.forward_seq = Some("1".into());
         // Deleting a wrapper is an edit, not a source-forward revision.
@@ -4864,6 +4922,7 @@ mod tests {
         deleted.forward = Some(Box::new(MessageForward {
             message: None,
             seq: "0".into(),
+            origin: None,
         }));
         deleted.forward_seq = Some("4".into());
         let mut deletion_timeline = Timeline::default();
@@ -5368,6 +5427,7 @@ mod tests {
         other.forward = Some(Box::new(MessageForward {
             message: Some(own.clone()),
             seq: "5".into(),
+            origin: None,
         }));
         let mut timeline = Timeline::default();
         timeline.reset(vec![own, other], "5").unwrap();

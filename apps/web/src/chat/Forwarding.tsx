@@ -46,6 +46,14 @@ export function OriginalMessage({ message, onView }: { message: ChatMessage; onV
   );
 }
 
+/** The card's label, like Slack's: a private channel or DM stays unnamed. */
+function forwardedFrom(origin: NonNullable<ChatMessage["forward"]>["origin"]) {
+  if (origin?.kind === "channel") return `Forwarded from #${origin.name}`;
+  if (origin?.kind === "private") return "Forwarded from a private channel";
+  if (origin?.kind === "direct") return "Forwarded from a direct message";
+  return "Forwarded";
+}
+
 export const ForwardCard = memo(function ForwardCard({
   message,
   onOpen,
@@ -61,7 +69,7 @@ export const ForwardCard = memo(function ForwardCard({
     <div className="chat-forward-card">
       <small className="chat-forward-label">
         <Forward size={12} aria-hidden="true" />
-        Forwarded
+        {forwardedFrom(message.forward.origin)}
       </small>
       {original ? (
         <>
