@@ -369,7 +369,13 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         if event.type == .leftMouseDown,
            let textResponder = firstResponder as? NSTextView,
            let contentView {
-            if let hit = contentView.hitTest(hitPoint(event, in: contentView)) {
+            // Ask the frame view, which owns the title bar and the resize edges
+            // (they overlap the content's outer points): dragging or resizing the
+            // window keeps the text's focus, as in other Mac apps.
+            // The frame view is the window's root view, so its superview
+            // coordinates are the window's.
+            let hit = contentView.superview?.hitTest(event.locationInWindow) ?? contentView.hitTest(hitPoint(event, in: contentView))
+            if let hit, hit === contentView || hit.isDescendant(of: contentView) {
                 let insideText = hit === textResponder
                     || hit.isDescendant(of: textResponder)
                     || hit is NSTextView
@@ -380,8 +386,6 @@ final class CaperAppKitApp: NSObject, NSApplicationDelegate, NSMenuItemValidatio
                 if !insideText {
                     makeFirstResponder(nil)
                 }
-            } else {
-                makeFirstResponder(nil)
             }
         }
         super.sendEvent(event)
