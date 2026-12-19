@@ -203,7 +203,7 @@
   position: relative;
   height: max(640px, calc(100dvh - 88px));
   display: grid;
-  grid-template-columns: minmax(340px, 410px) minmax(0, 1fr);
+  grid-template-columns: minmax(360px, 430px) minmax(0, 1fr);
   column-gap: clamp(24px, 3vw, 48px);
   padding-block: 4px 32px;
 }
@@ -299,7 +299,7 @@
 .app-downloads {
   margin-top: 28px;
   width: 100%;
-  max-width: 380px;
+  max-width: 420px;
   font-size: 0.8125rem;
   line-height: 1.55;
 }
@@ -326,9 +326,9 @@
   display: inline-flex;
   justify-content: center;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-height: 46px;
-  padding: 10px 16px;
+  padding: 10px 14px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   font-size: 0.84rem;
@@ -599,7 +599,7 @@
   border-radius: var(--radius-small);
 }
 .hero-copy > .contact {
-  max-width: 380px;
+  max-width: 420px;
   margin-top: 28px;
 }
 .contact h2 {
