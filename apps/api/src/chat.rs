@@ -1014,13 +1014,16 @@ fn prepare_text(text: &str) -> Result<Value, ApiError> {
     prepare_content(text, false)
 }
 
-/// Text may be empty only when the message carries attachments.
+/// Text may be empty only when the message carries attachments. Trailing
+/// whitespace is dropped: a stray Return would otherwise render as a blank
+/// line under the message on every client.
 fn prepare_content(text: &str, has_attachments: bool) -> Result<Value, ApiError> {
     let normalized: std::borrow::Cow<'_, str> = if text.contains('\r') {
         std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
         std::borrow::Cow::Borrowed(text)
     };
+    let normalized = normalized.trim_end();
     if normalized
         .chars()
         .any(|c| c.is_control() && c != '\n' && c != '\t')
@@ -1038,7 +1041,7 @@ fn prepare_content(text: &str, has_attachments: bool) -> Result<Value, ApiError>
             "text must contain 1–4000 characters",
         ));
     }
-    Ok(json!({"version":1,"type":"text","text":normalized.as_ref()}))
+    Ok(json!({"version":1,"type":"text","text":normalized}))
 }
 
 async fn send(
