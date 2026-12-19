@@ -33,7 +33,7 @@ $CodecsExtract = Join-Path $Native "target\ffmpeg-desktop-codecs-windows-x64-$Co
 if (-not (Test-Path $CodecsArchive)) {
   Invoke-WebRequest "https://github.com/joswayski/ffmpeg-desktop/releases/download/$CodecsRelease/ffmpeg-desktop-codecs-windows-x64.zip" -OutFile $CodecsArchive -MaximumRetryCount 6 -RetryIntervalSec 5
 }
-if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '7f8ee36403c3d7a66899ebd15f02a0e9c681ec1c6fa193d2b6bc45f420a1cd0f') {
+if ((Get-FileHash $CodecsArchive -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2f20e17fc0da9ad5c87cb4d5f81170862d43c1fb663e3bde7a7afd489bcdf9da') {
   throw 'caper-codecs download hash mismatch'
 }
 Remove-Item $CodecsExtract -Recurse -Force -ErrorAction SilentlyContinue
