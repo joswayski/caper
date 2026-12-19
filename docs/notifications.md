@@ -28,7 +28,10 @@ and mutes; see [media.md](media.md#space-and-channel-unread-indicators).
 
 Per committed message (edits never notify; demo spaces and guests never do):
 
-1. Never the author.
+1. Never the author. The app-review account (`users.review_account`) alerts
+   nobody: its messages reach inboxes as if every reader had Do Not Disturb
+   on, and its calls, requests and invitations create no notification, so
+   they never ring or push.
 2. **DMs** (`direct.message`): the other participant only. Personal notes, a DM
    that is still a message request (not accepted), and a DM where either person
    blocked the other send no message alerts. Creating a new request sends a

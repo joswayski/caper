@@ -1147,7 +1147,10 @@ async fn get_space(
                                 WHEN f.bits & 1 = 0 THEN 0::bigint
                                 WHEN f.bits & 2 = 0 THEN f.bits & ~20::bigint
                                 ELSE f.bits
-                            END AS bits
+                            END
+                            -- The app-review account only reads spaces it doesn't own.
+                            & CASE WHEN EXISTS(SELECT 1 FROM public.users WHERE id=$2 AND review_account)
+                                   THEN 1::bigint ELSE -1::bigint END AS bits
                      FROM space_channels c
                      LEFT JOIN everyone_ow e ON e.channel_id=c.id
                      LEFT JOIN role_ow ro ON ro.channel_id=c.id

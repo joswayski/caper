@@ -1001,6 +1001,8 @@ pub(crate) async fn consent_all(
            SELECT r.id,$2,$3,$4,$5 FROM unnest($1::bigint[]) AS r(id) WHERE NOT EXISTS(
              SELECT 1 FROM public.notification_settings s WHERE s.user_id=r.id
              AND (s.default_level='nothing' OR s.paused_until>now()))
+             -- The app-review account never rings or alerts anyone.
+             AND NOT EXISTS(SELECT 1 FROM public.users a WHERE a.id=$5 AND a.review_account)
            ORDER BY r.id RETURNING id,user_id),
          delivered AS (
            INSERT INTO public.notification_deliveries(notification_id,device_id)

@@ -1166,6 +1166,9 @@ math, following Discord:
    grant (`channel_members`) as a member allow of it.
 4. Without View channel an account holds nothing in the channel; without Send
    messages it holds neither Attach files nor Mention everyone.
+5. The app-review account (`users.review_account`) holds at most View channel
+   in spaces it doesn't own, whatever its roles or overwrites grant, so it can
+   read but not post, react or join voice there. Its own spaces are unchanged.
 
 Every visibility query, push expansion, unread count and the gateway use
 `public.can_view_channel(channel, account)`. Handlers lock the space, then read
@@ -4064,7 +4067,7 @@ Cloudflare resources: Realtime SFU app `caper-voice-mvp`
 | `AUTH_SECRET` | API-only random secret of at least 32 bytes. Enables account login and HMAC-protects low-entropy codes/IP rate-limit keys. Keep stable across replicas. |
 | `DEBUG_USERS` | Optional comma-separated username allowlist for client diagnostics. Exact case-insensitive matches; blank disables. Restart the API after changes; open tabs pick it up when refocused or when Settings opens. |
 | `RESERVED_USERNAMES` | Optional comma-separated additional usernames that `/api/account/profile` cannot newly assign. `caper`, `capers`, `admin`, `admins`, `administrator`, `administrators`, `mod`, `mods`, `moderator`, `moderators`, `support`, `feedback`, `security`, `staff`, `official`, `system`, `team`, `trust`, `safety`, `caper_support`, `caper_feedback`, `jose`, `caperchat`, `aaron`, `joswayski`, `grok`, `everyone` and `here` are always reserved. Existing owners may keep a reserved username. Restart all API replicas after changes. |
-| `AUTH_REVIEW_EMAIL`, `AUTH_REVIEW_CODE` | Optional pair for App Store and Google Play reviewers. Set both or neither (startup fails otherwise). Requesting a code for that address emails nothing, and the fixed 6-character code (sign-in alphabet, no `0`, `O`, `1`, `I`, `L`, `U` or `V`) completes the normal single-use challenge with the usual limits. That account (`users.review_account`, flagged at startup and sign-in) can DM, group or call only admins (`feedback_team`) and the team account; it gets 403 `dm_review_account` ("This review account can only message the Caper team. Please message @grok.") for anyone else, including in DMs it opened earlier, and they get `dm_not_accepted` trying to reach it. Rotate the code if it leaks. |
+| `AUTH_REVIEW_EMAIL`, `AUTH_REVIEW_CODE` | Optional pair for App Store and Google Play reviewers. Set both or neither (startup fails otherwise). Requesting a code for that address emails nothing, and the fixed 6-character code (sign-in alphabet, no `0`, `O`, `1`, `I`, `L`, `U` or `V`) completes the normal single-use challenge with the usual limits. That account (`users.review_account`, flagged at startup and sign-in) can DM, group or call only admins (`feedback_team`) and the team account; it gets 403 `dm_review_account` ("This review account can only message the Caper team. Please message @grok.") for anyone else, including in DMs it opened earlier, and they get `dm_not_accepted` trying to reach it. It only reads spaces it doesn't own (see Space permissions), and nothing it does rings or pushes to anyone. Rotate the code if it leaks. |
 | `AUTH_CODE_ATTEMPTS` | Attempts per code; default `3`, allowed `1`–`10` |
 | `AUTH_EMAIL_15M_LIMIT` | Code requests per email from one source in 15 minutes; default `3` |
 | `AUTH_EMAIL_DAILY_LIMIT` | Code requests per email from one source in 24 hours; default `24` |

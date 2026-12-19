@@ -473,7 +473,10 @@ async fn resolve(
                 candidates.visitor, candidates.blocked,
                 ($6::boolean AND EXISTS(SELECT 1 FROM public.feedback_team t WHERE t.user_id=u.id AND t.deleted_at IS NULL)) AS team,
                 ns.default_level AS account_level,
-                COALESCE(ns.paused_until > now(), false) AS paused,
+                -- The app-review account's messages reach inboxes but never
+                -- alert anyone, as if every reader had Do Not Disturb on.
+                (COALESCE(ns.paused_until > now(), false)
+                 OR EXISTS(SELECT 1 FROM public.users a WHERE a.id=$3 AND a.review_account)) AS paused,
                 COALESCE(ns.mobile, 'whenInactive') AS mobile,
                 co.level AS channel_level, COALESCE(co.muted_until > now(), false) AS channel_muted,
                 so.level AS space_level, COALESCE(so.muted_until > now(), false) AS space_muted

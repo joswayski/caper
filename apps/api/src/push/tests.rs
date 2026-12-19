@@ -2379,6 +2379,52 @@ async fn queued_dm_push_rechecks_blocks_in_both_directions(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
+async fn review_account_messages_and_calls_alert_nobody(pool: PgPool) {
+    let h = harness(&pool).await;
+    let grok = person(&pool, "grok").await;
+    let review = person(&pool, "review").await;
+    let bob = person(&pool, "bob").await;
+    space(&pool, &grok, &[&review, &bob]).await;
+    let from_review = direct(&h, &review, "grok").await;
+    let from_bob = direct(&h, &bob, "grok").await;
+    sqlx::query("UPDATE public.users SET review_account=true WHERE id=$1")
+        .bind(review.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let quiet = send(&h, &review, &from_review, "are you up?", None).await;
+    let heard = send(&h, &bob, &from_bob, "are you up?", None).await;
+    expand(&h).await;
+    assert_eq!(notified(&pool, &quiet).await, pairs(&[]));
+    assert_eq!(
+        notified(&pool, &heard).await,
+        pairs(&[("grok", "direct.message")])
+    );
+    // Calls ring through `consent_all`; the reviewer's never do.
+    for (caller, conversation, rings) in [(&review, &from_review, false), (&bob, &from_bob, true)] {
+        let channel: i64 =
+            sqlx::query_scalar("SELECT id FROM public.channels WHERE external_id=$1")
+                .bind(conversation)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        let rang = super::consent_all(
+            &mut connection,
+            &[grok.id],
+            caller.id,
+            "voice.started",
+            None,
+            Some(channel),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rang == [grok.id], rings);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires disposable loopback DATABASE_URL and CHAT_TEST_VALKEY_URL"]
 async fn fanout_preserves_per_device_holds_for_mixed_recipients(pool: PgPool) {
     let h = harness(&pool).await;
     let alice = person(&pool, "alice").await;

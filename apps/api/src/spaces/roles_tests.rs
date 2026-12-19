@@ -383,6 +383,47 @@ async fn roles_hierarchy_overwrites_and_audit() {
     let Json(seen) = detail(moderator).await.unwrap();
     assert_eq!(channel_bits(&seen, "news"), None);
 
+    // The app-review account only reads spaces it doesn't own, even where an
+    // overwrite allows it to post; in its own space it holds everything.
+    let _ = overwrite(owner, "member", &member.user.external_id, 3, 0)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE public.users SET review_account=true WHERE id=$1")
+        .bind(member.user.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Json(seen) = detail(member).await.unwrap();
+    assert_eq!(seen["space"]["permissions"], "1");
+    assert_eq!(channel_bits(&seen, "general"), Some(1));
+    assert_eq!(channel_bits(&seen, "news"), Some(1));
+    let held: Vec<i64> = sqlx::query_scalar(
+        "SELECT public.channel_permissions(c.id,$2) FROM public.channels c
+         WHERE c.space_id=$1 AND c.name IN ('general','news') ORDER BY c.name",
+    )
+    .bind(space_id)
+    .bind(member.user.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, [1, 1]);
+    let (_, Json(own)) = create_space(
+        State(state.clone()),
+        Extension(member.clone()),
+        Json(from(json!({"name":"Review"}))),
+    )
+    .await
+    .unwrap();
+    let Json(seen) = get_space(
+        State(state.clone()),
+        Extension(member.clone()),
+        Path(own.id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(seen["space"]["permissions"], permissions::ALL.to_string());
+    assert_eq!(channel_bits(&seen, "general"), Some(permissions::ALL));
+
     pool.close().await;
     admin
         .execute(sqlx::AssertSqlSafe(format!(
