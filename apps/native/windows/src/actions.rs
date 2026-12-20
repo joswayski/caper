@@ -72,10 +72,15 @@ pub fn quick(k: usize) -> String {
                 .to_owned()
         })
 }
-const SLOT: f32 = 28.0;
-pub const BAR_H: f32 = 34.0;
+/// A toolbar button, the gap between buttons, and the bar's 1-DIP border
+/// plus 1-DIP inner padding around them: a 26-DIP bar that fits inside a
+/// one-line follow-up's highlight.
+const SLOT: f32 = 22.0;
+const SLOT_GAP: f32 = 1.0;
+const BAR_INSET: f32 = 2.0;
+pub const BAR_H: f32 = SLOT + 2.0 * BAR_INSET;
 /// The widest toolbar: three quick reactions and four buttons.
-pub const BAR_MAX_W: f32 = 7.0 * SLOT + 6.0;
+pub const BAR_MAX_W: f32 = bar_width(7);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Tool {
@@ -124,12 +129,18 @@ pub struct BarKey {
     pub open: Option<Tool>,
 }
 
-pub fn bar_width(n: usize) -> f32 {
-    n as f32 * SLOT + 6.0
+pub const fn bar_width(n: usize) -> f32 {
+    let gaps = if n > 0 { n - 1 } else { 0 };
+    n as f32 * SLOT + gaps as f32 * SLOT_GAP + 2.0 * BAR_INSET
 }
 
 pub fn slot_rect(k: usize) -> Rect {
-    (3.0 + SLOT * k as f32, 3.0, SLOT, SLOT)
+    (
+        BAR_INSET + (SLOT + SLOT_GAP) * k as f32,
+        BAR_INSET,
+        SLOT,
+        SLOT,
+    )
 }
 
 /// The toolbar at (x, y) on `surface`, whose glyphs move there.
@@ -141,8 +152,8 @@ pub fn draw_bar(
     surface: crate::icon_motion::Surface,
 ) {
     let body = rect(x, y, x + bar_width(key.tools.len()), y + BAR_H);
-    fill_round(dc, body, RADIUS_POPOVER, &g.brushes.surface);
-    stroke_round(dc, body, RADIUS_POPOVER, &g.brushes.border);
+    fill_round(dc, body, RADIUS, &g.brushes.surface);
+    stroke_round(dc, body, RADIUS, &g.brushes.border);
     for (k, t) in key.tools.iter().enumerate() {
         let (sx, sy, sw, sh) = slot_rect(k);
         let r = rect(x + sx, y + sy, x + sx + sw, y + sy + sh);
@@ -153,19 +164,20 @@ pub fn draw_bar(
                 // `on` is only for UI Automation: the reaction chip shows that
                 // it's yours, and an outline here reads as leftover focus.
                 if t.enabled && hovered {
-                    fill_round(dc, r, RADIUS, &g.brushes.raised);
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
                 }
                 if let Some(entry) = emoji::find(&quick(q)) {
                     let alpha = if t.enabled { 1.0 } else { 0.5 };
-                    let e = rect(r.left + 4.0, r.top + 4.0, r.right - 4.0, r.bottom - 4.0);
+                    // 18-DIP emoji.
+                    let e = rect(r.left + 2.0, r.top + 2.0, r.right - 2.0, r.bottom - 2.0);
                     emoji::draw_with(dc, entry, e, alpha);
                 }
             }
             tool => {
                 if open || (t.enabled && hovered) {
-                    fill_round(dc, r, RADIUS, &g.brushes.raised);
+                    fill_round(dc, r, RADIUS_ITEM, &g.brushes.raised);
                     if open {
-                        stroke_round(dc, r, RADIUS, &g.brushes.terracotta);
+                        stroke_round(dc, r, RADIUS_ITEM, &g.brushes.terracotta);
                     }
                 }
                 let (color, alpha) = if !t.enabled {
@@ -175,7 +187,8 @@ pub fn draw_bar(
                 } else {
                     (crate::theme::text_muted(), 1.0)
                 };
-                let i = rect(r.left + 6.0, r.top + 6.0, r.right - 6.0, r.bottom - 6.0);
+                // 16-DIP glyphs.
+                let i = rect(r.left + 3.0, r.top + 3.0, r.right - 3.0, r.bottom - 3.0);
                 let kind = match tool {
                     Tool::Thread => crate::icon_motion::Kind::Thread,
                     Tool::Reply => crate::icon_motion::Kind::Reply,
@@ -2063,7 +2076,8 @@ impl App {
     /// Row `i`'s control `k` in client DIPs.
     pub fn tool_rect(&self, i: usize, k: usize) -> Rect {
         let (x, y, _, _) = self.bar_rect_for(i);
-        (x + 3.0 + SLOT * k as f32, y + 3.0, SLOT, SLOT)
+        let (sx, sy, w, h) = slot_rect(k);
+        (x + sx, y + sy, w, h)
     }
 
     /// The shown toolbar's control under (x, y): its row and index.

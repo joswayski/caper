@@ -1028,6 +1028,23 @@ enum PendingAction { case retry, edit, dismiss }
     }
     /// Symmetric bottom padding inside the row highlight box.
     private var bottomPadding: CGFloat { isJoin ? 6 : grouped ? 3 : 4 }
+    /// The hover bar's top: the highlight's top, at the right. A reply keeps it
+    /// beside its header line, below the quote, with the same top alignment.
+    private var controlsTop: CGFloat { quoteHeight > 0 ? topInset + pinHeight + quoteHeight : topInset }
+    /// The body's 20-point lines put their extra height above the glyphs, so
+    /// a grouped line sat low in its highlight. This lifts the text until its
+    /// ascent and descent are centred in the line, as web's half-leading does.
+    private var groupedLineLift: CGFloat {
+        guard grouped, !isJoin, let layoutManager = body.layoutManager, let storage = body.textStorage,
+              storage.length > 0, layoutManager.numberOfGlyphs > 0 else { return 0 }
+        let font = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? NativeStyle.font(13)
+        let line = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let baseline = layoutManager.location(forGlyphAt: 0).y
+        let above = baseline - font.ascender
+        let below = line.height - baseline + font.descender
+        // Half-point steps; never above the highlight's 3-point top padding.
+        return min(3, max(0, (above - below).rounded() / 2))
+    }
 
     init() {
         super.init()
@@ -1993,9 +2010,10 @@ enum PendingAction { case retry, edit, dismiss }
         let height = max(avatarMinHeight, textTop + textHeight + attachmentHeight + reactionHeight + failureHeight + threadHeight + bottomPadding)
         guard pending == nil, callLine == nil else { return height }
         let controlsWidth = min(controls.preferredWidth, max(30, width - 30))
-        // A wrapped hover bar must not steal the next grouped row's hit area.
-        return controlsWidth < controls.preferredWidth
-            ? max(height, topInset + pinHeight + quoteHeight + controls.height(for: controlsWidth) + 11) : height
+        // The hover bar stays inside the highlight. A one-row bar already fits
+        // every row (a one-line grouped row is exactly its 26 points); only a
+        // wrapped bar grows the row, so it can't steal the next row's hit area.
+        return max(height, controlsTop + controls.height(for: controlsWidth))
     }
 
     private var reactionFrames: [NSRect] {
@@ -2083,7 +2101,7 @@ enum PendingAction { case retry, edit, dismiss }
         authorAction.frame = author.frame.insetBy(dx: -4, dy: -1).offsetBy(dx: 0, dy: -2)
         avatarAction.frame = avatar.frame
         let controlsWidth = min(controls.preferredWidth, max(30, bounds.width - 30))
-        controls.frame = NSRect(x: max(0, bounds.width - controlsWidth - 15), y: messageTop + (grouped ? -2 : 2),
+        controls.frame = NSRect(x: max(0, bounds.width - controlsWidth - 15), y: controlsTop,
             width: controlsWidth, height: controls.height(for: controlsWidth))
         let rFrames = reactionFrames
         let rHeight = rFrames.last.map { $0.maxY + 4 } ?? 0
@@ -2100,7 +2118,11 @@ enum PendingAction { case retry, edit, dismiss }
             avatar.frame = NSRect(x: 20, y: center - 18, width: 36, height: 36)
             avatarAction.frame = avatar.frame
         } else {
-            body.frame = NSRect(x: textInset, y: top, width: textWidth, height: max(0, bounds.height - top - footer - bottomPadding))
+            // The lift moves only the text up; the body still ends where it
+            // did, so attachments, reactions and the row height stay put.
+            let lift = groupedLineLift
+            body.frame = NSRect(x: textInset, y: top - lift, width: textWidth,
+                                height: max(0, bounds.height - top - footer - bottomPadding) + lift)
         }
         if let editedButton, !editedButton.isHidden {
             editedButton.frame = editedFrame(width: textWidth).map { $0.frame.offsetBy(dx: body.frame.minX, dy: body.frame.minY) } ?? .zero
@@ -2616,19 +2638,25 @@ enum PendingAction { case retry, edit, dismiss }
         return button
     }()
     var hasFocus: Bool { subviews.contains { $0 === window?.firstResponder } }
-    // AppKit exposes a one-point focus/AX outset around these 28-point buttons.
-    // Leave room between their hit regions, not only between their artwork.
-    private let buttonPitch: CGFloat = 30
-    var preferredWidth: CGFloat { CGFloat(subviews.filter { !$0.isHidden }.count - 1) * buttonPitch + 34 }
-    private func columns(for width: CGFloat) -> Int { max(1, Int((width - 34) / buttonPitch) + 1) }
+    // 22-point buttons, 1 point apart, 1 point inside the 1-point border: one
+    // row is 26 points, no taller than a one-line grouped row's highlight.
+    // NSButton would add a bezel outset to its AX/hit region; NativeButton
+    // reports its bounds instead, so the 1-point gap keeps neighbours' hit
+    // regions apart, not only their artwork.
+    private let buttonSize: CGFloat = 22
+    private let buttonPitch: CGFloat = 23
+    /// Border plus inner padding on every side.
+    private let edge: CGFloat = 2
+    var preferredWidth: CGFloat { CGFloat(subviews.filter { !$0.isHidden }.count - 1) * buttonPitch + buttonSize + edge * 2 }
+    private func columns(for width: CGFloat) -> Int { max(1, Int((width - buttonSize - edge * 2) / buttonPitch) + 1) }
     func height(for width: CGFloat) -> CGFloat {
         let columns = columns(for: width), count = subviews.filter { !$0.isHidden }.count
-        return CGFloat(max(0, (count - 1) / columns)) * buttonPitch + 34
+        return CGFloat(max(0, (count - 1) / columns)) * buttonPitch + buttonSize + edge * 2
     }
 
     init() {
         super.init(NativeStyle.surface)
-        layer?.cornerRadius = CaperTheme.Radius.popover; layer?.borderWidth = 1; layer?.borderColor = NativeStyle.border.cgColor
+        layer?.cornerRadius = CaperTheme.Radius.control; layer?.borderWidth = 1; layer?.borderColor = NativeStyle.border.cgColor
         quick = (0..<3).map { index in
             NativeButton("") { [weak self] in
                 guard let self, self.quickEmoji.indices.contains(index) else { return }
@@ -2636,8 +2664,13 @@ enum PendingAction { case retry, edit, dismiss }
             }
         }
         showQuick(NativePresentation.quickReactions)
+        // 13-point symbols draw about 15–16 points, sized for the 22-point buttons.
+        let glyphSize = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        for button in [thread, add, reply, more] { button.image = button.image?.withSymbolConfiguration(glyphSize) }
         for button in quick + [thread, add, reply, more] {
             button.layer?.backgroundColor = NSColor.clear.cgColor
+            // Concentric with the bar's control radius, 2 points in (as web).
+            button.layer?.cornerRadius = CaperTheme.Radius.item
             button.focusChanged = { [weak self] _ in
                 // AppKit changes firstResponder after resignFirstResponder returns.
                 DispatchQueue.main.async { [weak self] in self?.focusChanged?() }
@@ -2680,7 +2713,7 @@ enum PendingAction { case retry, edit, dismiss }
         for (emoji, button) in zip(emoji, quick) {
             let artwork = NativePresentation.emojiImage(emoji)
             button.title = artwork == nil ? emoji : ""
-            button.image = artwork.map { NSImage(cgImage: $0, size: NSSize(width: 20, height: 20)) }
+            button.image = artwork.map { NSImage(cgImage: $0, size: NSSize(width: 18, height: 18)) }
             button.imagePosition = artwork == nil ? .noImage : .imageOnly
             button.setAccessibilityLabel("React with \(emoji)"); button.toolTip = "React with \(emoji)"
         }
@@ -2729,7 +2762,8 @@ enum PendingAction { case retry, edit, dismiss }
         super.layout()
         let columns = columns(for: bounds.width)
         for (index, button) in subviews.filter({ !$0.isHidden }).enumerated() {
-            button.frame = NSRect(x: 3 + CGFloat(index % columns) * buttonPitch, y: 3 + CGFloat(index / columns) * buttonPitch, width: 28, height: 28)
+            button.frame = NSRect(x: edge + CGFloat(index % columns) * buttonPitch, y: edge + CGFloat(index / columns) * buttonPitch,
+                                  width: buttonSize, height: buttonSize)
         }
     }
     override func hitTest(_ point: NSPoint) -> NSView? { alphaValue == 0 ? nil : super.hitTest(point) }

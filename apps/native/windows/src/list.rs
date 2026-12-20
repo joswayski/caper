@@ -1677,7 +1677,38 @@ fn place(row: &mut Row, m: &crate::model::Message) {
     let body = y.max(row.header_y + if compact { 18.0 } else { AVATAR });
     let bottom = if m.grouped { 3.0 } else { 4.0 };
     let pad = if row.join.is_some() { JOIN_PAD } else { 0.0 };
-    row.height = (top + body + bottom + pad).ceil();
+    let raw = top + body + bottom + pad;
+    row.height = raw.ceil();
+    // A follow-up's highlight is its text plus equal room above and below:
+    // the rounding up splits evenly rather than all landing underneath.
+    if m.grouped {
+        let nudge = (row.height - raw) / 2.0;
+        // Only set when shown, so not shifted otherwise (a re-wrap would
+        // keep adding to them).
+        if row.pin.is_some() {
+            row.pin_y += nudge;
+        }
+        if row.context.is_some() {
+            row.context_y += nudge;
+        }
+        for y in [
+            &mut row.header_y,
+            &mut row.text_y,
+            &mut row.picture_y,
+            &mut row.files_y,
+            &mut row.embeds_y,
+            &mut row.forward_y,
+            &mut row.team_notice_y,
+            &mut row.reactions_y,
+            &mut row.thread_y,
+            &mut row.error_y,
+        ] {
+            *y += nudge;
+        }
+        for card in &mut row.link_cards {
+            card.y += nudge;
+        }
+    }
 }
 
 /// Wraps reaction chips and the optional Add reaction button to `row.width`,
@@ -2337,17 +2368,16 @@ fn highlight_top_for(lead: f32, has_quote: bool, grouped: bool) -> f32 {
     }
 }
 
-/// Top of a row's hover toolbar in row-local DIPs: sits inside the row's
-/// hover highlight (matching web and macOS), so moving from the message to
-/// the toolbar does not cross into the preceding row or overlap a date
-/// divider.
+/// Top of a row's hover toolbar in row-local DIPs: pinned to the top-right
+/// corner of the row's hover highlight (as on web), so it never crosses into
+/// the preceding row or a date divider, and the 26-DIP bar stays inside a
+/// one-line follow-up's highlight.
 pub fn bar_top(row: &Row, grouped: bool) -> f32 {
     bar_top_for(row.lead, row.quote.is_some(), grouped)
 }
 
 pub(crate) fn bar_top_for(lead: f32, has_quote: bool, grouped: bool) -> f32 {
-    let top = highlight_top_for(lead, has_quote, grouped);
-    if grouped { top - 2.0 } else { top + 2.0 }
+    highlight_top_for(lead, has_quote, grouped)
 }
 
 /// A grouped row's time ("9:42") in the avatar's column, drawn while the
@@ -3669,20 +3699,41 @@ mod tests {
 
     #[test]
     fn toolbar_sits_inside_highlight_without_crossing_into_previous_row() {
-        // Non-grouped without divider: sits 2 DIP inside the hover highlight.
-        assert_eq!(bar_top_for(0.0, false, false), 12.0);
-        assert!(bar_top_for(0.0, false, false) > highlight_top_for(0.0, false, false));
+        // Every row: the bar's top edge is the highlight's top edge.
+        for lead in [0.0, DATE_H] {
+            for (quote, grouped) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    bar_top_for(lead, quote, grouped),
+                    highlight_top_for(lead, quote, grouped)
+                );
+            }
+        }
+        // Non-grouped without divider: below the 10-DIP inter-group gap.
+        assert_eq!(bar_top_for(0.0, false, false), 10.0);
+        // Non-grouped with date divider: below the divider rule.
+        assert_eq!(bar_top_for(DATE_H, false, false), DATE_H + 10.0);
+        // Non-grouped with reply quote: at the row's top, beside the quote.
+        assert_eq!(bar_top_for(0.0, true, false), 0.0);
+        // Grouped row: at the row's top, never above it.
+        assert_eq!(bar_top_for(0.0, false, true), 0.0);
+        assert_eq!(bar_top_for(DATE_H, false, true), DATE_H);
+    }
 
-        // Non-grouped with date divider: stays below the divider rule and inside the highlight.
-        assert_eq!(bar_top_for(DATE_H, false, false), DATE_H + 12.0);
-        assert!(bar_top_for(DATE_H, false, false) > DATE_H);
-
-        // Non-grouped with reply quote: stays inside the row and highlight.
-        assert_eq!(bar_top_for(0.0, true, false), 2.0);
-
-        // Grouped row: matches web/macOS (-2 DIP) so the 24 DIP controls (+3..+27) stay inside the row.
-        let grouped = bar_top_for(0.0, false, true);
-        assert_eq!(grouped, -2.0);
-        assert!(grouped + 3.0 >= 0.0);
+    #[test]
+    fn toolbar_fits_a_one_line_follow_up() {
+        use crate::actions::{BAR_H, BAR_MAX_W, bar_width, slot_rect};
+        // 22-DIP buttons, 1-DIP gaps, 1-DIP border plus 1-DIP padding.
+        assert_eq!(BAR_H, 26.0);
+        assert_eq!(slot_rect(0), (2.0, 2.0, 22.0, 22.0));
+        assert_eq!(slot_rect(1).0, 25.0);
+        assert_eq!(bar_width(7), BAR_MAX_W);
+        assert_eq!(BAR_MAX_W, 164.0);
+        let (x, _, w, _) = slot_rect(6);
+        assert_eq!(x + w + 2.0, BAR_MAX_W);
+        // A one-line follow-up: 3 DIPs above and below the 20.25-DIP line
+        // (15 DIP × 1.35), rounded up to whole DIPs.
+        let highlight = (2.0 * super::content_top(true) + 15.0 * 1.35).ceil();
+        assert_eq!(highlight, 27.0);
+        assert!(bar_top_for(0.0, false, true) + BAR_H <= highlight);
     }
 }

@@ -1034,7 +1034,7 @@ const MessageTools = memo(function MessageTools({
               aria-pressed={mine}
               onClick={() => void actions.react(message.id, emoji, !mine)}
             >
-              {tools && <img src={emojiAsset(emojiCode(emoji))} width={20} height={20} alt="" decoding="async" />}
+              {tools && <img src={emojiAsset(emojiCode(emoji))} width={18} height={18} alt="" decoding="async" />}
             </button>
           );
         })}

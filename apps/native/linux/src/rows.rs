@@ -1704,6 +1704,7 @@ fn group(name: &str) -> gtk::Box {
         .object("widget")
         .expect("a GTK box");
     group.add_css_class("tools");
+    group.set_spacing(1);
     group
 }
 
@@ -1731,7 +1732,7 @@ fn time_tip(label: &gtk::Label, full_time: &str) {
 fn tool(images: &Images, icon: Icon, label: &str) -> gtk::Button {
     let button = crate::app::named::<gtk::Button>("GtkButton", label);
     let theme = crate::settings::active_theme();
-    // At its own size: a filled 28px button would scale it up.
+    // At its own size: a filled 22px button would scale it up.
     let image = images.icon_image(icon, &theme.text.muted, 16);
     image.set_halign(gtk::Align::Center);
     image.set_valign(gtk::Align::Center);
@@ -2121,6 +2122,17 @@ fn build_widgets() -> Widgets {
     layered.set_child(Some(&flash.layer));
     layered.add_overlay(&message);
     layered.set_measure_overlay(&message, true);
+    // Exactly the row's size: GTK otherwise sizes an overlay at least to
+    // its preferred size at its narrowest, which wrapping text makes far
+    // taller than the row, and the hover and washes spilled into the rows
+    // below (a follow-up's highlight ran into the next group's gap, so its
+    // text sat high in it).
+    let fill = message.downgrade();
+    layered.connect_get_child_position(move |layered, child| {
+        let message = fill.upgrade()?;
+        (child == message.upcast_ref::<gtk::Widget>())
+            .then(|| gtk::gdk::Rectangle::new(0, 0, layered.width(), layered.height()))
+    });
     layered.add_overlay(&connector);
     message.append(&reply);
     let quote_more = gtk::Button::with_label("Show more");
@@ -2904,6 +2916,10 @@ fn fill(widgets: &Widgets, images: &Rc<Images>, row: &Row, handler: &Handler) {
     }
     if row.join.is_some() {
         classes.push("join");
+    }
+    // Its toolbar sits beside the header line, under the quote.
+    if row.reply.is_some() {
+        classes.push("reply");
     }
     if row.call.is_some() {
         classes.push("call");
