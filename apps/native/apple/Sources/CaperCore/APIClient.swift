@@ -215,7 +215,7 @@ public struct MemberPage: Decodable, Sendable {
 }
 
 public actor APIClient {
-    public let baseURL: URL
+    public nonisolated let baseURL: URL
     private let session: URLSession
     private let tokenStore: TokenStore
     private var token: String?

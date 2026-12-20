@@ -1454,8 +1454,8 @@ mod tests {
         let mut load = |media: &mut Media<Counting>, id: &str| {
             assert_eq!(media.image(id, Some(&url)), ImageState::Loading);
             media.poll(&mut textures, Instant::now());
-            // 64 MiB: three are past the budget together.
-            let image = filled([4096, 4096], GREEN);
+            // 25 MiB: two fit under STILL_BUDGET (64 MiB), three are past it together.
+            let image = filled([2560, 2560], GREEN);
             media
                 .sender
                 .send(Fetched {

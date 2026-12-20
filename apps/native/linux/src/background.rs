@@ -93,7 +93,7 @@ impl App {
 
     fn schedule_trim(self: &Rc<Self>, delay: std::time::Duration, drop_glow: bool) {
         let mut slot = self.idle_trim.borrow_mut();
-        if !drop_glow && slot.as_ref().is_some_and(|&(_, pending_drop)| pending_drop) {
+        if !drop_glow && slot.as_ref().is_some_and(|(_, pending_drop)| *pending_drop) {
             return;
         }
         if let Some((timer, _)) = slot.take() {
