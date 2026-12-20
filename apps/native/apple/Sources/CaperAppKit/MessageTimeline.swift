@@ -283,7 +283,7 @@ enum PendingAction { case retry, edit, dismiss }
                 canReact: Bool = true, canReply: Bool = true) {
         let changedConversation = self.conversationID != conversationID
         let anchor = geometry.anchor(at: contentView.bounds.minY)
-        let anchorTextTop = anchor.flatMap { rows[$0.id]?.textTop }
+        let anchorTextTop = anchor.flatMap { rows[$0.id]?.bodyTop }
         let motionEnabled = !changedConversation && live && followEnd && !CaperAccessibility.reduceMotion
         var previousVisualY: [String: CGFloat] = [:]
         if motionEnabled {
@@ -648,7 +648,7 @@ enum PendingAction { case retry, edit, dismiss }
         func offset() -> CGFloat {
             // Prepending can group the anchor under its new predecessor and
             // hide its header. Anchor the text, not just the row's outer box.
-            let textShift = anchor.flatMap { rows[$0.id]?.textTop }.flatMap { top in anchorTextTop.map { top - $0 } } ?? 0
+            let textShift = anchor.flatMap { rows[$0.id]?.bodyTop }.flatMap { top in anchorTextTop.map { top - $0 } } ?? 0
             let wanted = followEnd ? contentEnd - viewport : (anchor.flatMap { geometry.offset(for: $0) } ?? contentView.bounds.minY) + textShift
             return min(max(0, wanted), max(0, contentEnd - viewport))
         }
@@ -1032,6 +1032,10 @@ enum PendingAction { case retry, edit, dismiss }
         // rows, 4pt above the avatar/header on group starts (20pt header + 2pt gap).
         return topInset + pinHeight + quoteHeight + (grouped ? 3 : compact ? 46 : 26)
     }
+    /// Where the text view actually starts: a grouped line sits lifted above
+    /// `textTop`. Scroll anchoring keeps this steady, so a row that becomes
+    /// grouped keeps its text still, lift included.
+    var bodyTop: CGFloat { textTop - groupedLineLift }
     /// Symmetric bottom padding inside the row highlight box.
     private var bottomPadding: CGFloat { isJoin ? 6 : grouped ? 3 : 4 }
     /// The hover bar's top: the highlight's top, at the right. A reply keeps it
