@@ -1362,7 +1362,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        SearchHitRowView(hit: hits[row], currentSpaceID: activeSpaceID)
+        SearchHitRowView(hit: hits[row], currentSpaceID: scope == .space ? activeSpaceID : nil)
     }
 }
 

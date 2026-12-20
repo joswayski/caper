@@ -6700,11 +6700,11 @@ impl Live {
         });
     }
 
-    pub fn search_rows(&self) -> Vec<crate::browse::Row> {
-        let current_space_id = if self.direct.is_some() {
-            None
-        } else {
+    pub fn search_rows(&self, hide_current_space: bool) -> Vec<crate::browse::Row> {
+        let current_space_id = if hide_current_space && self.direct.is_none() {
             self.space.as_deref()
+        } else {
+            None
         };
         self.search_hits
             .iter()

@@ -2998,7 +2998,24 @@ impl Dialog {
             };
             let tr = rect(content_x, cy, content_x + tw, cy + th);
             fill_round(dc, tr, RADIUS_ITEM, &g.brushes.composer);
-            let _ = crate::avatars::draw_thumbnail(dc, &thumb.key, &thumb.url, tr, RADIUS_ITEM);
+            let draw_r = if thumb.emoji {
+                rect(tr.left + 3.0, tr.top + 3.0, tr.right - 3.0, tr.bottom - 3.0)
+            } else {
+                tr
+            };
+            let draw_radius = if thumb.emoji {
+                (RADIUS_ITEM - 2.0).max(2.0)
+            } else {
+                RADIUS_ITEM
+            };
+            let _ = crate::avatars::draw_thumbnail(
+                dc,
+                &thumb.key,
+                &thumb.url,
+                draw_r,
+                draw_radius,
+                thumb.emoji,
+            );
             let border = if thumb.matched {
                 g.solid(crate::theme::terracotta_bright())?
             } else {
@@ -3457,11 +3474,20 @@ impl App {
     }
 
     pub fn search_changed(&mut self) {
-        let Some((rows, has_more, error)) = self
-            .live
+        let hide_current_space = self
+            .dialog
             .as_ref()
-            .map(|l| (l.search_rows(), l.search_has_more(), l.search_error()))
-        else {
+            .filter(|d| d.is_search())
+            .and_then(|d| d.browse.as_ref())
+            .and_then(|b| b.search_state.as_ref())
+            .is_some_and(|st| st.scope == SearchScope::Space);
+        let Some((rows, has_more, error)) = self.live.as_ref().map(|l| {
+            (
+                l.search_rows(hide_current_space),
+                l.search_has_more(),
+                l.search_error(),
+            )
+        }) else {
             return;
         };
         let (g, w, h) = (&self.g, self.w, self.h);

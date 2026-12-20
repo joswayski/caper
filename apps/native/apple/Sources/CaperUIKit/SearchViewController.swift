@@ -1180,7 +1180,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         let hit = hits[indexPath.row]
         let cell = tableView.dequeueReusableCell(withIdentifier: SearchHitCell.reuseID, for: indexPath) as? SearchHitCell
             ?? SearchHitCell(style: .default, reuseIdentifier: SearchHitCell.reuseID)
-        cell.configure(hit: hit, currentSpaceID: activeSpaceID)
+        cell.configure(hit: hit, currentSpaceID: scope == .space ? activeSpaceID : nil)
         return cell
     }
 

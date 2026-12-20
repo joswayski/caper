@@ -18,6 +18,7 @@ import {
   FileText,
   Globe,
   Hash,
+  Loader2,
   MessageCircle,
   Mic,
   Search,
@@ -599,6 +600,7 @@ export function SearchDialog({
   const [hasMore, setHasMore] = useState(false);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  const [settledCriteriaKey, setSettledCriteriaKey] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [serverDidYouMean, setServerDidYouMean] = useState<CaperQLDidYouMean | null>(null);
@@ -614,6 +616,22 @@ export function SearchDialog({
   const activeFilterCount = useMemo(() => countActiveFilters(filters), [filters]);
   const hasSearchCriteria = query.trim().length > 0 || activeFilterCount > 0;
   const effectiveSort: SearchSort = sortTouched ? sort : query.trim() ? "relevant" : "newest";
+  const criteriaKey = useMemo(
+    () =>
+      hasSearchCriteria
+        ? JSON.stringify([
+            query,
+            scope,
+            currentSpace?.id ?? "",
+            currentChannel?.id ?? "",
+            currentDirect?.id ?? "",
+            filters,
+            effectiveSort,
+          ])
+        : "",
+    [hasSearchCriteria, query, scope, currentSpace?.id, currentChannel?.id, currentDirect?.id, filters, effectiveSort],
+  );
+  const isSearchPending = hasSearchCriteria && (loading || settledCriteriaKey !== criteriaKey);
 
   const suggestionGroup = useMemo(() => {
     if (typeaheadDismissed || filtersOpen) return null;
@@ -739,14 +757,15 @@ export function SearchDialog({
       setNextOffset(null);
       setError(null);
       setServerDidYouMean(null);
+      setSettledCriteriaKey("");
       setLoading(false);
       return;
     }
 
     const controller = new AbortController();
+    setLoading(true);
+    setError(null);
     const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError(null);
       try {
         const res = await searchMessages(
           {
@@ -766,10 +785,12 @@ export function SearchDialog({
         setHasMore(res.hasMore);
         setNextOffset(res.nextOffset);
         setServerDidYouMean(res.didYouMean ?? null);
+        setSettledCriteriaKey(criteriaKey);
         setActiveIndex(0);
       } catch (err) {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : "Couldn’t run search. Try again.");
+        setSettledCriteriaKey(criteriaKey);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -788,6 +809,7 @@ export function SearchDialog({
     filters,
     effectiveSort,
     hasSearchCriteria,
+    criteriaKey,
   ]);
 
   // Save finished queries to Postgres history once the user pauses typing for 1.2s.
@@ -1017,7 +1039,11 @@ export function SearchDialog({
       <div className="search-header">
         <div ref={inputAnchorRef} className="search-input-anchor">
           <div className="search-input-wrap">
-            <Search aria-hidden="true" />
+            {isSearchPending ? (
+              <Loader2 className="search-spinner" aria-hidden="true" />
+            ) : (
+              <Search aria-hidden="true" />
+            )}
             <label className="sr-only" htmlFor={`${listId}-input`}>
               Search messages, photos, transcripts, and files
             </label>
@@ -1808,9 +1834,10 @@ export function SearchDialog({
               </div>
             </div>
           </div>
-        ) : loading && hits.length === 0 ? (
-          <div className="search-state" role="status">
-            Searching…
+        ) : isSearchPending && hits.length === 0 ? (
+          <div className="search-state search-state--loading" role="status">
+            <Loader2 size={16} className="search-spinner" aria-hidden="true" />
+            <span>Searching…</span>
           </div>
         ) : error ? (
           <div className="search-state" role="alert">
@@ -1833,7 +1860,7 @@ export function SearchDialog({
                   index={index}
                   selected={index === currentIndex}
                   query={query}
-                  currentSpaceId={currentSpace?.id}
+                  currentSpaceId={scope === "space" ? currentSpace?.id : undefined}
                   onHover={setActiveIndex}
                   onChoose={chooseHit}
                 />

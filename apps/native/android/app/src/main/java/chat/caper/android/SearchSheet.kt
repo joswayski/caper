@@ -31,8 +31,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -267,9 +270,9 @@ internal fun SearchDialog(
             loading = false
             return@LaunchedEffect
         }
-        delay(220)
         loading = true
         error = null
+        delay(220)
         try {
             val page = viewModel.searchMessages(buildQuery(0))
             hits = page.results
@@ -921,7 +924,16 @@ internal fun SearchDialog(
                     }
                 }
                 loading && hits.isEmpty() -> {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = TextMuted,
+                        )
                         Text("Searching…", color = TextMuted, fontSize = 14.sp)
                     }
                 }
@@ -952,7 +964,7 @@ internal fun SearchDialog(
                         items(hits, key = { "${it.channelId}-${it.message.id}" }) { hit ->
                             SearchHitRow(
                                 hit = hit,
-                                currentSpaceId = currentSpace?.id,
+                                currentSpaceId = if (scope == SearchScope.SPACE) currentSpace?.id else null,
                                 onClick = {
                                     persistHistory()
                                     close()

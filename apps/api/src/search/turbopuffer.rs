@@ -27,11 +27,63 @@ pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
 pub(crate) const MAX_DEMO_VISUAL_SEMANTIC_DISTANCE: f64 = 0.68;
 pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.68;
 
+/// Returns true when a `doc_kind = "message"` row's text is just a bare media
+/// filename (e.g. `IMG_6517.webp`, `Screenshot 2026-10-12.png`, `video.mp4`).
+/// Embedding opaque camera/media filenames produces noisy text vectors that
+/// false-match everyday nouns like "breakfast" or "coffee"; those attachments
+/// already have dedicated visual/transcript rows, while filenames stay BM25-searchable.
+pub(crate) fn is_media_filename_only(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.len() > 180 {
+        return false;
+    }
+    let Some((_, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    let ext_lower = ext.to_ascii_lowercase();
+    let is_media_ext = matches!(
+        ext_lower.as_str(),
+        "webp"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "gif"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "bmp"
+            | "tiff"
+            | "tif"
+            | "mp4"
+            | "mov"
+            | "m4v"
+            | "webm"
+            | "mkv"
+            | "avi"
+            | "m4a"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "opus"
+            | "flac"
+            | "aac"
+    );
+    if !is_media_ext {
+        return false;
+    }
+    // Filenames have at most a few tokens (e.g. "IMG_6517.webp" or "Screenshot 2026-10-12 at 1.25.00 PM.png")
+    // and never contain sentence punctuation like '?' or '!'.
+    !trimmed.contains('?') && !trimmed.contains('!') && trimmed.split_whitespace().count() <= 8
+}
+
 pub(crate) fn semantic_distance_limit(doc_kind: Option<&str>, text: Option<&str>) -> f64 {
     match doc_kind.unwrap_or("message") {
         "emoji" => MAX_EMOJI_SEMANTIC_DISTANCE,
         "image" | "video" | "embed_image" => MAX_VISUAL_SEMANTIC_DISTANCE,
         "message" => {
+            if text.is_some_and(is_media_filename_only) {
+                return -1.0;
+            }
             if text.map(|t| t.trim().chars().count()).unwrap_or(0) < 8 {
                 MAX_SHORT_TEXT_SEMANTIC_DISTANCE
             } else {
@@ -1176,5 +1228,44 @@ mod tests {
         let pos_apple = hits.iter().position(|h| h.message_id == 11).unwrap();
         let pos_pass_out = hits.iter().position(|h| h.message_id == 10).unwrap();
         assert!(pos_apple < pos_pass_out);
+    }
+
+    #[test]
+    fn filename_only_message_rows_never_false_match_semantic_queries() {
+        assert!(is_media_filename_only("IMG_6517.webp"));
+        assert!(is_media_filename_only(
+            "Screenshot 2026-10-12 at 1.25.00 PM.png"
+        ));
+        assert!(!is_media_filename_only("breakfast with friends"));
+        assert!(!is_media_filename_only("check out IMG_6517.webp!"));
+
+        // Legacy `doc_kind = "message"` row whose text is just `IMG_6517.webp` must not
+        // match semantic query "breakfast", even at dist = 0.29.
+        let ann = vec![
+            QueryRow {
+                dist: Some(0.29),
+                message_id: Some(77),
+                channel_id: Some(1),
+                doc_kind: Some("message".into()),
+                asset_id: None,
+                chunk_index: None,
+                text: Some("IMG_6517.webp".into()),
+                created_at: Some(100),
+            },
+            QueryRow {
+                dist: Some(0.45),
+                message_id: Some(88),
+                channel_id: Some(1),
+                doc_kind: Some("image".into()),
+                asset_id: Some("ast_waffles".into()),
+                chunk_index: None,
+                text: Some("IMG_9999.webp".into()),
+                created_at: Some(200),
+            },
+        ];
+        let hits = fuse_hybrid("breakfast", &[], &ann);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, 88);
+        assert_eq!(hits[0].doc_kind, "image");
     }
 }

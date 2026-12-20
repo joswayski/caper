@@ -38,6 +38,7 @@ const PINNED_OPTIONS: &[(&str, &str)] = &[("", "Any"), ("true", "Pinned"), ("fal
 
 pub(super) struct SearchView {
     popover: gtk::Popover,
+    scope: Rc<Cell<SearchScope>>,
     request_id: Cell<u64>,
     hits: RefCell<Vec<SearchHit>>,
     history: RefCell<Vec<SearchHistoryItem>>,
@@ -1569,6 +1570,11 @@ impl App {
             let members_ta = members.clone();
             let channels_ta = channels.clone();
             let directs_ta = directs.clone();
+            let filters_ta = filters.clone();
+            let empty_ta = empty_box.clone();
+            let results_ta = results_box.clone();
+            let list_ta = list.clone();
+            let status_ta = status.clone();
             entry.connect_search_changed(move |e| {
                 let text = e.text().to_string();
                 let pos_chars = e.position().max(0) as usize;
@@ -1633,6 +1639,14 @@ impl App {
 
                 if let Some(id) = deb.borrow_mut().take() {
                     id.remove();
+                }
+                if (!text.trim().is_empty() || !filters_ta.borrow().is_empty())
+                    && list_ta.first_child().is_none()
+                {
+                    empty_ta.set_visible(false);
+                    results_ta.set_visible(true);
+                    status_ta.set_text("Searching…");
+                    status_ta.set_visible(true);
                 }
                 let run_inner = run.clone();
                 let deb_inner = deb.clone();
@@ -1844,6 +1858,7 @@ impl App {
 
         *self.search.borrow_mut() = Some(SearchView {
             popover: popover.clone(),
+            scope: scope.clone(),
             request_id: Cell::new(0),
             hits: RefCell::new(Vec::new()),
             history: RefCell::new(Vec::new()),
@@ -1944,13 +1959,15 @@ impl App {
                     row_box.set_margin_start(12);
                     row_box.set_margin_end(12);
 
-                    let current_space_id = {
+                    let current_space_id = if view.scope.get() == SearchScope::Space {
                         let st = self.state.borrow();
                         if st.direct.is_some() {
                             None
                         } else {
                             st.detail.as_ref().map(|d| d.space.id.clone())
                         }
+                    } else {
+                        None
                     };
                     let loc = hit.location_label_for(current_space_id.as_deref());
 

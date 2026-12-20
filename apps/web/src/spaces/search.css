@@ -1117,6 +1117,31 @@
   font-size: 0.95rem;
 }
 
+.search-state--loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.search-spinner {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  animation: search-spin 0.85s linear infinite;
+}
+
+@keyframes search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-spinner {
+    animation: none;
+  }
+}
+
 .search-tips {
   margin-top: 14px;
   display: flex;

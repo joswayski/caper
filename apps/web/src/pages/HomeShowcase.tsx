@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import { ArrowRight, FileText, Film, Mic, Pause, Play, Search, X } from "lucide-react";
+import { ArrowRight, FileText, Film, Loader2, Mic, Pause, Play, Search, X } from "lucide-react";
 import { avatarUrl } from "../account/avatar";
 import type { DraftAttachment } from "../chat/Attachments";
 import Composer, { type ComposerAttachments, type ComposerHandle } from "../chat/Composer";
@@ -1611,6 +1611,7 @@ function LiveSearchShowcase() {
   const [demoNotice, setDemoNotice] = useState<string | null>(null);
   const [semanticHits, setSemanticHits] = useState<Record<string, { score: number; matchSource: string }>>({});
   const [semanticSearching, setSemanticSearching] = useState(false);
+  const [settledSemanticKey, setSettledSemanticKey] = useState("");
   const [hoveredUser, setHoveredUser] = useState<{ user: DemoUserHint; left: number; tokenText: string } | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -1746,11 +1747,17 @@ function LiveSearchShowcase() {
   );
   const activeTypeaheadIdx = typeahead ? Math.min(typeaheadIdx, typeahead.items.length - 1) : 0;
 
+  const currentSemanticKey =
+    serverIndexedCount > 0 && semanticQueryText ? `${serverIndexedCount}:${semanticQueryText}` : "";
+  const isSemanticPending =
+    currentSemanticKey !== "" && (semanticSearching || settledSemanticKey !== currentSemanticKey);
+
   // Live real multimodal vector query against `/api/demo/search/query` whenever the user has indexed uploads
   useEffect(() => {
-    if (serverIndexedCount === 0 || !semanticQueryText) {
+    if (!currentSemanticKey) {
       setSemanticHits({});
       setSemanticSearching(false);
+      setSettledSemanticKey("");
       return;
     }
     const controller = new AbortController();
@@ -1769,6 +1776,7 @@ function LiveSearchShowcase() {
             if (payload?.error) setDemoNotice(payload.error);
           }
           setSemanticHits({});
+          setSettledSemanticKey(currentSemanticKey);
           setSemanticSearching(false);
           return;
         }
@@ -1778,9 +1786,11 @@ function LiveSearchShowcase() {
           nextMap[hit.id] = { score: hit.score, matchSource: hit.matchSource };
         }
         setSemanticHits(nextMap);
+        setSettledSemanticKey(currentSemanticKey);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setSemanticHits({});
+        setSettledSemanticKey(currentSemanticKey);
       } finally {
         if (!controller.signal.aborted) setSemanticSearching(false);
       }
@@ -1789,7 +1799,7 @@ function LiveSearchShowcase() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [serverIndexedCount, semanticQueryText, getSessionId]);
+  }, [currentSemanticKey, semanticQueryText, getSessionId]);
 
   const indexedCorpus = useMemo(() => corpus.map((item) => ({ item, doc: toEvaluableDoc(item) })), [corpus]);
 
@@ -2205,7 +2215,11 @@ function LiveSearchShowcase() {
         <div className="home-search-header">
           <div ref={anchorRef} className="home-search-anchor">
             <div className="home-search-input-wrap">
-              <Search size={16} aria-hidden="true" />
+              {isSemanticPending ? (
+                <Loader2 size={16} className="home-search-spinner" aria-hidden="true" />
+              ) : (
+                <Search size={16} aria-hidden="true" />
+              )}
               <div className="home-search-input-stack">
                 <div ref={mirrorRef} className="home-search-input-mirror" aria-hidden="true">
                   {highlightSpans.map((span, idx) => (
@@ -2403,7 +2417,9 @@ function LiveSearchShowcase() {
 
           <div className="home-search-controls-right">
             <span className="home-search-count">
-              {allMatches.length} {allMatches.length === 1 ? "match" : "matches"}
+              {isSemanticPending && allMatches.length === 0
+                ? "Searching…"
+                : `${allMatches.length} ${allMatches.length === 1 ? "match" : "matches"}`}
             </span>
             <div className="home-search-segmented" role="group" aria-label="Sort results">
               <button type="button" aria-pressed={sort === "relevant"} onClick={() => setSort("relevant")}>
@@ -2440,7 +2456,12 @@ function LiveSearchShowcase() {
         </div>
 
         <div ref={resultsBodyRef} className="home-search-body">
-          {results.length === 0 ? (
+          {results.length === 0 && isSemanticPending ? (
+            <div className="home-search-empty home-search-empty--loading" role="status">
+              <Loader2 size={18} className="home-search-spinner" aria-hidden="true" />
+              <span>Searching…</span>
+            </div>
+          ) : results.length === 0 ? (
             <div className="home-search-empty">
               <strong>No matches</strong>
               <span>Try “from:(ron OR leslie)”, “staying alive”, or post a message below.</span>
@@ -2557,13 +2578,7 @@ function LiveSearchShowcase() {
             />
           </div>
           <div className="home-composer-footer">
-            <p className="home-composer-privacy">
-              {demoNotice
-                ? demoNotice
-                : semanticSearching
-                  ? "Searching visual & semantic index…"
-                  : "Only visible to you. Auto-deleted after 1 hour."}
-            </p>
+            <p className="home-composer-privacy">{demoNotice ?? "Only visible to you. Auto-deleted after 1 hour."}</p>
             {hasUserItems && (
               <button type="button" className="home-composer-clear-uploads" onClick={clearUserUploads}>
                 Clear uploads

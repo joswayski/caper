@@ -736,6 +736,29 @@
   font-size: 0.94rem;
 }
 
+.home-search-empty--loading {
+  flex-direction: row;
+  gap: 8px;
+}
+
+.home-search-spinner {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  animation: home-search-spin 0.85s linear infinite;
+}
+
+@keyframes home-search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-search-spinner {
+    animation: none;
+  }
+}
+
 .home-search-results {
   list-style: none;
   margin: 0;

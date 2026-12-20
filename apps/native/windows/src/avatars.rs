@@ -711,7 +711,9 @@ pub fn draw_local(dc: &ID2D1DeviceContext, key: &str, r: D2D_RECT_F) -> bool {
     true
 }
 
-/// Draws a remote thumbnail (`key`, `url`) aspect-filled into rounded rect `r`.
+/// Draws a remote thumbnail (`key`, `url`) into rounded rect `r`.
+/// Photos/videos (`whole == false`) center-crop edge-to-edge with no letterbox
+/// bars; custom emojis (`whole == true`) preserve transparency/whole silhouette.
 /// Starts loading it in the background on first draw; returns true once drawn.
 pub fn draw_thumbnail(
     dc: &ID2D1DeviceContext,
@@ -719,10 +721,13 @@ pub fn draw_thumbnail(
     url: &str,
     r: D2D_RECT_F,
     radius: f32,
+    whole: bool,
 ) -> bool {
-    CACHE.with_borrow_mut(|c| {
-        c.whole.insert(key.to_owned());
-    });
+    if whole {
+        CACHE.with_borrow_mut(|c| {
+            c.whole.insert(key.to_owned());
+        });
+    }
     let avatar = Avatar {
         mascot: None,
         picture: Some((key.to_owned(), Some(url.to_owned()))),

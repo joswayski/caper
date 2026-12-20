@@ -643,13 +643,17 @@ async fn run_upsert(
         vector: None,
     };
 
-    // Embed primary message text (if non-empty and embedder configured).
+    // Embed primary message text only when there is meaningful human text
+    // (skip bare media filenames like `IMG_6517.webp` — those still stay in
+    // `primary.text` for BM25 keyword search, while images/videos/voice notes
+    // get their own dedicated multimodal/transcript vectors).
+    let embed_text_input = build_semantic_message_text(&payload, &asset_rows, &custom_emoji_names);
     let mut primary = base_row.clone();
-    if !combined_text.is_empty()
+    if !embed_text_input.is_empty()
         && let Some(embedder) = &ctx.embedder
     {
         let (vec, calls) = embedder
-            .embed_text(&combined_text, false, json!({"messageId": id}))
+            .embed_text(&embed_text_input, false, json!({"messageId": id}))
             .await;
         assets::record_calls(&ctx.pool, None, "embed_message", &calls).await;
         primary.vector = vec;
@@ -1436,6 +1440,56 @@ fn build_message_text(payload: &Value, assets: &[AssetRow]) -> String {
         {
             parts.push(tr.to_owned());
         }
+    }
+    parts.join("\n")
+}
+
+/// Builds the text sent to `embed_text` for the primary `msg:{id}` row.
+/// Omits media attachment filenames (like `IMG_6517.webp` or `video.mp4`), which
+/// otherwise produce noisy text embeddings that false-match unrelated queries like
+/// "breakfast" or "coffee". Filenames remain in `build_message_text` for BM25.
+fn build_semantic_message_text(
+    payload: &Value,
+    assets: &[AssetRow],
+    custom_emoji_names: &[String],
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(text) = payload.pointer("/content/text").and_then(Value::as_str) {
+        let t = text.trim();
+        if !t.is_empty() {
+            parts.push(t.to_owned());
+        }
+    }
+    if let Some(gif_title) = payload
+        .pointer("/content/gif/title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(gif_title.to_owned());
+    }
+    if let Some(embeds) = payload.pointer("/content/embeds").and_then(Value::as_array) {
+        for embed in embeds {
+            extract_embed_text(embed, &mut parts);
+        }
+    }
+    for (_, _, kind, _, filename, _, _, transcript, _) in assets {
+        if kind == "file" {
+            let name = filename.trim();
+            if !name.is_empty() && !super::turbopuffer::is_media_filename_only(name) {
+                parts.push(name.to_owned());
+            }
+        }
+        if let Some(tr) = transcript
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(tr.to_owned());
+        }
+    }
+    if !custom_emoji_names.is_empty() {
+        parts.push(custom_emoji_names.join(" "));
     }
     parts.join("\n")
 }
