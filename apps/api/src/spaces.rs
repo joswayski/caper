@@ -2171,6 +2171,7 @@ async fn accept_invitation(
     if !pending || blocked {
         return Err(not_found());
     }
+    refuse_review_account(&mut tx, principal.user.id).await?;
     lock_onboarded_user(&mut tx, principal.user.id).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL")
         .bind(principal.user.id).fetch_one(&mut *tx).await.map_err(database_error)?;
@@ -2515,6 +2516,27 @@ async fn lock_onboarded_user(
             StatusCode::FORBIDDEN,
             "complete profile required",
         ));
+    }
+    Ok(())
+}
+
+/// 403 for the app-review account, which joins no space it doesn't own.
+/// Callers check this only for someone who isn't a member yet.
+async fn refuse_review_account(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i64,
+) -> Result<(), ApiError> {
+    let reviewer: bool = sqlx::query_scalar("SELECT review_account FROM public.users WHERE id=$1")
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(database_error)?;
+    if reviewer {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "We got complaints from a few people, so this review account can't join spaces it doesn't own. Create your own space to test spaces.",
+        )
+        .with_code("space_review_account"));
     }
     Ok(())
 }

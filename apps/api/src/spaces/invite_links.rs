@@ -648,6 +648,7 @@ pub(crate) async fn accept(
                 "you can't join this space with a link; ask the owner to invite you",
             ));
         }
+        refuse_review_account(&mut tx, user).await?;
         lock_onboarded_user(&mut tx, user).await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.space_members sm JOIN public.spaces s ON s.id=sm.space_id WHERE sm.user_id=$1 AND sm.deleted_at IS NULL AND s.deleted_at IS NULL")
             .bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;

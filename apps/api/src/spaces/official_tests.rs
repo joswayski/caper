@@ -327,6 +327,56 @@ async fn official_space_offer_join_messages_and_unread() {
         .as_str()
         .unwrap()
         .to_owned();
+
+    // The app-review account isn't offered the space and can't join it by
+    // the offer, a link or an invitation.
+    let external = random_id(12);
+    let id: i64 = sqlx::query_scalar("INSERT INTO public.users(external_id,username,display_name,review_account) VALUES($1,'reviewer','Reviewer',true) RETURNING id")
+        .bind(&external).fetch_one(&pool).await.unwrap();
+    let reviewer = principal(id, &external, "reviewer");
+    sqlx::query(
+        "INSERT INTO public.space_invitations(space_id,user_id,status) VALUES($1,$2,'pending')",
+    )
+    .bind(space_id)
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(offer(&reviewer).await["offer"], false);
+    let refusals = [
+        join(&reviewer).await.unwrap_err(),
+        invite_links::accept(
+            State(state.clone()),
+            Extension(reviewer.clone()),
+            Path(code.clone()),
+        )
+        .await
+        .unwrap_err(),
+        accept_invitation(
+            State(state.clone()),
+            Extension(reviewer.clone()),
+            Path(space.clone()),
+        )
+        .await
+        .err()
+        .unwrap(),
+    ];
+    for refused in refusals {
+        assert_eq!(
+            (refused.status, refused.code),
+            (StatusCode::FORBIDDEN, Some("space_review_account"))
+        );
+    }
+    let member: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$2)",
+    )
+    .bind(space_id)
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!member);
+
     let linked = invite_links::accept(
         State(state.clone()),
         Extension(decliner.clone()),

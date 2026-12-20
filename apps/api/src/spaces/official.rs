@@ -17,7 +17,8 @@ pub(super) async fn offer(
                 (SELECT count(*) FROM public.space_members sm JOIN public.users mu ON mu.id=sm.user_id
                  WHERE sm.space_id=s.id AND sm.deleted_at IS NULL AND mu.deleted_at IS NULL),
                 EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1 AND sm.deleted_at IS NULL),
-                (SELECT u.official_space_answered_at IS NULL FROM public.users u WHERE u.id=$1)
+                -- The app-review account can't join it, so it isn't offered.
+                (SELECT u.official_space_answered_at IS NULL AND NOT u.review_account FROM public.users u WHERE u.id=$1)
                   -- Someone who left or was removed already answered.
                   AND NOT EXISTS(SELECT 1 FROM public.space_members sm WHERE sm.space_id=s.id AND sm.user_id=$1)
                   AND NOT EXISTS(SELECT 1 FROM public.user_blocks b WHERE b.deleted_at IS NULL
@@ -69,6 +70,7 @@ pub(super) async fn join(
     let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.space_members WHERE space_id=$1 AND user_id=$2 AND deleted_at IS NULL)")
         .bind(space_id).bind(user).fetch_one(&mut *tx).await.map_err(database_error)?;
     if !member {
+        refuse_review_account(&mut tx, user).await?;
         // The same exclusions as invite links: an owner removal holds until a
         // new invitation is accepted, and a block keeps them out.
         let removed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM public.space_invitations WHERE space_id=$1 AND user_id=$2
