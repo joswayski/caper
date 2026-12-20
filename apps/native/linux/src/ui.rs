@@ -1384,6 +1384,7 @@ pub struct Ui {
     pub channel_title_menu_label: gtk::Label,
     pub status: gtk::Label,
     pub search_button: gtk::Button,
+    pub search_placeholder: gtk::Label,
     pub pins_button: gtk::Button,
     pub members_toggle: gtk::ToggleButton,
     pub members_panel: gtk::Box,
@@ -2002,10 +2003,7 @@ impl Ui {
         let search_button: gtk::Button = crate::app::named("GtkButton", "Search");
         let search_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         search_box.append(&images.icon_image(Icon::Search, "#b9bcbe", 15));
-        let search_placeholder = label(
-            "Search messages, photos, emoji\u{2026}",
-            &["muted", "header-search-placeholder"],
-        );
+        let search_placeholder = label("Search", &["muted", "header-search-placeholder"]);
         search_placeholder.set_hexpand(true);
         search_placeholder.set_xalign(0.0);
         search_placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -2552,6 +2550,7 @@ impl Ui {
             channel_title_menu_label,
             status,
             search_button,
+            search_placeholder,
             pins_button,
             members_toggle,
             members_panel,

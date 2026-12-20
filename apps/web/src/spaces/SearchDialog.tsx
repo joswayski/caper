@@ -551,6 +551,30 @@ function FilterChannelPicker({
   );
 }
 
+interface SearchAnchorStyle {
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+}
+
+function measureSearchAnchor(): SearchAnchorStyle | null {
+  if (typeof window === "undefined" || typeof document === "undefined") return null;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  if (vw <= 640) return null;
+  const trigger = document.querySelector<HTMLElement>(".channel-search-trigger");
+  if (!trigger) return null;
+  const rect = trigger.getBoundingClientRect();
+  if (rect.width < 120 || rect.height <= 0) return null;
+  const pad = 12;
+  const width = Math.min(Math.max(Math.round(rect.width + 24), 640), Math.min(760, vw - pad * 2));
+  const left = Math.round(Math.max(pad, Math.min(rect.left - 12, vw - width - pad)));
+  const top = Math.round(Math.max(4, rect.top - 10));
+  const maxHeight = Math.round(Math.min(Math.max(320, vh - top - 16), 760));
+  return { left, top, width, maxHeight };
+}
+
 export function SearchDialog({
   currentSpace,
   currentChannel,
@@ -569,12 +593,7 @@ export function SearchDialog({
   const hoverCloseTimerRef = useRef<number | null>(null);
   const listId = useId();
   const backdrop = useBackdropDismiss(onClose);
-  const [anchorStyle, setAnchorStyle] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    maxHeight: number;
-  } | null>(null);
+  const [anchorStyle, setAnchorStyle] = useState<SearchAnchorStyle | null>(measureSearchAnchor);
 
   // Default to global search across all spaces & DMs, with soft ranking bias
   // toward the current space/channel or DM. Optional 1-click pills can narrow.
@@ -661,31 +680,7 @@ export function SearchDialog({
     : 0;
 
   useLayoutEffect(() => {
-    const computeAnchor = () => {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      if (vw <= 640) {
-        setAnchorStyle(null);
-        return;
-      }
-      const trigger = document.querySelector<HTMLElement>(".channel-search-trigger");
-      if (!trigger) {
-        setAnchorStyle(null);
-        return;
-      }
-      const rect = trigger.getBoundingClientRect();
-      if (rect.width < 120 || rect.height <= 0) {
-        setAnchorStyle(null);
-        return;
-      }
-      const pad = 12;
-      const width = Math.min(Math.max(Math.round(rect.width + 24), 640), Math.min(760, vw - pad * 2));
-      const left = Math.round(Math.max(pad, Math.min(rect.left - 12, vw - width - pad)));
-      const top = Math.round(Math.max(4, rect.top - 10));
-      const maxHeight = Math.round(Math.min(Math.max(320, vh - top - 16), 760));
-      setAnchorStyle({ left, top, width, maxHeight });
-    };
-
+    const computeAnchor = () => setAnchorStyle(measureSearchAnchor());
     computeAnchor();
     window.addEventListener("resize", computeAnchor);
     const dialog = dialogRef.current!;

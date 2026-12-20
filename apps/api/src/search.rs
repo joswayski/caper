@@ -1239,6 +1239,7 @@ async fn query_turbopuffer(
         .collect()
         .await;
 
+    turbopuffer::prune_weak_semantic_hits(&mut merged);
     sort_hits(&mut merged, sort);
     Ok(merged)
 }
@@ -1499,6 +1500,7 @@ async fn query_postgres_fallback(
                 text,
                 created_at: created_at.timestamp_millis(),
                 score: 1.0 / (i as f64 + 1.0),
+                semantic_distance: None,
                 matched_by: if like_pattern.is_some() {
                     MatchSource::Keyword
                 } else {
@@ -2019,12 +2021,12 @@ fn apply_context_bias(
                 .as_deref()
                 .is_some_and(|sid| sid == pref_space)
         {
-            hit.score *= 1.25;
+            hit.score *= 1.12;
         }
         if let Some(pref_channel) = prefer_channel_id
             && ch.external_id == pref_channel
         {
-            hit.score *= 1.10;
+            hit.score *= 1.06;
         }
     }
 }
@@ -2294,6 +2296,7 @@ mod tests {
                 text: "other".into(),
                 created_at: 100,
                 score: 1.0,
+                semantic_distance: None,
                 matched_by: MatchSource::Keyword,
             },
             RawHit {
@@ -2305,6 +2308,7 @@ mod tests {
                 text: "local".into(),
                 created_at: 90,
                 score: 0.9,
+                semantic_distance: None,
                 matched_by: MatchSource::Keyword,
             },
         ];

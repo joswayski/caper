@@ -327,8 +327,16 @@ internal fun SearchDialog(
                     )
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
+                            val hintText = when {
+                                scope == SearchScope.SPACE && currentSpace != null ->
+                                    "Search ${currentSpace.name} — try from:(alice OR bob), -has:emoji"
+                                scope == SearchScope.DIRECT ->
+                                    "Search direct messages — words, photos, videos, voice notes, files"
+                                else ->
+                                    "Search everywhere — try from:, in:, has:video, OR, -exclude"
+                            }
                             Text(
-                                "Search everywhere — words, photos, emoji…",
+                                hintText,
                                 color = TextMuted,
                                 fontSize = 14.sp,
                                 maxLines = 1,
@@ -514,6 +522,17 @@ internal fun SearchDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        val scopeIcon = when (activePreset) {
+                            ScopePreset.CHANNEL -> R.drawable.lucide_hash
+                            ScopePreset.DIRECT, ScopePreset.CURRENT_DM -> R.drawable.lucide_message_circle
+                            else -> R.drawable.lucide_search
+                        }
+                        Icon(
+                            painterResource(scopeIcon),
+                            contentDescription = null,
+                            tint = if (activePreset != ScopePreset.ALL) TerracottaLight else TextMuted,
+                            modifier = Modifier.size(13.dp),
+                        )
                         Text(
                             scopeTriggerLabel,
                             color = if (activePreset != ScopePreset.ALL) TerracottaLight else Text,

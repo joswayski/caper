@@ -143,7 +143,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         searchIcon.translatesAutoresizingMaskIntoConstraints = false
 
         searchField.attributedPlaceholder = NSAttributedString(
-            string: "Search everywhere — words, photos, videos, emoji",
+            string: "Search everywhere — try from:, in:, has:video, OR, -exclude",
             attributes: [.foregroundColor: UIKitStyle.muted]
         )
         searchField.font = .systemFont(ofSize: 15)
@@ -360,9 +360,14 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
         return v
     }
 
-    private func configurePillButton(_ button: UIButton, title: String, active: Bool) {
+    private func configurePillButton(_ button: UIButton, title: String, active: Bool, symbol: String? = nil) {
         var config = UIButton.Configuration.plain()
         config.title = title
+        if let symbol {
+            let symConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+            config.image = UIImage(systemName: symbol, withConfiguration: symConfig)
+            config.imagePadding = 5
+        }
         config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -370,7 +375,7 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
             return out
         }
         button.configuration = config
-        button.tintColor = active ? UIKitStyle.terracottaBright : UIKitStyle.muted
+        button.tintColor = active ? UIKitStyle.terracottaBright : UIKitStyle.text
         button.backgroundColor = active ? UIKitStyle.terracotta.withAlphaComponent(0.18) : UIKitStyle.raised
         button.layer.cornerRadius = CaperTheme.Radius.item
         button.layer.borderWidth = 1
@@ -686,20 +691,44 @@ final class SearchViewController: UIViewController, UITextFieldDelegate, UITable
     }
 
     private func refreshChrome() {
-        let scopeTitle: String
-        switch activeScopePreset {
-        case .channel: scopeTitle = activeChannelName.map { "#\($0) ⌄" } ?? "Everywhere ⌄"
-        case .currentDm: scopeTitle = (activeDirect?.label ?? "DMs") + " ⌄"
-        case .space: scopeTitle = (activeSpaceName ?? "This space") + " ⌄"
-        case .direct: scopeTitle = "Direct messages ⌄"
-        case .all: scopeTitle = "Everywhere ⌄"
+        let placeholder: String
+        if scope == .space, let name = activeSpaceName, !name.isEmpty {
+            placeholder = "Search \(name) — try from:(alice OR bob), -has:emoji"
+        } else if scope == .direct {
+            placeholder = "Search direct messages — words, photos, videos, voice notes, files"
+        } else {
+            placeholder = "Search everywhere — try from:, in:, has:video, OR, -exclude"
         }
-        configurePillButton(scopeButton, title: scopeTitle, active: activeScopePreset != .all)
+        searchField.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIKitStyle.muted]
+        )
+
+        let scopeTitle: String
+        let scopeSymbol: String
+        switch activeScopePreset {
+        case .channel:
+            scopeTitle = activeChannelName.map { "#\($0) ⌄" } ?? "Everywhere ⌄"
+            scopeSymbol = "number"
+        case .currentDm:
+            scopeTitle = (activeDirect?.label ?? "DMs") + " ⌄"
+            scopeSymbol = "bubble.left.and.bubble.right"
+        case .space:
+            scopeTitle = (activeSpaceName ?? "This space") + " ⌄"
+            scopeSymbol = "magnifyingglass"
+        case .direct:
+            scopeTitle = "Direct messages ⌄"
+            scopeSymbol = "bubble.left.and.bubble.right"
+        case .all:
+            scopeTitle = "Everywhere ⌄"
+            scopeSymbol = "globe"
+        }
+        configurePillButton(scopeButton, title: scopeTitle, active: activeScopePreset != .all, symbol: scopeSymbol)
         scopeButton.menu = buildScopeMenu()
 
         let count = filters.activeCount
         let fTitle = count > 0 ? "Filters (\(count))" : "Filters"
-        configurePillButton(filtersButton, title: fTitle, active: filtersOpen || count > 0)
+        configurePillButton(filtersButton, title: fTitle, active: filtersOpen || count > 0, symbol: "slider.horizontal.3")
 
         activeChipsStack.arrangedSubviews.forEach { activeChipsStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         let showChips = count > 0 && !filtersOpen

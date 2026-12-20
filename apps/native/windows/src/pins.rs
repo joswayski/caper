@@ -573,9 +573,9 @@ impl App {
         };
         let avail = right - title_right;
         if avail >= 140.0 {
-            Some((title_right, (HEADER_H - 30.0) / 2.0, avail, 30.0))
-        } else if right - 28.0 >= lx + 40.0 {
-            Some((right - 28.0, (HEADER_H - 28.0) / 2.0, 28.0, 28.0))
+            Some((title_right, (HEADER_H - 34.0) / 2.0, avail, 34.0))
+        } else if right - 34.0 >= lx + 40.0 {
+            Some((right - 34.0, (HEADER_H - 34.0) / 2.0, 34.0, 34.0))
         } else {
             None
         }

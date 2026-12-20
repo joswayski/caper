@@ -1421,7 +1421,7 @@
   color: var(--text);
 }
 
-.channel-search-trigger[aria-expanded="true"] {
+:root:has(.search-dialog[data-anchored="true"][open]) .channel-search-trigger {
   opacity: 0;
   pointer-events: none;
 }

@@ -82,15 +82,28 @@ import QuartzCore
         self.view.needsLayout = true
         self.view.layoutSubtreeIfNeeded()
     }
+    private let headerDivider = NativeView(NativeStyle.border)
+    private lazy var searchShortcutBadge: NSTextField = {
+        let kbd = PassthroughLabel(labelWithString: "⌘F")
+        kbd.font = NativeStyle.font(11.5)
+        kbd.textColor = NativeStyle.muted
+        kbd.alignment = .center
+        kbd.wantsLayer = true
+        kbd.layer?.cornerRadius = CaperTheme.Radius.small
+        kbd.layer?.backgroundColor = NativeStyle.raised.cgColor
+        kbd.layer?.borderWidth = 1
+        kbd.layer?.borderColor = NativeStyle.border.cgColor
+        return kbd
+    }()
     private lazy var searchButton: NativeButton = {
-        let button = NativeButton("Search messages, photos, emoji…") { [weak self] in
+        let button = NativeButton("Search") { [weak self] in
             self?.toggleSearch()
         }
         button.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
         button.imagePosition = .imageLeading
         button.alignment = .left
-        button.font = NativeStyle.font(13)
-        button.contentInset(10, trailing: 10)
+        button.font = NativeStyle.font(13.5)
+        button.contentInset(12, trailing: 44)
         button.mutesAtRest = true
         button.contentTintColor = NativeStyle.muted
         button.setAccessibilityLabel("Search")
@@ -98,6 +111,7 @@ import QuartzCore
         button.layer?.backgroundColor = NativeStyle.composer.cgColor
         button.layer?.borderWidth = 1
         button.layer?.borderColor = NativeStyle.border.cgColor
+        button.addSubview(searchShortcutBadge)
         return button
     }()
     private var searchBackdrop: NSButton?
@@ -336,7 +350,7 @@ import QuartzCore
         if inThread { view.addSubview(stage) }
         else { [navigation, stage, members, threadDivider, membersResize, sidebarResize].forEach { view.addSubview($0) } }
         if inThread { view.setAccessibilityIdentifier("thread-pane") }
-        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, unreadBanner, header, headerMenuButton, browse, searchButton, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
+        [timeline, emptyState, backdrop, typingBackdrop, jumpToLatest, unreadBanner, headerDivider, header, headerMenuButton, browse, searchButton, callButton, pinsButton, membersToggle, closeVisit, groupSettings, back, threadSubButton, broadcast, typingDots, status, retry, editRejected, attachmentScroll, composerField, attach, composerScroll, emoji, gif, voiceComposer.button, voiceComposer.bar, send, counter, join, directBar, suggestions, formatToolbar].forEach { stage.addSubview($0) }
         stage.addSubview(schedule, positioned: .below, relativeTo: send)
         stage.addSubview(scheduledBar, positioned: .below, relativeTo: suggestions)
         stage.addSubview(scheduledList, positioned: .below, relativeTo: suggestions)
@@ -918,29 +932,49 @@ import QuartzCore
         let cappedTitle = min(max(60, titleNatural), max(60, maxHeaderWithoutSearch * 0.42))
         let wideAvail = (searchAnchorX - 10) - (headerLeft + cappedTitle + 16)
         let headerAvailable: CGFloat
+        headerDivider.frame = NSRect(x: 0, y: 47, width: center, height: 1)
+        let searchLabel: String = {
+            if model.selectedDirectMessageID != nil { return "Search direct messages" }
+            if let name = model.detail?.space.name, !name.isEmpty { return "Search \(name)" }
+            return "Search"
+        }()
         if searchButton.isHidden {
             headerAvailable = maxHeaderWithoutSearch
             searchButton.frame = .zero
+            searchShortcutBadge.isHidden = true
         } else if wideAvail >= 140 {
             let searchLeft = headerLeft + cappedTitle + 16
             let searchWidth = max(140, (searchAnchorX - 10) - searchLeft)
             headerAvailable = cappedTitle
-            searchButton.title = searchWidth >= 260 ? "Search messages, photos, emoji…" : "Search…"
+            let showBadge = searchWidth >= 210
+            searchButton.title = searchWidth >= 200 ? searchLabel : "Search"
+            searchButton.contentInset(12, trailing: showBadge ? 44 : 12)
             searchButton.imagePosition = .imageLeading
             searchButton.alignment = .left
             searchButton.layer?.backgroundColor = NativeStyle.composer.cgColor
             searchButton.layer?.borderWidth = 1
             searchButton.layer?.borderColor = NativeStyle.border.cgColor
-            searchButton.frame = NSRect(x: searchLeft, y: 9, width: searchWidth, height: 30)
+            searchButton.frame = NSRect(x: searchLeft, y: 7, width: searchWidth, height: 34)
+            searchShortcutBadge.isHidden = !showBadge
+            if showBadge {
+                let badgeW: CGFloat = 28
+                let badgeH: CGFloat = 20
+                searchShortcutBadge.frame = NSRect(x: searchWidth - badgeW - 8, y: (34 - badgeH) / 2, width: badgeW, height: badgeH)
+                searchShortcutBadge.layer?.backgroundColor = NativeStyle.raised.cgColor
+                searchShortcutBadge.layer?.borderColor = NativeStyle.border.cgColor
+                searchShortcutBadge.textColor = NativeStyle.muted
+            }
         } else {
-            let searchWidth: CGFloat = 32
+            let searchWidth: CGFloat = 34
             headerAvailable = max(0, maxHeaderWithoutSearch - (searchWidth + 8))
             searchButton.title = ""
+            searchButton.contentInset(0, trailing: 0)
             searchButton.imagePosition = .imageOnly
             searchButton.alignment = .center
             searchButton.layer?.backgroundColor = NSColor.clear.cgColor
             searchButton.layer?.borderWidth = 0
-            searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 8, width: searchWidth, height: 32)
+            searchButton.frame = NSRect(x: searchAnchorX - 8 - searchWidth, y: 7, width: searchWidth, height: 34)
+            searchShortcutBadge.isHidden = true
         }
         searchButton.alphaValue = searchController == nil ? 1 : 0
         if let backdrop = searchBackdrop, let panel = searchController?.view {
@@ -2130,15 +2164,15 @@ import QuartzCore
         let x: CGFloat
         let y: CGFloat
         if anchor.width >= 120 {
-            width = min(max(anchor.width + 24, 660), min(760, bounds.width - pad * 2))
+            width = min(max(anchor.width + 24, 640), min(760, bounds.width - pad * 2))
             x = max(pad, min(anchor.minX - 12, bounds.width - width - pad))
-            y = max(4, anchor.minY - 6)
+            y = max(4, anchor.minY - 10)
         } else {
             width = min(720, bounds.width - pad * 2)
             x = max(pad, (bounds.width - width) / 2)
             y = 14
         }
-        let maxH = max(320, min(bounds.height - y - 16, 620))
+        let maxH = max(320, min(bounds.height - y - 16, 760))
         panel.frame = NSRect(x: round(x), y: round(y), width: round(width), height: round(maxH))
     }
     func toggleShortcutHelp() { dialogs.toggleShortcutHelp(in: presentationParent) }
@@ -2747,4 +2781,8 @@ private final class AppKitTypingDots: NSView {
         setAccessibilityValue(isActive ? 1 : 0)
         needsDisplay = true
     }
+}
+
+private final class PassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

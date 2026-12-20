@@ -686,8 +686,8 @@ button.dm-title-button:hover {
 }
 
 button.header-search-bar {
-  min-height: 30px;
-  padding: 0 10px;
+  min-height: 34px;
+  padding: 0 12px;
   border-radius: 10px;
   background: @caper_surface_composer;
   border: 1px solid @caper_border;
@@ -699,12 +699,16 @@ button.header-search-bar:hover {
 }
 
 .header-search-placeholder {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
 .header-search-kbd {
   font-size: 11px;
-  opacity: 0.7;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid @caper_border;
+  background: @caper_surface_raised;
+  color: @caper_text_muted;
 }
 
 .search-hit-author {

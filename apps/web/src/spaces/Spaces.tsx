@@ -5769,6 +5769,13 @@ export default function Spaces({
   const prefetchSearchStable = useCallback(() => {
     void loadSearchDialog().catch(() => undefined);
   }, []);
+  useEffect(() => {
+    if (!account) return;
+    const timer = window.setTimeout(() => {
+      void loadSearchDialog().catch(() => undefined);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [account]);
   const openGroupSettingsStable = useCallback(() => chatBridgeRef.current.openGroupSettings(), []);
   const toggleNavigationStable = useCallback(() => setNavigationOpen((open) => !open), []);
   const onVisitSentStable = useCallback(() => chatBridgeRef.current.onVisitSent(), []);

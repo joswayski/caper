@@ -8541,6 +8541,19 @@ impl App {
         ui.channel_title.set_visible(!dm_menu);
         ui.channel_title_menu_label.set_label(&header_title);
         ui.channel_title_button.set_visible(dm_menu);
+        let search_hint = if direct {
+            "Search direct messages".to_string()
+        } else if let Some(space) = state
+            .detail
+            .as_ref()
+            .map(|d| d.space.name.trim())
+            .filter(|n| !n.is_empty())
+        {
+            format!("Search {space}")
+        } else {
+            "Search".to_string()
+        };
+        ui.search_placeholder.set_label(&search_hint);
         // As desktop: a live connection says nothing; only its absence shows.
         ui.status.set_label(if state.status == "Live" {
             ""

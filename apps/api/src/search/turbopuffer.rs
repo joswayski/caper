@@ -18,14 +18,20 @@ const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 ///
 /// Cross-modal text-to-image embeddings naturally have larger cosine distances
 /// than text-to-text embeddings, so visual attachments get a wider window
-/// (`0.62`, similarity >= 0.38) while text messages require a tighter match
-/// (`0.34`, similarity >= 0.66) to avoid pulling in unrelated short chat
-/// messages like "Based" or "lol".
+/// (`0.55`, similarity >= 0.45) and emoji reactions require a comparable visual
+/// fit (`0.54`, similarity >= 0.46; shortcode names still always match via BM25),
+/// while text messages require a tighter match (`0.34`, similarity >= 0.66) to
+/// avoid pulling in unrelated short chat messages like "Based" or "lol".
 pub(crate) const MAX_TEXT_SEMANTIC_DISTANCE: f64 = 0.34;
 pub(crate) const MAX_SHORT_TEXT_SEMANTIC_DISTANCE: f64 = 0.26;
-pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.62;
-pub(crate) const MAX_DEMO_VISUAL_SEMANTIC_DISTANCE: f64 = 0.68;
-pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.68;
+pub(crate) const MAX_VISUAL_SEMANTIC_DISTANCE: f64 = 0.55;
+pub(crate) const MAX_DEMO_VISUAL_SEMANTIC_DISTANCE: f64 = 0.60;
+pub(crate) const MAX_EMOJI_SEMANTIC_DISTANCE: f64 = 0.54;
+/// Maximum cosine distance gap allowed below the best semantic visual/emoji or
+/// text hit across all searched namespaces before a semantic-only hit is
+/// pruned as noise.
+pub(crate) const VISUAL_SEMANTIC_TOP_MARGIN: f64 = 0.09;
+pub(crate) const TEXT_SEMANTIC_TOP_MARGIN: f64 = 0.08;
 
 /// Returns true when a `doc_kind = "message"` row's text is just a bare media
 /// filename (e.g. `IMG_6517.webp`, `Screenshot 2026-10-12.png`, `video.mp4`).
@@ -145,6 +151,7 @@ pub(crate) struct RawHit {
     pub text: String,
     pub created_at: i64,
     pub score: f64,
+    pub semantic_distance: Option<f64>,
     pub matched_by: MatchSource,
 }
 
@@ -827,6 +834,9 @@ fn dedupe_single(rows: Vec<QueryRow>, source: MatchSource) -> Vec<RawHit> {
             MatchSource::Keyword => row.dist.unwrap_or_else(|| 1.0 / (idx as f64 + 1.0)),
             MatchSource::Filter | MatchSource::Hybrid => 1.0 / (idx as f64 + 1.0),
         };
+        let semantic_distance = (source == MatchSource::Semantic)
+            .then_some(row.dist)
+            .flatten();
         let hit = RawHit {
             message_id,
             channel_id: row.channel_id.unwrap_or_default(),
@@ -836,6 +846,7 @@ fn dedupe_single(rows: Vec<QueryRow>, source: MatchSource) -> Vec<RawHit> {
             text: row.text.unwrap_or_default(),
             created_at: row.created_at.unwrap_or_default(),
             score,
+            semantic_distance,
             matched_by: source,
         };
         best.entry(message_id)
@@ -955,6 +966,7 @@ fn fuse_hybrid(query: &str, bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Ve
                 text: row_text.to_owned(),
                 created_at: row.created_at.unwrap_or_default(),
                 score: rrf,
+                semantic_distance: None,
                 matched_by: MatchSource::Keyword,
             },
         );
@@ -977,17 +989,27 @@ fn fuse_hybrid(query: &str, bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Ve
             continue;
         }
         seen_ann.insert(message_id, rank);
-        // Scale ANN weight smoothly with cosine margin (0.65..1.50): exact phrase
-        // matches (1.69) stay #1, while strong photo/video hits easily outrank
-        // weak 1-word BM25 coincidences (0.10..0.44).
-        let margin = ((max_dist - dist) / max_dist).clamp(0.0, 0.85);
-        let rrf = (ANN_WEIGHT * (0.65 + margin)) / (K + rank as f64 + 1.0);
+        // Scale ANN weight steeply with global cosine margin (0.20..1.50) and
+        // keep per-namespace rank decay gentle so cross-space merging compares
+        // actual semantic fit rather than letting a weak rank-0 hit in an
+        // unrelated space compete with genuine hits.
+        let margin = if max_dist > 0.0 {
+            ((max_dist - dist) / max_dist).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let rrf = (ANN_WEIGHT * (0.20 + 1.30 * margin)) / (K + 1.0 + (rank as f64) * 0.25);
         let row_kind = row.doc_kind.clone().unwrap_or_else(|| "message".into());
         by_message
             .entry(message_id)
             .and_modify(|existing| {
                 existing.score += rrf;
                 existing.matched_by = MatchSource::Hybrid;
+                existing.semantic_distance = Some(
+                    existing
+                        .semantic_distance
+                        .map_or(dist, |prev| prev.min(dist)),
+                );
                 // Prefer surfacing a specific image/video/document match if the
                 // semantic leg matched a visual attachment.
                 if existing.asset_id.is_none() && row.asset_id.is_some() {
@@ -1005,11 +1027,13 @@ fn fuse_hybrid(query: &str, bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Ve
                 text: row.text.clone().unwrap_or_default(),
                 created_at: row.created_at.unwrap_or_default(),
                 score: rrf,
+                semantic_distance: Some(dist),
                 matched_by: MatchSource::Semantic,
             });
     }
 
     let mut out: Vec<RawHit> = by_message.into_values().collect();
+    prune_weak_semantic_hits(&mut out);
     out.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -1017,6 +1041,45 @@ fn fuse_hybrid(query: &str, bm25_rows: &[QueryRow], ann_rows: &[QueryRow]) -> Ve
             .then_with(|| b.message_id.cmp(&a.message_id))
     });
     out
+}
+
+fn is_visual_doc_kind(doc_kind: &str) -> bool {
+    matches!(doc_kind, "image" | "video" | "embed_image" | "emoji")
+}
+
+/// Drops semantic-only hits whose cosine distance trails far behind the best
+/// semantic hit in the same modality across all searched namespaces.
+/// Keyword, hybrid, and filter hits are never pruned.
+pub(crate) fn prune_weak_semantic_hits(hits: &mut Vec<RawHit>) {
+    let mut best_visual: Option<f64> = None;
+    let mut best_text: Option<f64> = None;
+    for hit in hits.iter() {
+        let Some(dist) = hit.semantic_distance else {
+            continue;
+        };
+        if !matches!(hit.matched_by, MatchSource::Semantic | MatchSource::Hybrid) {
+            continue;
+        }
+        if is_visual_doc_kind(&hit.doc_kind) {
+            best_visual = Some(best_visual.map_or(dist, |b| b.min(dist)));
+        } else {
+            best_text = Some(best_text.map_or(dist, |b| b.min(dist)));
+        }
+    }
+
+    hits.retain(|hit| {
+        if hit.matched_by != MatchSource::Semantic {
+            return true;
+        }
+        let Some(dist) = hit.semantic_distance else {
+            return true;
+        };
+        if is_visual_doc_kind(&hit.doc_kind) {
+            best_visual.is_none_or(|best| dist <= best + VISUAL_SEMANTIC_TOP_MARGIN)
+        } else {
+            best_text.is_none_or(|best| dist <= best + TEXT_SEMANTIC_TOP_MARGIN)
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1267,5 +1330,98 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, 88);
         assert_eq!(hits[0].doc_kind, "image");
+    }
+
+    #[test]
+    fn cross_namespace_pruning_drops_weak_visual_and_emoji_noise() {
+        // Space 1 has a strong visual match ("screaming" meme at dist = 0.43)
+        // plus a second close visual hit (dist = 0.49).
+        let space1 = fuse_hybrid(
+            "screaming",
+            &[],
+            &[
+                QueryRow {
+                    dist: Some(0.43),
+                    message_id: Some(1),
+                    channel_id: Some(10),
+                    doc_kind: Some("image".into()),
+                    asset_id: Some("ast_dario".into()),
+                    chunk_index: None,
+                    text: Some("IMG_9066.avif".into()),
+                    created_at: Some(100),
+                },
+                QueryRow {
+                    dist: Some(0.49),
+                    message_id: Some(2),
+                    channel_id: Some(10),
+                    doc_kind: Some("image".into()),
+                    asset_id: Some("ast_scream2".into()),
+                    chunk_index: None,
+                    text: Some("scream.jpg".into()),
+                    created_at: Some(101),
+                },
+            ],
+        );
+        // Space 2 has an unrelated custom emoji (dist = 0.62, rejected outright)
+        // and a borderline unrelated screenshot (dist = 0.54, passes 0.55 alone
+        // but trails > 0.09 behind Space 1's 0.43 match).
+        let space2 = fuse_hybrid(
+            "screaming",
+            &[],
+            &[
+                QueryRow {
+                    dist: Some(0.62),
+                    message_id: Some(3),
+                    channel_id: Some(20),
+                    doc_kind: Some("emoji".into()),
+                    asset_id: Some("ast_google".into()),
+                    chunk_index: None,
+                    text: Some(":google:".into()),
+                    created_at: Some(200),
+                },
+                QueryRow {
+                    dist: Some(0.54),
+                    message_id: Some(4),
+                    channel_id: Some(20),
+                    doc_kind: Some("image".into()),
+                    asset_id: Some("ast_terminal".into()),
+                    chunk_index: None,
+                    text: Some("image.webp".into()),
+                    created_at: Some(201),
+                },
+            ],
+        );
+        // Space 2's unrelated emoji at 0.62 was already dropped by MAX_EMOJI_SEMANTIC_DISTANCE.
+        assert_eq!(space2.len(), 1);
+        assert_eq!(space2[0].message_id, 4);
+
+        // Space 3 has a genuine keyword match that must never be pruned.
+        let space3 = fuse_hybrid(
+            "screaming",
+            &[QueryRow {
+                dist: Some(5.0),
+                message_id: Some(5),
+                channel_id: Some(30),
+                doc_kind: Some("message".into()),
+                asset_id: None,
+                chunk_index: None,
+                text: Some("stop screaming please".into()),
+                created_at: Some(300),
+            }],
+            &[],
+        );
+
+        let mut merged = Vec::new();
+        merged.extend(space1);
+        merged.extend(space2);
+        merged.extend(space3);
+        prune_weak_semantic_hits(&mut merged);
+
+        let ids: Vec<i64> = merged.iter().map(|h| h.message_id).collect();
+        assert!(ids.contains(&1));
+        assert!(ids.contains(&2));
+        assert!(ids.contains(&5));
+        assert!(!ids.contains(&3));
+        assert!(!ids.contains(&4));
     }
 }

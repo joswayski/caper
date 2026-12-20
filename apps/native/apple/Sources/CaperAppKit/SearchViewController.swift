@@ -35,11 +35,12 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     private let searchBox = NSView()
     private let searchField = NSTextField()
     private let clearQueryButton = NSButton()
-    private let filtersButton = NSButton()
+    private let filtersButton = SearchChromeButton()
     private let closeButton = NSButton()
 
-    private let scopeButton = NSButton()
-    private let sortControl = NSSegmentedControl()
+    private let scopeButton = SearchChromeButton()
+    private let sortContainer = NSView()
+    private var sortButtons: [(SearchSort, NSButton)] = []
 
     private let didYouMeanBar = NSView()
     private let didYouMeanButton = NSButton()
@@ -65,6 +66,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     private let typeaheadStack = NSStackView()
 
     private let emptyScroll = NSScrollView()
+    private let emptyDocument = NativeView(.clear)
     private let emptyStack = NSStackView()
     private let historySection = NSStackView()
     private let historyListStack = NSStackView()
@@ -163,7 +165,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         searchField.focusRingType = .none
         searchField.font = NativeStyle.font(14)
         searchField.textColor = NativeStyle.text
-        searchField.placeholderString = "Search everywhere — words, photos, videos, voice notes, files, emoji"
+        searchField.placeholderString = "Search everywhere — try from:, in:, has:video, OR, -exclude"
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
 
@@ -177,16 +179,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
 
         [searchIcon, searchField, clearQueryButton].forEach(searchBox.addSubview)
 
-        filtersButton.isBordered = false
-        filtersButton.wantsLayer = true
-        filtersButton.layer?.cornerRadius = CaperTheme.Radius.control
-        filtersButton.layer?.borderWidth = 1
-        filtersButton.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
-        filtersButton.imagePosition = .imageLeading
-        filtersButton.title = " Filters"
-        filtersButton.font = NativeStyle.font(13, bold: false)
-        filtersButton.target = self
-        filtersButton.action = #selector(toggleFiltersPanel)
+        filtersButton.onTap = { [weak self] in self?.toggleFiltersPanel() }
         filtersButton.translatesAutoresizingMaskIntoConstraints = false
 
         closeButton.isBordered = false
@@ -204,7 +197,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             headerBar.heightAnchor.constraint(equalToConstant: 58),
             searchBox.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
             searchBox.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            searchBox.heightAnchor.constraint(equalToConstant: 36),
+            searchBox.heightAnchor.constraint(equalToConstant: 38),
             searchBox.trailingAnchor.constraint(equalTo: filtersButton.leadingAnchor, constant: -8),
 
             searchIcon.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor, constant: 10),
@@ -222,14 +215,13 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             clearQueryButton.heightAnchor.constraint(equalToConstant: 20),
 
             filtersButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            filtersButton.heightAnchor.constraint(equalToConstant: 36),
-            filtersButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -6),
-            filtersButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 90),
+            filtersButton.heightAnchor.constraint(equalToConstant: 38),
+            filtersButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
 
             closeButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -10),
             closeButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 28),
-            closeButton.heightAnchor.constraint(equalToConstant: 28),
+            closeButton.widthAnchor.constraint(equalToConstant: 30),
+            closeButton.heightAnchor.constraint(equalToConstant: 30),
 
             headerHairline.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
             headerHairline.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
@@ -270,39 +262,64 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             dymHairline.bottomAnchor.constraint(equalTo: didYouMeanBar.bottomAnchor),
         ])
 
-        // 2. Controls row: Scope dropdown button + segmented Sort
+        // 2. Controls row: Scope dropdown button + custom neutral segmented Sort
         let controlsBar = NSView()
+        controlsBar.wantsLayer = true
+        controlsBar.layer?.backgroundColor = NativeStyle.surface.cgColor
         controlsBar.translatesAutoresizingMaskIntoConstraints = false
 
-        scopeButton.isBordered = false
-        scopeButton.wantsLayer = true
-        scopeButton.layer?.cornerRadius = CaperTheme.Radius.control
-        scopeButton.layer?.borderWidth = 1
-        scopeButton.font = NativeStyle.font(12.5, bold: false)
-        scopeButton.target = self
-        scopeButton.action = #selector(showScopeMenu(_:))
+        scopeButton.onTap = { [weak self] in
+            guard let self else { return }
+            self.showScopeMenu(self.scopeButton)
+        }
         scopeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        sortControl.segmentCount = 3
-        sortControl.setLabel("Relevant", forSegment: 0)
-        sortControl.setLabel("Newest", forSegment: 1)
-        sortControl.setLabel("Oldest", forSegment: 2)
-        sortControl.selectedSegment = 1
-        sortControl.target = self
-        sortControl.action = #selector(sortChanged(_:))
-        sortControl.translatesAutoresizingMaskIntoConstraints = false
+        sortContainer.wantsLayer = true
+        sortContainer.layer?.backgroundColor = NativeStyle.sidebar.cgColor
+        sortContainer.layer?.cornerRadius = CaperTheme.Radius.control
+        sortContainer.layer?.borderWidth = 1
+        sortContainer.layer?.borderColor = NativeStyle.border.cgColor
+        sortContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        let sortStack = NSStackView()
+        sortStack.orientation = .horizontal
+        sortStack.alignment = .centerY
+        sortStack.spacing = 2
+        sortStack.translatesAutoresizingMaskIntoConstraints = false
+        sortContainer.addSubview(sortStack)
+        NSLayoutConstraint.activate([
+            sortStack.topAnchor.constraint(equalTo: sortContainer.topAnchor, constant: 2),
+            sortStack.bottomAnchor.constraint(equalTo: sortContainer.bottomAnchor, constant: -2),
+            sortStack.leadingAnchor.constraint(equalTo: sortContainer.leadingAnchor, constant: 2),
+            sortStack.trailingAnchor.constraint(equalTo: sortContainer.trailingAnchor, constant: -2),
+        ])
+
+        sortButtons = []
+        for (idx, item) in [(SearchSort.relevant, "Relevant"), (.newest, "Newest"), (.oldest, "Oldest")].enumerated() {
+            let btn = NSButton(title: item.1, target: self, action: #selector(sortSegmentClicked(_:)))
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = CaperTheme.Radius.item
+            btn.tag = idx
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            sortStack.addArrangedSubview(btn)
+            sortButtons.append((item.0, btn))
+        }
+        syncSortButtons(active: .newest)
 
         let controlsHairline = makeHairline()
-        [scopeButton, sortControl, controlsHairline].forEach(controlsBar.addSubview)
+        [scopeButton, sortContainer, controlsHairline].forEach(controlsBar.addSubview)
 
         NSLayoutConstraint.activate([
             controlsBar.heightAnchor.constraint(equalToConstant: 46),
-            scopeButton.leadingAnchor.constraint(equalTo: controlsBar.leadingAnchor, constant: 12),
+            scopeButton.leadingAnchor.constraint(equalTo: controlsBar.leadingAnchor, constant: 14),
             scopeButton.centerYAnchor.constraint(equalTo: controlsBar.centerYAnchor),
             scopeButton.heightAnchor.constraint(equalToConstant: 30),
 
-            sortControl.trailingAnchor.constraint(equalTo: controlsBar.trailingAnchor, constant: -12),
-            sortControl.centerYAnchor.constraint(equalTo: controlsBar.centerYAnchor),
+            sortContainer.trailingAnchor.constraint(equalTo: controlsBar.trailingAnchor, constant: -14),
+            sortContainer.centerYAnchor.constraint(equalTo: controlsBar.centerYAnchor),
+            sortContainer.heightAnchor.constraint(equalToConstant: 30),
 
             controlsHairline.leadingAnchor.constraint(equalTo: controlsBar.leadingAnchor),
             controlsHairline.trailingAnchor.constraint(equalTo: controlsBar.trailingAnchor),
@@ -401,11 +418,14 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         leftHint.font = NativeStyle.font(11.5)
         leftHint.textColor = NativeStyle.muted
         leftHint.translatesAutoresizingMaskIntoConstraints = false
-        let rightHint = NSTextField(labelWithString: "Type from:, in:, mentions:, has: for suggestions")
-        rightHint.font = NativeStyle.font(11.5)
-        rightHint.textColor = NativeStyle.muted
-        rightHint.translatesAutoresizingMaskIntoConstraints = false
-        [footerHairline, leftHint, rightHint].forEach(footerBar.addSubview)
+        let guideButton = NSButton(title: "CaperQL guide", target: self, action: #selector(openSearchDocs))
+        guideButton.isBordered = false
+        guideButton.attributedTitle = NSAttributedString(
+            string: "CaperQL guide",
+            attributes: [.font: NativeStyle.font(11.5), .foregroundColor: NativeStyle.muted]
+        )
+        guideButton.translatesAutoresizingMaskIntoConstraints = false
+        [footerHairline, leftHint, guideButton].forEach(footerBar.addSubview)
         NSLayoutConstraint.activate([
             footerBar.heightAnchor.constraint(equalToConstant: 32),
             footerHairline.topAnchor.constraint(equalTo: footerBar.topAnchor),
@@ -413,8 +433,8 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
             footerHairline.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
             leftHint.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 14),
             leftHint.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
-            rightHint.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -14),
-            rightHint.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            guideButton.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -14),
+            guideButton.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
         ])
 
         [headerBar, didYouMeanBar, controlsBar, activeChipsContainer, filtersPanel, emptyScroll, resultsContainer, footerBar].forEach {
@@ -667,6 +687,8 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         emptyScroll.hasVerticalScroller = true
         emptyScroll.translatesAutoresizingMaskIntoConstraints = false
 
+        emptyDocument.translatesAutoresizingMaskIntoConstraints = false
+
         emptyStack.orientation = .vertical
         emptyStack.alignment = .centerX
         emptyStack.spacing = 12
@@ -675,23 +697,29 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
 
         historySection.orientation = .vertical
         historySection.alignment = .leading
-        historySection.spacing = 4
+        historySection.spacing = 6
         historySection.isHidden = true
         let histHeadLabel = NativeStyle.label("Recent searches", size: 12, bold: true)
         histHeadLabel.textColor = NativeStyle.muted
         let histClearBtn = NSButton(title: "Clear", target: self, action: #selector(clearAllHistory))
         histClearBtn.isBordered = false
-        histClearBtn.font = NativeStyle.font(12)
-        histClearBtn.contentTintColor = NativeStyle.muted
+        histClearBtn.attributedTitle = NSAttributedString(
+            string: "Clear",
+            attributes: [.font: NativeStyle.font(12), .foregroundColor: NativeStyle.muted]
+        )
         let histHead = NSStackView(views: [histHeadLabel, NSView(), histClearBtn])
         histHead.orientation = .horizontal
+        histHead.alignment = .centerY
         historyListStack.orientation = .vertical
         historyListStack.alignment = .leading
         historyListStack.spacing = 2
+        let historyDivider = makeHairline()
         historySection.addArrangedSubview(histHead)
         historySection.addArrangedSubview(historyListStack)
-        historySection.addArrangedSubview(makeHairline())
+        historySection.addArrangedSubview(historyDivider)
+        historySection.setCustomSpacing(10, after: historyListStack)
         emptyStack.addArrangedSubview(historySection)
+        emptyStack.setCustomSpacing(18, after: historySection)
 
         let title = NativeStyle.label("Search messages, photos, videos, voice notes, and emoji", size: 14, bold: true)
         let sub = NSTextField(labelWithString: "Try a phrase, describe a photo or emoji (like “red car”), or type a filter:")
@@ -716,12 +744,18 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         emptyStack.addArrangedSubview(sub)
         emptyStack.addArrangedSubview(tipsRow)
 
-        emptyScroll.documentView = emptyStack
+        emptyDocument.addSubview(emptyStack)
+        emptyScroll.documentView = emptyDocument
         NSLayoutConstraint.activate([
-            emptyStack.widthAnchor.constraint(equalTo: emptyScroll.widthAnchor),
+            emptyDocument.widthAnchor.constraint(equalTo: emptyScroll.contentView.widthAnchor),
+            emptyStack.topAnchor.constraint(equalTo: emptyDocument.topAnchor),
+            emptyStack.bottomAnchor.constraint(equalTo: emptyDocument.bottomAnchor),
+            emptyStack.leadingAnchor.constraint(equalTo: emptyDocument.leadingAnchor),
+            emptyStack.trailingAnchor.constraint(equalTo: emptyDocument.trailingAnchor),
             historySection.widthAnchor.constraint(equalTo: emptyStack.widthAnchor, constant: -32),
             histHead.widthAnchor.constraint(equalTo: historySection.widthAnchor),
             historyListStack.widthAnchor.constraint(equalTo: historySection.widthAnchor),
+            historyDivider.widthAnchor.constraint(equalTo: historySection.widthAnchor),
         ])
     }
 
@@ -743,30 +777,61 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         }
     }
 
+    private var scopeTriggerSymbol: String {
+        switch activeScopePreset {
+        case .channel: return "number"
+        case .currentDm, .direct: return "bubble.left.and.bubble.right"
+        case .space: return "magnifyingglass"
+        case .all: return "globe"
+        }
+    }
+
+    private func syncSortButtons(active: SearchSort) {
+        for (mode, btn) in sortButtons {
+            let selected = mode == active
+            btn.layer?.backgroundColor = (selected ? NativeStyle.raised : NSColor.clear).cgColor
+            btn.attributedTitle = NSAttributedString(
+                string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
+                attributes: [
+                    .font: NativeStyle.font(12.5, bold: selected),
+                    .foregroundColor: selected ? NativeStyle.text : NativeStyle.muted,
+                ]
+            )
+        }
+    }
+
     private func refreshChrome() {
+        if scope == .space, let name = activeSpaceName, !name.isEmpty {
+            searchField.placeholderString = "Search \(name) — try from:(alice OR bob), -has:emoji"
+        } else if scope == .direct {
+            searchField.placeholderString = "Search direct messages — words, photos, videos, voice notes, files"
+        } else {
+            searchField.placeholderString = "Search everywhere — try from:, in:, has:video, OR, -exclude"
+        }
+
         let narrowed = activeScopePreset != .all
-        scopeButton.layer?.backgroundColor = (narrowed ? CaperThemeStore.accentSurfaceColor : NativeStyle.sidebar).cgColor
-        scopeButton.layer?.borderColor = (narrowed ? NativeStyle.accent : NativeStyle.border).cgColor
-        scopeButton.attributedTitle = NSAttributedString(
-            string: "  \(scopeTriggerLabel) ⌄  ",
-            attributes: [
-                .font: NativeStyle.font(12.5, bold: false),
-                .foregroundColor: narrowed ? NativeStyle.accentBright : NativeStyle.text,
-            ]
+        scopeButton.configure(
+            title: scopeTriggerLabel,
+            leadingSymbol: scopeTriggerSymbol,
+            trailingSymbol: "chevron.down",
+            badgeCount: 0,
+            active: narrowed,
+            surface: NativeStyle.sidebar,
+            horizontalPadding: 10,
+            fontSize: 12.5
         )
 
         let count = filters.activeCount
         let filtersActive = filtersOpen || count > 0
-        filtersButton.layer?.backgroundColor = (filtersActive ? CaperThemeStore.accentSurfaceColor : NativeStyle.composer).cgColor
-        filtersButton.layer?.borderColor = (filtersActive ? NativeStyle.accent : NativeStyle.border).cgColor
-        filtersButton.contentTintColor = filtersActive ? NativeStyle.accentBright : NativeStyle.text
-        let fTitle = count > 0 ? " Filters (\(count)) " : " Filters "
-        filtersButton.attributedTitle = NSAttributedString(
-            string: fTitle,
-            attributes: [
-                .font: NativeStyle.font(13, bold: false),
-                .foregroundColor: filtersActive ? NativeStyle.accentBright : NativeStyle.text,
-            ]
+        filtersButton.configure(
+            title: "Filters",
+            leadingSymbol: "slider.horizontal.3",
+            trailingSymbol: nil,
+            badgeCount: count,
+            active: filtersActive,
+            surface: NativeStyle.composer,
+            horizontalPadding: 12,
+            fontSize: 13
         )
 
         filtersPanel.isHidden = !filtersOpen
@@ -807,31 +872,72 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
     private func renderHistory() {
         historyListStack.arrangedSubviews.forEach { historyListStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         historySection.isHidden = history.isEmpty
-        for (idx, item) in history.prefix(6).enumerated() {
+        for (idx, item) in history.prefix(12).enumerated() {
             let tokens = (item.filters ?? SearchFilters()).describeTokens()
-            let mainText: String
-            if item.query.isEmpty {
-                mainText = tokens.joined(separator: " ")
-            } else if tokens.isEmpty {
-                mainText = item.query
-            } else {
-                mainText = "\(item.query)   \(tokens.joined(separator: " "))"
-            }
+            let row = NativeView(.clear)
+            row.tracksHover = true
+            row.wantsLayer = true
+            row.layer?.cornerRadius = CaperTheme.Radius.item
+            row.translatesAutoresizingMaskIntoConstraints = false
+
+            let clockIcon = NSImageView()
+            clockIcon.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+            clockIcon.contentTintColor = NativeStyle.muted
+            clockIcon.translatesAutoresizingMaskIntoConstraints = false
+
+            let mainText = item.query.isEmpty ? tokens.joined(separator: " ") : item.query
             let btn = NSButton(title: mainText, target: self, action: #selector(applyHistoryItem(_:)))
             btn.isBordered = false
             btn.alignment = .left
-            btn.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
-            btn.imagePosition = .imageLeading
-            btn.contentTintColor = NativeStyle.muted
-            btn.font = NativeStyle.font(13)
+            btn.attributedTitle = NSAttributedString(
+                string: mainText,
+                attributes: [
+                    .font: NativeStyle.font(13),
+                    .foregroundColor: NativeStyle.text,
+                ]
+            )
             btn.tag = idx
+            btn.translatesAutoresizingMaskIntoConstraints = false
+
             let del = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Remove") ?? NSImage(), target: self, action: #selector(deleteHistoryItem(_:)))
             del.isBordered = false
             del.contentTintColor = NativeStyle.muted
             del.tag = idx
-            let row = NSStackView(views: [btn, NSView(), del])
-            row.orientation = .horizontal
-            row.alignment = .centerY
+            del.translatesAutoresizingMaskIntoConstraints = false
+
+            row.addSubview(clockIcon)
+            row.addSubview(btn)
+            row.addSubview(del)
+
+            var constraints: [NSLayoutConstraint] = [
+                row.heightAnchor.constraint(equalToConstant: 32),
+                clockIcon.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 6),
+                clockIcon.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                clockIcon.widthAnchor.constraint(equalToConstant: 14),
+                clockIcon.heightAnchor.constraint(equalToConstant: 14),
+                btn.leadingAnchor.constraint(equalTo: clockIcon.trailingAnchor, constant: 8),
+                btn.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                del.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+                del.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                del.widthAnchor.constraint(equalToConstant: 24),
+                del.heightAnchor.constraint(equalToConstant: 24),
+            ]
+            if !item.query.isEmpty && !tokens.isEmpty {
+                let tokLbl = NSTextField(labelWithString: tokens.joined(separator: " "))
+                tokLbl.font = NativeStyle.font(12)
+                tokLbl.textColor = NativeStyle.muted
+                tokLbl.lineBreakMode = .byTruncatingTail
+                tokLbl.translatesAutoresizingMaskIntoConstraints = false
+                row.addSubview(tokLbl)
+                constraints.append(contentsOf: [
+                    tokLbl.leadingAnchor.constraint(equalTo: btn.trailingAnchor, constant: 8),
+                    tokLbl.trailingAnchor.constraint(lessThanOrEqualTo: del.leadingAnchor, constant: -6),
+                    tokLbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                ])
+            } else {
+                constraints.append(btn.trailingAnchor.constraint(equalTo: del.leadingAnchor, constant: -6))
+            }
+            NSLayoutConstraint.activate(constraints)
             historyListStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: historyListStack.widthAnchor).isActive = true
         }
@@ -911,7 +1017,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
 
     // MARK: - Actions
 
-    @objc private func showScopeMenu(_ sender: NSButton) {
+    @objc private func showScopeMenu(_ sender: NSView) {
         let menu = NSMenu()
         let active = activeScopePreset
         func addOption(title: String, subtitle: String, preset: ScopePreset, tag: Int) {
@@ -1129,7 +1235,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         if let so = SearchSort(rawValue: item.sort) {
             sort = so
             sortTouched = true
-            sortControl.selectedSegment = so == .relevant ? 0 : (so == .newest ? 1 : 2)
+            syncSortButtons(active: so)
         }
         filtersOpen = false
         typeaheadDismissed = true
@@ -1164,14 +1270,21 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         focusInput()
     }
 
-    @objc private func sortChanged(_ sender: NSSegmentedControl) {
+    @objc private func sortSegmentClicked(_ sender: NSButton) {
         sortTouched = true
-        switch sender.selectedSegment {
+        switch sender.tag {
         case 1: sort = .newest
         case 2: sort = .oldest
         default: sort = .relevant
         }
+        syncSortButtons(active: sort)
         scheduleSearch(append: false)
+    }
+
+    @objc private func openSearchDocs() {
+        if let url = URL(string: "/docs/search", relativeTo: model.api.baseURL)?.absoluteURL {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     @objc private func loadMore() {
@@ -1259,7 +1372,7 @@ final class SearchViewController: NSViewController, NSTextFieldDelegate, NSTable
         searchTask?.cancel()
         let q = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveSort: SearchSort = sortTouched ? sort : (q.isEmpty ? .newest : .relevant)
-        sortControl.selectedSegment = effectiveSort == .relevant ? 0 : (effectiveSort == .newest ? 1 : 2)
+        syncSortButtons(active: effectiveSort)
         if q.isEmpty && filters.isEmpty {
             hits = []
             hasMore = false
@@ -1529,5 +1642,156 @@ private final class SearchHitRowView: NSView {
 
     deinit {
         thumbTask?.cancel()
+    }
+}
+
+@MainActor
+private final class SearchChromeButton: NativeView {
+    var onTap: (() -> Void)?
+
+    private let stack = NSStackView()
+    private let leadingIcon = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let badgeBox = NSView()
+    private let badgeLabel = NSTextField(labelWithString: "")
+    private let trailingIcon = NSImageView()
+
+    private var leadingConstraint: NSLayoutConstraint!
+    private var trailingConstraint: NSLayoutConstraint!
+    private var restingSurface: NSColor = NativeStyle.composer
+    private var isActive = false
+
+    init() {
+        super.init(.clear)
+        tracksHover = true
+        wantsLayer = true
+        layer?.cornerRadius = CaperTheme.Radius.control
+        layer?.borderWidth = 1
+
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        leadingIcon.translatesAutoresizingMaskIntoConstraints = false
+        leadingIcon.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        leadingIcon.heightAnchor.constraint(equalToConstant: 14).isActive = true
+        leadingIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        badgeBox.wantsLayer = true
+        badgeBox.layer?.cornerRadius = 9
+        badgeBox.layer?.backgroundColor = NativeStyle.accent.cgColor
+        badgeBox.isHidden = true
+        badgeBox.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = NativeStyle.font(11, bold: true)
+        badgeLabel.textColor = .white
+        badgeLabel.alignment = .center
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeBox.addSubview(badgeLabel)
+        NSLayoutConstraint.activate([
+            badgeBox.heightAnchor.constraint(equalToConstant: 18),
+            badgeBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgeBox.leadingAnchor, constant: 5),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgeBox.trailingAnchor, constant: -5),
+            badgeLabel.centerYAnchor.constraint(equalTo: badgeBox.centerYAnchor),
+        ])
+
+        trailingIcon.translatesAutoresizingMaskIntoConstraints = false
+        trailingIcon.widthAnchor.constraint(equalToConstant: 11).isActive = true
+        trailingIcon.heightAnchor.constraint(equalToConstant: 11).isActive = true
+        trailingIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        [leadingIcon, titleLabel, badgeBox, trailingIcon].forEach(stack.addArrangedSubview)
+        addSubview(stack)
+
+        leadingConstraint = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12)
+        trailingConstraint = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12)
+        NSLayoutConstraint.activate([
+            leadingConstraint,
+            trailingConstraint,
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        title: String,
+        leadingSymbol: String?,
+        trailingSymbol: String?,
+        badgeCount: Int,
+        active: Bool,
+        surface: NSColor,
+        horizontalPadding: CGFloat,
+        fontSize: CGFloat
+    ) {
+        restingSurface = surface
+        isActive = active
+        leadingConstraint.constant = horizontalPadding
+        trailingConstraint.constant = -horizontalPadding
+
+        titleLabel.stringValue = title
+        titleLabel.font = NativeStyle.font(fontSize, bold: false)
+        let fg = active ? NativeStyle.accentBright : NativeStyle.text
+        titleLabel.textColor = fg
+
+        if let sym = leadingSymbol {
+            leadingIcon.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
+            leadingIcon.contentTintColor = active ? NativeStyle.accentBright : NativeStyle.muted
+            leadingIcon.isHidden = false
+        } else {
+            leadingIcon.isHidden = true
+        }
+
+        if let sym = trailingSymbol {
+            trailingIcon.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil)
+            trailingIcon.contentTintColor = active ? NativeStyle.accentBright : NativeStyle.muted
+            trailingIcon.isHidden = false
+        } else {
+            trailingIcon.isHidden = true
+        }
+
+        if badgeCount > 0 {
+            badgeLabel.stringValue = "\(badgeCount)"
+            badgeBox.layer?.backgroundColor = NativeStyle.accent.cgColor
+            badgeBox.isHidden = false
+        } else {
+            badgeBox.isHidden = true
+        }
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        applyChromeColors()
+    }
+
+    private func applyChromeColors() {
+        if isActive {
+            layer?.backgroundColor = CaperThemeStore.accentSurfaceColor.cgColor
+            layer?.borderColor = NativeStyle.accent.cgColor
+        } else {
+            layer?.backgroundColor = (isHovered ? NativeStyle.hoverWash : restingSurface).cgColor
+            layer?.borderColor = NativeStyle.border.cgColor
+        }
+    }
+
+    override func hoverChanged() {
+        applyChromeColors()
+    }
+
+    override func applyTheme() {
+        super.applyTheme()
+        applyChromeColors()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if bounds.contains(point) {
+            onTap?()
+        }
     }
 }

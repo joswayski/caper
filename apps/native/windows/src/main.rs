@@ -7446,11 +7446,24 @@ impl App {
                         };
                         icons::draw(dc, icons::Icon::Search, icon, color, 1.0);
                         let show_kbd = w >= 210.0;
-                        let text_max = (w - 30.0 - if show_kbd { 52.0 } else { 10.0 }).max(20.0);
-                        let placeholder = if w >= 280.0 {
-                            "Search messages, photos, emoji\u{2026}"
+                        let kbd_pad = if show_kbd { 58.0 } else { 12.0 };
+                        let text_max = (w - 32.0 - kbd_pad).max(20.0);
+                        let space_name = self
+                            .live
+                            .as_ref()
+                            .map(|l| l.space_name())
+                            .unwrap_or_default();
+                        let full_placeholder = if self.c.direct.is_some() {
+                            "Search direct messages".to_string()
+                        } else if !space_name.is_empty() {
+                            format!("Search {space_name}")
                         } else {
-                            "Search\u{2026}"
+                            "Search".to_string()
+                        };
+                        let placeholder = if w >= 200.0 {
+                            full_placeholder.as_str()
+                        } else {
+                            "Search"
                         };
                         let l = g.layout(&gfx::wide(placeholder), &g.formats.label, text_max)?;
                         l.SetWordWrapping(
@@ -7460,7 +7473,7 @@ impl App {
                         text::draw(
                             dc,
                             &l,
-                            r.left + 29.0,
+                            r.left + 31.0,
                             r.top + (r.bottom - r.top - th) / 2.0,
                             if lit {
                                 &g.brushes.text
@@ -7472,11 +7485,28 @@ impl App {
                             let kbd = g.layout(&gfx::wide("Ctrl+F"), &g.formats.time, 60.0)?;
                             let km = gfx::metrics(&kbd);
                             let kw = km.widthIncludingTrailingWhitespace.ceil();
+                            let bw = kw + 12.0;
+                            let bh = 20.0;
+                            let bx = r.right - bw - 8.0;
+                            let by = r.top + (r.bottom - r.top - bh) / 2.0;
+                            let badge_r = rect(bx, by, bx + bw, by + bh);
+                            fill_round(dc, badge_r, theme::RADIUS_SMALL, &g.brushes.raised);
+                            stroke_round(
+                                dc,
+                                rect(
+                                    badge_r.left + 0.5,
+                                    badge_r.top + 0.5,
+                                    badge_r.right - 0.5,
+                                    badge_r.bottom - 0.5,
+                                ),
+                                theme::RADIUS_SMALL,
+                                &g.brushes.border,
+                            );
                             text::draw(
                                 dc,
                                 &kbd,
-                                r.right - kw - 10.0,
-                                r.top + (r.bottom - r.top - km.height) / 2.0,
+                                bx + (bw - kw) / 2.0,
+                                by + (bh - km.height) / 2.0,
                                 &g.brushes.muted,
                             );
                         }

@@ -194,7 +194,7 @@ impl App {
         header.add_css_class("search-header");
         let entry = gtk::SearchEntry::new();
         entry.set_placeholder_text(Some(
-            "Search everywhere — words, photos, videos, voice notes, files, emoji",
+            "Search everywhere — try from:, in:, has:video, OR, -exclude",
         ));
         entry.set_hexpand(true);
         entry.add_css_class("search-input");
@@ -258,8 +258,11 @@ impl App {
 
         let scope_btn = gtk::MenuButton::new();
         scope_btn.add_css_class("search-scope-trigger");
+        let scope_btn_icon = gtk::Image::from_icon_name("network-workgroup-symbolic");
+        scope_btn_icon.set_pixel_size(14);
         let scope_btn_label = label("Everywhere", &[]);
         let scope_btn_inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        scope_btn_inner.append(&scope_btn_icon);
         scope_btn_inner.append(&scope_btn_label);
         scope_btn_inner.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
         scope_btn.set_child(Some(&scope_btn_inner));
@@ -565,9 +568,16 @@ impl App {
         let left_hint = label("↑ ↓ navigate · Enter select · Esc close", &["dim"]);
         left_hint.set_hexpand(true);
         left_hint.set_halign(gtk::Align::Start);
-        let right_hint = label("Type from:, in:, mentions:, has: for suggestions", &["dim"]);
+        let guide_btn = gtk::Button::with_label("CaperQL guide");
+        guide_btn.add_css_class("flat");
+        guide_btn.add_css_class("dim");
+        let docs_url = format!(
+            "{}/docs/search",
+            self.api.base().as_str().trim_end_matches('/')
+        );
+        guide_btn.connect_clicked(move |_| crate::media::open_uri(&docs_url));
         footer.append(&left_hint);
-        footer.append(&right_hint);
+        footer.append(&guide_btn);
         root.append(&footer);
 
         popover.set_child(Some(&root));
@@ -738,7 +748,10 @@ impl App {
             let chips_flow = chips_flow.clone();
             let filters_btn = filters_btn.clone();
             let filters_count_lbl = filters_count_lbl.clone();
+            let scope = scope.clone();
+            let entry = entry.clone();
             let scope_btn = scope_btn.clone();
+            let scope_btn_icon = scope_btn_icon.clone();
             let scope_btn_label = scope_btn_label.clone();
             let active_preset = active_preset.clone();
             let current_space = current_space.clone();
@@ -750,20 +763,44 @@ impl App {
             let self_ref: RefreshSlot = Rc::new(RefCell::new(None));
             let self_ref_inner = self_ref.clone();
             let func: Rc<dyn Fn()> = Rc::new(move || {
-                let preset = active_preset();
-                let label_text = match preset {
-                    ScopePreset::Channel => current_channel
-                        .as_ref()
-                        .map_or_else(|| "Everywhere".into(), |(_, n)| format!("#{n}")),
-                    ScopePreset::CurrentDm => current_direct
-                        .as_ref()
-                        .map_or_else(|| "Direct messages".into(), |d| d.label.clone()),
-                    ScopePreset::Space => current_space
-                        .as_ref()
-                        .map_or_else(|| "This space".into(), |(_, n)| n.clone()),
-                    ScopePreset::Direct => "Direct messages".into(),
-                    ScopePreset::All => "Everywhere".into(),
+                let placeholder = match scope.get() {
+                    SearchScope::Space => current_space.as_ref().map_or_else(
+                        || "Search everywhere — try from:, in:, has:video, OR, -exclude".into(),
+                        |(_, n)| format!("Search {n} — try from:(alice OR bob), -has:emoji"),
+                    ),
+                    SearchScope::Direct => {
+                        "Search direct messages — words, photos, videos, voice notes, files".into()
+                    }
+                    SearchScope::All => {
+                        "Search everywhere — try from:, in:, has:video, OR, -exclude".into()
+                    }
                 };
+                entry.set_placeholder_text(Some(&placeholder));
+
+                let preset = active_preset();
+                let (label_text, icon_name) = match preset {
+                    ScopePreset::Channel => (
+                        current_channel
+                            .as_ref()
+                            .map_or_else(|| "Everywhere".into(), |(_, n)| format!("#{n}")),
+                        "text-x-generic-symbolic",
+                    ),
+                    ScopePreset::CurrentDm => (
+                        current_direct
+                            .as_ref()
+                            .map_or_else(|| "Direct messages".into(), |d| d.label.clone()),
+                        "mail-unread-symbolic",
+                    ),
+                    ScopePreset::Space => (
+                        current_space
+                            .as_ref()
+                            .map_or_else(|| "This space".into(), |(_, n)| n.clone()),
+                        "system-search-symbolic",
+                    ),
+                    ScopePreset::Direct => ("Direct messages".into(), "mail-unread-symbolic"),
+                    ScopePreset::All => ("Everywhere".into(), "network-workgroup-symbolic"),
+                };
+                scope_btn_icon.set_icon_name(Some(icon_name));
                 scope_btn_label.set_text(&label_text);
                 if preset != ScopePreset::All {
                     scope_btn.add_css_class("narrowed");

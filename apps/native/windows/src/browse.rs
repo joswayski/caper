@@ -44,6 +44,7 @@ pub const SEARCH_DATE_AFTER: u8 = 13;
 pub const SEARCH_DATE_BEFORE: u8 = 14;
 pub const SEARCH_CAL_PREV: u8 = 15;
 pub const SEARCH_CAL_NEXT: u8 = 176;
+pub const SEARCH_GUIDE: u8 = 177;
 /// The date calendar's 7×6 day cells.
 pub const SEARCH_CAL_DAY_BASE: u8 = 180;
 
@@ -706,6 +707,7 @@ impl Dialog {
             SEARCH_DATE_BEFORE => date_pill_label("Before", &st.draft_filters.before),
             SEARCH_CAL_PREV => "Previous month".into(),
             SEARCH_CAL_NEXT => "Next month".into(),
+            SEARCH_GUIDE => "CaperQL guide".into(),
             s if (SEARCH_CAL_DAY_BASE..SEARCH_CAL_DAY_BASE + 42).contains(&s) => st
                 .date_cells()
                 .map(|cells| cells[(s - SEARCH_CAL_DAY_BASE) as usize].date.to_string())
@@ -1435,6 +1437,13 @@ impl Dialog {
         self.scroll = self.scroll.clamp(0.0, (content_h - view).max(0.0));
         let card_h = body_top + view + FOOTER_H;
         let footer_rect = (0.0, body_top + view, card_w, FOOTER_H);
+        let guide_w = 96.0_f32.min((card_w - 28.0).max(0.0));
+        if card_w >= 380.0 {
+            parts.push((
+                Part::SearchControl(SEARCH_GUIDE),
+                (card_w - 14.0 - guide_w, body_top + view, guide_w, FOOTER_H),
+            ));
+        }
 
         // 6. Floating Scope dropdown menu & Typeahead menu geometry (in card coordinates).
         let (scope_menu_rect, scope_options, typeahead_rect, typeahead_rects) = {
@@ -1805,15 +1814,14 @@ impl Dialog {
                     let (ox, oy) = self.text_origin();
                     let hint_str = match st.scope {
                         SearchScope::Space if !b.space_name.is_empty() => format!(
-                            "Search {} — try from:, in:, has:image, has:emoji",
+                            "Search {} — try from:(alice OR bob), -has:emoji",
                             b.space_name
                         ),
                         SearchScope::Direct => {
                             "Search direct messages — words, photos, videos, voice notes, files"
                                 .into()
                         }
-                        _ => "Search everywhere — words, photos, videos, voice notes, files, emoji"
-                            .into(),
+                        _ => "Search everywhere — try from:, in:, has:video, OR, -exclude".into(),
                     };
                     let hint = layout(g, &hint_str, &g.formats.composer, 1e6)?;
                     self.field
@@ -1868,20 +1876,20 @@ impl Dialog {
             fy + (fh - height(&left_hint)) / 2.0,
             &g.brushes.muted,
         );
-        let right_hint = single_line(
-            g,
-            "Type from:, in:, mentions:, has: for suggestions",
-            &g.formats.time,
-            fw * 0.45,
-        )?;
+        let right_hint = single_line(g, "CaperQL guide", &g.formats.time, fw * 0.45)?;
         let rw = width_of(&right_hint);
         if fw > rw + width_of(&left_hint) + 36.0 {
+            let guide_hover = self.hover == Some(Part::SearchControl(SEARCH_GUIDE));
             crate::text::draw(
                 dc,
                 &right_hint,
                 fx + fw - 14.0 - rw,
                 fy + (fh - height(&right_hint)) / 2.0,
-                &g.brushes.muted,
+                if guide_hover {
+                    &g.brushes.text
+                } else {
+                    &g.brushes.muted
+                },
             );
         }
 
@@ -3226,6 +3234,9 @@ impl App {
                     SEARCH_MORE => {
                         run_query = true;
                         append = true;
+                    }
+                    SEARCH_GUIDE => {
+                        crate::open_link("https://caper.chat/docs/search");
                     }
                     SEARCH_IN_THIS => {
                         if let Some(ch) = st.channel_name.clone() {
