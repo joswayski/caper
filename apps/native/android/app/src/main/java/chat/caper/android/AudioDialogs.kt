@@ -102,7 +102,12 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     onReportSquishes: (Int, Int) -> Unit,
 ) {
     InstalledVersionControl()
-    MenuButton("What’s new", action = openWhatsNew)
+    TextButton(
+        openWhatsNew,
+        Modifier.heightIn(min = 48.dp),
+        shape = MaterialTheme.shapes.small,
+        colors = neutralTextButtonColors(),
+    ) { Text("What’s new", color = Text) }
     Box(
         Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 12.dp),
         contentAlignment = Alignment.Center,
@@ -111,10 +116,14 @@ internal enum class AudioPanel { Test, Connection, Diagnostics }
     }
 }
 
-/** About's Privacy and Terms, pinned below its scrolling content, apart from the app actions. */
+/** About's Privacy and Terms, centered at the bottom of the screen, apart from the app actions. */
 @Composable internal fun AboutLegalLinks(modifier: Modifier = Modifier) {
     val uriHandler = LocalUriHandler.current
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         TextButton(
             { runCatching { uriHandler.openUri(PRIVACY_URL) } },
             Modifier.heightIn(min = 48.dp),
@@ -614,28 +623,6 @@ private fun formatAudioClock(seconds: Float): String {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Sound check", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                OutlinedButton(
-                    { speakerError = false; speakerPlaying = !speakerPlaying },
-                    shape = MaterialTheme.shapes.small,
-                    colors = neutralOutlinedButtonColors(),
-                    modifier = Modifier.semantics { stateDescription = if (speakerPlaying) "On" else "Off" },
-                ) {
-                    Icon(
-                        painterResource(if (speakerPlaying) R.drawable.media_stop else R.drawable.lucide_volume_2),
-                        null,
-                        Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (speakerPlaying) "Stop test" else "Test speakers")
-                }
-            }
-            Text("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.", color = TextMuted, fontSize = 12.sp)
-            if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
-
-            HorizontalDivider(color = Border)
-
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Microphone check", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = TextMuted)
                 if (testing) {
                     AudioTestElapsedBadge(elapsed)
                 } else if (hasPlayable && clip != null) {
@@ -653,6 +640,8 @@ private fun formatAudioClock(seconds: Float): String {
                     )
                 }
             }
+            Text("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.", color = TextMuted, fontSize = 12.sp)
+            if (speakerError) Text("Couldn’t play test audio. Check your output device and try again.", color = ErrorText, fontSize = 11.sp)
 
             // Unified Multi-strata waveform canvas (live while recording, scrubbable preview when recorded)
             val borderCol = Border
@@ -736,42 +725,67 @@ private fun formatAudioClock(seconds: Float): String {
             }
 
             val testable = voice.phase == VoiceState.Phase.IDLE || voice.phase == VoiceState.Phase.FAILED || voice.phase == VoiceState.Phase.CONNECTED
-            Button(
-                {
-                    if (testing) {
-                        stopTest()
-                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        beginRecordingAfterPermission()
-                    } else {
-                        finishing = true
-                        permissionGeneration = generation
-                        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                },
+            Row(
                 Modifier.fillMaxWidth(),
-                enabled = testing || (!finishing && testable),
-                shape = MaterialTheme.shapes.small,
-                colors = primaryButtonColors(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val micIcon = when {
-                    testing -> R.drawable.media_stop
-                    finishing -> null
-                    recording != null -> R.drawable.lucide_rotate_ccw
-                    else -> R.drawable.lucide_mic
-                }
-                if (micIcon != null) {
-                    Icon(painterResource(micIcon), null, Modifier.size(14.dp))
-                    Spacer(Modifier.width(6.dp))
-                }
-                Text(
-                    when {
-                        testing -> "Stop recording"
-                        finishing -> "Connecting…"
-                        recording != null -> "Record again"
-                        else -> "Mic test"
+                Button(
+                    {
+                        if (testing) {
+                            stopTest()
+                        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                            beginRecordingAfterPermission()
+                        } else {
+                            finishing = true
+                            permissionGeneration = generation
+                            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
-                    maxLines = 1,
-                )
+                    Modifier.weight(1f),
+                    enabled = testing || (!finishing && testable),
+                    shape = MaterialTheme.shapes.small,
+                    colors = primaryButtonColors(),
+                ) {
+                    val micIcon = when {
+                        testing -> R.drawable.media_stop
+                        finishing -> null
+                        recording != null -> R.drawable.lucide_rotate_ccw
+                        else -> R.drawable.lucide_mic
+                    }
+                    if (micIcon != null) {
+                        Icon(painterResource(micIcon), null, Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        when {
+                            testing -> "Stop recording"
+                            finishing -> "Connecting…"
+                            recording != null -> "Record again"
+                            else -> "Test microphone"
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    { speakerError = false; speakerPlaying = !speakerPlaying },
+                    Modifier.weight(1f).semantics { stateDescription = if (speakerPlaying) "On" else "Off" },
+                    shape = MaterialTheme.shapes.small,
+                    colors = neutralOutlinedButtonColors(),
+                ) {
+                    Icon(
+                        painterResource(if (speakerPlaying) R.drawable.media_stop else R.drawable.lucide_volume_2),
+                        null,
+                        Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (speakerPlaying) "Stop test" else "Test speakers",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             testError?.let { Text(it, color = ErrorText, fontSize = 11.sp) }

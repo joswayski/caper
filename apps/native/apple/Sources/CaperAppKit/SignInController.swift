@@ -113,15 +113,23 @@ import SwiftUI
         error.frame = NSRect(x: x, y: y, width: width, height: 80)
         clickerButton.frame = NSRect(x: (view.bounds.width - 130) / 2, y: max(y + 84, view.bounds.height - 48), width: 130, height: 30)
     }
+    private var clickerSheet: AppKitCaperClickerSheet?
     private func openClicker() {
+        guard clickerSheet == nil, let window = view.window else { return }
         CaperClickerEngine.isEasterEggUnlocked = true
-        let sheet = NSHostingController(rootView: CaperClickerView(model: model) { [weak self] in
-            if let presented = self?.presentedViewControllers?.first {
-                self?.dismiss(presented)
-            }
-        })
-        sheet.preferredContentSize = NSSize(width: 520, height: 640)
-        presentAsSheet(sheet)
+        let sheet = AppKitCaperClickerSheet(model: model) { [weak self] in
+            self?.closeClicker()
+        }
+        clickerSheet = sheet
+        window.beginSheet(sheet) { [weak self] _ in
+            self?.clickerSheet = nil
+        }
+    }
+    private func closeClicker() {
+        guard let sheet = clickerSheet else { return }
+        clickerSheet = nil
+        view.window?.endSheet(sheet)
+        sheet.orderOut(nil)
     }
     private func update() {
         let onboarding = model.phase == .onboarding

@@ -731,11 +731,6 @@ export default function MicPlayback({
             Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.
           </p>
         </div>
-        <SpeakerTest output={output} volume={volume} />
-      </div>
-
-      <div className="mic-check-subheader">
-        <span className="mic-check-label">Microphone check</span>
         <div className="mic-test-clock-slot">
           {recording && !finishing ? (
             <p className="recording-clock" role="status">
@@ -793,7 +788,7 @@ export default function MicPlayback({
                 ? "Finishing recording…"
                 : isSilent
                   ? "No audio detected. Check your microphone and try again."
-                  : "Press Mic test and speak a few words"}
+                  : "Press Test microphone and speak a few words"}
           </span>
         )}
       </div>
@@ -831,6 +826,7 @@ export default function MicPlayback({
                 <RotateCcw size={13} aria-hidden="true" />
                 <span>Record again</span>
               </button>
+              <SpeakerTest output={output} volume={volume} />
             </div>
 
             <div className="mic-mode-switch" role="group" aria-label="Playback version">
@@ -856,33 +852,36 @@ export default function MicPlayback({
           </>
         ) : (
           <>
-            <button
-              type="button"
-              className={`mic-test-button${recording && !finishing ? " is-recording" : ""}`}
-              disabled={preparing || finishing}
-              onClick={handleRecordClick}
-            >
-              {preparing ? (
-                <span>Connecting…</span>
-              ) : finishing ? (
-                <span>Finishing…</span>
-              ) : recording ? (
-                <>
-                  <StopIcon size={11} />
-                  <span>Stop recording</span>
-                </>
-              ) : isSilent ? (
-                <>
-                  <RotateCcw size={13} aria-hidden="true" />
-                  <span>Record again</span>
-                </>
-              ) : (
-                <>
-                  <Mic size={14} aria-hidden="true" />
-                  <span>Mic test</span>
-                </>
-              )}
-            </button>
+            <div className="mic-test-actions">
+              <button
+                type="button"
+                className={`mic-test-button${recording && !finishing ? " is-recording" : ""}`}
+                disabled={preparing || finishing}
+                onClick={handleRecordClick}
+              >
+                {preparing ? (
+                  <span>Connecting…</span>
+                ) : finishing ? (
+                  <span>Finishing…</span>
+                ) : recording ? (
+                  <>
+                    <StopIcon size={11} />
+                    <span>Stop recording</span>
+                  </>
+                ) : isSilent ? (
+                  <>
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>Record again</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic size={14} aria-hidden="true" />
+                    <span>Test microphone</span>
+                  </>
+                )}
+              </button>
+              <SpeakerTest output={output} volume={volume} />
+            </div>
             <span className="mic-studio-hint">Up to {MAX_RECORDING_SECONDS}s</span>
           </>
         )}

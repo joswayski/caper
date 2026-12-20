@@ -409,14 +409,16 @@ public actor Gateway {
             guard let id = frame["id"] as? String, let subscription = subscriptions[id] else { return }
             if subscription.frame["kind"] as? String == "profiles" { await dropOptional(id, subscription: subscription, frame: frame); return }
             if stream === candidate { await failed(stream); return }
-            if [502, 503, 504].contains(frame["status"] as? Int ?? 0), subscription.retries < Self.maxSubscriptionRetries {
+            let status = frame["status"] as? Int ?? 0
+            if [502, 503, 504].contains(status), subscription.retries < Self.maxSubscriptionRetries {
                 retrySubscription(id, on: stream); return
             }
             subscription.retryTask?.cancel()
             subscriptions.removeValue(forKey: id)
-            await subscription.handler(["type": "subscription.error", "status": frame["status"] as? Int ?? 0,
+            await subscription.handler(["type": "subscription.error", "status": status,
                                         "error": frame["error"] as? String ?? "Live updates failed."])
-            if stateObservers.isEmpty || subscription.frame["kind"] as? String == "chat" {
+            let isChat = subscription.frame["kind"] as? String == "chat"
+            if (stateObservers.isEmpty || isChat) && !(isChat && [502, 503, 504].contains(status)) {
                 await state(.connected, frame["error"] as? String)
             }
         default: break

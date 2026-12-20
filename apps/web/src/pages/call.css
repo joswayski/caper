@@ -1145,6 +1145,12 @@
   min-height: 38px;
   gap: 12px;
 }
+.mic-test-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .mic-clock-readout {
   flex: none;
   color: var(--text-muted);

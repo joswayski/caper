@@ -525,6 +525,7 @@ impl App {
         let check = gtk::Button::with_label("Check for updates");
         buttons.append(&check);
         let whats_new = gtk::Button::with_label("What’s new");
+        whats_new.add_css_class("flat");
         buttons.append(&whats_new);
         root.append(&buttons);
         // A check's result or error, hidden while there is none; it only
@@ -534,7 +535,7 @@ impl App {
         status.set_xalign(0.0);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         root.append(&status);
-        let legal = gtk::Box::new(gtk::Orientation::Horizontal, 20);
+        let legal = gtk::Box::new(gtk::Orientation::Horizontal, 24);
         for (title, uri) in [("Privacy", PRIVACY_URL), ("Terms", TERMS_URL)] {
             let link: gtk::LinkButton = named("GtkLinkButton", title);
             link.set_uri(uri);
@@ -550,8 +551,8 @@ impl App {
         about_caper.set_margin_top(20);
         about_caper.set_margin_bottom(8);
         root.append(&about_caper);
-        // Privacy and Terms rest on the page's bottom edge, level with Log out.
-        legal.set_halign(gtk::Align::Start);
+        // Privacy and Terms rest centered on the page's bottom edge, level with Log out.
+        legal.set_halign(gtk::Align::Center);
         legal.set_valign(gtk::Align::End);
         legal.set_vexpand(true);
         root.append(&legal);

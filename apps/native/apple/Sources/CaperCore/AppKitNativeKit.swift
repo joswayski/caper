@@ -43,11 +43,11 @@ import SwiftUI
 
     /// A wrapping label; `width` caps its preferred layout width.
     static func label(_ text: String, size: CGFloat = 14, weight: NSFont.Weight = .regular,
-                      color: NSColor? = nil, wraps: Bool = true) -> NSTextField {
+                      color: NSColor? = nil, wraps: Bool = true, selectable: Bool = false) -> NSTextField {
         let label = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
         label.font = font(size, weight: weight)
         label.textColor = color ?? AppKitKit.text
-        label.isSelectable = false
+        label.isSelectable = selectable
         if !wraps { label.lineBreakMode = .byTruncatingTail }
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
@@ -119,9 +119,17 @@ public extension NSView {
     public static func start() {
         guard !started else { return }
         started = true
-        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSView.boundsDidChangeNotification, object: nil, queue: .main) { note in
             MainActor.assumeIsolated {
                 if let document = (note.object as? NSClipView)?.documentView { sync(document) }
+            }
+        }
+        for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification, NSScrollView.didEndLiveScrollNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { note in
+                MainActor.assumeIsolated {
+                    if let document = (note.object as? NSScrollView)?.documentView { sync(document) }
+                }
             }
         }
     }
@@ -305,8 +313,49 @@ public extension NSView {
 /// fill (hover, selection) still covers the whole bounds.
 private final class AppKitKitButtonCell: NSButtonCell {
     var inset: CGFloat = 0
+    /// Fixed horizontal slot reserved for leading icons in left-aligned lists/navs
+    /// so every row's label starts at the exact same x-coordinate regardless of symbol width.
+    var iconSlotWidth: CGFloat = 0
+    /// Gap between a leading icon and its title.
+    var iconTitleGap: CGFloat = 6
+
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        super.drawInterior(withFrame: cellFrame.insetBy(dx: min(inset, cellFrame.width / 2), dy: 0), in: controlView)
+        let content = cellFrame.insetBy(dx: min(inset, cellFrame.width / 2), dy: 0)
+        if imagePosition == .imageOnly, let img = image {
+            let size = img.size
+            let rect = NSRect(
+                x: floor(cellFrame.midX - size.width / 2),
+                y: floor(cellFrame.midY - size.height / 2),
+                width: size.width,
+                height: size.height
+            )
+            drawImage(img, withFrame: rect, in: controlView)
+            return
+        }
+        guard imagePosition == .imageLeading, let img = image, !title.isEmpty else {
+            super.drawInterior(withFrame: content, in: controlView)
+            return
+        }
+        let imgSize = img.size
+        let titleSize = attributedTitle.size()
+        let titleW = ceil(titleSize.width)
+        let titleH = ceil(titleSize.height)
+        let imgY = floor(content.midY - imgSize.height / 2)
+        let titleY = floor(content.midY - titleH / 2)
+        if alignment == .left {
+            let slotW = iconSlotWidth > 0 ? iconSlotWidth : ceil(imgSize.width)
+            let imgX = floor(content.minX + (slotW - imgSize.width) / 2)
+            let titleX = content.minX + slotW + iconTitleGap
+            let availW = max(0, content.maxX - titleX)
+            drawImage(img, withFrame: NSRect(x: imgX, y: imgY, width: imgSize.width, height: imgSize.height), in: controlView)
+            drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: min(titleW + 2, availW), height: titleH), in: controlView)
+        } else {
+            let totalW = imgSize.width + iconTitleGap + titleW
+            let startX = floor(content.midX - totalW / 2)
+            let titleX = startX + imgSize.width + iconTitleGap
+            drawImage(img, withFrame: NSRect(x: startX, y: imgY, width: imgSize.width, height: imgSize.height), in: controlView)
+            drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: titleW + 2, height: titleH), in: controlView)
+        }
     }
 }
 
@@ -317,13 +366,18 @@ private final class AppKitKitButtonCell: NSButtonCell {
     /// fill, so its text starts where the search field above starts its text.
     override var alignment: NSTextAlignment {
         didSet {
-            (cell as? AppKitKitButtonCell)?.inset = alignment == .left ? 10 : 0
+            if let cell = cell as? AppKitKitButtonCell {
+                cell.inset = alignment == .left ? 10 : 0
+                cell.iconSlotWidth = alignment == .left && (kind == .nav || kind == .navDestructive) ? 18 : 0
+                cell.iconTitleGap = alignment == .left && (kind == .nav || kind == .navDestructive) ? 10 : 6
+            }
             invalidateIntrinsicContentSize(); needsDisplay = true
         }
     }
     /// `text`: no fill, in the normal text colour, such as the copyable version.
     /// `nav`: Settings sidebar category item (raised fill + chalk text + accent icon when selected).
-    enum Kind { case primary, secondary, plain, destructive, text, nav }
+    /// `navDestructive`: Settings sidebar destructive footer item (Log out), aligned with `nav` items.
+    enum Kind { case primary, secondary, plain, destructive, text, nav, navDestructive }
     private let handler: () -> Void
     private let kind: Kind
     private var hovered = false
@@ -368,9 +422,11 @@ private final class AppKitKitButtonCell: NSButtonCell {
         handler = action; self.kind = kind
         super.init(frame: .zero)
         self.title = title
+        let iconPointSize: CGFloat = (kind == .nav || kind == .navDestructive) ? 14 : 12
+        let iconWeight: NSFont.Weight = (kind == .nav || kind == .navDestructive) ? .medium : .semibold
         if let icon {
             image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: iconWeight))
             imagePosition = .imageLeading; imageHugsTitle = true
         }
         target = self; self.action = #selector(fire)
@@ -387,9 +443,11 @@ private final class AppKitKitButtonCell: NSButtonCell {
     }
 
     func setIcon(_ symbol: String?) {
+        let iconPointSize: CGFloat = (kind == .nav || kind == .navDestructive) ? 14 : 12
+        let iconWeight: NSFont.Weight = (kind == .nav || kind == .navDestructive) ? .medium : .semibold
         if let symbol {
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: iconWeight))
             imagePosition = .imageLeading
             imageHugsTitle = true
         } else {
@@ -422,20 +480,27 @@ private final class AppKitKitButtonCell: NSButtonCell {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     override var intrinsicContentSize: NSSize {
+        if imagePosition == .imageOnly, let image {
+            let side = max(ceil(max(image.size.width, image.size.height)) + 14, minimumHeight)
+            return NSSize(width: side, height: side)
+        }
         var text = attributedTitle.size()
         if !steadyTitles.isEmpty, attributedTitle.length > 0 {
             let attributes = attributedTitle.attributes(at: 0, effectiveRange: nil)
             text.width = steadyTitles.reduce(text.width) { max($0, NSAttributedString(string: $1, attributes: attributes).size().width) }
         }
-        let bare = kind == .plain || kind == .text || kind == .nav
+        let bare = kind == .plain || kind == .text || kind == .nav || kind == .navDestructive
         // A worded plain button ("Dismiss", "Show more") pads its title 6
         // points inside its hover wash, as web's text buttons; a glyph (✕, ●)
         // stays tight.
         let horizontal: CGFloat = bare ? (title.contains(where: \.isLetter) ? 12 : 4) : 24
         let vertical: CGFloat = bare ? 4 : 16
-        let inset = 2 * ((cell as? AppKitKitButtonCell)?.inset ?? 0)
+        let buttonCell = cell as? AppKitKitButtonCell
+        let inset = 2 * (buttonCell?.inset ?? 0)
         // A leading icon beside a title (not an icon-only button) widens it.
-        let icon = imagePosition == .imageLeading && !title.isEmpty ? ceil(image?.size.width ?? 0) + 6 : 0
+        let slot = (buttonCell?.iconSlotWidth ?? 0) > 0 ? (buttonCell?.iconSlotWidth ?? 0) : ceil(image?.size.width ?? 0)
+        let gap = buttonCell?.iconTitleGap ?? 6
+        let icon = imagePosition == .imageLeading && !title.isEmpty ? slot + gap : 0
         return NSSize(width: ceil(text.width) + horizontal + inset + icon, height: max(ceil(text.height) + vertical, minimumHeight))
     }
 
@@ -466,13 +531,17 @@ private final class AppKitKitButtonCell: NSButtonCell {
             color = showsSelection || hovered ? AppKitKit.text : AppKitKit.muted
             iconColor = showsSelection ? AppKitKit.terracottaBright : color
             fill = showsSelection ? AppKitKit.raised : hovered ? AppKitKit.hoverWash : .clear
+        case .navDestructive:
+            color = AppKitKit.error
+            iconColor = AppKitKit.error
+            fill = pressed ? AppKitKit.error.withAlphaComponent(0.18) : hovered ? AppKitKit.error.withAlphaComponent(0.10) : .clear
         }
         if showsSelection && kind != .nav {
             color = AppKitKit.terracottaBright
             fill = AppKitKit.terracotta.withAlphaComponent(0.14)
             stroke = AppKitKit.terracotta
         }
-        let size: CGFloat = kind == .primary ? 13 : kind == .nav ? 13 : 12
+        let size: CGFloat = kind == .primary ? 13 : (kind == .nav || kind == .navDestructive) ? 13 : 12
         let weight: NSFont.Weight = kind == .primary ? .bold : (kind == .nav && showsSelection) ? .semibold : .medium
         attributedTitle = NSAttributedString(string: title, attributes: [
             .font: AppKitKit.font(size, weight: weight), .foregroundColor: color,
@@ -489,7 +558,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         layer?.backgroundColor = resolvedFill.cgColor
         if kind == .primary {
             layer?.cornerRadius = pill ? max(18, bounds.height / 2) : CaperTheme.Radius.control
-        } else if kind == .nav {
+        } else if kind == .nav || kind == .navDestructive {
             layer?.cornerRadius = CaperTheme.Radius.item
         }
         if focused && isEnabled {
@@ -520,7 +589,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         } else {
             layer?.shadowOpacity = 0
         }
-        alphaValue = (kind == .secondary || kind == .plain || kind == .nav) && !isEnabled ? 0.45 : 1
+        alphaValue = (kind == .secondary || kind == .plain || kind == .nav || kind == .navDestructive) && !isEnabled ? 0.45 : 1
     }
 
     override func layout() {
@@ -536,6 +605,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         syncHover()
     }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); syncHover() }
+    override func viewDidHide() { super.viewDidHide(); setHovered(false) }
     override func mouseEntered(with event: NSEvent) {
         guard AppKitKit.windowActive(window) else { return }
         setHovered(true)
@@ -545,8 +615,8 @@ private final class AppKitKitButtonCell: NSButtonCell {
     /// pointer, or a recycled grid cell, can skip mouseExited and leave
     /// several buttons lit at once.
     func syncHover() {
-        guard let window, AppKitKit.windowActive(window), !isHiddenOrHasHiddenAncestor else { setHovered(false); return }
-        setHovered(visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
+        guard AppKitKit.windowActive(window) else { setHovered(false); return }
+        setHovered(pointerIsOver)
     }
     private func setHovered(_ value: Bool) {
         guard hovered != value else { return }
@@ -640,7 +710,7 @@ private final class AppKitKitButtonCell: NSButtonCell {
         self.changed = changed
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        let text = AppKitKit.stack([AppKitKit.label(title, size: 14)] + (detail.map { [AppKitKit.label($0, size: 12, color: AppKitKit.muted)] } ?? []), spacing: 6)
+        let text = AppKitKit.stack([AppKitKit.label(title, size: 14, selectable: true)] + (detail.map { [AppKitKit.label($0, size: 12, color: AppKitKit.muted, selectable: true)] } ?? []), spacing: 6)
         toggle.target = self; toggle.action = #selector(toggled)
         toggle.translatesAutoresizingMaskIntoConstraints = false
         toggle.setAccessibilityIdentifier(identifier)
@@ -812,6 +882,7 @@ final class AppKitKitFlippedView: NSView {
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
+    scroll.contentView.postsBoundsChangedNotifications = true
     scroll.translatesAutoresizingMaskIntoConstraints = false
     let document = AppKitKitFlippedView()
     document.translatesAutoresizingMaskIntoConstraints = false
@@ -1345,6 +1416,7 @@ final class AppKitKitFlippedView: NSView {
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = contentH > maxH
         scroll.scrollerStyle = .overlay
+        scroll.contentView.postsBoundsChangedNotifications = true
         scroll.documentView = list
         card.addSubview(scroll)
         contentView = card

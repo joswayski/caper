@@ -10897,23 +10897,6 @@ private struct AudioPreferencesView: View {
             HStack(alignment: .center, spacing: 10) {
                 Text("Sound check").font(CaperTheme.font(14, weight: .bold))
                 Spacer()
-                Button {
-                    speakerTest.toggle(voice: voice)
-                } label: {
-                    Label(speakerTest.playing ? "Stop test" : "Test speakers",
-                          systemImage: speakerTest.playing ? "stop.fill" : "speaker.wave.2.fill")
-                }
-                .buttonStyle(VoiceJoinButton())
-                .accessibilityIdentifier("speaker-test")
-                .accessibilityValue(speakerTest.playing ? "Playing" : "")
-            }
-            Text("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.")
-                .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
-            if let error = speakerTest.error { Text(error).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error) }
-            Divider()
-            HStack {
-                Text("Microphone check").font(CaperTheme.font(12, weight: .semibold)).foregroundStyle(CaperTheme.muted)
-                Spacer()
                 if let started = micTest.startedAt {
                     TimelineView(.periodic(from: started, by: 0.1)) { timeline in
                         Text(String(format: "%.1fs", min(30, timeline.date.timeIntervalSince(started))))
@@ -10928,6 +10911,8 @@ private struct AudioPreferencesView: View {
                         .font(CaperTheme.font(11, weight: .semibold)).monospacedDigit().foregroundStyle(CaperTheme.muted)
                 }
             }
+            Text("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.")
+                .font(CaperTheme.font(12)).foregroundStyle(CaperTheme.muted)
             GeometryReader { geo in
                 Canvas { context, size in
                     let _ = strataTick
@@ -10977,19 +10962,33 @@ private struct AudioPreferencesView: View {
             .accessibilityElement()
             .accessibilityLabel(micTest.recording ? "Received microphone level" : hasPlayableClip ? "Recorded audio waveform" : "Microphone level inactive")
 
-            Button {
-                scrubFraction = nil
-                if micTest.recording { micTest.stopRecording() }
-                else { Task { await micTest.start(voice: voice) } }
-            } label: {
-                Label(
-                    micTest.recording ? "Stop recording" : micTest.hasRecording ? "Record again" : "Mic test",
-                    systemImage: micTest.recording ? "stop.fill" : micTest.hasRecording ? "arrow.counterclockwise" : "mic.fill"
-                )
+            HStack(spacing: 8) {
+                Button {
+                    scrubFraction = nil
+                    if micTest.recording { micTest.stopRecording() }
+                    else { Task { await micTest.start(voice: voice) } }
+                } label: {
+                    Label(
+                        micTest.recording ? "Stop recording" : micTest.hasRecording ? "Record again" : "Test microphone",
+                        systemImage: micTest.recording ? "stop.fill" : micTest.hasRecording ? "arrow.counterclockwise" : "mic.fill"
+                    )
+                }
+                .buttonStyle(CaperPrimaryButton()).frame(maxWidth: .infinity)
+                .accessibilityIdentifier("local-mic-test")
+                .disabled(recordedPreview || (voice.phase != .idle && voice.phase != .failed && voice.phase != .connected && !micTest.recording))
+
+                Button {
+                    speakerTest.toggle(voice: voice)
+                } label: {
+                    Label(speakerTest.playing ? "Stop test" : "Test speakers",
+                          systemImage: speakerTest.playing ? "stop.fill" : "speaker.wave.2.fill")
+                }
+                .buttonStyle(VoiceJoinButton()).frame(maxWidth: .infinity)
+                .accessibilityIdentifier("speaker-test")
+                .accessibilityValue(speakerTest.playing ? "Playing" : "")
             }
-            .buttonStyle(CaperPrimaryButton()).frame(maxWidth: .infinity)
-            .accessibilityIdentifier("local-mic-test")
-            .disabled(recordedPreview || (voice.phase != .idle && voice.phase != .failed && voice.phase != .connected && !micTest.recording))
+
+            if let error = speakerTest.error { Text(error).font(CaperTheme.font(11)).foregroundStyle(CaperTheme.error) }
 
             if recordedPreview { Text("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
                 .font(CaperTheme.font(11, weight: .bold)).foregroundStyle(CaperTheme.terracottaBright) }

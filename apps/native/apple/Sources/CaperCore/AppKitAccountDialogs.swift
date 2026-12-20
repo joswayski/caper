@@ -7,25 +7,34 @@ import AppKit
     private let handler: () -> Void
     private let mark = NSImageView()
     private let title: String
+    private let detailLabel: NSTextField?
 
     init(title: String, detail: String? = nil, action: @escaping () -> Void) {
         self.title = title; handler = action
+        let titleLabel = AppKitKit.label(title, size: 14)
+        let detailLabel = detail.map { AppKitKit.label($0, size: 12, color: AppKitKit.muted) }
+        self.detailLabel = detailLabel
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         mark.translatesAutoresizingMaskIntoConstraints = false
         mark.setAccessibilityElement(false)
-        var lines: [NSView] = [AppKitKit.label(title, size: 14)]
-        if let detail { lines.append(AppKitKit.label(detail, size: 12, color: AppKitKit.muted)) }
+        var lines: [NSView] = [titleLabel]
+        if let detailLabel { lines.append(detailLabel) }
         let text = AppKitKit.stack(lines, spacing: 3)
-        lines.forEach { $0.setAccessibilityElement(false) }
+        for line in lines {
+            line.setAccessibilityElement(false)
+            AppKitKit.fillWidth(line, of: text)
+        }
         addSubview(mark); addSubview(text)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-            mark.leadingAnchor.constraint(equalTo: leadingAnchor), mark.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
+            mark.leadingAnchor.constraint(equalTo: leadingAnchor),
+            mark.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             mark.widthAnchor.constraint(equalToConstant: 17), mark.heightAnchor.constraint(equalToConstant: 17),
             text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: 10),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            text.topAnchor.constraint(equalTo: topAnchor, constant: 8), text.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+            text.trailingAnchor.constraint(equalTo: trailingAnchor),
+            text.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
@@ -34,6 +43,17 @@ import AppKit
         refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        if let detailLabel {
+            let width = max(1, bounds.width - 27)
+            if abs(detailLabel.preferredMaxLayoutWidth - width) > 0.5 {
+                detailLabel.preferredMaxLayoutWidth = width
+                detailLabel.invalidateIntrinsicContentSize()
+            }
+        }
+    }
 
     var isSelected = false { didSet { if isSelected != oldValue { refresh() } } }
     override var isEnabled: Bool { didSet { refresh() } }
@@ -139,10 +159,9 @@ import AppKit
         for row in rows { body.addArrangedSubview(row); AppKitKit.fillWidth(row, of: body) }
     }
 
-    static func heading(_ text: String) -> NSTextField { AppKitKit.label(text, size: 13, weight: .bold) }
+    static func heading(_ text: String) -> NSTextField { AppKitKit.label(text, size: 13, weight: .bold, selectable: true) }
     static func note(_ text: String, error: Bool = false, identifier: String? = nil) -> NSTextField {
-        let label = AppKitKit.label(text, size: 12, color: error ? AppKitKit.error : AppKitKit.muted)
-        label.isSelectable = true
+        let label = AppKitKit.label(text, size: 12, color: error ? AppKitKit.error : AppKitKit.muted, selectable: true)
         if let identifier { label.setAccessibilityIdentifier(identifier) }
         return label
     }
@@ -447,14 +466,17 @@ import AppKit
         let dndCard = AppKitSettingsCard(content: dndInner)
 
         let pausedNotes: [NSView] = pause == nil ? [] : [AppKitSettingsDialog.note(DoNotDisturbLabels.pausedNote)]
+        let notifyHeading = AppKitSettingsDialog.heading(NotificationLabels.notifyMeAbout)
+        let notifyGroup = AppKitSettingsDialog.group(
+            [notifyHeading] + pausedNotes + NotificationLevel.allCases.compactMap { levels[$0] },
+            label: NotificationLabels.notifyMeAbout,
+            spacing: 2
+        )
+        notifyGroup.setCustomSpacing(6, after: pausedNotes.last ?? notifyHeading)
         var rows: [NSView] = [
-            AppKitKit.label(NotificationLabels.notifications, size: 12, weight: .bold, color: AppKitKit.muted),
+            AppKitKit.label(NotificationLabels.notifications, size: 12, weight: .bold, color: AppKitKit.muted, selectable: true),
             dndCard,
-            AppKitSettingsDialog.group(
-                [AppKitSettingsDialog.heading(NotificationLabels.notifyMeAbout)] + pausedNotes
-                    + NotificationLevel.allCases.compactMap { levels[$0] },
-                label: NotificationLabels.notifyMeAbout
-            ),
+            notifyGroup,
             voiceStarted,
         ]
         if pause != nil { rows.append(AppKitSettingsDialog.note(DoNotDisturbLabels.pausedNote)) }
@@ -528,10 +550,16 @@ import AppKit
         guard nextShape != shape else { return }
         shape = nextShape
 
+        let dmHeading = AppKitSettingsDialog.heading("Who can message you")
+        let dmGroup = AppKitSettingsDialog.group(
+            [dmHeading] + DirectMessagePrivacy.allCases.compactMap { choices[$0] },
+            label: "Who can message you",
+            spacing: 2
+        )
+        dmGroup.setCustomSpacing(6, after: dmHeading)
         var rows: [NSView] = [
-            AppKitKit.label("Privacy & blocked accounts", size: 12, weight: .bold, color: AppKitKit.muted),
-            AppKitSettingsDialog.heading("Who can message you"),
-            AppKitSettingsDialog.group(DirectMessagePrivacy.allCases.compactMap { choices[$0] }, label: "Who can message you"),
+            AppKitKit.label("Privacy & blocked accounts", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true),
+            dmGroup,
         ]
         if model.directMessagePrivacy == nil && model.privacyError == nil { rows.append(AppKitSettingsDialog.note("Loading…")) }
         if let error = model.privacyError { rows.append(AppKitSettingsDialog.note(error, error: true, identifier: "dm-privacy-error")) }

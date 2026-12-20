@@ -220,7 +220,7 @@ export default function Settings({
               </p>
               {onWhatsNew && (
                 <div className="settings-actions">
-                  <button type="button" className="privacy-notification-enable" onClick={onWhatsNew}>
+                  <button type="button" className="settings-whats-new-button" onClick={onWhatsNew}>
                     What’s new
                   </button>
                 </div>

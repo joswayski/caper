@@ -3727,7 +3727,7 @@ export default function Call({
                     <div className="audio-test-devices">
                       <div className="audio-device-card">
                         <AudioDevicePicker
-                          title="Microphone"
+                          title="Input · Microphone"
                           input
                           devices={devices}
                           value={deviceId}
@@ -3758,7 +3758,7 @@ export default function Call({
                       </div>
                       <div className="audio-device-card">
                         <AudioDevicePicker
-                          title="Speaker"
+                          title="Output · Speaker"
                           devices={devices}
                           value={output}
                           disabled={!outputSelectable}

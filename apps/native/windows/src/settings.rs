@@ -747,6 +747,8 @@ pub struct Settings {
     /// The version reads "Copied" until `TIMER_VERSION_COPIED`.
     pub version_copied: bool,
     pub slides: Slides<SPart>,
+    /// Body-local Y of the Sound check header row for live clock placement.
+    pub(super) audio_clock_y: f32,
     pub about_squishy: caper_client::squishy::SquishyCaper,
     pub about_squishy_batcher: caper_client::squishy::SquishBatcher,
     pub about_squishy_last: Option<std::time::Instant>,
@@ -783,6 +785,7 @@ impl Settings {
             notice: String::new(),
             version_copied: false,
             slides: Slides::default(),
+            audio_clock_y: 0.0,
             about_squishy: caper_client::squishy::SquishyCaper::new(!crate::files::motion()),
             about_squishy_batcher: Default::default(),
             about_squishy_last: None,
@@ -1094,12 +1097,13 @@ impl Settings {
             g,
             inner,
             // Top breathing room below the dialog header hairline so top controls
-            // (such as Voice & audio's "Refresh devices" button) never touch it.
+            // (such as Voice & audio's Refresh button) never touch it.
             y: 14.0,
             items: Vec::new(),
             separators: Vec::new(),
             frames: Vec::new(),
             texts: 0,
+            audio_clock_y: 0.0,
         };
         if let (Page::Inbox, Some(inbox)) = (self.page, &snap.inbox) {
             b.inbox(inbox)?;
@@ -1170,6 +1174,7 @@ impl Settings {
         self.items = b.items;
         self.separators = b.separators;
         self.frames = b.frames;
+        self.audio_clock_y = b.audio_clock_y;
         self.content_h = content_h;
         self.snap = snap;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
@@ -1611,13 +1616,24 @@ impl Builder<'_> {
                     face: None,
                 });
                 b.y += MASCOT_SIZE + 12.0;
-                // Privacy and Terms follow the content here; layout then pins
-                // them to the pane's bottom edge, level with Log out.
-                let mut lx = 0.0;
+                // Privacy and Terms follow the content here, centered horizontally;
+                // layout then pins them to the pane's bottom edge, level with Log out.
+                let legal = [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")];
+                let mut metrics = Vec::with_capacity(legal.len());
+                let mut total_w = 0.0_f32;
                 let mut link_h = 0.0_f32;
-                for (part, label) in [(SPart::PrivacyPolicy, "Privacy"), (SPart::Terms, "Terms")] {
+                for (i, &(part, label)) in legal.iter().enumerate() {
                     let h = b.measure(label, Style::Label, b.inner)?;
                     let w = b.width(label, Style::Label)?;
+                    if i > 0 {
+                        total_w += 24.0;
+                    }
+                    total_w += w;
+                    link_h = link_h.max(h);
+                    metrics.push((part, label, w, h));
+                }
+                let mut lx = ((b.inner - total_w) / 2.0).max(0.0);
+                for (part, label, w, h) in metrics {
                     b.items.push(Item {
                         part,
                         rect: (lx, b.y, w, h),
@@ -1625,8 +1641,7 @@ impl Builder<'_> {
                         style: Style::Label,
                         face: None,
                     });
-                    lx += w + 20.0;
-                    link_h = link_h.max(h);
+                    lx += w + 24.0;
                 }
                 b.y += link_h;
             }
@@ -2089,7 +2104,6 @@ impl Settings {
                     (6.0, RADIUS)
                 }
                 SPart::ThemeObsidian | SPart::ThemePaper => (OUT, RADIUS_CARD + OUT),
-                SPart::MicTest => (OUT, (h / 2.0).min(16.0) + OUT),
                 _ => (OUT, RADIUS + OUT),
             };
             unsafe {
@@ -2434,6 +2448,28 @@ impl Settings {
                 let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
                 let m = gfx::metrics(&l);
                 let brush = if selected || (hover && enabled) {
+                    &g.brushes.text
+                } else {
+                    &g.brushes.muted
+                };
+                text::draw(
+                    dc,
+                    &l,
+                    x + (w - m.widthIncludingTrailingWhitespace) / 2.0,
+                    y + (h - m.height) / 2.0,
+                    brush,
+                );
+            }
+            SPart::RefreshDevices | SPart::WhatsNew => {
+                let pill = rect(x, y, x + w, y + h);
+                if enabled && self.pressed == Some(item.part) && hover {
+                    fill_round(dc, pill, RADIUS, &g.brushes.selected);
+                } else if enabled && hover {
+                    fill_round(dc, pill, RADIUS, &g.brushes.hover);
+                }
+                let l = g.layout(&gfx::wide(&item.text), &g.formats.dialog_note, 1e6)?;
+                let m = gfx::metrics(&l);
+                let brush = if enabled && hover {
                     &g.brushes.text
                 } else {
                     &g.brushes.muted
@@ -2825,6 +2861,7 @@ struct Builder<'a> {
     separators: Vec<f32>,
     frames: Vec<(Rect, u32)>,
     texts: usize,
+    audio_clock_y: f32,
 }
 
 impl Builder<'_> {

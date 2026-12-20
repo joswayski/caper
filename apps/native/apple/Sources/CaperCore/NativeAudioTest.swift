@@ -158,6 +158,7 @@ import QuartzCore
 
 #if os(macOS)
 import AppKit
+import CoreAudio
 
 /// Unified Multi-strata waveform canvas shared by live recording and
 /// Natural/Enhanced scrubbable playback.
@@ -269,29 +270,37 @@ import AppKit
 /// Reusable unified Voice & audio panel embedded inside Settings → Voice & audio
 /// and hosted by the standalone Audio test dialog when opened from a call.
 @MainActor final class AppKitAudioStudioView: NSView, NSPopoverDelegate {
+    private enum RefreshState { case idle, refreshing, refreshed }
+
     let state: NativeAudioTest
     private let debugEnabled: Bool
     private let observation = AppKitObservation()
+    private var started = false
+    private var refreshState: RefreshState = .idle
+    private var refreshTask: Task<Void, Never>?
+    private var hardwareListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+
     private lazy var input = AppKitKitButton("") { [weak self] in self?.choose(input: true) }
     private lazy var output = AppKitKitButton("") { [weak self] in self?.choose(input: false) }
-    private lazy var refreshBtn = AppKitKitButton("Refresh devices", icon: "arrow.clockwise") { [weak self] in
-        guard let self else { return }
-        Task { [state = self.state] in await state.voice.refreshAudioDevices() }
+    private lazy var refreshBtn = AppKitKitButton("Refresh", kind: .plain, icon: "arrow.clockwise") { [weak self] in
+        self?.triggerManualRefresh()
     }
     private let inputGain = AppKitVolumeBar(label: "Input")
     private let outputGain = AppKitVolumeBar(label: "Output")
     private let strength = AppKitCaperSlider(value: 25, minValue: 0, maxValue: 100, defaultValue: 25)
-    private let strengthLabel = AppKitKit.label("", size: 12)
-    private let status = AppKitKit.label("", size: 12, color: AppKitKit.error)
-    private let elapsed = AppKitKit.label("", size: 12, color: AppKitKit.muted)
+    private let strengthLabel = AppKitKit.label("", size: 12, selectable: true)
+    private let status = AppKitKit.label("", size: 12, color: AppKitKit.error, selectable: true)
+    private let elapsed = AppKitKit.label("", size: 12, color: AppKitKit.muted, selectable: true)
+    private let upToHint = AppKitKit.label("Up to 30s", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
     private var record: AppKitKitButton!
     private var speaker: AppKitKitButton!
     private var playToggle: AppKitKitButton!
     private var naturalMode: AppKitKitButton!
     private var enhancedMode: AppKitKitButton!
+    private let controlsRow = NSStackView()
     private let playbackRow = NSStackView()
     private let waveView = AppKitAudioStudioWave()
-    private let diagnostics = AppKitKit.label("", size: 11)
+    private let diagnostics = AppKitKit.label("", size: 11, selectable: true)
     private var showDiagnostics = false
     private var timer: Timer?
     private var picker: NSPopover?
@@ -306,6 +315,10 @@ import AppKit
 
         input.setAccessibilityIdentifier("audio-input-device")
         output.setAccessibilityIdentifier("audio-output-device")
+        refreshBtn.minimumHeight = 24
+        refreshBtn.steadyTitles = ["Refresh", "Refreshing…", "Updated"]
+        refreshBtn.setAccessibilityLabel("Refresh audio devices")
+        refreshBtn.setAccessibilityIdentifier("refresh-audio-devices")
         inputGain.setAccessibilityIdentifier("settings-input-volume")
         inputGain.onChange = { [weak self] next in self?.state.voice.setInputGain(next) }
         outputGain.setAccessibilityIdentifier("settings-output-volume")
@@ -315,23 +328,36 @@ import AppKit
             self?.state.voice.setVoiceProcessingStrength(Int(next.rounded()))
         }
 
-        speaker = AppKitKitButton("Test speakers", icon: "speaker.wave.2.fill") { [state] in state.speaker.toggle(voice: voice) }
-        speaker.setAccessibilityIdentifier("speaker-test")
-        record = AppKitKitButton("Mic test", kind: .primary, icon: "mic.fill") { [state] in state.record() }
+        record = AppKitKitButton("Test microphone", kind: .primary, icon: "mic.fill") { [state] in state.record() }
+        record.pill = false
+        record.minimumHeight = 34
         record.setAccessibilityIdentifier("local-mic-test")
+        speaker = AppKitKitButton("Test speakers", icon: "speaker.wave.2.fill") { [state] in state.speaker.toggle(voice: voice) }
+        speaker.minimumHeight = 34
+        speaker.setAccessibilityIdentifier("speaker-test")
 
         playToggle = AppKitKitButton("Play", icon: "play.fill") { [state] in state.togglePlay() }
+        playToggle.minimumHeight = 32
         playToggle.setAccessibilityIdentifier("mic-playback-toggle")
         naturalMode = AppKitKitButton("Natural") { [state] in state.selectPlaybackMode(enhanced: false) }
+        naturalMode.minimumHeight = 32
         naturalMode.setAccessibilityLabel("Play natural")
         enhancedMode = AppKitKitButton("Enhanced") { [state] in state.selectPlaybackMode(enhanced: true) }
+        enhancedMode.minimumHeight = 32
         enhancedMode.setAccessibilityLabel("Play enhanced")
+
+        controlsRow.orientation = .horizontal
+        controlsRow.spacing = 8
+        controlsRow.alignment = .centerY
+        let controlsSpacer = NSView()
+        controlsSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        for v in [record!, speaker!, controlsSpacer, upToHint] as [NSView] { controlsRow.addArrangedSubview(v) }
 
         playbackRow.orientation = .horizontal
         playbackRow.spacing = 8
         playbackRow.alignment = .centerY
         let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         for v in [playToggle!, spacer, naturalMode!, enhancedMode!] { playbackRow.addArrangedSubview(v) }
         playbackRow.setAccessibilityElement(true)
         playbackRow.setAccessibilityRole(.group)
@@ -350,34 +376,45 @@ import AppKit
             self?.tick()
         }
 
-        let mic = AppKitSettingsDialog.group([input, inputGain], label: "Microphone", spacing: 10)
-        let out = AppKitSettingsDialog.group([output, outputGain], label: "Speaker", spacing: 10)
-        let columns = NSStackView(views: [mic, out])
+        let devicesSpacer = NSView()
+        devicesSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let devicesHeader = NSStackView(views: [
+            AppKitKit.label("Devices", size: 13, weight: .bold, selectable: true),
+            devicesSpacer,
+            refreshBtn,
+        ])
+        devicesHeader.orientation = .horizontal
+        devicesHeader.alignment = .centerY
+
+        let micLabel = AppKitKit.label("Input · Microphone", size: 12, weight: .semibold, color: AppKitKit.muted, selectable: true)
+        let outLabel = AppKitKit.label("Output · Speaker", size: 12, weight: .semibold, color: AppKitKit.muted, selectable: true)
+        let mic = AppKitSettingsDialog.group([micLabel, input, inputGain], label: "Microphone", spacing: 8)
+        let out = AppKitSettingsDialog.group([outLabel, output, outputGain], label: "Speaker", spacing: 8)
+        let micCard = AppKitSettingsCard(content: mic, insets: NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12))
+        let outCard = AppKitSettingsCard(content: out, insets: NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12))
+        let columns = NSStackView(views: [micCard, outCard])
         columns.orientation = .horizontal
         columns.alignment = .top
-        columns.spacing = 16
+        columns.spacing = 12
         columns.distribution = .fillEqually
 
-        let soundCheckHeader = NSStackView(views: [AppKitSettingsDialog.heading("Sound check"), NSView(), speaker])
+        let soundCheckSpacer = NSView()
+        soundCheckSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let soundCheckHeader = NSStackView(views: [AppKitSettingsDialog.heading("Sound check"), soundCheckSpacer, elapsed])
         soundCheckHeader.orientation = .horizontal
         soundCheckHeader.alignment = .centerY
-
-        let micSubHeader = NSStackView(views: [AppKitKit.label("Microphone check", size: 12, color: AppKitKit.muted), NSView(), elapsed])
-        micSubHeader.orientation = .horizontal
-        micSubHeader.alignment = .centerY
 
         let fixture = AppKitSettingsDialog.note("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
         fixture.isHidden = !state.recordedPreview
 
         var rows: [NSView] = [
+            devicesHeader,
             columns,
-            refreshBtn,
             AppKitKit.divider(),
             soundCheckHeader,
             AppKitSettingsDialog.note("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio."),
-            micSubHeader,
             waveView,
-            record,
+            controlsRow,
             playbackRow,
             strengthLabel,
             AppKitSettingsDialog.note("Cuts low rumble, evens out volume, and boosts vocal clarity."),
@@ -406,6 +443,7 @@ import AppKit
         for v in stack.arrangedSubviews where !(v is NSButton) {
             AppKitKit.fillWidth(v, of: stack)
         }
+        AppKitKit.fillWidth(controlsRow, of: stack)
         AppKitKit.fillWidth(playbackRow, of: stack)
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -417,22 +455,43 @@ import AppKit
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-    isolated deinit { timer?.invalidate(); state.close() }
+    isolated deinit {
+        removeHardwareListeners()
+        refreshTask?.cancel()
+        timer?.invalidate()
+        state.close()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        timer?.invalidate()
-        timer = nil
         if window != nil {
-            observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
-            Task { [state] in await state.voice.refreshAudioDevices() }
-            syncTimer()
+            start()
         } else {
             stop()
         }
     }
 
+    /// Starts (or restarts) observation, live CoreAudio device monitoring, and
+    /// timer synchronization. Safe to call repeatedly when switching back to the
+    /// Voice & audio tab or reopening the reused Settings window.
+    func start() {
+        guard !started else {
+            render()
+            return
+        }
+        started = true
+        installHardwareListeners()
+        observation.start(reading: { [weak self] in self?.render() }, apply: { _ in })
+        Task { [state] in await state.voice.refreshAudioDevices() }
+        syncTimer()
+    }
+
     func stop() {
+        started = false
+        removeHardwareListeners()
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshState = .idle
         observation.stop()
         timer?.invalidate()
         timer = nil
@@ -441,8 +500,57 @@ import AppKit
         picker = nil
     }
 
+    private func triggerManualRefresh() {
+        refreshTask?.cancel()
+        refreshState = .refreshing
+        render()
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            await self.state.voice.refreshAudioDevices()
+            guard !Task.isCancelled else { return }
+            self.refreshState = .refreshed
+            self.render()
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self.refreshState = .idle
+            self.render()
+        }
+    }
+
+    private func installHardwareListeners() {
+        guard hardwareListeners.isEmpty else { return }
+        let selectors: [AudioObjectPropertySelector] = [
+            kAudioHardwarePropertyDevices,
+            kAudioHardwarePropertyDefaultInputDevice,
+            kAudioHardwarePropertyDefaultOutputDevice,
+        ]
+        for selector in selectors {
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.started else { return }
+                    await self.state.voice.refreshAudioDevices()
+                }
+            }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block) == noErr {
+                hardwareListeners.append((address, block))
+            }
+        }
+    }
+
+    private func removeHardwareListeners() {
+        for (var address, block) in hardwareListeners {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
+        }
+        hardwareListeners.removeAll()
+    }
+
     private func syncTimer() {
-        let needed = window != nil && (state.microphone.recording || state.microphone.playing != nil || showDiagnostics)
+        let needed = started && window != nil && (state.microphone.recording || state.microphone.playing != nil || showDiagnostics)
         if needed {
             if timer == nil {
                 timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -469,7 +577,18 @@ import AppKit
         }
         input.isEnabled = !mic.recording && !state.preparing
         output.isEnabled = !mic.recording && !state.preparing
-        refreshBtn.isEnabled = !mic.recording && !state.preparing
+        switch refreshState {
+        case .idle:
+            refreshBtn.title = "Refresh"
+            refreshBtn.setIcon("arrow.clockwise")
+        case .refreshing:
+            refreshBtn.title = "Refreshing…"
+            refreshBtn.setIcon("arrow.clockwise")
+        case .refreshed:
+            refreshBtn.title = "Updated"
+            refreshBtn.setIcon("checkmark")
+        }
+        refreshBtn.isEnabled = refreshState != .refreshing && !mic.recording && !state.preparing
         inputGain.value = voice.inputGain
         outputGain.value = voice.outputGain
         strength.value = Double(voice.voiceProcessingStrength)
@@ -478,13 +597,14 @@ import AppKit
         speaker.title = state.speaker.playing ? "Stop test" : "Test speakers"
         speaker.setIcon(state.speaker.playing ? "stop.fill" : "speaker.wave.2.fill")
         speaker.setAccessibilityValue(state.speaker.playing ? "Playing" : "")
-        let recordTitle = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Mic test"
+        let recordTitle = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Test microphone"
         let recordIcon: String? = mic.recording ? "stop.fill" : state.preparing ? nil : mic.hasRecording ? "arrow.counterclockwise" : "mic.fill"
         record.title = recordTitle
         record.setIcon(recordIcon)
         record.isEnabled = state.canRecord
 
         let hasPlayable = state.hasPlayableClip
+        upToHint.isHidden = hasPlayable && !mic.recording
         playbackRow.isHidden = !hasPlayable || mic.recording
         playToggle.isEnabled = !state.recordedPreview
         let isPlaying = mic.playing != nil
@@ -740,7 +860,7 @@ import MediaPlayer
         let output = UIStackView(arrangedSubviews: [outputRoute, route])
         output.spacing = 8
 
-        record = Self.button("Mic test", primary: true, icon: "mic.fill") { [state] in state.record() }
+        record = Self.button("Test microphone", primary: true, icon: "mic.fill") { [state] in state.record() }
         record.accessibilityIdentifier = "local-mic-test"
         speaker = Self.button("Test speakers", icon: "speaker.wave.2.fill") { [state] in state.speaker.toggle(voice: state.voice) }
         speaker.accessibilityIdentifier = "speaker-test"
@@ -772,27 +892,33 @@ import MediaPlayer
         let fixture = Self.label("TEST FIXTURE — completed local recording layout only; no microphone or playback.")
         fixture.isHidden = !state.recordedPreview
 
-        let soundCheckHeader = UIStackView(arrangedSubviews: [Self.label("Sound check", size: 15, bold: true), UIView(), speaker!])
+        let soundCheckHeader = UIStackView(arrangedSubviews: [Self.label("Sound check", size: 15, bold: true), UIView(), elapsed])
         soundCheckHeader.axis = .horizontal
         soundCheckHeader.alignment = .center
         soundCheckHeader.spacing = 8
 
-        let micHeader = UIStackView(arrangedSubviews: [Self.label("Microphone check", size: 13, bold: true), UIView(), elapsed])
-        micHeader.axis = .horizontal
-        micHeader.alignment = .center
-        micHeader.spacing = 8
+        let testButtons = UIStackView(arrangedSubviews: [record!, speaker!])
+        testButtons.axis = .horizontal
+        testButtons.spacing = 8
+        testButtons.distribution = .fillEqually
+
+        let inputHeading = Self.label("Input · Microphone", size: 12, bold: true)
+        inputHeading.textColor = UIColor(CaperTheme.muted)
+        let outputHeading = Self.label("Output · Speaker", size: 12, bold: true)
+        outputHeading.textColor = UIColor(CaperTheme.muted)
 
         [
             Self.label("Only you can hear audio tests."),
+            inputHeading,
             inputRoute,
             Self.label("Microphone follows the system audio route."),
             inputGain,
+            outputHeading,
             output, outputGain,
             soundCheckHeader,
             Self.label("Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio."),
-            micHeader,
             waveView,
-            record!,
+            testButtons,
             playbackRow,
             strengthLabel,
             Self.label("Cuts low rumble, evens out volume, and boosts vocal clarity."),
@@ -864,7 +990,7 @@ import MediaPlayer
         speaker.configuration?.title = state.speaker.playing ? "Stop test" : "Test speakers"
         speaker.configuration?.image = UIImage(systemName: state.speaker.playing ? "stop.fill" : "speaker.wave.2.fill", withConfiguration: symbolConfig)
         speaker.accessibilityValue = state.speaker.playing ? "Playing" : ""
-        record.configuration?.title = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Mic test"
+        record.configuration?.title = mic.recording ? "Stop recording" : state.preparing ? "Connecting…" : mic.hasRecording ? "Record again" : "Test microphone"
         let recordSymbol: String? = mic.recording ? "stop.fill" : state.preparing ? nil : mic.hasRecording ? "arrow.counterclockwise" : "mic.fill"
         record.configuration?.image = recordSymbol.flatMap { UIImage(systemName: $0, withConfiguration: symbolConfig) }
         record.isEnabled = state.canRecord

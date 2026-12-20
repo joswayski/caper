@@ -1837,6 +1837,10 @@ public struct SquishyCaperView: UIViewRepresentable {
         return CGPoint(x: (pt.x - bounds.midX) / radius, y: (pt.y - (bounds.midY + 4 * scale)) / radius)
     }
 
+    public override func resetCursorRects() {
+        addCursorRect(bounds, cursor: engine.pressed ? .closedHand : .pointingHand)
+    }
+
     private func finishRelease() {
         guard engine.pressed else { return }
         let flung = engine.release()
@@ -1845,6 +1849,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         reporter.record(squishes: 1, flings: dizzy ? 1 : 0)
         onSquish?(dizzy, Double(engine.lastPower))
         SquishyCaperSounds.shared.play(SquishyCaperSounds.releaseKind(for: engine.mood), pokeIndex: engine.pokes)
+        window?.invalidateCursorRects(for: self)
         syncLoop()
         needsDisplay = true
     }
@@ -1870,6 +1875,7 @@ public struct SquishyCaperView: UIViewRepresentable {
         let n = normalized(event)
         engine.press(nx: n.x, ny: n.y)
         SquishyCaperSounds.shared.play(.squish, pokeIndex: engine.pokes)
+        window?.invalidateCursorRects(for: self)
         syncLoop()
         needsDisplay = true
     }

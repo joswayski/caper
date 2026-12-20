@@ -174,7 +174,7 @@ import SwiftUI
 }
 
 /// Clickable miniature app preview card for choosing Obsidian (Dark) or Paper (Light).
-@MainActor private final class AppKitThemePresetCard: NSView {
+@MainActor private final class AppKitThemePresetCard: NSView, HoverSyncing {
     private let preset: CaperThemeDocument
     private let onSelect: () -> Void
     private var hovered = false
@@ -226,10 +226,28 @@ import SwiftUI
         let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area)
         tracking = area
+        syncHover()
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; pressed = false; needsDisplay = true }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); syncHover() }
+    override func viewDidHide() { super.viewDidHide(); setHovered(false) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard AppKitKit.windowActive(window) else { return }
+        setHovered(true)
+    }
+    override func mouseExited(with event: NSEvent) { setHovered(false); pressed = false }
+    func syncHover() {
+        let next = AppKitKit.windowActive(window) && pointerIsOver
+        setHovered(next)
+    }
+    private func setHovered(_ value: Bool) {
+        guard hovered != value else { return }
+        hovered = value
+        HoverSync.noteHover(self, value)
+        needsDisplay = true
+    }
     override func mouseDown(with event: NSEvent) { pressed = true; needsDisplay = true }
     override func mouseUp(with event: NSEvent) {
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
@@ -436,12 +454,16 @@ import SwiftUI
         row.setAccessibilityIdentifier("date-format-\(format.rawValue)")
         return row
     }
+    private let dateRows = AppKitKit.stack([], spacing: 2)
+    private var listedDates: [CaperDateFormat] = []
     /// This device's clock, each choice showing 1:45 PM today in it.
     private lazy var timeChoices: [AppKitKitChoiceRow] = CaperTimeFormat.allCases.map { format in
         let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.selectTime(format) }
         row.setAccessibilityIdentifier("time-format-\(format.rawValue)")
         return row
     }
+    private let timeRows = AppKitKit.stack([], spacing: 2)
+    private var listedTimes: [CaperTimeFormat] = []
 
     private lazy var launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Automatically open Caper when you sign in to your computer.",
                                                  identifier: "launch-at-login") { [weak self] on in self?.loginItem.setEnabled(on) }
@@ -451,13 +473,13 @@ import SwiftUI
     private lazy var sendOnStop = AppKitKitSwitchRow(title: VoiceMessage.sendOnStopTitle, detail: VoiceMessage.sendOnStopDetail,
                                                      identifier: "voice-messages-send-on-stop") { [weak self] on in self?.voiceMessages.sendOnStop = on }
     private let version = NSStackView()
-    private let status = AppKitKit.label("", size: 12, color: AppKitKit.muted)
+    private let status = AppKitKit.label("", size: 12, color: AppKitKit.muted, selectable: true)
     private lazy var check = AppKitKitButton("Check for updates") { [weak self] in self?.controls.check?() }
-    private lazy var notes = AppKitKitButton("What’s new") { [weak self] in self?.whatsNew.open() }
+    private lazy var notes = AppKitKitButton("What’s new", kind: .plain) { [weak self] in self?.whatsNew.open() }
 
     private let avatar = AppKitAvatar()
-    private let profileName = AppKitKit.label("", size: 15, weight: .bold, wraps: false)
-    private let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
+    private let profileName = AppKitKit.label("", size: 15, weight: .bold, wraps: false, selectable: true)
+    private let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
     private lazy var editProfile = AppKitKitButton("Edit profile") { [weak self] in self?.openProfile() }
     private lazy var typingStatus = AppKitTypingStatusSettings(model: model)
     private lazy var notificationsPaneView = AppKitNotificationsPane(model: model)
@@ -471,7 +493,7 @@ import SwiftUI
         self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .processing, close: { [weak self] in self?.closePage() }))
     }
     private lazy var privacyPaneView = AppKitPrivacyPane(model: model)
-    private lazy var logOut = AppKitKitButton("Log out", kind: .destructive, icon: "rectangle.portrait.and.arrow.right") { [weak self] in
+    private lazy var logOut = AppKitKitButton("Log out", kind: .navDestructive, icon: "rectangle.portrait.and.arrow.right") { [weak self] in
         guard let self else { return }
         let model = self.model
         self.onClose()
@@ -503,6 +525,8 @@ import SwiftUI
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 600))
         root.wantsLayer = true
         root.layer?.backgroundColor = AppKitKit.surface.cgColor
+        check.minimumHeight = 30
+        notes.minimumHeight = 30
         check.setAccessibilityIdentifier("check-for-updates")
         notes.setAccessibilityIdentifier("open-whats-new")
         header.close.setAccessibilityIdentifier("close-settings")
@@ -510,7 +534,7 @@ import SwiftUI
         // Built once, so its "Copied" feedback and keyboard focus survive renders.
         version.addArrangedSubview(appKitVersionControl())
         func section(_ title: String, _ rows: [NSView]) -> NSStackView {
-            let stack = AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted)] + rows, spacing: 12)
+            let stack = AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)] + rows, spacing: 12)
             for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
                 AppKitKit.fillWidth(child, of: stack)
             }
@@ -539,24 +563,20 @@ import SwiftUI
         let accountPane = AppKitKit.stack([profile, typing], spacing: 20)
 
         // Appearance pane
-        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted)
+        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted, selectable: true)
         let themeCards = NSStackView(views: [obsidianCard, paperCard])
         themeCards.orientation = .horizontal
         themeCards.distribution = .fillEqually
         themeCards.spacing = 10
         themeCards.translatesAutoresizingMaskIntoConstraints = false
-        let dateRows = AppKitKit.stack(dateChoices, spacing: 0)
         dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
-        for r in dateChoices { AppKitKit.fillWidth(r, of: dateRows) }
-        let timeRows = AppKitKit.stack(timeChoices, spacing: 0)
         timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
-        for r in timeChoices { AppKitKit.fillWidth(r, of: timeRows) }
         let appearancePane = AppKitKit.stack([
             section("Appearance", [appearanceNote, themeCards]),
             AppKitKit.divider(),
             section("Date format", [dateRows]),
             AppKitKit.divider(),
-            section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted), timeRows]),
+            section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted, selectable: true), timeRows]),
         ], spacing: 18)
 
         // Notifications pane (embedded directly: Do Not Disturb card, Notify me about, voice call toggle)
@@ -580,28 +600,23 @@ import SwiftUI
         let privacyPane = AppKitKit.stack([privacyPaneView], spacing: 18)
 
         // About pane
-        let clicker = AppKitKitButton("Caper Clicker") { [weak self] in
+        let clicker = AppKitKitButton("Caper Clicker", kind: .plain) { [weak self] in
             guard let self else { return }
-            CaperClickerEngine.isEasterEggUnlocked = true
-            let sheet = NSHostingController(rootView: CaperClickerView(model: self.model) { [weak self] in
-                if let presented = self?.presentedViewControllers?.first {
-                    self?.dismiss(presented)
-                }
-            })
-            sheet.preferredContentSize = NSSize(width: 520, height: 640)
-            self.presentAsSheet(sheet)
+            self.showPage(AppKitCaperClickerView(model: self.model) { [weak self] in self?.closePage() })
         }
+        clicker.minimumHeight = 30
         clicker.setAccessibilityIdentifier("about-caper-clicker")
         let buttons = row([check, notes, clicker])
+        buttons.alignment = .centerY
         let privacyLink = AppKitKitLink("Privacy", url: PrivacySettings.privacyURL, color: AppKitKit.muted, help: nil)
         privacyLink.setAccessibilityIdentifier("about-privacy-link")
         let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)
         termsLink.setAccessibilityIdentifier("about-terms-link")
         let legalLinks = row([privacyLink, termsLink])
-        legalLinks.spacing = 20
+        legalLinks.spacing = 24
         legalLinks.translatesAutoresizingMaskIntoConstraints = false
         aboutLegalLinks = legalLinks
-        let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted)
+        let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)
         let aboutCaperWrap = NSView()
         aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
         aboutCaperWrap.addSubview(aboutCaper)
@@ -696,7 +711,7 @@ import SwiftUI
         if let aboutLegalLinks {
             shell.addSubview(aboutLegalLinks)
             NSLayoutConstraint.activate([
-                aboutLegalLinks.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 24),
+                aboutLegalLinks.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
                 aboutLegalLinks.centerYAnchor.constraint(equalTo: logOut.centerYAnchor),
             ])
         }
@@ -734,6 +749,9 @@ import SwiftUI
         }
         activeCategory = next
         applyCategoryVisibility()
+        if next == .voice {
+            audioStudio.start()
+        }
         scroll.contentView.scroll(to: .zero)
     }
 
@@ -771,6 +789,9 @@ import SwiftUI
         super.viewWillAppear()
         refreshLoginItem()
         render()
+        if activeCategory == .voice && page == nil {
+            audioStudio.start()
+        }
         syncAboutCaperActivity()
         if model.account != nil {
             Task { [model] in await model.loadNotificationSettings() }
@@ -820,6 +841,7 @@ import SwiftUI
         if let profile { profile.stop(); profile.removeFromParent(); self.profile = nil }
         page.removeFromSuperview()
         shellView.isHidden = false; header.isHidden = false
+        if activeCategory == .voice { audioStudio.start() }
         syncAboutCaperActivity()
     }
 
@@ -863,26 +885,42 @@ import SwiftUI
         sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
         obsidianCard.isSelected = themeStore.active.id != "paper"
         paperCard.isSelected = themeStore.active.id == "paper"
+        let nextDates = CaperDateFormat.allCases.filter { $0.isListed(selected: dateFormat.format) }
+        if nextDates != listedDates {
+            listedDates = nextDates
+            dateRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for (format, row) in zip(CaperDateFormat.allCases, dateChoices) where nextDates.contains(format) {
+                dateRows.addArrangedSubview(row)
+                AppKitKit.fillWidth(row, of: dateRows)
+            }
+        }
         for (format, row) in zip(CaperDateFormat.allCases, dateChoices) {
             row.isSelected = format == dateFormat.format
-            row.isHidden = !format.isListed(selected: dateFormat.format)
+        }
+        let nextTimes = CaperTimeFormat.allCases.filter { $0.isListed(selected: dateFormat.timeFormat) }
+        if nextTimes != listedTimes {
+            listedTimes = nextTimes
+            timeRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) where nextTimes.contains(format) {
+                timeRows.addArrangedSubview(row)
+                AppKitKit.fillWidth(row, of: timeRows)
+            }
         }
         for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) {
             row.isSelected = format == dateFormat.timeFormat
-            row.isHidden = !format.isListed(selected: dateFormat.timeFormat)
         }
         launch.isOn = loginItem.registered
         launch.isEnabled = loginItem.available
         startupNotes.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !loginItem.available {
-            startupNotes.addArrangedSubview(AppKitKit.label("Startup registration is disabled in this build.", size: 12, color: AppKitKit.muted))
+            startupNotes.addArrangedSubview(AppKitKit.label("Startup registration is disabled in this build.", size: 12, color: AppKitKit.muted, selectable: true))
         }
         if loginItem.status == .requiresApproval {
-            startupNotes.addArrangedSubview(AppKitKit.label("Launch at login needs approval in System Settings.", size: 12, color: AppKitKit.muted))
+            startupNotes.addArrangedSubview(AppKitKit.label("Launch at login needs approval in System Settings.", size: 12, color: AppKitKit.muted, selectable: true))
             startupNotes.addArrangedSubview(AppKitKitButton("Open Login Items Settings…") { SMAppService.openSystemSettingsLoginItems() })
         }
         if let error = loginItem.error {
-            startupNotes.addArrangedSubview(AppKitKit.label(error, size: 12, color: AppKitKit.error))
+            startupNotes.addArrangedSubview(AppKitKit.label(error, size: 12, color: AppKitKit.error, selectable: true))
             startupNotes.addArrangedSubview(AppKitKitButton("Dismiss startup error") { [weak self] in self?.loginItem.error = nil })
         }
         startupNotes.isHidden = startupNotes.arrangedSubviews.isEmpty
@@ -912,10 +950,10 @@ import SwiftUI
 @MainActor private final class AppKitTypingStatusSettings: NSObject, NSTextFieldDelegate, NSPopoverDelegate {
     private let model: AppModel
     private let observation = AppKitObservation()
-    private let hint = AppKitKit.label("Add up to 3 emoji or replace “typing” with your own word.", size: 12, color: AppKitKit.muted)
+    private let hint = AppKitKit.label("Add up to 3 emoji or replace “typing” with your own word.", size: 12, color: AppKitKit.muted, selectable: true)
     private let previewArt = NSStackView()
     private let preview = NSStackView()
-    private let previewLabel = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false)
+    private let previewLabel = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
     private let chips = NSStackView()
     private lazy var add = AppKitKitButton("Add emoji", icon: "plus") { [weak self] in self?.chooseEmoji() }
     private let verb = AppKitKitField(height: 36)
@@ -923,8 +961,8 @@ import SwiftUI
         guard let self else { return }; self.commit(self.draft)
     }
     private lazy var reset = AppKitKitButton("Reset") { [weak self] in self?.commit(.plain) }
-    private let notice = AppKitKit.label("Saved.", size: 12, color: AppKitKit.muted, wraps: false)
-    private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error)
+    private let notice = AppKitKit.label("Saved.", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
+    private let failure = AppKitKit.label("", size: 12, color: AppKitKit.error, selectable: true)
     private lazy var retry = AppKitKitButton("Try again") { [weak self] in
         guard let self else { return }; Task { [model = self.model] in await model.loadTypingStatus() }
     }
@@ -974,9 +1012,9 @@ import SwiftUI
         let content = AppKitKit.stack([
             hint,
             previewBox,
-            AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted),
+            AppKitKit.label("Emoji (up to \(TypingStatus.emojiMax))", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true),
             chips,
-            AppKitKit.label("Custom word", size: 12, weight: .bold, color: AppKitKit.muted),
+            AppKitKit.label("Custom word", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true),
             verb,
             line([save, reset, notice]),
             line([failure, retry]),
@@ -1063,7 +1101,11 @@ import SwiftUI
                     self.emojis.remove(at: index); self.render()
                 }
                 chip.image = NativePresentation.emojiImage(emoji).map { NSImage(cgImage: $0, size: NSSize(width: 20, height: 20)) }
-                chip.imagePosition = .imageOnly; chip.minimumHeight = 32
+                chip.imagePosition = .imageOnly; chip.minimumHeight = 36
+                NSLayoutConstraint.activate([
+                    chip.widthAnchor.constraint(equalToConstant: 36),
+                    chip.heightAnchor.constraint(equalToConstant: 36),
+                ])
                 chip.toolTip = "Remove"; chip.setAccessibilityLabel("Remove \(emoji)")
                 chip.isEnabled = !busy
                 chips.addArrangedSubview(chip)
@@ -1236,10 +1278,9 @@ import SwiftUI
         if let sheet, sheet.display.id == display.id, owner === target { return }
         endSheet()
         guard let target, target.isVisible else { return }
-        let next = AppKitWhatsNewSheet(notes: notes, display: display) { [weak self] in self?.endSheet() }
+        let next = AppKitWhatsNewSheet(notes: notes, display: display, ownerHeight: target.frame.height) { [weak self] in self?.endSheet() }
         sheet = next; owner = target
         target.beginSheet(next) { _ in }
-        next.fitHeight()
         // A click on the window behind (or Settings' own parent) closes it, like
         // web's light-dismiss dialog, and goes no further. Escape closes it even
         // while selected text has focus, which would otherwise take the key.
@@ -1273,14 +1314,16 @@ import SwiftUI
     private static let width: CGFloat = 520
     private let notes: WhatsNewModel
     private(set) var display: WhatsNewDisplay
+    private let ownerHeight: CGFloat
     private let finish: () -> Void
     private let observation = AppKitObservation()
     private let body = AppKitKit.stack([], spacing: 16)
     private var scroll: NSScrollView!
     private var scrollHeight: NSLayoutConstraint!
+    private var renderedSignature: String?
 
-    init(notes: WhatsNewModel, display: WhatsNewDisplay, close: @escaping () -> Void) {
-        self.notes = notes; self.display = display; self.finish = close
+    init(notes: WhatsNewModel, display: WhatsNewDisplay, ownerHeight: CGFloat, close: @escaping () -> Void) {
+        self.notes = notes; self.display = display; self.ownerHeight = ownerHeight; self.finish = close
         super.init(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         appearance = NSAppearance(named: CaperThemeStore.shared.active.isLight ? .aqua : .darkAqua)
         isReleasedWhenClosed = false
@@ -1298,7 +1341,7 @@ import SwiftUI
         root.setAccessibilityRole(.group)
         root.setAccessibilityIdentifier("whats-new")
 
-        let title = AppKitKit.label("What’s new", size: 20, weight: .bold, wraps: false)
+        let title = AppKitKit.label("What’s new", size: 20, weight: .bold, wraps: false, selectable: true)
         title.setAccessibilityRole(.staticText)
         var heading: [NSView] = [AppKitKit.image("caper-face", size: 36), title]
         heading.append(appKitVersionControl())
@@ -1339,6 +1382,16 @@ import SwiftUI
 
     private func render() {
         if display.releases == nil, let loaded = notes.presentation, loaded.id == display.id { display = loaded }
+        let signature: String
+        if let releases = display.releases {
+            signature = "releases:" + releases.map { "\($0.sequence):\($0.revision):\($0.highlights.count)" }.joined(separator: ",")
+        } else if notes.loading {
+            signature = "loading"
+        } else {
+            signature = "error:\(notes.error ?? "")"
+        }
+        guard signature != renderedSignature else { return }
+        renderedSignature = signature
         body.arrangedSubviews.forEach { $0.removeFromSuperview() }
         func add(_ view: NSView, fill: Bool = true) {
             body.addArrangedSubview(view)
@@ -1347,7 +1400,7 @@ import SwiftUI
         defer { fitHeight() }
         if let releases = display.releases {
             if releases.isEmpty {
-                add(AppKitKit.label("No release highlights for this version yet.", color: AppKitKit.muted))
+                add(AppKitKit.label("No release highlights for this version yet.", color: AppKitKit.muted, selectable: true))
                 if let url = ReleaseChanges.url(from: nil, to: InstalledVersion.current.revision) {
                     add(AppKitKitLink(ReleaseChanges.label, url: url, help: "Open this version’s changes on GitHub"), fill: false)
                 }
@@ -1373,9 +1426,9 @@ import SwiftUI
             spinner.style = .spinning; spinner.controlSize = .small; spinner.startAnimation(nil)
             spinner.setAccessibilityLabel("Loading release highlights")
             add(spinner, fill: false)
-            add(AppKitKit.label("Loading release highlights…", color: AppKitKit.muted))
+            add(AppKitKit.label("Loading release highlights…", color: AppKitKit.muted, selectable: true))
         } else if let error = notes.error {
-            add(AppKitKit.label(error, color: AppKitKit.error))
+            add(AppKitKit.label(error, color: AppKitKit.error, selectable: true))
             add(AppKitKitButton("Retry") { [notes] in Task { await notes.refresh() } }, fill: false)
         }
     }
@@ -1387,12 +1440,14 @@ import SwiftUI
         // Twice: wrapped labels settle their height once they know their width.
         root.layoutSubtreeIfNeeded(); root.layoutSubtreeIfNeeded()
         let chrome = root.bounds.height - scroll.frame.height
-        let limit = min(680, (sheetParent?.frame.height ?? 720) - 40)
+        let parentHeight = sheetParent?.frame.height ?? ownerHeight
+        let limit = min(680, max(320, parentHeight - 40))
         let height = min(chrome + document.frame.height, max(limit, chrome + 120))
         scrollHeight.constant = height - chrome
         // Keep the top edge where it is, attached under the parent's title bar.
         var next = frame
         let size = frameRect(forContentRect: NSRect(x: 0, y: 0, width: Self.width, height: height)).size
+        if abs(next.size.width - size.width) < 0.5 && abs(next.size.height - size.height) < 0.5 { return }
         next.origin.y += next.height - size.height; next.size = size
         setFrame(next, display: true)
     }

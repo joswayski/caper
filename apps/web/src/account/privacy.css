@@ -362,8 +362,40 @@
 .settings-legal-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  justify-content: center;
+  gap: 24px;
   margin-top: auto;
+}
+.settings-whats-new-button {
+  justify-self: start;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-hover) var(--ease-hover),
+    color var(--motion-hover) var(--ease-hover);
+}
+@media (hover: hover) {
+  .settings-whats-new-button:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+}
+.settings-whats-new-button:focus-visible {
+  outline: 2px solid var(--terracotta);
+  outline-offset: 2px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .settings-whats-new-button {
+    min-height: 44px;
+  }
 }
 .settings-legal-links a {
   display: inline-flex;

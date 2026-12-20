@@ -230,37 +230,39 @@ fn track(x: f32, w: f32) -> (f32, f32) {
 }
 
 impl Builder<'_> {
-    /// Unified Voice & audio pane: Devices (side-by-side Microphone & Speaker
-    /// cards with volumes and inline speaker test) + zero-shift Microphone check
-    /// studio with one Multi-strata waveform and Natural / Enhanced toggle.
+    /// Unified Voice & audio pane: Devices (side-by-side Input/Microphone &
+    /// Output/Speaker cards with volumes) + zero-shift Sound check studio with
+    /// one Multi-strata waveform, paired Test microphone / Test speakers controls,
+    /// and Natural / Enhanced toggle.
     pub(super) fn audio(&mut self, s: &AudioSnap, sample_mode: bool) -> Result<()> {
+        const REFRESH_H: f32 = 26.0;
         let header_y = self.y;
         let refresh_label = if s.refreshing {
             "Refreshing\u{2026}"
         } else {
-            "Refresh devices"
+            "Refresh"
         };
         let refresh_w = self
-            .width("Refresh devices", Style::Label)?
+            .width("Refresh", Style::Label)?
             .max(self.width("Refreshing\u{2026}", Style::Label)?)
-            + 24.0;
+            + 18.0;
         let heading_h = self.measure("Devices", Style::Section, self.inner - refresh_w - 8.0)?;
         self.place(
             "Devices",
             Style::Section,
             (
                 0.0,
-                header_y + (super::BUTTON_H - heading_h).max(0.0) / 2.0,
+                header_y + (REFRESH_H - heading_h).max(0.0) / 2.0,
                 self.inner - refresh_w - 8.0,
                 heading_h,
             ),
         );
         self.push(
             SPart::RefreshDevices,
-            (self.inner - refresh_w, header_y, refresh_w, super::BUTTON_H),
+            (self.inner - refresh_w, header_y, refresh_w, REFRESH_H),
             refresh_label,
         );
-        self.y = header_y + super::BUTTON_H + 12.0;
+        self.y = header_y + REFRESH_H.max(heading_h) + 12.0;
 
         if self.inner >= 440.0 {
             let row_top = self.y;
@@ -297,9 +299,9 @@ impl Builder<'_> {
         let card_w = (w - 2.0 * CARD_PAD).max(140.0);
         self.y += CARD_PAD;
         let (kind, choices, has_devices, chosen) = if input {
-            ("Microphone", &s.inputs, s.has_inputs, s.input)
+            ("Input \u{b7} Microphone", &s.inputs, s.has_inputs, s.input)
         } else {
-            ("Speaker", &s.outputs, s.has_outputs, s.output)
+            ("Output \u{b7} Speaker", &s.outputs, s.has_outputs, s.output)
         };
         let kh = self.measure(kind, Style::Title, card_w)?;
         self.place(kind, Style::Title, (card_x, self.y, card_w, kh));
@@ -389,53 +391,17 @@ impl Builder<'_> {
         let has_playable = s.recorded.is_some_and(|(_, silent)| !silent);
         let is_silent = s.recorded.is_some_and(|(_, silent)| silent);
 
-        // Unified Sound check header: title + subtitle on the left, Test speakers on the right.
-        let speaker_label = if s.speaker_testing {
-            "Stop test"
-        } else {
-            "Test speakers"
-        };
-        let speaker_w = (self
-            .width("Test speakers", Style::Label)?
-            .max(self.width("Stop test", Style::Label)?)
-            + crate::overlay::BUTTON_ICON_W
-            + 24.0)
-            .min(cw);
+        // Unified Sound check header: title with reserved clock slot on the right, subtitle below.
+        self.audio_clock_y = self.y;
         let heading = "Sound check";
         let subtitle =
             "Only you can hear this. Test your speakers or compare Natural and Enhanced mic audio.";
-        let title_w = (cw - speaker_w - 12.0).max(120.0);
+        let title_w = (cw - CLOCK_W - 12.0).max(120.0);
         let hh = self.measure(heading, Style::Title, title_w)?;
-        let sh = self.measure(subtitle, Style::Detail, title_w)?;
+        let sh = self.measure(subtitle, Style::Detail, cw)?;
         self.place(heading, Style::Title, (cx, self.y, title_w, hh));
-        self.place(
-            subtitle,
-            Style::Detail,
-            (cx, self.y + hh + 3.0, title_w, sh),
-        );
-        self.push(
-            SPart::SpeakerTest,
-            (cx + cw - speaker_w, self.y, speaker_w, super::BUTTON_H),
-            speaker_label,
-        );
-        self.y += (hh + 3.0 + sh).max(super::BUTTON_H) + 8.0;
-        if s.speaker_failed {
-            let err = "Couldn\u{2019}t play test audio. Check your output device and try again.";
-            let eh = self.measure(err, Style::Error, cw)?;
-            self.place(err, Style::Error, (cx, self.y, cw, eh));
-            self.y += eh + 8.0;
-        }
-
-        // Sub-header for Microphone check with reserved clock slot on the right.
-        self.y += 4.0;
-        let mic_title_w = (cw - CLOCK_W - 12.0).max(120.0);
-        let mh = self.measure("Microphone check", Style::Label, mic_title_w)?;
-        self.place(
-            "Microphone check",
-            Style::Label,
-            (cx, self.y, mic_title_w, mh),
-        );
-        self.y += mh + 10.0;
+        self.place(subtitle, Style::Detail, (cx, self.y + hh + 3.0, cw, sh));
+        self.y += hh + 3.0 + sh + 10.0;
 
         // Unified Multi-strata waveform stage (live while recording, scrubbable once audible).
         let meter_label = if recording {
@@ -454,8 +420,20 @@ impl Builder<'_> {
         });
         self.y += WAVE_H + 12.0;
 
-        // Fixed-height controls bar: ALWAYS present across idle, recording, and
-        // recorded states so pressing Mic test / Stop recording causes zero layout shift.
+        let speaker_label = if s.speaker_testing {
+            "Stop test"
+        } else {
+            "Test speakers"
+        };
+        let speaker_w = (self
+            .width("Test speakers", Style::Label)?
+            .max(self.width("Stop test", Style::Label)?)
+            + crate::overlay::BUTTON_ICON_W
+            + 22.0)
+            .min(cw);
+
+        // Fixed-height controls bar: Test microphone and Test speakers sit side-by-side
+        // so audio tests have matching wording and placement across states.
         if has_playable {
             let playing = matches!(s.mic, Mic::Playing(_));
             let play_label = if playing { "Stop" } else { "Play" };
@@ -463,8 +441,8 @@ impl Builder<'_> {
                 .width("Play", Style::Label)?
                 .max(self.width("Stop", Style::Label)?)
                 + crate::overlay::BUTTON_ICON_W
-                + 24.0)
-                .max(82.0);
+                + 22.0)
+                .max(76.0);
             self.items.push(Item {
                 part: SPart::SamplePlay,
                 rect: (cx, self.y, play_w, CONTROLS_H),
@@ -474,7 +452,7 @@ impl Builder<'_> {
             });
             let again_label = "Record again";
             let again_w =
-                self.width(again_label, Style::Label)? + crate::overlay::BUTTON_ICON_W + 22.0;
+                self.width(again_label, Style::Label)? + crate::overlay::BUTTON_ICON_W + 20.0;
             self.items.push(Item {
                 part: SPart::MicTest,
                 rect: (cx + play_w + 8.0, self.y, again_w, CONTROLS_H),
@@ -482,21 +460,37 @@ impl Builder<'_> {
                 style: Style::Label,
                 face: None,
             });
+            let speaker_x = cx + play_w + 8.0 + again_w + 8.0;
+            let left_end = speaker_x + speaker_w;
+            self.items.push(Item {
+                part: SPart::SpeakerTest,
+                rect: (speaker_x, self.y, speaker_w, CONTROLS_H),
+                text: speaker_label.into(),
+                style: Style::Label,
+                face: None,
+            });
 
-            // Segmented Natural | Enhanced toggle on the right.
-            let nat_w = self.width("Natural", Style::Label)? + 22.0;
-            let enh_w = self.width("Enhanced", Style::Label)? + 22.0;
-            let seg_x = (cx + cw - nat_w - enh_w - 4.0).max(cx + play_w + again_w + 16.0);
+            // Segmented Natural | Enhanced toggle on the right (or cleanly below if tight).
+            let nat_w = self.width("Natural", Style::Label)? + 20.0;
+            let enh_w = self.width("Enhanced", Style::Label)? + 20.0;
+            let seg_total = nat_w + 4.0 + enh_w;
+            let seg_x = cx + cw - seg_total;
+            let (seg_x, seg_y) = if seg_x >= left_end + 8.0 {
+                (seg_x, self.y)
+            } else {
+                self.y += CONTROLS_H + 8.0;
+                (cx, self.y)
+            };
             self.items.push(Item {
                 part: SPart::Sample(false),
-                rect: (seg_x, self.y, nat_w, CONTROLS_H),
+                rect: (seg_x, seg_y, nat_w, CONTROLS_H),
                 text: "Natural".into(),
                 style: Style::Label,
                 face: None,
             });
             self.items.push(Item {
                 part: SPart::Sample(true),
-                rect: (seg_x + nat_w + 4.0, self.y, enh_w, CONTROLS_H),
+                rect: (seg_x + nat_w + 4.0, seg_y, enh_w, CONTROLS_H),
                 text: "Enhanced".into(),
                 style: Style::Label,
                 face: None,
@@ -508,11 +502,11 @@ impl Builder<'_> {
                 Mic::Preparing => "Connecting\u{2026}",
                 Mic::Finishing => "Finishing\u{2026}",
                 _ if is_silent => "Record again",
-                _ => "Mic test",
+                _ => "Test microphone",
             };
             let mut action_w = 0.0_f32;
             for label in [
-                "Mic test",
+                "Test microphone",
                 "Stop recording",
                 "Record again",
                 "Connecting\u{2026}",
@@ -520,7 +514,7 @@ impl Builder<'_> {
             ] {
                 action_w = action_w.max(self.width(label, Style::Label)?);
             }
-            let action_w = action_w + crate::overlay::BUTTON_ICON_W + 28.0;
+            let action_w = (action_w + crate::overlay::BUTTON_ICON_W + 24.0).min(cw);
             self.items.push(Item {
                 part: SPart::MicTest,
                 rect: (cx, self.y, action_w, CONTROLS_H),
@@ -528,10 +522,22 @@ impl Builder<'_> {
                 style: Style::Label,
                 face: None,
             });
+            let speaker_x = cx + action_w + 8.0;
+            self.items.push(Item {
+                part: SPart::SpeakerTest,
+                rect: (speaker_x, self.y, speaker_w, CONTROLS_H),
+                text: speaker_label.into(),
+                style: Style::Label,
+                face: None,
+            });
             let hint = "Up to 30s";
             let hw = self.width(hint, Style::Detail)?;
-            let hh_hint = self.measure(hint, Style::Detail, (cw - action_w - 12.0).max(60.0))?;
-            if action_w + 12.0 + hw <= cw {
+            let hh_hint = self.measure(
+                hint,
+                Style::Detail,
+                (cw - action_w - speaker_w - 20.0).max(60.0),
+            )?;
+            if speaker_x + speaker_w + 12.0 + hw <= cx + cw {
                 self.place(
                     hint,
                     Style::Detail,
@@ -546,6 +552,12 @@ impl Builder<'_> {
             self.y += CONTROLS_H + 10.0;
         }
 
+        if s.speaker_failed {
+            let err = "Couldn\u{2019}t play test audio. Check your output device and try again.";
+            let eh = self.measure(err, Style::Error, cw)?;
+            self.place(err, Style::Error, (cx, self.y, cw, eh));
+            self.y += eh + 8.0;
+        }
         if let Some(e) = &s.mic_error {
             let eh = self.measure(e, Style::Error, cw)?;
             self.place(e, Style::Error, (cx, self.y, cw, eh));
@@ -763,7 +775,8 @@ impl Settings {
             let l = g.layout(&gfx::wide(&clock), &g.formats.direct_note, CLOCK_W)?;
             let m = gfx::metrics(&l);
             let cx = x + w - m.widthIncludingTrailingWhitespace;
-            let cy = y - m.height - 10.0;
+            let (_, header_y, _, _) = self.client((0.0, self.audio_clock_y, 0.0, 0.0));
+            let cy = header_y;
             let brush = if a.mic == Mic::Recording {
                 &g.brushes.terracotta_bright
             } else {
@@ -844,7 +857,7 @@ impl Settings {
                 Mic::Preparing => "Connecting to microphone\u{2026}",
                 Mic::Finishing => "Finishing recording\u{2026}",
                 _ if is_silent => "No audio detected. Check your microphone and try again.",
-                _ => "Press Mic test and speak a few words",
+                _ => "Press Test microphone and speak a few words",
             };
             let l = g.layout(&gfx::wide(hint), &g.formats.direct_note, w - 24.0)?;
             let m = gfx::metrics(&l);

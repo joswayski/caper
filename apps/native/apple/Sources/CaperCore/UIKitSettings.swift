@@ -354,7 +354,13 @@ import UIKit
         // About
         let whatsNew = Self.button("What’s new") { [weak self] in self?.model.whatsNew.open() }
         whatsNew.accessibilityIdentifier = "open-whats-new"
-        // Privacy and Terms are quiet text links pinned to the bottom of About, apart from the app actions.
+        var wnConfig = UIButton.Configuration.plain()
+        wnConfig.title = "What’s new"
+        wnConfig.baseForegroundColor = UIColor(CaperTheme.text)
+        wnConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
+        whatsNew.configuration = wnConfig
+        whatsNew.contentHorizontalAlignment = .leading
+        // Privacy and Terms are quiet text links centered at the bottom of About, apart from the app actions.
         func legalLink(_ title: String, _ url: URL) -> UIButton {
             var config = UIButton.Configuration.plain()
             config.title = title
@@ -374,11 +380,11 @@ import UIKit
         let termsLink = legalLink("Terms", PrivacySettings.termsURL)
         termsLink.accessibilityIdentifier = "about-terms-link"
         let legalRow = UIStackView(arrangedSubviews: [privacyLink, termsLink])
-        legalRow.axis = .horizontal; legalRow.spacing = 20
+        legalRow.axis = .horizontal; legalRow.spacing = 24
         legalRow.translatesAutoresizingMaskIntoConstraints = false
         aboutLegal.addSubview(legalRow)
         NSLayoutConstraint.activate([
-            legalRow.leadingAnchor.constraint(equalTo: aboutLegal.leadingAnchor, constant: 16),
+            legalRow.centerXAnchor.constraint(equalTo: aboutLegal.centerXAnchor),
             legalRow.topAnchor.constraint(equalTo: aboutLegal.topAnchor, constant: 4),
             legalRow.bottomAnchor.constraint(equalTo: aboutLegal.bottomAnchor, constant: -4),
         ])

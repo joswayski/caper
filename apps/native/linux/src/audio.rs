@@ -52,6 +52,8 @@ pub(super) struct AudioDialog {
     speaker_face: RefCell<String>,
     mic_face: RefCell<String>,
     play_face: RefCell<String>,
+    refresh_feedback: Rc<Cell<bool>>,
+    was_refreshing: Cell<bool>,
 }
 
 struct Picker {
@@ -162,8 +164,9 @@ impl App {
         devices_title.set_hexpand(true);
         devices_title.set_xalign(0.0);
         header.append(&devices_title);
-        let refresh = gtk::Button::with_label("Refresh devices");
-        refresh.set_width_request(132);
+        let refresh = gtk::Button::with_label("Refresh");
+        refresh.add_css_class("flat");
+        refresh.set_valign(gtk::Align::Center);
         header.append(&refresh);
         root.append(&header);
 
@@ -172,7 +175,7 @@ impl App {
         let mut pickers = Vec::new();
         let mut gains = Vec::new();
         let speaker_test = gtk::Button::with_label("Test speakers");
-        speaker_test.set_valign(gtk::Align::Start);
+        speaker_test.set_valign(gtk::Align::Center);
         let speaker_error = label(
             "Couldn’t play test audio. Check your output device and try again.",
             &["error", "small"],
@@ -182,7 +185,11 @@ impl App {
         for input in [true, false] {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
             card.add_css_class("audio-panel");
-            let kind = if input { "Microphone" } else { "Speaker" };
+            let kind = if input {
+                "Input · Microphone"
+            } else {
+                "Output · Speaker"
+            };
             let heading = label(kind, &["small", "strong"]);
             heading.set_xalign(0.0);
             card.append(&heading);
@@ -246,7 +253,7 @@ impl App {
         device_error.set_xalign(0.0);
         root.append(&device_error);
 
-        // Unified Sound check card (Speaker test + Microphone check + Voice enhancement).
+        // Unified Sound check card (Microphone & speaker tests + Voice enhancement).
         let studio = gtk::Box::new(gtk::Orientation::Vertical, 12);
         studio.add_css_class("audio-panel");
         studio.add_css_class("audio-studio");
@@ -265,23 +272,12 @@ impl App {
         subtitle.set_xalign(0.0);
         studio_copy.append(&subtitle);
         studio_head.append(&studio_copy);
-        studio_head.append(&speaker_test);
-        studio.append(&studio_head);
-        studio.append(&speaker_error);
-
-        studio.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-
-        let mic_head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let mic_label = label("Microphone check", &["small", "strong"]);
-        mic_label.set_hexpand(true);
-        mic_label.set_xalign(0.0);
-        mic_head.append(&mic_label);
         let elapsed = label("", &["muted", "small"]);
-        elapsed.set_valign(gtk::Align::Center);
+        elapsed.set_valign(gtk::Align::Start);
         elapsed.set_xalign(1.0);
         elapsed.set_width_request(84);
-        mic_head.append(&elapsed);
-        studio.append(&mic_head);
+        studio_head.append(&elapsed);
+        studio.append(&studio_head);
 
         // One unified Multi-strata waveform stage (live + scrubbable playback).
         let wave_overlay = gtk::Overlay::new();
@@ -290,7 +286,10 @@ impl App {
         wave.set_content_height(84);
         wave.set_hexpand(true);
         wave_overlay.set_child(Some(&wave));
-        let wave_hint = label("Press Mic test and speak a few words", &["muted", "small"]);
+        let wave_hint = label(
+            "Press Test microphone and speak a few words",
+            &["muted", "small"],
+        );
         wave_hint.set_halign(gtk::Align::Center);
         wave_hint.set_valign(gtk::Align::Center);
         wave_hint.set_can_target(false);
@@ -462,18 +461,20 @@ impl App {
             wave.add_controller(drag);
         }
 
-        // Fixed-height controls bar: always visible so switching between idle,
-        // recording, and playback causes zero layout shift.
+        // Fixed-height controls bar: Test microphone and Test speakers sit together
+        // so audio tests have matching wording and placement across states.
         let controls_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let play_button = gtk::Button::with_label("Play");
         play_button.add_css_class("primary");
         play_button.set_visible(false);
         controls_bar.append(&play_button);
 
-        let microphone_button = gtk::Button::with_label("Mic test");
+        let microphone_button = gtk::Button::with_label("Test microphone");
         microphone_button.add_css_class("primary");
         microphone_button.set_valign(gtk::Align::Center);
         controls_bar.append(&microphone_button);
+
+        controls_bar.append(&speaker_test);
 
         let controls_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         controls_spacer.set_hexpand(true);
@@ -493,6 +494,7 @@ impl App {
         controls_bar.append(&mode_box);
         studio.append(&controls_bar);
 
+        studio.append(&speaker_error);
         let microphone_error = label("", &["error", "small"]);
         microphone_error.set_wrap(true);
         microphone_error.set_xalign(0.0);
@@ -619,9 +621,12 @@ impl App {
                 app.render_audio();
             }
         });
+        let refresh_feedback = Rc::new(Cell::new(false));
         let weak = Rc::downgrade(self);
+        let fb = refresh_feedback.clone();
         refresh.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
+                fb.set(false);
                 app.voice.borrow_mut().refresh_devices();
                 app.render_audio();
             }
@@ -661,6 +666,8 @@ impl App {
                 speaker_face: RefCell::default(),
                 mic_face: RefCell::default(),
                 play_face: RefCell::default(),
+                refresh_feedback,
+                was_refreshing: Cell::new(false),
             });
             self.render_audio();
         }
@@ -824,10 +831,24 @@ impl App {
             .set_label(&format!("{}%", preferences.processing_strength));
         dialog.syncing.set(false);
         dialog.refresh.set_sensitive(!voice.refreshing_devices);
+        if dialog.was_refreshing.get() && !voice.refreshing_devices {
+            dialog.refresh_feedback.set(true);
+            let fb = dialog.refresh_feedback.clone();
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(1800), move || {
+                fb.set(false);
+                if let Some(app) = weak.upgrade() {
+                    app.render_audio();
+                }
+            });
+        }
+        dialog.was_refreshing.set(voice.refreshing_devices);
         dialog.refresh.set_label(if voice.refreshing_devices {
             "Refreshing…"
+        } else if dialog.refresh_feedback.get() {
+            "Updated"
         } else {
-            "Refresh devices"
+            "Refresh"
         });
         let device_error = voice.device_error.clone().unwrap_or_default();
         dialog.device_error.set_label(&device_error);
@@ -911,7 +932,7 @@ impl App {
                 false,
                 Some((Icon::RotateCcw, "#090a0c", 13)),
             ),
-            _ => ("Mic test", false, Some((Icon::Mic, "#090a0c", 14))),
+            _ => ("Test microphone", false, Some((Icon::Mic, "#090a0c", 14))),
         };
         self.set_audio_button(&dialog.microphone_button, &dialog.mic_face, mic_icon, text);
         dialog.microphone_button.set_sensitive(!busy);
@@ -929,7 +950,7 @@ impl App {
         let hint = match state {
             MicrophoneState::Preparing => "Connecting to microphone…",
             MicrophoneState::Finishing => "Finishing recording…",
-            MicrophoneState::Idle => "Press Mic test and speak a few words",
+            MicrophoneState::Idle => "Press Test microphone and speak a few words",
             _ if is_silent => "No audio detected. Check your microphone and try again.",
             _ => "",
         };
@@ -1266,7 +1287,12 @@ impl App {
             text.set_wrap(true);
             body.append(&text);
         }
-        let refresh = gtk::Button::with_label("Refresh devices");
+        let refresh = gtk::Button::with_label(if refreshing {
+            "Refreshing…"
+        } else {
+            "Refresh"
+        });
+        refresh.add_css_class("flat");
         refresh.set_sensitive(!refreshing);
         refresh.set_halign(gtk::Align::Start);
         let weak = Rc::downgrade(self);

@@ -6175,6 +6175,18 @@ public final class ChatModel {
         // so a send that did land is not duplicated. Refusals and failed
         // uploads keep waiting for the reader.
         guard recovered, error == nil else { return }
+        if session == nil, sessionError != nil, let channelID, !isPreview {
+            let requestGeneration = generation
+            let name = lastOpen?.displayName ?? "Guest"
+            Task { [weak self] in
+                guard let self else { return }
+                if let recoveredSession = try? await self.api.chatSession(name: name),
+                   self.generation == requestGeneration, self.channelID == channelID {
+                    self.session = recoveredSession
+                    self.sessionError = nil
+                }
+            }
+        }
         if let pending = delivery.pending, !sending, !delivery.rejected, !sendUploadFailed || sendUploadNetworkFailure,
            uploadSubmission == nil {
             Task { await send(inThread: pending.threadRootId != nil, retryPending: true) }
@@ -6758,7 +6770,29 @@ public final class ChatModel {
         guard !sending, uploadSubmission == nil, !delivery.rejected else { return }
         guard !retryPending || delivery.pending != nil else { return }
         guard gif == nil || delivery.pending == nil else { return }
-        guard let channelID, let session else { error = "Not connected to chat. Reconnect, then send again."; return }
+        guard let channelID else { error = "Not connected to chat. Reconnect, then send again."; return }
+        let activeSession: ChatSession
+        if let existing = session {
+            activeSession = existing
+        } else if !isPreview {
+            let requestGeneration = generation
+            let name = lastOpen?.displayName ?? "Guest"
+            do {
+                let recovered = try await api.chatSession(name: name)
+                guard generation == requestGeneration, self.channelID == channelID else { return }
+                session = recovered
+                sessionError = nil
+                activeSession = recovered
+            } catch {
+                guard generation == requestGeneration, self.channelID == channelID else { return }
+                self.error = FriendlyError.message(for: error)
+                return
+            }
+        } else {
+            error = "Not connected to chat. Reconnect, then send again."
+            return
+        }
+        let session = activeSession
         let rootID = inThread ? (retryPending ? delivery.pending?.threadRootId : threadRootID) : nil
         guard !inThread || rootID != nil else { return }
         if let pending = delivery.pending, pending.threadRootId != rootID { return }
@@ -7360,7 +7394,10 @@ public final class ChatModel {
         guard generation == eventGeneration, channelID == eventChannelID else { return }
         guard let type = event["type"] as? String else { return }
         if type == "subscription.error", let status = event["status"] as? Int, [401, 403, 404].contains(status) {
-            clearLocal(); error = event["error"] as? String ?? "Channel access ended."
+            clearLocal()
+            error = (event["error"] as? String).map {
+                FriendlyError.message(for: GatewayFailure(status: status, message: $0, code: nil))
+            } ?? "Channel access ended."
             discardStagedFiles(channelID: eventChannelID)
             onAccessRevoked?(eventChannelID)
             return
@@ -7528,7 +7565,13 @@ public final class ChatModel {
                     Task { await gateway.updateCursor(subscription: subscriptionID, after: cursor) }
                 }
             } else { requestResync(generation: eventGeneration, channelID: eventChannelID) }
-        } else if type == "ready", let next = event["cursor"] as? String, next != delivery.cursor { requestResync(generation: eventGeneration, channelID: eventChannelID) }
+        } else if type == "ready", let next = event["cursor"] as? String {
+            if next != delivery.cursor {
+                requestResync(generation: eventGeneration, channelID: eventChannelID)
+            } else if delivery.pending == nil, error == FriendlyError.serverErrors["messages unavailable"] {
+                error = nil
+            }
+        }
         else if type == "resync_required" { requestResync(generation: eventGeneration, channelID: eventChannelID) }
     }
 

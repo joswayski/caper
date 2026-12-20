@@ -621,11 +621,7 @@ def main() -> None:
     audio = capture("caper-android-audio-prejoin", "Only you can hear audio tests.")
     for label in ("Input volume", "Output volume"):
         assert find(audio, description=label) is not None, f"Missing labeled volume: {label}"
-    for label in (
-        "Test speakers",
-        "Sound check",
-    ):
-        assert find(audio, text=label) is not None, f"Missing audio test copy: {label}"
+    assert find(audio, text="Sound check") is not None, "Missing audio test copy: Sound check"
     for removed in (
         "DPDFNet",
         "RNNoise",
@@ -652,18 +648,19 @@ def main() -> None:
         (top + bottom) // 2,
         text="0%",
     )
-    # The microphone test sits below the fold of the tall page.
-    lower = reveal("Mic test", anchor="Only you can hear audio tests.")
+    # Test microphone and Test speakers sit side-by-side below the waveform.
+    lower = reveal("Test microphone", anchor="Only you can hear audio tests.")
+    assert find(lower, text="Test speakers") is not None, "Missing audio test copy: Test speakers"
     assert find(lower, description="Microphone level inactive") is not None, "Missing the microphone level meter"
     # Voice enhancement ends the page, below the microphone test and playback mode.
-    enhancement = reveal(description="Voice processing", anchor="Mic test")
+    enhancement = reveal(description="Voice processing", anchor="Test microphone")
     assert find(enhancement, text="Voice enhancement") is not None, "Missing audio test copy: Voice enhancement"
     assert find(enhancement, text="25%") is not None, "Voice enhancement starts at 25%"
     # Leaving and reopening Voice & audio keeps the saved output volume.
     tap(description="Back to Settings")
     tap(text="Voice & audio")
     capture("caper-android-audio-prejoin-zero-output", "0%")
-    reveal("Mic test", anchor="Only you can hear audio tests.")
+    reveal("Test microphone", anchor="Only you can hear audio tests.")
     tap(description="Back to Settings")
     tap(description="Close Settings")
 
