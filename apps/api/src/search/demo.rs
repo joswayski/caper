@@ -412,14 +412,40 @@ fn caller_network_key(headers: &HeaderMap) -> String {
 
 /// Binds every demo upload, query, and session clear to BOTH the caller's IP network
 /// and their browser sessionId so uploads are strictly private to that visitor.
+/// Produces a fixed 24-hex-char (96-bit) token so filter keys stay compact.
 fn scoped_session_key(net_key: &str, session_id: &str) -> String {
-    let digest = Sha256::digest(net_key.as_bytes());
-    let mut prefix = String::with_capacity(16);
-    for byte in &digest[..8] {
+    let mut hasher = Sha256::new();
+    hasher.update(net_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(session_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(24);
+    for byte in &digest[..12] {
         use std::fmt::Write as _;
-        let _ = write!(&mut prefix, "{byte:02x}");
+        let _ = write!(&mut out, "{byte:02x}");
     }
-    format!("{prefix}:{session_id}")
+    out
+}
+
+/// Turbopuffer enforces a 64-byte maximum on string document IDs. Browser sessions
+/// use 36-char UUIDs plus ~20-char item IDs, which previously exceeded 64 bytes and
+/// caused every real browser upsert to fail with HTTP 400. Hash into a fixed 34-byte
+/// `d:<32 hex>` ID so every upload is guaranteed to fit cleanly.
+fn demo_row_id(scoped_session: &str, item_id: &str, suffix: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(scoped_session.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(item_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(suffix.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(34);
+    out.push_str("d:");
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 fn validate_token(
@@ -669,7 +695,7 @@ async fn index_demo_item(
         let mut rows = Vec::new();
         if vector.is_some() {
             rows.push(DemoSearchRow {
-                id: format!("demo:{scoped_session}:{item_id}"),
+                id: demo_row_id(&scoped_session, &item_id, "primary"),
                 item_id: item_id.clone(),
                 session_id: scoped_session.clone(),
                 doc_kind: doc_kind.to_owned(),
@@ -680,7 +706,7 @@ async fn index_demo_item(
         }
         if caption_vector.is_some() {
             rows.push(DemoSearchRow {
-                id: format!("demo:{scoped_session}:{item_id}:caption"),
+                id: demo_row_id(&scoped_session, &item_id, "caption"),
                 item_id: item_id.clone(),
                 session_id: scoped_session.clone(),
                 doc_kind: "message".to_owned(),
@@ -780,7 +806,18 @@ async fn query_demo_items(
             )
             .await
         {
-            Ok(hits) => (hits, "turbopuffer"),
+            Ok(hits) if !hits.is_empty() => (hits, "turbopuffer"),
+            Ok(_) => {
+                // If an earlier upsert fell back to memory, still serve matching hits from memory.
+                let store = search.demo.store.lock().unwrap_or_else(|e| e.into_inner());
+                let local_hits =
+                    store.query_local(&scoped_session, now_ms, &query_text, query_vec.as_deref());
+                if local_hits.is_empty() {
+                    (Vec::new(), "turbopuffer")
+                } else {
+                    (local_hits, "memory")
+                }
+            }
             Err(err) => {
                 tracing::warn!(
                     event_name = "demo_sandbox_turbopuffer_query_failed",
@@ -1005,12 +1042,21 @@ mod tests {
 
     #[test]
     fn binds_demo_sessions_to_caller_ip_network() {
-        let a = scoped_session_key("203.0.113.0/24", "same-session-id-1234");
-        let b = scoped_session_key("198.51.100.0/24", "same-session-id-1234");
+        let a = scoped_session_key("203.0.113.0/24", "550e8400-e29b-41d4-a716-446655440000");
+        let b = scoped_session_key("198.51.100.0/24", "550e8400-e29b-41d4-a716-446655440000");
         assert_ne!(a, b);
         assert_eq!(
             a,
-            scoped_session_key("203.0.113.0/24", "same-session-id-1234")
+            scoped_session_key("203.0.113.0/24", "550e8400-e29b-41d4-a716-446655440000")
         );
+        // Turbopuffer rejects string IDs over 64 bytes — verify max-length UUID + item ID fits well under 64 bytes.
+        let max_session = "a".repeat(64);
+        let max_item = "user-1797726676139-0".repeat(3);
+        let scoped = scoped_session_key("2001:db8::/56", &max_session);
+        let primary_id = demo_row_id(&scoped, &max_item, "primary");
+        let caption_id = demo_row_id(&scoped, &max_item, "caption");
+        assert!(primary_id.len() <= 64);
+        assert!(caption_id.len() <= 64);
+        assert_ne!(primary_id, caption_id);
     }
 }
