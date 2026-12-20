@@ -27,7 +27,7 @@ enum PendingAction { case retry, edit, dismiss }
     private var rows: [String: MessageCell] = [:]
     private var dirtyRows: Set<String> = []
     private var reusePool: [MessageCell] = []
-    private static let maxReusePool = 24
+    private static let maxReusePool = 12
     private var rendering = false
     private var conversationID: String?
     private var viewerID: String?
@@ -137,6 +137,8 @@ enum PendingAction { case retry, edit, dismiss }
             name: CaperThemeStore.didChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleDateFormatChange),
             name: CaperDateFormatStore.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleMemoryTrim),
+            name: BackgroundMemoryTrim.notification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(recede),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         setAccessibilityIdentifier("message-timeline")
@@ -148,6 +150,10 @@ enum PendingAction { case retry, edit, dismiss }
         jumpAnimation?.invalidate()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func handleMemoryTrim() {
+        reusePool.removeAll(keepingCapacity: false)
     }
 
     override func viewDidMoveToWindow() {

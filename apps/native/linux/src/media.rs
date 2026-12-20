@@ -32,10 +32,10 @@ const MAX_FETCHES: usize = 4;
 const MAX_FRESH: usize = 512;
 const MAX_REVEALED: usize = 512;
 /// Decoded pixels kept for pictures nothing shows, the least recently used
-/// released first (the shared core's media keeps 200 textures and 128 MiB
-/// of GIF frames). A shown picture holds its own textures, so this never
-/// blanks one; a picture bound again after its release downloads again.
-const KEPT_BYTES: usize = 128 * 1024 * 1024;
+/// released first (matching `caper_client::media`). A shown picture holds its
+/// own textures, so this never blanks one; a picture bound again after its
+/// release downloads again.
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// The viewer's full-size stills.
 const FULL_EDGE: u32 = 4_096;
 /// Viewer keys: the attachment id after this prefix.

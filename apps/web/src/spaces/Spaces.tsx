@@ -3763,6 +3763,40 @@ export default function Spaces({
   }, [detail?.channels, detail?.categories]);
   const navigation = useRef<ReturnType<typeof createSpaceNavigation>>(undefined as never);
   navigation.current ??= createSpaceNavigation();
+  useEffect(() => {
+    const cache = navigation.current;
+    return () => cache.clear();
+  }, [account?.id]);
+  const activeConversationRef = useRef<{ spaceId?: string; channelId?: string; directId?: string }>({});
+  activeConversationRef.current = { spaceId: view?.detail.space.id, channelId: view?.channelId, directId };
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const onVisibility = () => {
+      if (!document.hidden) {
+        cancel();
+        return;
+      }
+      cancel();
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!document.hidden) return;
+        const { spaceId, channelId, directId: activeDirect } = activeConversationRef.current;
+        navigation.current.trim(spaceId, channelId);
+        directCache.current.trim(activeDirect);
+      }, 30_000);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancel();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
   // Keep roster snapshots across panel unmounts, but never across accounts.
   const presenceSnapshots = useMemo(() => new Map<string, Record<string, PresenceStatus>>(), [account?.id]);
   // Names, usernames, pictures and space names/icons changed elsewhere arrive

@@ -242,7 +242,7 @@ final class DesktopNotifications: NSObject, UNUserNotificationCenterDelegate {
                 content.attachments = [media]
             } else if let senderAvatarID {
                 let cachedPNG = self.avatarPNGCache[senderAvatarID]
-                let image = cachedPNG == nil ? CaperAvatar.image(for: senderAvatarID) : nil
+                let image = cachedPNG == nil ? CaperAvatar.image(for: senderAvatarID, side: 64) : nil
                 let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
                 let tiff = (cachedPNG == nil && cgImage == nil) ? image?.tiffRepresentation : nil
                 if cachedPNG != nil || cgImage != nil || tiff != nil {

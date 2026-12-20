@@ -59,11 +59,15 @@ import AppKit
     public func update(name: String, avatarId: Int?, picture: CaperPicture?) {
         self.picture = picture
         self.avatarID = avatarId
-        let side = bounds.width > 0 ? bounds.width : 64
-        self.avatarSide = side
-        saved.image = CaperAvatar.image(for: avatarId, side: side)
+        if bounds.width > 0 {
+            self.avatarSide = bounds.width
+            saved.image = CaperAvatar.image(for: avatarId, side: bounds.width)
+        } else {
+            self.avatarSide = 0
+            saved.image = nil
+        }
         initial.stringValue = String(name.prefix(1)).uppercased()
-        initial.isHidden = frames?.images.first != nil || saved.image != nil
+        initial.isHidden = frames?.images.first != nil || saved.image != nil || CaperAvatar.index(for: avatarId) != nil
         refreshPicture()
     }
 
@@ -71,9 +75,10 @@ import AppKit
         super.layout()
         saved.frame = bounds
         initial.frame = NSRect(x: 0, y: (bounds.height - 17) / 2, width: bounds.width, height: 17)
-        if avatarID != nil, bounds.width > 0, bounds.width != avatarSide {
+        if avatarID != nil, bounds.width > 0, (bounds.width != avatarSide || saved.image == nil) {
             avatarSide = bounds.width
             saved.image = CaperAvatar.image(for: avatarID, side: bounds.width)
+            initial.isHidden = frames?.images.first != nil || saved.image != nil
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         pictureLayer.frame = bounds
@@ -87,8 +92,15 @@ import AppKit
         visibility.track(window)
         if window == nil {
             loading?.cancel(); loading = nil; requestID = nil; frames = nil
+            saved.image = nil; avatarSide = 0
             showPicture()
-        } else { refreshPicture() }
+        } else {
+            if avatarID != nil, bounds.width > 0, saved.image == nil {
+                avatarSide = bounds.width
+                saved.image = CaperAvatar.image(for: avatarID, side: bounds.width)
+            }
+            refreshPicture()
+        }
     }
     public override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()

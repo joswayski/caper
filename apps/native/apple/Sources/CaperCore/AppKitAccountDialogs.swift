@@ -424,6 +424,7 @@ import AppKit
         }) { [weak self] _ in self?.render() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observation.stop() }
 
     private func render() {
         let settings = model.notificationSettings
@@ -536,6 +537,7 @@ import AppKit
         }) { [weak self] _ in self?.render() }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    isolated deinit { observation.stop() }
 
     private func render() {
         for option in DirectMessagePrivacy.allCases {

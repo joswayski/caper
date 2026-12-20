@@ -86,8 +86,7 @@ import SwiftUI
             window.center()
             self.window = window
         }
-        // NSWindow.close() retains this controller for reuse. Its visibility
-        // owns the release-note presentation gate.
+        // Rebuilt on next open; visibility owns the release-note presentation gate.
         model.whatsNew.settingsOpen = true
         (window?.contentViewController as? AppKitSettingsController)?.refreshLoginItem()
         guard let window else { return }
@@ -148,10 +147,16 @@ import SwiftUI
     }
 
     private func handleDismissed() {
+        guard window != nil || model.whatsNew.settingsOpen || outsideClick != nil else { return }
         let restore = window?.isKeyWindow == true || window?.sheetParent != nil
         if let outsideClick { NSEvent.removeMonitor(outsideClick); self.outsideClick = nil }
         model.whatsNew.settingsOpen = false
-        (window?.contentViewController as? AppKitSettingsController)?.closePage()
+        if let closed = window {
+            closed.delegate = nil
+            (closed.contentViewController as? AppKitSettingsController)?.teardown()
+            closed.contentViewController = nil
+            self.window = nil
+        }
         let context = previousContext
         let responder = previousResponder as? NSView
         let parent = previousWindow
@@ -441,58 +446,34 @@ import SwiftUI
     private var aboutLegalLinks: NSView?
 
     private lazy var header = AppKitDialogHeader(title: "Settings", closeLabel: "Close settings") { [weak self] in self?.onClose() }
-    private lazy var obsidianCard = AppKitThemePresetCard(preset: .obsidian) { [weak self] in
-        self?.themeStore.selectPreset("obsidian")
-    }
-    private lazy var paperCard = AppKitThemePresetCard(preset: .paper) { [weak self] in
-        self?.themeStore.selectPreset("paper")
-    }
+    private var obsidianCard: AppKitThemePresetCard?
+    private var paperCard: AppKitThemePresetCard?
     private let dateFormat = CaperDateFormatStore.shared
     /// This device's date order, each choice showing today in it.
-    private lazy var dateChoices: [AppKitKitChoiceRow] = CaperDateFormat.allCases.map { format in
-        let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.select(format) }
-        row.setAccessibilityIdentifier("date-format-\(format.rawValue)")
-        return row
-    }
-    private let dateRows = AppKitKit.stack([], spacing: 2)
+    private var dateChoices: [AppKitKitChoiceRow] = []
+    private var dateRows: NSStackView?
     private var listedDates: [CaperDateFormat] = []
     /// This device's clock, each choice showing 1:45 PM today in it.
-    private lazy var timeChoices: [AppKitKitChoiceRow] = CaperTimeFormat.allCases.map { format in
-        let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.selectTime(format) }
-        row.setAccessibilityIdentifier("time-format-\(format.rawValue)")
-        return row
-    }
-    private let timeRows = AppKitKit.stack([], spacing: 2)
+    private var timeChoices: [AppKitKitChoiceRow] = []
+    private var timeRows: NSStackView?
     private var listedTimes: [CaperTimeFormat] = []
 
-    private lazy var launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Automatically open Caper when you sign in to your computer.",
-                                                 identifier: "launch-at-login") { [weak self] on in self?.loginItem.setEnabled(on) }
-    private let startupNotes = AppKitKit.stack([], spacing: 8)
-    private lazy var keepRunning = AppKitKitSwitchRow(title: DesktopWindowSettings.title, detail: DesktopWindowSettings.detail,
-                                                      identifier: "keep-running-when-closed") { [weak self] on in self?.closing.keepRunning = on }
-    private lazy var sendOnStop = AppKitKitSwitchRow(title: VoiceMessage.sendOnStopTitle, detail: VoiceMessage.sendOnStopDetail,
-                                                     identifier: "voice-messages-send-on-stop") { [weak self] on in self?.voiceMessages.sendOnStop = on }
-    private let version = NSStackView()
-    private let status = AppKitKit.label("", size: 12, color: AppKitKit.muted, selectable: true)
-    private lazy var check = AppKitKitButton("Check for updates") { [weak self] in self?.controls.check?() }
-    private lazy var notes = AppKitKitButton("What’s new", kind: .plain) { [weak self] in self?.whatsNew.open() }
+    private var launch: AppKitKitSwitchRow?
+    private var startupNotes: NSStackView?
+    private var keepRunning: AppKitKitSwitchRow?
+    private var sendOnStop: AppKitKitSwitchRow?
+    private var status: NSTextField?
+    private var check: AppKitKitButton?
 
-    private let avatar = AppKitAvatar()
-    private let profileName = AppKitKit.label("", size: 15, weight: .bold, wraps: false, selectable: true)
-    private let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
-    private lazy var editProfile = AppKitKitButton("Edit profile") { [weak self] in self?.openProfile() }
-    private lazy var typingStatus = AppKitTypingStatusSettings(model: model)
-    private lazy var notificationsPaneView = AppKitNotificationsPane(model: model)
-    private lazy var audioStudio = AppKitAudioStudioView(voice: model.voice, debugEnabled: model.account?.debugEnabled == true)
-    private lazy var connection = AppKitKitButton("Connection details") { [weak self] in
-        guard let self else { return }
-        self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .connection, close: { [weak self] in self?.closePage() }))
-    }
-    private lazy var diagnostics = AppKitKitButton("Audio diagnostics") { [weak self] in
-        guard let self, self.model.account?.debugEnabled == true else { return }
-        self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .processing, close: { [weak self] in self?.closePage() }))
-    }
-    private lazy var privacyPaneView = AppKitPrivacyPane(model: model)
+    private var avatar: AppKitAvatar?
+    private var profileName: NSTextField?
+    private var profileUsername: NSTextField?
+    private var typingStatus: AppKitTypingStatusSettings?
+    private var notificationsPaneView: AppKitNotificationsPane?
+    private var audioStudio: AppKitAudioStudioView?
+    private var connection: AppKitKitButton?
+    private var diagnostics: AppKitKitButton?
+    private var privacyPaneView: AppKitPrivacyPane?
     private lazy var logOut = AppKitKitButton("Log out", kind: .navDestructive, icon: "rectangle.portrait.and.arrow.right") { [weak self] in
         guard let self else { return }
         let model = self.model
@@ -503,15 +484,7 @@ import SwiftUI
     private var scroll: NSScrollView!
     private var page: NSView?
     private var profile: AppKitProfilePresentation?
-    private lazy var aboutCaper: AppKitSquishyCaperView = {
-        let view = AppKitSquishyCaperView()
-        view.translatesAutoresizingMaskIntoConstraints = false
-        view.isActive = false
-        view.onReportSquishes = { [weak model] squishes, flings in
-            model?.reportSquishes(squishes: squishes, flings: flings)
-        }
-        return view
-    }()
+    private var aboutCaper: AppKitSquishyCaperView?
 
     init(model: AppModel, whatsNew: WhatsNewModel, loginItem: CaperLoginItem, updater: AppUpdater?, onClose: @escaping () -> Void) {
         self.model = model; self.whatsNew = whatsNew; self.loginItem = loginItem; self.updater = updater; self.onClose = onClose
@@ -519,144 +492,235 @@ import SwiftUI
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    isolated deinit {
+        observation.stop()
+        NotificationCenter.default.removeObserver(self)
+        typingStatus?.stop()
+        audioStudio?.stop()
+        aboutCaper?.isActive = false
+    }
+
     private var controls: DesktopUpdateControls { updater?.controls ?? DesktopUpdateControls() }
+
+    private static func section(_ title: String, _ rows: [NSView]) -> NSStackView {
+        let stack = AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)] + rows, spacing: 12)
+        for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
+            AppKitKit.fillWidth(child, of: stack)
+        }
+        return stack
+    }
+
+    private static func row(_ views: [NSView]) -> NSStackView {
+        let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row
+    }
+
+    private func buildPane(for category: Category) -> NSView {
+        switch category {
+        case .account:
+            let avatar = AppKitAvatar()
+            avatar.translatesAutoresizingMaskIntoConstraints = false
+            avatar.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            avatar.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            let profileName = AppKitKit.label("", size: 15, weight: .bold, wraps: false, selectable: true)
+            let profileUsername = AppKitKit.label("", size: 12, color: AppKitKit.muted, wraps: false, selectable: true)
+            let editProfile = AppKitKitButton("Edit profile") { [weak self] in self?.openProfile() }
+            let names = AppKitKit.stack([profileName, profileUsername], spacing: 2)
+            let profileSpacer = NSView()
+            profileSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            editProfile.setContentHuggingPriority(.required, for: .horizontal)
+            editProfile.setAccessibilityIdentifier("settings-edit-profile")
+            let identity = Self.row([avatar, names, profileSpacer, editProfile])
+            identity.spacing = 12
+            identity.alignment = .centerY
+            identity.setAccessibilityElement(true); identity.setAccessibilityRole(.group); identity.setAccessibilityIdentifier("settings-profile")
+            let profileCard = AppKitSettingsCard(content: identity)
+            let typingStatus = AppKitTypingStatusSettings(model: model)
+            typingStatus.start()
+            self.avatar = avatar
+            self.profileName = profileName
+            self.profileUsername = profileUsername
+            self.typingStatus = typingStatus
+            return AppKitKit.stack([
+                Self.section("Profile", [profileCard]),
+                Self.section("Typing status", [typingStatus.card]),
+            ], spacing: 20)
+
+        case .appearance:
+            let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted, selectable: true)
+            let obsidianCard = AppKitThemePresetCard(preset: .obsidian) { [weak self] in
+                self?.themeStore.selectPreset("obsidian")
+            }
+            let paperCard = AppKitThemePresetCard(preset: .paper) { [weak self] in
+                self?.themeStore.selectPreset("paper")
+            }
+            self.obsidianCard = obsidianCard
+            self.paperCard = paperCard
+            let themeCards = NSStackView(views: [obsidianCard, paperCard])
+            themeCards.orientation = .horizontal
+            themeCards.distribution = .fillEqually
+            themeCards.spacing = 10
+            themeCards.translatesAutoresizingMaskIntoConstraints = false
+            let dateChoices = CaperDateFormat.allCases.map { format in
+                let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.select(format) }
+                row.setAccessibilityIdentifier("date-format-\(format.rawValue)")
+                return row
+            }
+            let timeChoices = CaperTimeFormat.allCases.map { format in
+                let row = AppKitKitChoiceRow(title: format.title, detail: format.settingsDetail()) { [weak self] in self?.dateFormat.selectTime(format) }
+                row.setAccessibilityIdentifier("time-format-\(format.rawValue)")
+                return row
+            }
+            let dateRows = AppKitKit.stack([], spacing: 2)
+            dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
+            let timeRows = AppKitKit.stack([], spacing: 2)
+            timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
+            self.dateChoices = dateChoices
+            self.dateRows = dateRows
+            self.listedDates = []
+            self.timeChoices = timeChoices
+            self.timeRows = timeRows
+            self.listedTimes = []
+            return AppKitKit.stack([
+                Self.section("Appearance", [appearanceNote, themeCards]),
+                AppKitKit.divider(),
+                Self.section("Date format", [dateRows]),
+                AppKitKit.divider(),
+                Self.section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted, selectable: true), timeRows]),
+            ], spacing: 18)
+
+        case .notifications:
+            let pane = AppKitNotificationsPane(model: model)
+            notificationsPaneView = pane
+            return AppKitKit.stack([pane], spacing: 18)
+
+        case .voice:
+            let audioStudio = AppKitAudioStudioView(voice: model.voice, debugEnabled: model.account?.debugEnabled == true)
+            let sendOnStop = AppKitKitSwitchRow(title: VoiceMessage.sendOnStopTitle, detail: VoiceMessage.sendOnStopDetail,
+                                                identifier: "voice-messages-send-on-stop") { [weak self] on in self?.voiceMessages.sendOnStop = on }
+            let connection = AppKitKitButton("Connection details") { [weak self] in
+                guard let self else { return }
+                self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .connection, close: { [weak self] in self?.closePage() }))
+            }
+            let diagnostics = AppKitKitButton("Audio diagnostics") { [weak self] in
+                guard let self, self.model.account?.debugEnabled == true else { return }
+                self.showPage(AppKitAudioDiagnostics(voice: self.model.voice, kind: .processing, close: { [weak self] in self?.closePage() }))
+            }
+            self.audioStudio = audioStudio
+            self.sendOnStop = sendOnStop
+            self.connection = connection
+            self.diagnostics = diagnostics
+            return AppKitKit.stack([
+                Self.section("Voice & audio", [audioStudio]),
+                AppKitKit.divider(),
+                Self.section("Voice messages", [sendOnStop]),
+                Self.row([connection, diagnostics]),
+            ], spacing: 18)
+
+        case .system:
+            let launch = AppKitKitSwitchRow(title: "Launch at login", detail: "Automatically open Caper when you sign in to your computer.",
+                                            identifier: "launch-at-login") { [weak self] on in self?.loginItem.setEnabled(on) }
+            let startupNotes = AppKitKit.stack([], spacing: 8)
+            let keepRunning = AppKitKitSwitchRow(title: DesktopWindowSettings.title, detail: DesktopWindowSettings.detail,
+                                                 identifier: "keep-running-when-closed") { [weak self] on in self?.closing.keepRunning = on }
+            self.launch = launch
+            self.startupNotes = startupNotes
+            self.keepRunning = keepRunning
+            return AppKitKit.stack([
+                Self.section("System", [launch, startupNotes, keepRunning]),
+            ], spacing: 18)
+
+        case .privacy:
+            let pane = AppKitPrivacyPane(model: model)
+            privacyPaneView = pane
+            return AppKitKit.stack([pane], spacing: 18)
+
+        case .about:
+            let version = NSStackView()
+            version.orientation = .horizontal; version.spacing = 4
+            // Built once, so its "Copied" feedback and keyboard focus survive renders.
+            version.addArrangedSubview(appKitVersionControl())
+            let check = AppKitKitButton("Check for updates") { [weak self] in self?.controls.check?() }
+            check.minimumHeight = 30
+            check.setAccessibilityIdentifier("check-for-updates")
+            let notes = AppKitKitButton("What’s new", kind: .plain) { [weak self] in self?.whatsNew.open() }
+            notes.minimumHeight = 30
+            notes.setAccessibilityIdentifier("open-whats-new")
+            let status = AppKitKit.label("", size: 12, color: AppKitKit.muted, selectable: true)
+            let clicker = AppKitKitButton("Caper Clicker", kind: .plain) { [weak self] in
+                guard let self else { return }
+                self.showPage(AppKitCaperClickerView(model: self.model) { [weak self] in self?.closePage() })
+            }
+            clicker.minimumHeight = 30
+            clicker.setAccessibilityIdentifier("about-caper-clicker")
+            let buttons = Self.row([check, notes, clicker])
+            buttons.alignment = .centerY
+            let privacyLink = AppKitKitLink("Privacy", url: PrivacySettings.privacyURL, color: AppKitKit.muted, help: nil)
+            privacyLink.setAccessibilityIdentifier("about-privacy-link")
+            let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)
+            termsLink.setAccessibilityIdentifier("about-terms-link")
+            let legalLinks = Self.row([privacyLink, termsLink])
+            legalLinks.spacing = 24
+            legalLinks.translatesAutoresizingMaskIntoConstraints = false
+            aboutLegalLinks = legalLinks
+            if let shell = shellView, let scroll = self.scroll {
+                shell.addSubview(legalLinks)
+                NSLayoutConstraint.activate([
+                    legalLinks.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+                    legalLinks.centerYAnchor.constraint(equalTo: logOut.centerYAnchor),
+                ])
+            }
+            let aboutCaper = AppKitSquishyCaperView()
+            aboutCaper.translatesAutoresizingMaskIntoConstraints = false
+            aboutCaper.isActive = false
+            aboutCaper.onReportSquishes = { [weak model] squishes, flings in
+                model?.reportSquishes(squishes: squishes, flings: flings)
+            }
+            self.check = check
+            self.status = status
+            self.aboutCaper = aboutCaper
+            let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)
+            let aboutCaperWrap = NSView()
+            aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
+            aboutCaperWrap.addSubview(aboutCaper)
+            NSLayoutConstraint.activate([
+                aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
+                aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
+                aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
+                aboutCaper.widthAnchor.constraint(equalToConstant: 120),
+                aboutCaper.heightAnchor.constraint(equalToConstant: 120),
+            ])
+            let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
+            AppKitKit.fillWidth(aboutCaperWrap, of: about)
+            return AppKitKit.stack([about], spacing: 18)
+        }
+    }
+
+    private func ensurePane(for category: Category) -> NSView {
+        if let existing = categoryPanes[category] { return existing }
+        let pane = buildPane(for: category)
+        if let stack = pane as? NSStackView {
+            for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
+                AppKitKit.fillWidth(child, of: stack)
+            }
+        }
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        paneContainer.addSubview(pane)
+        NSLayoutConstraint.activate([
+            pane.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor),
+            pane.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor),
+            pane.topAnchor.constraint(equalTo: paneContainer.topAnchor),
+            pane.bottomAnchor.constraint(lessThanOrEqualTo: paneContainer.bottomAnchor),
+        ])
+        categoryPanes[category] = pane
+        return pane
+    }
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 600))
         root.wantsLayer = true
         root.layer?.backgroundColor = AppKitKit.surface.cgColor
-        check.minimumHeight = 30
-        notes.minimumHeight = 30
-        check.setAccessibilityIdentifier("check-for-updates")
-        notes.setAccessibilityIdentifier("open-whats-new")
         header.close.setAccessibilityIdentifier("close-settings")
-        version.orientation = .horizontal; version.spacing = 4
-        // Built once, so its "Copied" feedback and keyboard focus survive renders.
-        version.addArrangedSubview(appKitVersionControl())
-        func section(_ title: String, _ rows: [NSView]) -> NSStackView {
-            let stack = AppKitKit.stack([AppKitKit.label(title, size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)] + rows, spacing: 12)
-            for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
-                AppKitKit.fillWidth(child, of: stack)
-            }
-            return stack
-        }
-        func row(_ views: [NSView]) -> NSStackView {
-            let row = NSStackView(views: views); row.orientation = .horizontal; row.spacing = 8; return row
-        }
-
-        // Account pane: bordered Profile card and bordered Typing status card.
-        avatar.translatesAutoresizingMaskIntoConstraints = false
-        avatar.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        avatar.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let names = AppKitKit.stack([profileName, profileUsername], spacing: 2)
-        let profileSpacer = NSView()
-        profileSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        editProfile.setContentHuggingPriority(.required, for: .horizontal)
-        editProfile.setAccessibilityIdentifier("settings-edit-profile")
-        let identity = row([avatar, names, profileSpacer, editProfile])
-        identity.spacing = 12
-        identity.alignment = .centerY
-        identity.setAccessibilityElement(true); identity.setAccessibilityRole(.group); identity.setAccessibilityIdentifier("settings-profile")
-        let profileCard = AppKitSettingsCard(content: identity)
-        let profile = section("Profile", [profileCard])
-        let typing = section("Typing status", [typingStatus.card])
-        let accountPane = AppKitKit.stack([profile, typing], spacing: 20)
-
-        // Appearance pane
-        let appearanceNote = AppKitKit.label("Choose how Caper looks on this device.", size: 12, color: AppKitKit.muted, selectable: true)
-        let themeCards = NSStackView(views: [obsidianCard, paperCard])
-        themeCards.orientation = .horizontal
-        themeCards.distribution = .fillEqually
-        themeCards.spacing = 10
-        themeCards.translatesAutoresizingMaskIntoConstraints = false
-        dateRows.setAccessibilityElement(true); dateRows.setAccessibilityRole(.radioGroup); dateRows.setAccessibilityLabel("Date format")
-        timeRows.setAccessibilityElement(true); timeRows.setAccessibilityRole(.radioGroup); timeRows.setAccessibilityLabel("Time format")
-        let appearancePane = AppKitKit.stack([
-            section("Appearance", [appearanceNote, themeCards]),
-            AppKitKit.divider(),
-            section("Date format", [dateRows]),
-            AppKitKit.divider(),
-            section("Time format", [AppKitKit.label(CaperTimeFormat.settingsNote, size: 12, color: AppKitKit.muted, selectable: true), timeRows]),
-        ], spacing: 18)
-
-        // Notifications pane (embedded directly: Do Not Disturb card, Notify me about, voice call toggle)
-        let notificationsPane = AppKitKit.stack([notificationsPaneView], spacing: 18)
-
-        // Voice & audio pane (unified devices, volumes, speaker test, and microphone studio)
-        let callDiagnosticsRow = row([connection, diagnostics])
-        let voicePane = AppKitKit.stack([
-            section("Voice & audio", [audioStudio]),
-            AppKitKit.divider(),
-            section("Voice messages", [sendOnStop]),
-            callDiagnosticsRow,
-        ], spacing: 18)
-
-        // System pane (launch at login + keep running when closed, matching Windows/Linux)
-        let systemPane = AppKitKit.stack([
-            section("System", [launch, startupNotes, keepRunning]),
-        ], spacing: 18)
-
-        // Privacy pane (embedded directly: Who can message you, Blocked accounts, Delete account)
-        let privacyPane = AppKitKit.stack([privacyPaneView], spacing: 18)
-
-        // About pane
-        let clicker = AppKitKitButton("Caper Clicker", kind: .plain) { [weak self] in
-            guard let self else { return }
-            self.showPage(AppKitCaperClickerView(model: self.model) { [weak self] in self?.closePage() })
-        }
-        clicker.minimumHeight = 30
-        clicker.setAccessibilityIdentifier("about-caper-clicker")
-        let buttons = row([check, notes, clicker])
-        buttons.alignment = .centerY
-        let privacyLink = AppKitKitLink("Privacy", url: PrivacySettings.privacyURL, color: AppKitKit.muted, help: nil)
-        privacyLink.setAccessibilityIdentifier("about-privacy-link")
-        let termsLink = AppKitKitLink("Terms", url: PrivacySettings.termsURL, color: AppKitKit.muted, help: nil)
-        termsLink.setAccessibilityIdentifier("about-terms-link")
-        let legalLinks = row([privacyLink, termsLink])
-        legalLinks.spacing = 24
-        legalLinks.translatesAutoresizingMaskIntoConstraints = false
-        aboutLegalLinks = legalLinks
-        let aboutHeading = AppKitKit.label("About", size: 12, weight: .bold, color: AppKitKit.muted, selectable: true)
-        let aboutCaperWrap = NSView()
-        aboutCaperWrap.translatesAutoresizingMaskIntoConstraints = false
-        aboutCaperWrap.addSubview(aboutCaper)
-        NSLayoutConstraint.activate([
-            aboutCaper.centerXAnchor.constraint(equalTo: aboutCaperWrap.centerXAnchor),
-            aboutCaper.topAnchor.constraint(equalTo: aboutCaperWrap.topAnchor, constant: 24),
-            aboutCaper.bottomAnchor.constraint(equalTo: aboutCaperWrap.bottomAnchor, constant: -12),
-            aboutCaper.widthAnchor.constraint(equalToConstant: 120),
-            aboutCaper.heightAnchor.constraint(equalToConstant: 120),
-        ])
-        let about = AppKitKit.stack([aboutHeading, version, buttons, status, aboutCaperWrap], spacing: 12)
-        AppKitKit.fillWidth(aboutCaperWrap, of: about)
-        let aboutPane = AppKitKit.stack([about], spacing: 18)
-
-        categoryPanes = [
-            .account: accountPane,
-            .appearance: appearancePane,
-            .notifications: notificationsPane,
-            .voice: voicePane,
-            .privacy: privacyPane,
-            .system: systemPane,
-            .about: aboutPane,
-        ]
-
         paneContainer.translatesAutoresizingMaskIntoConstraints = false
-        for (_, pane) in categoryPanes {
-            if let stack = pane as? NSStackView {
-                for child in stack.arrangedSubviews where !(child is NSButton) && !(child is NSTextField) {
-                    AppKitKit.fillWidth(child, of: stack)
-                }
-            }
-            pane.translatesAutoresizingMaskIntoConstraints = false
-            paneContainer.addSubview(pane)
-            NSLayoutConstraint.activate([
-                pane.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor),
-                pane.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor),
-                pane.topAnchor.constraint(equalTo: paneContainer.topAnchor),
-                pane.bottomAnchor.constraint(lessThanOrEqualTo: paneContainer.bottomAnchor),
-            ])
-        }
 
         // Left navigation sidebar
         sidebarView.translatesAutoresizingMaskIntoConstraints = false
@@ -708,13 +772,6 @@ import SwiftUI
         shell.addSubview(sidebarView)
         shell.addSubview(sidebarDivider)
         shell.addSubview(scroll)
-        if let aboutLegalLinks {
-            shell.addSubview(aboutLegalLinks)
-            NSLayoutConstraint.activate([
-                aboutLegalLinks.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-                aboutLegalLinks.centerYAnchor.constraint(equalTo: logOut.centerYAnchor),
-            ])
-        }
         NSLayoutConstraint.activate([
             sidebarView.leadingAnchor.constraint(equalTo: shell.leadingAnchor),
             sidebarView.topAnchor.constraint(equalTo: shell.topAnchor),
@@ -745,12 +802,12 @@ import SwiftUI
 
     private func selectCategory(_ next: Category) {
         if activeCategory == .voice && next != .voice {
-            audioStudio.stop()
+            audioStudio?.stop()
         }
         activeCategory = next
-        applyCategoryVisibility()
+        render()
         if next == .voice {
-            audioStudio.start()
+            audioStudio?.start()
         }
         scroll.contentView.scroll(to: .zero)
     }
@@ -760,6 +817,7 @@ import SwiftUI
         if !signedIn && activeCategory.requiresAccount {
             activeCategory = .appearance
         }
+        _ = ensurePane(for: activeCategory)
         for cat in Category.allCases {
             navButtons[cat]?.isHidden = !signedIn && cat.requiresAccount
             navButtons[cat]?.showsSelection = cat == activeCategory
@@ -772,13 +830,12 @@ import SwiftUI
     }
 
     private func syncAboutCaperActivity() {
-        aboutCaper.isActive = activeCategory == .about && page == nil && view.window != nil
+        aboutCaper?.isActive = activeCategory == .about && page == nil && view.window != nil
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         observation.start(reading: { [weak self] in self?.snapshot() }) { [weak self] _ in self?.render() }
-        typingStatus.start()
         NotificationCenter.default.addObserver(self, selector: #selector(applicationBecameActive),
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleThemeChange),
@@ -790,7 +847,7 @@ import SwiftUI
         refreshLoginItem()
         render()
         if activeCategory == .voice && page == nil {
-            audioStudio.start()
+            audioStudio?.start()
         }
         syncAboutCaperActivity()
         if model.account != nil {
@@ -805,7 +862,16 @@ import SwiftUI
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        aboutCaper.isActive = false
+        aboutCaper?.isActive = false
+    }
+
+    func teardown() {
+        observation.stop()
+        NotificationCenter.default.removeObserver(self)
+        closePage()
+        typingStatus?.stop()
+        audioStudio?.stop()
+        aboutCaper?.isActive = false
     }
 
     // MARK: Pages
@@ -815,7 +881,7 @@ import SwiftUI
         page = next
         next.translatesAutoresizingMaskIntoConstraints = false
         shellView.isHidden = true; header.isHidden = true
-        aboutCaper.isActive = false
+        aboutCaper?.isActive = false
         // A page returns to Settings, so its header leads with Back, not ✕.
         (next as? AppKitSettingsDialog)?.header.showBack()
         view.addSubview(next)
@@ -835,20 +901,20 @@ import SwiftUI
 
     /// Back to Settings from a page; nothing when none is open.
     func closePage() {
-        audioStudio.stop()
+        audioStudio?.stop()
         guard let page else { return }
         self.page = nil
         if let profile { profile.stop(); profile.removeFromParent(); self.profile = nil }
         page.removeFromSuperview()
         shellView.isHidden = false; header.isHidden = false
-        if activeCategory == .voice { audioStudio.start() }
+        if activeCategory == .voice { audioStudio?.start() }
         syncAboutCaperActivity()
     }
 
     /// Escape: true when a page was open. The profile editor asks before
     /// discarding changes; a page with a request running stays open.
     func cancelPage() -> Bool {
-        if activeCategory == .voice && audioStudio.hasOpenPopover { return true }
+        if activeCategory == .voice && audioStudio?.hasOpenPopover == true { return true }
         guard let page else { return false }
         if let profile { profile.requestClose() }
         else if (page as? AppKitDialogContent)?.dismissDisabled != true { closePage() }
@@ -863,8 +929,8 @@ import SwiftUI
         sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
         view.window?.backgroundColor = AppKitKit.surface
         view.window?.appearance = NSAppearance(named: themeStore.active.isLight ? .aqua : .darkAqua)
-        obsidianCard.isSelected = themeStore.active.id != "paper"
-        paperCard.isSelected = themeStore.active.id == "paper"
+        obsidianCard?.isSelected = themeStore.active.id != "paper"
+        paperCard?.isSelected = themeStore.active.id == "paper"
         view.needsDisplay = true
     }
 
@@ -883,64 +949,71 @@ import SwiftUI
         view.layer?.backgroundColor = AppKitKit.surface.cgColor
         sidebarView.layer?.backgroundColor = CaperThemeStore.sidebarColor.cgColor
         sidebarDivider.layer?.backgroundColor = AppKitKit.border.cgColor
-        obsidianCard.isSelected = themeStore.active.id != "paper"
-        paperCard.isSelected = themeStore.active.id == "paper"
-        let nextDates = CaperDateFormat.allCases.filter { $0.isListed(selected: dateFormat.format) }
-        if nextDates != listedDates {
-            listedDates = nextDates
-            dateRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            for (format, row) in zip(CaperDateFormat.allCases, dateChoices) where nextDates.contains(format) {
-                dateRows.addArrangedSubview(row)
-                AppKitKit.fillWidth(row, of: dateRows)
-            }
-        }
-        for (format, row) in zip(CaperDateFormat.allCases, dateChoices) {
-            row.isSelected = format == dateFormat.format
-        }
-        let nextTimes = CaperTimeFormat.allCases.filter { $0.isListed(selected: dateFormat.timeFormat) }
-        if nextTimes != listedTimes {
-            listedTimes = nextTimes
-            timeRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) where nextTimes.contains(format) {
-                timeRows.addArrangedSubview(row)
-                AppKitKit.fillWidth(row, of: timeRows)
-            }
-        }
-        for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) {
-            row.isSelected = format == dateFormat.timeFormat
-        }
-        launch.isOn = loginItem.registered
-        launch.isEnabled = loginItem.available
-        startupNotes.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if !loginItem.available {
-            startupNotes.addArrangedSubview(AppKitKit.label("Startup registration is disabled in this build.", size: 12, color: AppKitKit.muted, selectable: true))
-        }
-        if loginItem.status == .requiresApproval {
-            startupNotes.addArrangedSubview(AppKitKit.label("Launch at login needs approval in System Settings.", size: 12, color: AppKitKit.muted, selectable: true))
-            startupNotes.addArrangedSubview(AppKitKitButton("Open Login Items Settings…") { SMAppService.openSystemSettingsLoginItems() })
-        }
-        if let error = loginItem.error {
-            startupNotes.addArrangedSubview(AppKitKit.label(error, size: 12, color: AppKitKit.error, selectable: true))
-            startupNotes.addArrangedSubview(AppKitKitButton("Dismiss startup error") { [weak self] in self?.loginItem.error = nil })
-        }
-        startupNotes.isHidden = startupNotes.arrangedSubviews.isEmpty
-        sendOnStop.isOn = voiceMessages.sendOnStop
-        keepRunning.isOn = closing.keepRunning
         let account = model.account
         applyCategoryVisibility()
-        if let account {
-            avatar.update(account)
-            profileName.stringValue = account.displayName ?? account.username ?? ""
-            profileUsername.stringValue = account.username.map { "@\($0)" } ?? ""
+        if categoryPanes[.appearance] != nil, let dateRows, let timeRows {
+            obsidianCard?.isSelected = themeStore.active.id != "paper"
+            paperCard?.isSelected = themeStore.active.id == "paper"
+            let nextDates = CaperDateFormat.allCases.filter { $0.isListed(selected: dateFormat.format) }
+            if nextDates != listedDates {
+                listedDates = nextDates
+                dateRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                for (format, row) in zip(CaperDateFormat.allCases, dateChoices) where nextDates.contains(format) {
+                    dateRows.addArrangedSubview(row)
+                    AppKitKit.fillWidth(row, of: dateRows)
+                }
+            }
+            for (format, row) in zip(CaperDateFormat.allCases, dateChoices) {
+                row.isSelected = format == dateFormat.format
+            }
+            let nextTimes = CaperTimeFormat.allCases.filter { $0.isListed(selected: dateFormat.timeFormat) }
+            if nextTimes != listedTimes {
+                listedTimes = nextTimes
+                timeRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+                for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) where nextTimes.contains(format) {
+                    timeRows.addArrangedSubview(row)
+                    AppKitKit.fillWidth(row, of: timeRows)
+                }
+            }
+            for (format, row) in zip(CaperTimeFormat.allCases, timeChoices) {
+                row.isSelected = format == dateFormat.timeFormat
+            }
         }
-        connection.isHidden = model.voice.phase != .connected
-        diagnostics.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
-
-        let c = controls
-        status.stringValue = c.isChecking ? "Checking for updates…" : c.review != nil ? "An update is available."
-            : c.lastSuccessfulCheck != nil ? "Caper is up to date." : ""
-        status.isHidden = status.stringValue.isEmpty
-        check.isEnabled = c.check != nil && !c.isChecking
+        if categoryPanes[.system] != nil, let launch, let startupNotes, let keepRunning {
+            launch.isOn = loginItem.registered
+            launch.isEnabled = loginItem.available
+            startupNotes.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            if !loginItem.available {
+                startupNotes.addArrangedSubview(AppKitKit.label("Startup registration is disabled in this build.", size: 12, color: AppKitKit.muted, selectable: true))
+            }
+            if loginItem.status == .requiresApproval {
+                startupNotes.addArrangedSubview(AppKitKit.label("Launch at login needs approval in System Settings.", size: 12, color: AppKitKit.muted, selectable: true))
+                startupNotes.addArrangedSubview(AppKitKitButton("Open Login Items Settings…") { SMAppService.openSystemSettingsLoginItems() })
+            }
+            if let error = loginItem.error {
+                startupNotes.addArrangedSubview(AppKitKit.label(error, size: 12, color: AppKitKit.error, selectable: true))
+                startupNotes.addArrangedSubview(AppKitKitButton("Dismiss startup error") { [weak self] in self?.loginItem.error = nil })
+            }
+            startupNotes.isHidden = startupNotes.arrangedSubviews.isEmpty
+            keepRunning.isOn = closing.keepRunning
+        }
+        if categoryPanes[.voice] != nil {
+            sendOnStop?.isOn = voiceMessages.sendOnStop
+            connection?.isHidden = model.voice.phase != .connected
+            diagnostics?.isHidden = account?.debugEnabled != true || model.voice.phase != .connected
+        }
+        if categoryPanes[.account] != nil, let account {
+            avatar?.update(account)
+            profileName?.stringValue = account.displayName ?? account.username ?? ""
+            profileUsername?.stringValue = account.username.map { "@\($0)" } ?? ""
+        }
+        if categoryPanes[.about] != nil, let status, let check {
+            let c = controls
+            status.stringValue = c.isChecking ? "Checking for updates…" : c.review != nil ? "An update is available."
+                : c.lastSuccessfulCheck != nil ? "Caper is up to date." : ""
+            status.isHidden = status.stringValue.isEmpty
+            check.isEnabled = c.check != nil && !c.isChecking
+        }
     }
 }
 
@@ -1030,6 +1103,15 @@ import SwiftUI
         }) { [weak self] _ in self?.render() }
     }
 
+    func stop() {
+        observation.stop()
+        if let popover {
+            popover.close()
+            popover.contentViewController = nil
+            self.popover = nil
+        }
+    }
+
     private var draft: TypingStatus { TypingStatus.draft(emojis: emojis, verb: verb.stringValue) }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -1058,7 +1140,10 @@ import SwiftUI
         popover.show(relativeTo: add.bounds, of: add, preferredEdge: .maxY)
     }
 
-    func popoverDidClose(_ notification: Notification) { popover = nil }
+    func popoverDidClose(_ notification: Notification) {
+        (notification.object as? NSPopover)?.contentViewController = nil
+        popover = nil
+    }
 
     private func commit(_ status: TypingStatus) {
         justSaved = false

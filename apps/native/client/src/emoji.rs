@@ -2,6 +2,7 @@
 //! picker's categories, order and search, composer suggestions, and the
 //! emoji graphemes in message text. Drawing stays in each client.
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use unicode_segmentation::UnicodeSegmentation;
@@ -38,6 +39,29 @@ pub const CATEGORIES: [(&str, &str, &str); 8] = [
     ("flags", "Flags", "🏁"),
 ];
 
+fn lower_cow(value: &'static str) -> Cow<'static, str> {
+    if value.chars().any(char::is_uppercase) {
+        Cow::Owned(value.to_lowercase())
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
+fn category_words(category: &'static str) -> Cow<'static, str> {
+    match category {
+        "smileys_people" => Cow::Borrowed("smileys people"),
+        "animals_nature" => Cow::Borrowed("animals nature"),
+        "food_drink" => Cow::Borrowed("food drink"),
+        "travel_places" => Cow::Borrowed("travel places"),
+        "activities" => Cow::Borrowed("activities"),
+        "objects" => Cow::Borrowed("objects"),
+        "symbols" => Cow::Borrowed("symbols"),
+        "flags" => Cow::Borrowed("flags"),
+        other if !other.contains('_') => Cow::Borrowed(other),
+        other => Cow::Owned(other.replace('_', " ")),
+    }
+}
+
 /// An entry's place in the emoji picker, approximating web's order: smileys
 /// (the emoticon block, then other faces by name or keyword) before people,
 /// then the other categories with flags last. The catalog itself is in code
@@ -61,8 +85,9 @@ pub fn picker_order(entry: &Entry) -> (usize, usize) {
 /// does no catalog work each frame.
 pub fn picker_choices(category: &str, query: &str) -> Arc<Vec<&'static Entry>> {
     type Choices = (String, String, Arc<Vec<&'static Entry>>);
+    type SearchRow = (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>);
     static LAST: Mutex<Option<Choices>> = Mutex::new(None);
-    static SEARCHABLE: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
+    static SEARCHABLE: OnceLock<Vec<SearchRow>> = OnceLock::new();
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((cached_category, cached_query, choices)) = last.as_ref()
         && cached_category == category
@@ -70,31 +95,34 @@ pub fn picker_choices(category: &str, query: &str) -> Arc<Vec<&'static Entry>> {
     {
         return choices.clone();
     }
-    let searchable = SEARCHABLE.get_or_init(|| {
+    let mut choices: Vec<&'static Entry> = if query.is_empty() {
         catalog()
             .iter()
-            .map(|entry| {
-                (
-                    entry.name.to_lowercase(),
-                    entry.keywords.to_lowercase(),
-                    entry.category.replace('_', " "),
-                )
-            })
+            .filter(|entry| entry.selectable && entry.category == category)
             .collect()
-    });
-    let mut choices: Vec<_> = catalog()
-        .iter()
-        .zip(searchable)
-        .filter(|(entry, (name, keywords, words))| {
-            entry.selectable
-                && (if query.is_empty() {
-                    entry.category == category
-                } else {
-                    name.contains(query) || keywords.contains(query) || words.contains(query)
+    } else {
+        let searchable = SEARCHABLE.get_or_init(|| {
+            catalog()
+                .iter()
+                .map(|entry| {
+                    (
+                        lower_cow(&entry.name),
+                        lower_cow(&entry.keywords),
+                        category_words(&entry.category),
+                    )
                 })
-        })
-        .map(|(entry, _)| entry)
-        .collect();
+                .collect()
+        });
+        catalog()
+            .iter()
+            .zip(searchable)
+            .filter(|(entry, (name, keywords, words))| {
+                entry.selectable
+                    && (name.contains(query) || keywords.contains(query) || words.contains(query))
+            })
+            .map(|(entry, _)| entry)
+            .collect()
+    };
     choices.sort_by_key(|entry| picker_order(entry));
     let choices = Arc::new(choices);
     *last = Some((category.to_owned(), query.to_owned(), choices.clone()));
@@ -123,21 +151,27 @@ pub fn picker_rank(category: &str) -> usize {
 pub fn find(value: &str) -> Option<&'static Entry> {
     let id = unicode_id(value);
     index()
-        .get(&id)
+        .get(id.as_str())
         .map(|&position| &catalog()[position])
         .filter(|entry| entry.id == id)
 }
 
 /// The catalog by Twemoji id, and by its emoji without U+FE0F, for text.
-fn index() -> &'static HashMap<String, usize> {
-    static INDEX: OnceLock<HashMap<String, usize>> = OnceLock::new();
+fn index() -> &'static HashMap<Cow<'static, str>, usize> {
+    static INDEX: OnceLock<HashMap<Cow<'static, str>, usize>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        let mut index = HashMap::new();
-        for (position, entry) in catalog().iter().enumerate() {
-            index.entry(entry.id.clone()).or_insert(position);
+        let entries = catalog();
+        let mut index = HashMap::with_capacity(entries.len() * 2);
+        for (position, entry) in entries.iter().enumerate() {
             index
-                .entry(entry.emoji.replace('\u{fe0f}', ""))
+                .entry(Cow::Borrowed(entry.id.as_str()))
                 .or_insert(position);
+            let bare = if entry.emoji.contains('\u{fe0f}') {
+                Cow::Owned(entry.emoji.replace('\u{fe0f}', ""))
+            } else {
+                Cow::Borrowed(entry.emoji.as_str())
+            };
+            index.entry(bare).or_insert(position);
         }
         index
     })
@@ -180,9 +214,11 @@ pub fn inline(text: &str) -> Vec<(std::ops::Range<usize>, &'static Entry)> {
         let entry = if let (Some(character), None) = (characters.next(), characters.next()) {
             singles().get(&character)
         } else {
-            index()
-                .get(&unicode_id(grapheme))
-                .or_else(|| index().get(&grapheme.replace('\u{fe0f}', "")))
+            let id = unicode_id(grapheme);
+            index().get(id.as_str()).or_else(|| {
+                let bare = grapheme.replace('\u{fe0f}', "");
+                index().get(bare.as_str())
+            })
         }
         .map(|&position| &catalog()[position]);
         if let Some(entry) = entry {
@@ -203,7 +239,7 @@ pub fn name(value: &str) -> Option<&'static str> {
         .or_else(|| {
             let wanted = bare(value);
             index()
-                .get(&wanted)
+                .get(wanted.as_str())
                 .map(|&position| &catalog()[position])
                 .filter(|entry| bare(&entry.emoji) == wanted)
         })

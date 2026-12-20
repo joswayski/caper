@@ -314,7 +314,10 @@ import AppKit
         self.popover = popover
         popover.show(relativeTo: emoji.bounds, of: emoji, preferredEdge: .maxY)
     }
-    func popoverDidClose(_ notification: Notification) { popover = nil }
+    func popoverDidClose(_ notification: Notification) {
+        (notification.object as? NSPopover)?.contentViewController = nil
+        popover = nil
+    }
     private func render() {
         guard state.current else { state.close(); return }
         if name.stringValue != state.name { name.stringValue = state.name }

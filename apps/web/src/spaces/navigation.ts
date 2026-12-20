@@ -254,6 +254,11 @@ export function createDirectNavigation() {
       if (visited.has(history.channel.id)) visited.set(history.channel.id, { history });
     },
     forget,
+    trim(keepId?: string) {
+      for (const entry of entries.values()) entry.controller.abort();
+      entries.clear();
+      for (const id of visited.keys()) if (id !== keepId) visited.delete(id);
+    },
     clear() {
       for (const entry of entries.values()) entry.controller.abort();
       entries.clear();
@@ -446,6 +451,13 @@ export function createSpaceNavigation() {
         }
       }
       return result;
+    },
+    trim(keepSpaceId?: string, keepChannelId?: string) {
+      for (const entry of entries.values()) entry.controller.abort();
+      entries.clear();
+      activeHover = undefined;
+      const keepKey = keepSpaceId ? `${keepSpaceId}:${keepChannelId ?? ""}` : undefined;
+      for (const key of visited.keys()) if (key !== keepKey) visited.delete(key);
     },
     clear() {
       for (const entry of entries.values()) entry.controller.abort();

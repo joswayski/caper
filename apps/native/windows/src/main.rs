@@ -173,6 +173,9 @@ const TIMER_RELEASE_HIDDEN: usize = 64;
 const TIMER_GLOW: usize = 65;
 /// Scrolling stopped: the history keeps only the rows it needs at rest.
 const TIMER_SETTLE_HISTORY: usize = 66;
+/// Window sat unfocused in the background: trims idle Direct2D/DXGI/emoji/glyph
+/// caches without altering already-painted surfaces.
+const TIMER_IDLE_TRIM: usize = 68;
 pub(crate) const WHEEL_STEP: f64 = 48.0;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -4201,6 +4204,9 @@ impl App {
         // Brought to the front: GIFs that paused behind other windows play.
         if msg == WM_ACTIVATE {
             if wp.0 & 0xffff != 0 {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_TRIM);
+                }
                 self.resume_gifs();
                 self.shine_tick();
                 self.arm_typing();
@@ -4246,6 +4252,9 @@ impl App {
                 self.arm_call_timer();
                 self.arm_playback();
                 self.inline_video_follow();
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_IDLE_TRIM, 15_000, None);
+                }
             }
         }
         // Battery saver turned on or off (`glow::watch_battery_saver`), or the
@@ -4538,6 +4547,16 @@ impl App {
                         self.release_hidden();
                     }
                 },
+                TIMER_IDLE_TRIM => {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_TRIM);
+                    }
+                    if !self.in_front() {
+                        emoji::release_sheets();
+                        text::release_hidden();
+                        self.g.trim();
+                    }
+                }
                 drop_overlay::TIMER_DROP => self.need = true,
                 autoscroll::TIMER_AUTOSCROLL => self.autoscroll_tick(),
                 motion::TIMER_ARRIVAL => self.arrivals_tick(),
@@ -6302,6 +6321,9 @@ impl App {
     /// (`repaint_released`). The panels keep their surfaces, so nothing
     /// flashes on the way back.
     fn release_hidden(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_IDLE_TRIM);
+        }
         if unsafe { !IsWindowVisible(self.hwnd).as_bool() } {
             unsafe {
                 let _ = self.vs.Trim(None);

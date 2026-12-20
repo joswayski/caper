@@ -31,15 +31,22 @@ final class AvatarArtwork: @unchecked Sendable {
 
     init(bundle: Bundle) {
         self.bundle = bundle
-        // About a screenful: an iOS mascot is at most 2.3 MB (256 points at 3x), a macOS one
-        // 1.3 MB (its 1x and 2x bitmaps); evicted ones are drawn again in about a millisecond.
-        images.totalCostLimit = 64 << 20
-        images.countLimit = 256
+        // Sized mascots are ~10–40 KB each and redraw from paths in <1 ms on eviction.
+        #if canImport(UIKit)
+        images.totalCostLimit = 8 << 20
+        #else
+        images.totalCostLimit = 12 << 20
+        #endif
+        images.countLimit = 128
     }
 
-    /// Drops cached rasterized mascots on memory pressure or backgrounding.
+    /// Drops cached rasterized mascots, split JSON lines, and parsed vector paths
+    /// on memory pressure or backgrounding.
     func clearCache() {
         images.removeAllObjects()
+        lock.lock(); defer { lock.unlock() }
+        lines = nil
+        designs.removeAll(keepingCapacity: false)
     }
 
     private func design(_ index: Int) -> [Layer]? {
@@ -101,32 +108,28 @@ final class AvatarArtwork: @unchecked Sendable {
         return image
     }
     #else
-    /// Avatar `index` drawn from its vector paths at `side` points (1x and 2x
-    /// bitmaps, capped at 512 px) so small 24–34 pt avatars don't rasterize and
-    /// cache 1.3 MiB 256/512 px bitmaps.
+    /// Avatar `index` drawn from its vector paths at `side` points (single 2x
+    /// bitmap, capped at 512 px) so small 24–36 pt avatars don't rasterize
+    /// redundant 1x reps or oversized 512 px bitmaps.
     func image(_ index: Int, branding: Bool = false, side: CGFloat = 256) -> NSImage? {
         guard side > 0 else { return nil }
         let pt = max(1, min(256, Int(side.rounded())))
         let key = NSNumber(value: (pt * 2 + (branding ? 1 : 0)) * Self.count + index)
         if let image = images.object(forKey: key) { return image }
         guard design(index) != nil, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let pixels = min(512, pt * 2)
+        guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        // SVG's y runs down.
+        context.translateBy(x: 0, y: CGFloat(pixels))
+        context.scaleBy(x: 1, y: -1)
+        draw(index, branding: branding, in: context, side: CGFloat(pixels))
+        guard let bitmap = context.makeImage() else { return nil }
         let image = NSImage(size: NSSize(width: CGFloat(pt), height: CGFloat(pt)))
-        let sizes = [pt, min(512, pt * 2)]
-        var cost = 0
-        for pixels in sizes {
-            guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-            // SVG's y runs down.
-            context.translateBy(x: 0, y: CGFloat(pixels))
-            context.scaleBy(x: 1, y: -1)
-            draw(index, branding: branding, in: context, side: CGFloat(pixels))
-            guard let bitmap = context.makeImage() else { return nil }
-            let rep = NSBitmapImageRep(cgImage: bitmap)
-            rep.size = image.size
-            image.addRepresentation(rep)
-            cost += pixels * pixels * 4
-        }
-        images.setObject(image, forKey: key, cost: cost)
+        let rep = NSBitmapImageRep(cgImage: bitmap)
+        rep.size = image.size
+        image.addRepresentation(rep)
+        images.setObject(image, forKey: key, cost: pixels * pixels * 4)
         return image
     }
     #endif

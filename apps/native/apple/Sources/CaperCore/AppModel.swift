@@ -1058,8 +1058,17 @@ public final class AppModel {
         #if os(macOS) || os(iOS)
         memoryTrimObserver = NotificationCenter.default.addObserver(forName: BackgroundMemoryTrim.notification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.visited.removeAll()
-                self?.visitedOrder.removeAll()
+                guard let self else { return }
+                self.visited.removeAll()
+                self.visitedOrder.removeAll()
+                for entry in self.prefetches.values { entry.task.cancel() }
+                self.prefetches.removeAll()
+                self.prefetchOrder.removeAll()
+                self.detailCache = nil
+                self.directMessagesCache = nil
+                self.peopleCache = nil
+                self.composerMentionsCache = nil
+                self.chat.trimIdleThreads()
             }
         }
         #endif
@@ -6607,6 +6616,22 @@ public final class ChatModel {
             hasNewer = page.hasNewer; windowEnd = page.hasNewer ? page.messages.last?.seq ?? windowEnd : nil
         } catch {
             if generation == requestGeneration && request == historyAnchorRequest { self.error = FriendlyError.message(for: error) }
+        }
+    }
+
+    /// Releases prefetched thread metadata and cancels in-flight prefetches for
+    /// threads not currently open on screen.
+    func trimIdleThreads() {
+        let openRoot = threadRootID
+        for (rootID, task) in threadPrefetches where rootID != openRoot {
+            task.cancel()
+        }
+        if let openRoot {
+            threadPrefetches = threadPrefetches.filter { $0.key == openRoot }
+            threadPages = threadPages.filter { $0.key == openRoot }
+        } else {
+            threadPrefetches.removeAll(keepingCapacity: false)
+            threadPages.removeAll(keepingCapacity: false)
         }
     }
 

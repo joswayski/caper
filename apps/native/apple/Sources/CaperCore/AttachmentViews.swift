@@ -139,15 +139,15 @@ final class AttachmentImageLoader: @unchecked Sendable {
         configuration.httpShouldSetCookies = false
         session = URLSession(configuration: configuration)
         #if os(iOS)
-        cache.totalCostLimit = 80 * 1024 * 1024
-        animationCache.totalCostLimit = 24 * 1024 * 1024
-        animationCache.countLimit = 16
-        animationFiles.totalCostLimit = 24 * 1024 * 1024
+        cache.totalCostLimit = 32 * 1024 * 1024
+        animationCache.totalCostLimit = 12 * 1024 * 1024
+        animationCache.countLimit = 8
+        animationFiles.totalCostLimit = 16 * 1024 * 1024
         #else
-        cache.totalCostLimit = 160 * 1024 * 1024
-        animationCache.totalCostLimit = 64 * 1024 * 1024
-        animationCache.countLimit = 32
-        animationFiles.totalCostLimit = 64 * 1024 * 1024
+        cache.totalCostLimit = 48 * 1024 * 1024
+        animationCache.totalCostLimit = 16 * 1024 * 1024
+        animationCache.countLimit = 12
+        animationFiles.totalCostLimit = 24 * 1024 * 1024
         #endif
         #if os(macOS) || os(iOS)
         // Full-size viewer stills decode again when a viewer opens; inline previews stay.
@@ -2274,7 +2274,7 @@ struct FileDropOverlay: View {
         #if os(iOS)
         AvatarArtwork.core.image(character, branding: true, side: 76).map { Image(uiImage: $0) }
         #else
-        AvatarArtwork.core.image(character, branding: true).map { Image(nsImage: $0) }
+        AvatarArtwork.core.image(character, branding: true, side: 76).map { Image(nsImage: $0) }
         #endif
     }
 

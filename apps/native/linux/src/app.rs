@@ -1014,6 +1014,8 @@ pub struct App {
     quitting: Cell<bool>,
     /// Closing minimized the window, which hasn't been active since.
     closed_away: Cell<bool>,
+    /// Pending background/unfocused cache trim timer and whether it also drops glow.
+    idle_trim: RefCell<Option<(glib::SourceId, bool)>>,
     /// A redraw is waiting for the next timed mute to end.
     /// When the scheduled redraw for the next timed mute or Do Not
     /// Disturb ending fires.
@@ -1364,6 +1366,7 @@ pub fn start(
         prefs,
         quitting: Cell::new(false),
         closed_away: Cell::new(false),
+        idle_trim: RefCell::new(None),
     });
     *slot.borrow_mut() = Rc::downgrade(&app);
     for composer in [&app.ui.composer, &app.ui.thread_composer] {

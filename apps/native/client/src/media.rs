@@ -28,17 +28,17 @@ use std::time::{Duration, Instant};
 pub use crate::voice_media::Snapshot;
 
 const MAX_FETCHES: usize = 4;
-const MAX_TEXTURES: usize = 200;
+const MAX_TEXTURES: usize = 120;
 /// Still textures' pixels together stay within this as well: at high display
-/// scales 200 inline images reach hundreds of MB of GPU (Windows) or main
-/// (Linux) memory. The least recently drawn give way first.
-const STILL_BUDGET: usize = 160 * 1024 * 1024;
+/// scales cached inline images otherwise hold tens of MB of GPU (Windows) or
+/// main (Linux) memory. The least recently drawn give way first.
+const STILL_BUDGET: usize = 64 * 1024 * 1024;
 /// GIF frames not drawn for this long are released (a tile scrolled out of
 /// view and back soon after keeps playing without a new download).
 const GIF_IDLE: Duration = Duration::from_secs(10);
 /// Retained GIF frame pixels across every tile (each GIF decodes to at most
 /// 32 MiB); the least recently drawn give way first.
-const GIF_BUDGET: usize = 128 * 1024 * 1024;
+const GIF_BUDGET: usize = 64 * 1024 * 1024;
 
 /// An inline animation's frames together stay within this.
 const ANIMATION_BYTES: usize = 32 * 1024 * 1024;

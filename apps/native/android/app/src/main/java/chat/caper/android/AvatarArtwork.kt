@@ -68,11 +68,13 @@ internal object AvatarArtwork {
         return vectors[if (branding) COUNT + index else index]
     }
 
-    /** Releases cached mascot vectors and raw JSON lines under memory pressure. */
+    /** Releases cached mascot vectors, parsed layers/paths, and raw JSON lines under memory pressure. */
     fun trimMemory() {
         vectors.evictAll()
         synchronized(this) {
             lines = null
+            designs.fill(null)
+            parsedPaths.fill(null)
         }
     }
 

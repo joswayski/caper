@@ -73,24 +73,45 @@ impl App {
                 window.remove_css_class("window-inactive");
                 if let Some(app) = weak.upgrade() {
                     app.closed_away.set(false);
+                    if let Some((timer, _)) = app.idle_trim.borrow_mut().take() {
+                        timer.remove();
+                    }
                     app.ui.rail_glow.kick();
                 }
             } else {
                 window.add_css_class("window-inactive");
+                if let Some(app) = weak.upgrade() {
+                    app.schedule_trim(std::time::Duration::from_secs(15), false);
+                }
             }
         });
     }
 
     fn schedule_hidden_trim(self: &Rc<Self>) {
+        self.schedule_trim(std::time::Duration::from_secs(2), true);
+    }
+
+    fn schedule_trim(self: &Rc<Self>, delay: std::time::Duration, drop_glow: bool) {
+        let mut slot = self.idle_trim.borrow_mut();
+        if !drop_glow && slot.as_ref().is_some_and(|&(_, pending_drop)| pending_drop) {
+            return;
+        }
+        if let Some((timer, _)) = slot.take() {
+            timer.remove();
+        }
         let trim_app = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
-            if let Some(app) = trim_app.upgrade()
-                && !app.ui.window.is_active()
-            {
-                app.images.release_hidden();
-                app.ui.rail_glow.release_hidden();
+        let id = glib::timeout_add_local_once(delay, move || {
+            if let Some(app) = trim_app.upgrade() {
+                *app.idle_trim.borrow_mut() = None;
+                if !app.ui.window.is_active() {
+                    app.images.release_hidden();
+                    if drop_glow {
+                        app.ui.rail_glow.release_hidden();
+                    }
+                }
             }
         });
+        *slot = Some((id, drop_glow));
     }
 
     /// Quit Caper: closes the window (saving its size) and ends the app,

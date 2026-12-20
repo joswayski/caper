@@ -17,7 +17,7 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 
-@MainActor final class AppKitActivityInbox: NSView, AppKitDialogContent {
+@MainActor final class AppKitActivityInbox: NSView, AppKitDialogContent, NSPopoverDelegate {
     private let model: AppModel
     private let close: () -> Void
     private let observation = AppKitObservation()
@@ -182,7 +182,9 @@ import AppKit
     private func react(_ item: ActivityItem, from anchor: NSView) {
         guard !model.activityStale else { return }
         picker?.close()
-        let popover = NSPopover(); popover.behavior = .transient
+        picker?.contentViewController = nil
+        picker = nil
+        let popover = NSPopover(); popover.behavior = .transient; popover.delegate = self
         let account = model.account?.id
         let close = { [weak popover] in popover?.animates = false; popover?.close() }
         popover.contentViewController = AppKitReactionPicker(custom: true, spaceID: item.spaceId, close: close) { [model, weak popover] emoji in
@@ -191,6 +193,12 @@ import AppKit
         }
         popover.animates = !CaperAccessibility.reduceMotion
         picker = popover; popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover else { return }
+        closed.contentViewController = nil
+        if picker === closed { picker = nil }
     }
 }
 

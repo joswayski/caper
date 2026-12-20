@@ -268,10 +268,14 @@ import AppKit
         let sheet = NSWindow(contentViewController: controller); sheet.setContentSize(NSSize(width: 720, height: 600))
         presenting = true; self.sheet = sheet; window.beginSheet(sheet)
     }
-    func popoverDidClose(_ notification: Notification) { popover = nil; clearPresentation() }
+    func popoverDidClose(_ notification: Notification) {
+        (notification.object as? NSPopover)?.contentViewController = nil
+        popover = nil
+        clearPresentation()
+    }
     private func closePresentation() {
         let panel = filePanel; filePanel = nil; panel?.cancel(nil)
-        let popover = popover; self.popover = nil; popover?.close()
+        let popover = popover; self.popover = nil; popover?.close(); popover?.contentViewController = nil
         if let sheet { sheet.sheetParent?.endSheet(sheet); sheet.orderOut(nil); self.sheet = nil }
         clearPresentation()
     }

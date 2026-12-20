@@ -31,11 +31,12 @@ enum EmojiArtwork {
     static func entry(at index: Int) -> EmojiCatalogEntry? {
         entries.indices.contains(index) ? entries[index] : nil
     }
-    static let choices = entries.filter(\.selectable)
+    static var choices: [EmojiCatalogEntry] { entries.filter(\.selectable) }
     /// Picker order approximating web's: smileys (the emoticon block, then
     /// other faces) before people, then the other categories with flags last.
-    /// The catalog itself is in code point order.
-    static let pickerChoices: [EmojiCatalogEntry] = {
+    /// The catalog itself is in code point order. Stored as indices into
+    /// `entries` to avoid retaining duplicate copies of the full catalog.
+    static let pickerChoiceIndices: [Int] = {
         let order = ["smileys_people", "animals_nature", "food_drink", "travel_places", "activities", "objects", "symbols", "flags"]
         func rank(_ entry: EmojiCatalogEntry) -> (Int, Int) {
             let category = order.firstIndex(of: entry.category) ?? order.count
@@ -44,14 +45,17 @@ enum EmojiArtwork {
                 : entry.name.contains("face") || entry.keywords.split(separator: " ").contains("face") ? 1 : 2
             return (category, face)
         }
-        return choices.enumerated().map { offset, entry in
+        return entries.indices.compactMap { index -> (Int, Int, Int)? in
+            let entry = entries[index]
+            guard entry.selectable else { return nil }
             let r = rank(entry)
-            return (r.0, r.1, offset, entry)
+            return (r.0, r.1, index)
         }.sorted { left, right in
             (left.0, left.1, left.2) < (right.0, right.1, right.2)
-        }.map(\.3)
+        }.map(\.2)
     }()
-    private static let entriesByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+    static var pickerChoices: [EmojiCatalogEntry] { pickerChoiceIndices.map { entries[$0] } }
+    private static let entriesByID: [String: Int] = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($0.element.id, $0.offset) })
 
     static func id(for emoji: String) -> String {
         emoji.unicodeScalars.filter { $0.value != 0xfe0f || emoji.unicodeScalars.contains(where: { $0.value == 0x200d }) }
@@ -59,7 +63,7 @@ enum EmojiArtwork {
     }
 
     static func entry(for emoji: String) -> EmojiCatalogEntry? {
-        entriesByID[id(for: emoji)]
+        entriesByID[id(for: emoji)].map { entries[$0] }
     }
 
     /// The catalog's dash-separated name, as web derives it ("thumbs-up",
@@ -72,7 +76,7 @@ enum EmojiArtwork {
         // emoji include U+20E3 / U+FE0F >= 0x80). Skipping them avoids both
         // per-character hex allocations and cold-loading catalog.json on keystroke #1.
         if emoji.unicodeScalars.allSatisfy({ $0.value < 0x80 }) { return nil }
-        guard let entry = EmojiArtwork.entry(for: emoji) ?? entriesByBareEmoji[bare(emoji)],
+        guard let entry = EmojiArtwork.entry(for: emoji) ?? entriesByBareEmoji[bare(emoji)].map({ entries[$0] }),
               !entry.name.isEmpty, entry.name != entry.id else { return nil }
         return entry.name
     }
@@ -87,11 +91,12 @@ enum EmojiArtwork {
         return result
     }
 
-    private static let entriesByBareEmoji: [String: EmojiCatalogEntry] = {
-        var result: [String: EmojiCatalogEntry] = [:]
-        for entry in EmojiArtwork.entries {
+    private static let entriesByBareEmoji: [String: Int] = {
+        var result: [String: Int] = [:]
+        result.reserveCapacity(entries.count)
+        for (index, entry) in EmojiArtwork.entries.enumerated() {
             let key = EmojiArtwork.bare(entry.emoji)
-            if result[key] == nil { result[key] = entry }
+            if result[key] == nil { result[key] = index }
         }
         return result
     }()

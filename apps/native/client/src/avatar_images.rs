@@ -26,35 +26,41 @@ fn characters() -> &'static [Vec<Layer>] {
 
 const HEADER: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 256 256\" width=\"256\" height=\"256\">\n";
 
-/// `index`'s layers as SVG paths, from `first` (1 skips the background tile).
-fn paths(index: usize, first: usize) -> Option<String> {
+/// Appends `index`'s layers as SVG paths into `out`, from `first` (1 skips the background tile).
+fn write_paths(out: &mut String, index: usize, first: usize) -> Option<()> {
+    use std::fmt::Write as _;
     let layers = characters().get(index % 100).filter(|_| index < COUNT)?;
     let hue = index / 100;
-    Some(
-        layers[first..]
-            .iter()
-            .map(|l| {
-                format!(
-                    "<path d=\"{}\" fill=\"{}\" transform=\"translate({},{})\"/>",
-                    l.d, l.fills[hue], l.x, l.y
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    for (offset, l) in layers[first..].iter().enumerate() {
+        if offset > 0 {
+            out.push('\n');
+        }
+        let _ = write!(
+            out,
+            "<path d=\"{}\" fill=\"{}\" transform=\"translate({},{})\"/>",
+            l.d, l.fills[hue], l.x, l.y
+        );
+    }
+    Some(())
 }
 
 /// Avatar `index` (0–799): its tile and character in a circle.
 pub fn svg(index: usize) -> Option<String> {
-    Some(format!(
-        "{HEADER}<defs><clipPath id=\"crop\"><path d=\"M128 0A128 128 0 1 1 128 256A128 128 0 1 1 128 0Z\"/></clipPath></defs><g clip-path=\"url(#crop)\">\n{}\n</g></svg>\n",
-        paths(index, 0)?
-    ))
+    let mut out = String::with_capacity(4096);
+    out.push_str(HEADER);
+    out.push_str("<defs><clipPath id=\"crop\"><path d=\"M128 0A128 128 0 1 1 128 256A128 128 0 1 1 128 0Z\"/></clipPath></defs><g clip-path=\"url(#crop)\">\n");
+    write_paths(&mut out, index, 0)?;
+    out.push_str("\n</g></svg>\n");
+    Some(out)
 }
 
 /// Avatar `index`'s character alone, without its tile or circle, for in-app branding.
 pub fn branding(index: usize) -> Option<String> {
-    Some(format!("{HEADER}{}\n</svg>\n", paths(index, 1)?))
+    let mut out = String::with_capacity(4096);
+    out.push_str(HEADER);
+    write_paths(&mut out, index, 1)?;
+    out.push_str("\n</svg>\n");
+    Some(out)
 }
 
 /// Drawn over the mascot in Edit profile while there is no custom picture.

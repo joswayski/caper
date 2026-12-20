@@ -692,7 +692,10 @@ import CoreAudio
         controller.view.window?.makeFirstResponder(close)
     }
 
-    func popoverDidClose(_ notification: Notification) { picker = nil }
+    func popoverDidClose(_ notification: Notification) {
+        (notification.object as? NSPopover)?.contentViewController = nil
+        picker = nil
+    }
 }
 
 @MainActor final class AppKitAudioTest: AppKitSettingsDialog {

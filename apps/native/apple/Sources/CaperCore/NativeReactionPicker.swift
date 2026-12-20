@@ -9,18 +9,32 @@ enum NativeEmojiPickerCatalog {
         ("activities", "Activities", "trophy"), ("objects", "Objects", "lightbulb"),
         ("symbols", "Symbols", "hash"), ("flags", "Flags", "flag"),
     ]
-    private static let searchableChoices: [(entry: EmojiCatalogEntry, name: String, keywords: String, category: String)] =
-        EmojiArtwork.pickerChoices.map {
-            ($0, $0.name.lowercased(), $0.keywords.lowercased(), $0.category.replacingOccurrences(of: "_", with: " "))
+    private static func lowerIfNeeded(_ value: String) -> String {
+        value.utf8.contains(where: { $0 >= 65 && $0 <= 90 }) ? value.lowercased() : value
+    }
+
+    private static let categoryNames: [String: String] = Dictionary(uniqueKeysWithValues: categories.map {
+        ($0.0, $0.0.replacingOccurrences(of: "_", with: " "))
+    })
+
+    private static let searchableChoices: [(index: Int, name: String, keywords: String, category: String)] =
+        EmojiArtwork.pickerChoiceIndices.compactMap { index in
+            guard let entry = EmojiArtwork.entry(at: index) else { return nil }
+            return (index, lowerIfNeeded(entry.name), lowerIfNeeded(entry.keywords),
+                    categoryNames[entry.category] ?? entry.category.replacingOccurrences(of: "_", with: " "))
         }
 
     static func choices(query: String, category: String) -> [EmojiCatalogEntry] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if term.isEmpty {
-            return EmojiArtwork.pickerChoices.filter { $0.category == category }
+            return EmojiArtwork.pickerChoiceIndices.compactMap { index in
+                guard let entry = EmojiArtwork.entry(at: index), entry.category == category else { return nil }
+                return entry
+            }
         }
-        return searchableChoices.compactMap {
-            ($0.name.contains(term) || $0.keywords.contains(term) || $0.category.contains(term)) ? $0.entry : nil
+        return searchableChoices.compactMap { item in
+            (item.name.contains(term) || item.keywords.contains(term) || item.category.contains(term))
+                ? EmojiArtwork.entry(at: item.index) : nil
         }
     }
 
@@ -145,6 +159,9 @@ private final class AppKitPickerPassthrough: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     isolated deinit {
+        semanticTask?.cancel()
+        observation.stop()
+        NotificationCenter.default.removeObserver(self)
         if let themeObserver { NotificationCenter.default.removeObserver(themeObserver) }
     }
     private func applyTheme() {

@@ -94,7 +94,7 @@ private typealias DropColor = UIColor
         character.anchorPoint = CGPoint(x: 0.5, y: 1)
         character.contentsGravity = .resizeAspect
         #if os(macOS)
-        character.contents = AvatarArtwork.core.image(avatar, branding: true)?
+        character.contents = AvatarArtwork.core.image(avatar, branding: true, side: 76)?
             .cgImage(forProposedRect: nil, context: nil, hints: nil)
         #else
         character.contents = AvatarArtwork.core.image(avatar, branding: true, side: 76)?.cgImage

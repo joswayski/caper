@@ -169,11 +169,7 @@ private enum SpoilerBlur {
     private static let context = CIContext()
     nonisolated(unsafe) private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
-        #if os(iOS)
         cache.totalCostLimit = 16 << 20
-        #else
-        cache.totalCostLimit = 64 << 20
-        #endif
         return cache
     }()
     #if os(iOS)

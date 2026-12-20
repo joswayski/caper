@@ -2148,6 +2148,9 @@ public typealias SpaceGlowColor = UIColor
         center.addObserver(self, selector: #selector(themeChanged), name: CaperThemeStore.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(paletteLoaded), name: SpaceGlowPalette.didLoadNotification, object: nil)
         center.addObserver(self, selector: #selector(motionChanged), name: Notification.Name.NSProcessInfoPowerStateDidChange, object: nil)
+        #if os(macOS) || os(iOS)
+        center.addObserver(self, selector: #selector(memoryTrimmed), name: BackgroundMemoryTrim.notification, object: nil)
+        #endif
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -2417,12 +2420,13 @@ public typealias SpaceGlowColor = UIColor
         }
     }
 
-    /// The Metal layer covers the rail from its top, in whole 512-point steps
-    /// so live resizing seldom reallocates its drawables; the rail's scroll
-    /// view clips what lies past it. It only moves when the rail does.
+    /// The Metal layer covers the rail from its top, in whole 128-point steps
+    /// so live resizing seldom reallocates its drawables without over-allocating
+    /// hundreds of unused vertical points; the rail's scroll view clips what
+    /// lies past it. It only moves when the rail does.
     private func layoutMetal() {
         let scale = displayScale
-        let height = max(512, (bounds.height / 512).rounded(.up) * 512)
+        let height = max(128, (bounds.height / 128).rounded(.up) * 128)
         let frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
         guard metal.frame != frame || metal.contentsScale != scale else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -2441,7 +2445,7 @@ public typealias SpaceGlowColor = UIColor
         var frame = CGRect.zero
         if spills {
             if navMode {
-                let h = max(512, (spillView.bounds.height / 512).rounded(.up) * 512)
+                let h = max(128, (spillView.bounds.height / 128).rounded(.up) * 128)
                 frame = CGRect(x: 0, y: 0, width: spillView.bounds.width, height: h)
             } else {
                 let origin = convert(CGPoint.zero, to: spillView)
@@ -2557,6 +2561,7 @@ public typealias SpaceGlowColor = UIColor
         var drewSync = false
         if syncScroll && visible {
             drewSync = driver.drawNow()
+            if drewSync { driver.scheduleReleaseAfterSyncDraw() }
         }
         if animates {
             if link == nil { startLink(resetClock: true) }
@@ -2566,6 +2571,13 @@ public typealias SpaceGlowColor = UIColor
         } else {
             if link != nil { link = nil; driver.stop() }
             if still && !drewSync { driver.drawStill() }
+        }
+        if !visible {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            metal.contents = nil
+            spill.contents = nil
+            CATransaction.commit()
+            driver.releaseNow(markStale: true)
         }
     }
 
@@ -2581,6 +2593,19 @@ public typealias SpaceGlowColor = UIColor
     }
 
     @objc private func visibilityChanged() { refresh() }
+    #if os(macOS) || os(iOS)
+    @objc private func memoryTrimmed() {
+        if !onScreen {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            metal.contents = nil
+            spill.contents = nil
+            CATransaction.commit()
+            driver.releaseNow(markStale: true)
+        } else {
+            driver.releaseNow(markStale: false)
+        }
+    }
+    #endif
     @objc private func themeChanged() {
         #if os(macOS)
         var color: CGColor = NSColor.black.cgColor
@@ -2886,6 +2911,20 @@ private final class SpaceGlowDriver: @unchecked Sendable {
     @discardableResult
     func drawNow() -> Bool {
         draw(CACurrentMediaTime(), advance: false, tryLock: true)
+    }
+
+    func scheduleReleaseAfterSyncDraw() {
+        SpaceGlowRenderer.shared?.perform { [self] in
+            scheduleRelease()
+        }
+    }
+
+    func releaseNow(markStale: Bool) {
+        SpaceGlowRenderer.shared?.perform { [self] in
+            if markStale { mutate { $0.stale = true } }
+            releaseTimer?.invalidate()
+            releaseDrawables()
+        }
     }
 
     func drawStill() {

@@ -25,13 +25,32 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+private val SEARCH_CATEGORY_NAMES = mapOf(
+    "smileys_people" to "smileys people",
+    "animals_nature" to "animals nature",
+    "food_drink" to "food drink",
+    "travel_places" to "travel places",
+    "activities" to "activities",
+    "objects" to "objects",
+    "symbols" to "symbols",
+    "flags" to "flags",
+)
+
+private fun lowercaseIfNeeded(value: String): String {
+    for (i in 0 until value.length) {
+        if (value[i].isUpperCase()) return value.lowercase(java.util.Locale.ROOT)
+    }
+    return value
+}
+
 @Serializable data class EmojiEntry(
     val id: String, val emoji: String, val name: String, val keywords: String, val category: String,
     val selectable: Boolean, val sheet: Int, val x: Int, val y: Int,
 ) {
-    @kotlinx.serialization.Transient val searchName: String = name.lowercase(java.util.Locale.ROOT)
-    @kotlinx.serialization.Transient val searchKeywords: String = keywords.lowercase(java.util.Locale.ROOT)
-    @kotlinx.serialization.Transient val searchCategory: String = category.replace('_', ' ').lowercase(java.util.Locale.ROOT)
+    @kotlinx.serialization.Transient val searchName: String = lowercaseIfNeeded(name)
+    @kotlinx.serialization.Transient val searchKeywords: String = lowercaseIfNeeded(keywords)
+    @kotlinx.serialization.Transient val searchCategory: String =
+        SEARCH_CATEGORY_NAMES[category] ?: lowercaseIfNeeded(category.replace('_', ' '))
 }
 
 private val PICKER_CATEGORY_RANK = mapOf(
@@ -120,9 +139,27 @@ internal object EmojiArtwork {
     fun nameIfLoaded(emoji: String): String? = names?.let { emojiName(emoji, it) }
 
     fun id(emoji: String): String {
-        val points = emoji.codePoints().toArray()
-        val zwj = points.contains(0x200d)
-        return points.filter { zwj || it != 0xfe0f }.joinToString("-") { it.toString(16) }
+        val len = emoji.length
+        var hasZwj = false
+        var i = 0
+        while (i < len) {
+            val cp = Character.codePointAt(emoji, i)
+            if (cp == 0x200d) {
+                hasZwj = true
+                break
+            }
+            i += Character.charCount(cp)
+        }
+        val sb = StringBuilder(len * 4)
+        i = 0
+        while (i < len) {
+            val cp = Character.codePointAt(emoji, i)
+            i += Character.charCount(cp)
+            if (!hasZwj && cp == 0xfe0f) continue
+            if (sb.isNotEmpty()) sb.append('-')
+            sb.append(Integer.toHexString(cp))
+        }
+        return sb.toString()
     }
 
     /** Fast non-blocking lookup of an already-cropped emoji bitmap in memory. */
@@ -171,10 +208,17 @@ internal object EmojiArtwork {
  * is only their code-point ID have no name.
  */
 internal fun emojiNameIndex(catalog: List<EmojiEntry>): Map<String, String> {
-    val index = HashMap<String, String>()
-    catalog.filter { it.name.isNotBlank() && it.name != it.id }
-        .sortedByDescending { it.selectable }
-        .forEach { index.putIfAbsent(withoutVariationSelectors(it.emoji), it.name) }
+    val index = HashMap<String, String>(catalog.size * 2)
+    for (entry in catalog) {
+        if (entry.selectable && entry.name.isNotBlank() && entry.name != entry.id) {
+            index.putIfAbsent(withoutVariationSelectors(entry.emoji), entry.name)
+        }
+    }
+    for (entry in catalog) {
+        if (!entry.selectable && entry.name.isNotBlank() && entry.name != entry.id) {
+            index.putIfAbsent(withoutVariationSelectors(entry.emoji), entry.name)
+        }
+    }
     return index
 }
 

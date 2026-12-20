@@ -475,6 +475,22 @@ test("switching spaces and back restores the last selected channel even after ol
   assert.equal((await navigation.take("space1234567")).channelId, "other1234567");
 });
 
+test("navigation caches trim off-screen snapshots while keeping the active conversation", () => {
+  const spaceNav = createSpaceNavigation();
+  spaceNav.remember({ detail: spaceDetail, channelId: "first1234567", history: history("first1234567") });
+  spaceNav.remember({ detail: spaceDetail, channelId: "other1234567", history: history("other1234567") });
+  spaceNav.trim("space1234567", "other1234567");
+  assert.equal(spaceNav.peek("space1234567", "first1234567"), undefined);
+  assert.equal(spaceNav.peek("space1234567", "other1234567")?.channelId, "other1234567");
+
+  const directNav = createDirectNavigation();
+  directNav.remember("dm-a", { history: history("dm-a") });
+  directNav.remember("dm-b", { history: history("dm-b") });
+  directNav.trim("dm-b");
+  assert.equal(directNav.peek("dm-a"), undefined);
+  assert.equal(directNav.peek("dm-b")?.history?.channel.id, "dm-b");
+});
+
 test("a feedback refresh keeps older pages already loaded with Show more", () => {
   const report = (id: string) => ({ id }) as FeedbackReport;
   const ids = (page: { reports: FeedbackReport[] }) => page.reports.map((item) => item.id);

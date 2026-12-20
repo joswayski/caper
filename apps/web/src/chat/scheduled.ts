@@ -144,14 +144,19 @@ function parts(at: number, zone: string): WallClock {
     });
     partFormatters.set(zone, formatter);
   }
-  const value = (type: string) => Number(formatter.formatToParts(at).find((part) => part.type === type)?.value);
-  return {
-    year: value("year"),
-    month: value("month"),
-    day: value("day"),
-    hour: value("hour"),
-    minute: value("minute"),
-  };
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  for (const part of formatter.formatToParts(at)) {
+    if (part.type === "year") year = Number(part.value);
+    else if (part.type === "month") month = Number(part.value);
+    else if (part.type === "day") day = Number(part.value);
+    else if (part.type === "hour") hour = Number(part.value);
+    else if (part.type === "minute") minute = Number(part.value);
+  }
+  return { year, month, day, hour, minute };
 }
 
 /** The wall clock in `zone` at `at` (milliseconds since the epoch). */

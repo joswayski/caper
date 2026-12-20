@@ -79,7 +79,11 @@ enum UIKitStyle {
         return label
     }
 
-    @MainActor private static let resizedIcons = NSCache<NSString, UIImage>()
+    @MainActor private static let resizedIcons: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
 
     /// A Lucide icon from the app's asset catalog, tinted like text.
     static func icon(_ name: String) -> UIImage? {
@@ -252,8 +256,8 @@ extension UIImage {
 
 /// The saved mascot for an account, or its initial (SwiftUI's Avatar).
 enum AvatarImages {
-    @MainActor static func image(avatarID: Int?) -> UIImage? {
-        CaperAvatar.image(for: avatarID)
+    @MainActor static func image(avatarID: Int?, side: CGFloat = 44) -> UIImage? {
+        CaperAvatar.image(for: avatarID, side: side)
     }
 
     /// Decoded picture frames as a UIImage: GIFs play unless Reduce Motion is on.
