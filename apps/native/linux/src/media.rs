@@ -838,7 +838,8 @@ mod tests {
         let (sender, _) = async_channel::unbounded();
         let media = Media::new(Api::new("http://127.0.0.1:9").unwrap(), sender);
         let url = "http://127.0.0.1:9/image?exp=4102444800";
-        // 4 MiB each: the budget keeps 32 that nothing shows.
+        // 4 MiB each: the budget keeps `capacity` that nothing shows.
+        let capacity = KEPT_BYTES / (1024 * 1024 * 4);
         let insert = |key: usize| {
             let image = Rgba {
                 size: [1024, 1024],
@@ -852,13 +853,13 @@ mod tests {
                 Some(Entry::Ready { .. })
             )
         };
-        for key in 0..32 {
+        for key in 0..capacity {
             insert(key);
         }
         // Shown (a picture holds its texture), and recently looked up.
         let shown = media.first_frame("2", url).unwrap().unwrap();
         assert!(media.first_frame("0", url).unwrap().is_some());
-        for key in 32..41 {
+        for key in capacity..(capacity + 9) {
             insert(key);
         }
         assert!(kept(0), "looked up after 1, 3…8, so released after them");
@@ -866,7 +867,7 @@ mod tests {
         for key in [1, 3, 8] {
             assert!(!kept(key), "{key} was least recently used");
         }
-        assert!((9..41).all(kept));
+        assert!((9..(capacity + 9)).all(kept));
         drop(shown);
     }
 

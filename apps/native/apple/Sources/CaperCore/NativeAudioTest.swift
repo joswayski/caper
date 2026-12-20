@@ -543,8 +543,9 @@ import CoreAudio
     }
 
     private func removeHardwareListeners() {
-        for (var address, block) in hardwareListeners {
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
+        for (storedAddress, block) in hardwareListeners {
+            var address = storedAddress
+            _ = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block)
         }
         hardwareListeners.removeAll()
     }

@@ -348,13 +348,13 @@ private final class AppKitKitButtonCell: NSButtonCell {
             let titleX = content.minX + slotW + iconTitleGap
             let availW = max(0, content.maxX - titleX)
             drawImage(img, withFrame: NSRect(x: imgX, y: imgY, width: imgSize.width, height: imgSize.height), in: controlView)
-            drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: min(titleW + 2, availW), height: titleH), in: controlView)
+            _ = drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: min(titleW + 2, availW), height: titleH), in: controlView)
         } else {
             let totalW = imgSize.width + iconTitleGap + titleW
             let startX = floor(content.midX - totalW / 2)
             let titleX = startX + imgSize.width + iconTitleGap
             drawImage(img, withFrame: NSRect(x: startX, y: imgY, width: imgSize.width, height: imgSize.height), in: controlView)
-            drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: titleW + 2, height: titleH), in: controlView)
+            _ = drawTitle(attributedTitle, withFrame: NSRect(x: titleX, y: titleY, width: titleW + 2, height: titleH), in: controlView)
         }
     }
 }
