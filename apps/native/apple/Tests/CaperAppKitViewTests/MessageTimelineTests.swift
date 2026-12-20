@@ -897,13 +897,54 @@ import XCTest
         let groupedRow = try XCTUnwrap(groupedBody.superview as? MessageCell)
         let standaloneRow = try XCTUnwrap(standaloneBody.superview as? MessageCell)
 
-        // Grouped continuation row has symmetric 3pt top and bottom padding inside hoverTint.
-        let groupedTop = groupedBody.frame.minY - groupedRow.hoverTint.frame.minY
-        let groupedBottom = groupedRow.hoverTint.frame.maxY - groupedBody.frame.maxY
-        XCTAssertEqual(groupedTop, groupedBottom, accuracy: 0.5)
+        // A one-line grouped row is its 20pt line and 3pt padding each side,
+        // with no extra room for the hover bar.
+        XCTAssertEqual(groupedRow.hoverTint.frame.height, 26, accuracy: 0.5)
+        // Its glyphs (ascent to descent, as web's half-leading) are centred in
+        // the highlight, not only the text view's frame.
+        let layout = try XCTUnwrap(groupedBody.layoutManager)
+        let storage = try XCTUnwrap(groupedBody.textStorage)
+        let font = try XCTUnwrap(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let line = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let baseline = groupedBody.frame.minY + groupedBody.textContainerOrigin.y + line.minY + layout.location(forGlyphAt: 0).y
+        let groupedTop = baseline - font.ascender - groupedRow.hoverTint.frame.minY
+        let groupedBottom = groupedRow.hoverTint.frame.maxY - (baseline - font.descender)
+        XCTAssertEqual(groupedTop, groupedBottom, accuracy: 0.5, "Grouped text sits centred in its highlight")
 
         // First-in-group and standalone rows share identical highlight height; inter-group gap stays outside hoverTint.
         XCTAssertEqual(firstRow.hoverTint.frame.height, standaloneRow.hoverTint.frame.height, accuracy: 0.5)
         XCTAssertGreaterThan(standaloneRow.hoverTint.frame.minY, 0, "Inter-group gap stays outside hoverTint")
+    }
+
+    func testHoverBarSitsAtTheTopRightInsideTheHighlight() throws {
+        _ = NSApplication.shared
+        let timeline = MessageTimeline(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+        let first = message(0, author: "alex")
+        let grouped = message(1, author: "alex")
+        let standalone = message(2, author: "maya")
+        timeline.update([first, grouped, standalone], conversationID: "channel", canInteract: true)
+        timeline.layoutSubtreeIfNeeded()
+        for value in [first, grouped, standalone] {
+            let body = try XCTUnwrap(bodies(in: timeline).first { $0.string == value.content.text })
+            let row = try XCTUnwrap(body.superview as? MessageCell)
+            let options = try XCTUnwrap(row.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+                .first { $0.accessibilityIdentifier() == "message-options-\(value.id)" })
+            let bar = try XCTUnwrap(options.superview)
+            let buttons = bar.subviews.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertEqual(buttons.count, 7, "Three quick reactions, thread, add reaction, reply and more")
+            for button in buttons {
+                XCTAssertEqual(button.frame.size, NSSize(width: 22, height: 22))
+                XCTAssertEqual(button.frame.minY, 2, accuracy: 0.5, "1pt border and 1pt padding above every button")
+            }
+            for (left, right) in zip(buttons, buttons.dropFirst()) {
+                XCTAssertEqual(right.frame.minX - left.frame.maxX, 1, accuracy: 0.5, "Neighbours keep a 1pt gap between hit regions")
+            }
+            XCTAssertEqual(bar.frame.height, 26, accuracy: 0.5)
+            XCTAssertEqual(bar.frame.width, 6 * 23 + 26, accuracy: 0.5)
+            XCTAssertEqual(bar.frame.maxX, row.bounds.width - 15, accuracy: 0.5, "The bar keeps its right inset")
+            let highlight = row.hoverTint.frame
+            XCTAssertEqual(bar.frame.minY, highlight.minY, accuracy: 0.5, "The bar's top is the highlight's top")
+            XCTAssertLessThanOrEqual(bar.frame.maxY, highlight.maxY + 0.5, "The bar never hangs below the highlight")
+        }
     }
 }

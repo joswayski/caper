@@ -1595,16 +1595,16 @@ article.chat-message:focus-visible {
    the timeline): forwarded cards bring their own header and paragraphs.
    :where() keeps specificity at main's `.chat-message header` level. */
 .chat-message:has(> div > .chat-message-tools > .chat-quick-reaction) {
-  --quick-reaction-width: 87px;
+  --quick-reaction-width: 69px;
 }
 .chat-message > header,
 .chat-message > :where(:not(.chat-forward-card)) > header {
-  padding-right: calc(124px + var(--quick-reaction-width, 0px));
+  padding-right: calc(98px + var(--quick-reaction-width, 0px));
 }
 /* Thread rows omit Reply in thread. */
 .chat-message:where(.chat-thread-panel *) > header,
 .chat-message:where(.chat-thread-panel *) > :where(:not(.chat-forward-card)) > header {
-  padding-right: calc(95px + var(--quick-reaction-width, 0px));
+  padding-right: calc(75px + var(--quick-reaction-width, 0px));
 }
 /* A narrow thread has no room for quick reactions beside a name and its time
    (the time wrapped under the name). They stay under Add reaction and the
@@ -1615,15 +1615,17 @@ article.chat-message:focus-visible {
 .chat-thread-panel[data-narrow] .chat-message-tools > .chat-quick-reaction {
   display: none;
 }
+/* A 26px bar (22px buttons) fits inside a one-line follow-up row, so the row
+   stays as tall as its text. */
 .chat-message-tools {
   position: absolute;
   right: 12px;
   top: 2px;
   display: flex;
   gap: 1px;
-  padding: 2px;
+  padding: 1px;
   border: 1px solid transparent;
-  border-radius: var(--radius-popover);
+  border-radius: var(--radius-control);
 }
 .chat-message-grouped > div > .chat-message-tools {
   top: -2px;
@@ -1641,11 +1643,17 @@ article.chat-message:focus-visible {
   color: var(--text-muted);
   cursor: pointer;
 }
+.chat-message-tools > button {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-item);
+}
 @media (pointer: coarse), (max-width: 760px) {
   .chat-message-tools > button,
   .chat-pinned-message > .chat-message-actions-trigger {
     width: 36px;
     height: 36px;
+    border-radius: var(--radius);
   }
 }
 .chat-pinned-message > .chat-message-actions-trigger {
@@ -1672,16 +1680,16 @@ article.chat-message:focus-visible {
    time. A wide window without one (pointer: none, as in headless browsers)
    shows the bare buttons on every row, so they must not overlap neighbours. */
 @media (hover: hover) and (pointer: fine) {
-  .chat-message-tools {
-    top: -6px;
+  /* Pinned to the top-right corner of the row's hover wash, never past it. */
+  .chat-message-tools,
+  .chat-message-grouped > div > .chat-message-tools {
+    top: 0;
     border-color: var(--border);
     background: var(--surface-raised);
   }
-  .chat-message-grouped > div > .chat-message-tools {
-    top: -4px;
-  }
+  /* Level with the avatar's row (4px below its top, as on a plain row). */
   .chat-message[data-has-reply] > div > .chat-message-tools {
-    top: calc(var(--reply-actions-top) - 6px);
+    top: calc(var(--reply-actions-top) + 2px);
   }
   .chat-message-tools,
   .chat-pinned-message > .chat-message-actions-trigger {
@@ -1706,22 +1714,23 @@ article.chat-message:focus-visible {
 }
 /* Compact follow-ups have no header line for the actions to sit beside: wrap
    their first text line around the actions instead of under them. Every wide
-   non-touch layout, since one without hover shows the actions on every row. */
+   non-touch layout, since one without hover shows the actions on every row.
+   One text line tall, so a one-line follow-up stays as tall as its text. */
 @media (min-width: 761px) and (pointer: fine), (min-width: 761px) and (pointer: none) {
   .chat-message-grouped > .chat-grouped-time + div::before {
     content: "";
     float: right;
-    width: calc(124px + var(--quick-reaction-width, 0px));
-    height: 32px;
+    width: calc(98px + var(--quick-reaction-width, 0px));
+    height: calc(0.86rem * 1.5);
   }
   /* Thread rows omit Reply in thread. */
   .chat-thread-panel .chat-message-grouped > .chat-grouped-time + div::before {
-    width: calc(95px + var(--quick-reaction-width, 0px));
+    width: calc(75px + var(--quick-reaction-width, 0px));
   }
-  /* Clear the 28px action target (top: 4px) and its focus ring with a gap,
-     rather than squeezing media beside the first-line text float. */
+  /* Clear the 26px actions bar with a gap, rather than squeezing media beside
+     the first-line text float. */
   .chat-message-grouped > .chat-grouped-time + div:has(> .chat-attachments)::before {
-    height: 34px;
+    height: 26px;
   }
   .chat-message-grouped > div > .chat-attachments {
     clear: both;
@@ -2514,7 +2523,7 @@ article.chat-message:focus-visible {
   align-items: center;
   gap: 4px;
   /* Clear the hover actions, matching the message header. */
-  padding-right: calc(124px + var(--quick-reaction-width, 0px));
+  padding-right: calc(98px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 700;
@@ -7215,12 +7224,12 @@ a.chat-draft-preview {
   align-items: center;
   gap: 8px;
   min-height: 34px;
-  padding-right: calc(124px + var(--quick-reaction-width, 0px));
+  padding-right: calc(98px + var(--quick-reaction-width, 0px));
   color: var(--text-muted);
   font-size: 0.86rem;
 }
 .chat-message:where(.chat-thread-panel *) .chat-join-line {
-  padding-right: calc(95px + var(--quick-reaction-width, 0px));
+  padding-right: calc(75px + var(--quick-reaction-width, 0px));
 }
 .chat-join-icon {
   flex: 0 0 auto;

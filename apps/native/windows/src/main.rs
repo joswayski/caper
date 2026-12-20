@@ -3759,7 +3759,8 @@ impl App {
         {
             return None;
         }
-        // The toolbar reaches above its row: it keeps that row hovered.
+        // The toolbar can reach past its row (held in view while the row
+        // scrolls under it): it keeps that row hovered.
         if let Some((i, (tx, ty, tw, th))) = self.toolbar_rect()
             && x >= tx
             && x < tx + tw

@@ -1036,9 +1036,11 @@ listview.messages > row {
   padding: 4px 18px;
 }
 
+/* A follow-up's line sits centred in its highlight, which is as tall as the
+   26px hover toolbar (`.tools`) for a single line. */
 .message.grouped > overlay > .body {
-  padding-top: 3px;
-  padding-bottom: 3px;
+  padding-top: 5px;
+  padding-bottom: 5px;
 }
 
 /* Over any wash, not instead of it. */
@@ -1329,15 +1331,29 @@ button.replies {
   margin-left: -6px;
 }
 
-/* The row toolbar appears while the row is hovered or focused: as desktop,
-   centered on the author line, 15px from the conversation's edge. */
+/* The row toolbar appears while the row is hovered or focused, as web: a
+   26px bar (22px buttons) whose top is the highlight's top (`.body`'s top
+   padding above the card), 15px from the conversation's edge, so it fits
+   inside a one-line follow-up row. A reply's sits beside its header line. */
 .tools {
   background: @caper_surface;
   border: 1px solid @caper_border;
-  border-radius: 13px;
-  margin: -8px -3px 0 0;
-  padding: 2px;
+  border-radius: 10px;
+  margin: -4px -3px 0 0;
+  padding: 1px;
   opacity: 0;
+}
+
+.message.grouped .tools {
+  margin-top: -5px;
+}
+
+.message.join .tools {
+  margin-top: -6px;
+}
+
+.message.reply .tools {
+  margin-top: 0;
 }
 
 listview.messages > row:hover .tools,
@@ -1363,14 +1379,21 @@ listview.messages > row:focus-within .grouped-time,
 }
 
 button.tool {
-  min-width: 28px;
-  min-height: 28px;
+  min-width: 22px;
+  min-height: 22px;
   padding: 0;
+  border: none;
+  border-radius: 8px;
 }
 
-/* As desktop: the quick reactions read larger than the tools. */
+/* As web: the quick reactions read larger than the tools. An 18px emoji's
+   advance is 23px; its side bearings may overhang the 22px button. */
 button.tool.quick {
-  font-size: 19px;
+  font-size: 18px;
+}
+
+button.tool.quick > label {
+  margin: 0 -1px;
 }
 
 popover.emoji-picker > contents {
