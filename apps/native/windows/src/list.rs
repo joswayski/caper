@@ -3434,7 +3434,13 @@ impl crate::App {
             {
                 match hit {
                     crate::playback::Part::Speed => {
-                        self.cycle_voice_speed();
+                        let sb = crate::playback::speed_rect(rect(rx, ry, rx + w, ry + h));
+                        self.open_voice_speed_menu((
+                            sb.left,
+                            sb.top,
+                            sb.right - sb.left,
+                            sb.bottom - sb.top,
+                        ));
                         return;
                     }
                     crate::playback::Part::Seek(at) => {

@@ -81,6 +81,8 @@ pub enum Item {
     AttachFile,
     AttachVoiceNote,
     ScheduleMessage,
+    /// Voice note playback speed selector (`index` into `PLAYBACK_SPEEDS`, `selected`).
+    VoiceSpeed(usize, bool),
     Delete,
 }
 
@@ -114,6 +116,12 @@ impl Item {
             Self::AttachFile => "Upload a file",
             Self::AttachVoiceNote => "Voice note",
             Self::ScheduleMessage => "Schedule message",
+            Self::VoiceSpeed(i, _) => caper_client::player::speed_label(
+                caper_client::player::PLAYBACK_SPEEDS
+                    .get(i)
+                    .copied()
+                    .unwrap_or(1.0),
+            ),
             Self::Delete => "Delete message",
         }
     }
@@ -122,8 +130,8 @@ impl Item {
         !matches!(self, Self::PinSaving | Self::CopyingImage)
     }
 
-    fn icon(self) -> Icon {
-        match self {
+    fn icon(self) -> Option<Icon> {
+        Some(match self {
             Self::CopySelection | Self::CopyLink | Self::CopyImage | Self::CopyingImage => {
                 Icon::Copy
             }
@@ -145,8 +153,10 @@ impl Item {
             Self::AttachFile => Icon::FileText,
             Self::AttachVoiceNote => Icon::AudioLines,
             Self::ScheduleMessage => Icon::Clock,
+            Self::VoiceSpeed(_, true) => Icon::Check,
+            Self::VoiceSpeed(_, false) => return None,
             Self::Delete => Icon::Trash,
-        }
+        })
     }
 }
 
@@ -318,13 +328,19 @@ impl Menu {
                     _ => (crate::theme::text(), 1.0),
                 };
                 let cy = iy + ih / 2.0;
-                icons::draw(
-                    dc,
-                    item.icon(),
-                    rect(ix + 8.0, cy - 8.0, ix + 24.0, cy + 8.0),
-                    color,
-                    alpha,
-                );
+                if let Some(icon) = item.icon() {
+                    let icon_color = match item {
+                        Item::VoiceSpeed(_, true) => crate::theme::terracotta(),
+                        _ => color,
+                    };
+                    icons::draw(
+                        dc,
+                        icon,
+                        rect(ix + 8.0, cy - 8.0, ix + 24.0, cy + 8.0),
+                        icon_color,
+                        alpha,
+                    );
+                }
                 let l = layout(g, item.label(), &g.formats.menu_item, iw - 40.0)?;
                 let brush = g.solid(color)?;
                 brush.SetOpacity(alpha);
@@ -2630,6 +2646,24 @@ impl App {
         self.menu_opened();
     }
 
+    /// Voice note playback speed selector (`0.5×`–`2×`), anchored to the clicked speed pill.
+    pub fn open_voice_speed_menu(&mut self, anchor: Rect) {
+        self.close_picker();
+        self.suggest_dismiss();
+        let current = self.playback.speed();
+        let items = caper_client::player::PLAYBACK_SPEEDS
+            .iter()
+            .enumerate()
+            .map(|(i, &rate)| Item::VoiceSpeed(i, (current - rate).abs() < 0.01))
+            .collect();
+        let (ax, ay, aw, ah) = anchor;
+        let mut menu = Menu::new(0, String::new(), items, ax + aw, ay, ay + ah, self.h);
+        menu.title = "Playback speed";
+        menu.x = menu.x.clamp(8.0, (self.w - MENU_W - 8.0).max(8.0));
+        self.menu = Some(menu);
+        self.menu_opened();
+    }
+
     /// An image menu's finished copy: onto the clipboard, then its status.
     pub fn poll_menu_copy(&mut self) {
         let Some(menu) = &mut self.menu else { return };
@@ -2694,6 +2728,12 @@ impl App {
         }
         if item == Item::ScheduleMessage {
             self.open_schedule();
+            return;
+        }
+        if let Item::VoiceSpeed(idx, _) = item {
+            if let Some(&rate) = caper_client::player::PLAYBACK_SPEEDS.get(idx) {
+                self.set_voice_speed(rate);
+            }
             return;
         }
         if item == Item::SaveMedia {

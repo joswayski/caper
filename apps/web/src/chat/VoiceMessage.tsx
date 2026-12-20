@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { Pause, Play } from "lucide-react";
+import {
+  autoUpdate,
+  flip,
+  FloatingFocusManager,
+  FloatingPortal,
+  offset,
+  shift,
+  useDismiss,
+  useFloating,
+  useInteractions,
+  useRole,
+} from "@floating-ui/react";
+import { Check, Pause, Play } from "lucide-react";
 import { haptics } from "../haptics.ts";
 import type { ChatAttachment } from "./types.ts";
 import { createStrataSeedFromWaveform, drawPreviewWaveform } from "./strata.ts";
@@ -31,15 +43,13 @@ export function VoiceMessage({ attachment, onError }: { attachment: ChatAttachme
 /** Playback speeds offered on voice messages; shared across players in this tab. */
 export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
 export type PlaybackSpeed = (typeof PLAYBACK_SPEEDS)[number];
-const DEFAULT_SPEED_INDEX = PLAYBACK_SPEEDS.indexOf(1);
-export function nextPlaybackSpeed(current: PlaybackSpeed): PlaybackSpeed {
-  const index = PLAYBACK_SPEEDS.indexOf(current);
-  return PLAYBACK_SPEEDS[((index === -1 ? DEFAULT_SPEED_INDEX : index) + 1) % PLAYBACK_SPEEDS.length];
-}
 let preferredSpeed: PlaybackSpeed = 1;
 const speedListeners = new Set<() => void>();
-function cyclePreferredSpeed() {
-  preferredSpeed = nextPlaybackSpeed(preferredSpeed);
+export function getPreferredSpeed(): PlaybackSpeed {
+  return preferredSpeed;
+}
+export function setPreferredSpeed(next: PlaybackSpeed) {
+  preferredSpeed = next;
   for (const listener of speedListeners) listener();
 }
 
@@ -280,19 +290,7 @@ export function VoicePlayer({
       <span ref={timeEl} className="chat-voice-time" aria-hidden="true">
         {time}
       </span>
-      {!compact && (
-        <button
-          type="button"
-          className="chat-voice-speed"
-          aria-label={`Playback speed ${speed}x, change speed`}
-          onClick={() => {
-            haptics.tap();
-            cyclePreferredSpeed();
-          }}
-        >
-          {speed}×
-        </button>
-      )}
+      {!compact && <VoiceSpeedSelector speed={speed} onSelect={setPreferredSpeed} />}
       <span className="sr-only">Voice message, {spokenDuration(duration)}</span>
       <audio
         ref={audio}
@@ -332,6 +330,106 @@ export function VoicePlayer({
         onError={onError}
       />
     </div>
+  );
+}
+
+/** Popover menu for choosing a voice message playback speed directly. */
+function VoiceSpeedSelector({ speed, onSelect }: { speed: PlaybackSpeed; onSelect: (speed: PlaybackSpeed) => void }) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const { refs, floatingStyles, context } = useFloating({
+    open,
+    onOpenChange: setOpen,
+    placement: "bottom-end",
+    strategy: "fixed",
+    middleware: [offset(6), flip(), shift({ padding: 12 })],
+    whileElementsMounted: autoUpdate,
+  });
+  const { getFloatingProps } = useInteractions([useDismiss(context), useRole(context, { role: "menu" })]);
+  const selectedIndex = Math.max(0, PLAYBACK_SPEEDS.indexOf(speed));
+
+  return (
+    <>
+      <button
+        ref={(node) => {
+          triggerRef.current = node;
+          refs.setReference(node);
+        }}
+        type="button"
+        className="chat-voice-speed"
+        aria-label={`Playback speed ${speed}×`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        title="Playback speed"
+        onClick={() => {
+          haptics.tap();
+          setOpen((was) => !was);
+        }}
+      >
+        {speed}×
+      </button>
+      {open && (
+        <FloatingPortal root={triggerRef.current?.closest<HTMLElement>("dialog") ?? undefined}>
+          <FloatingFocusManager context={context} initialFocus={selectedIndex} returnFocus={triggerRef}>
+            <div
+              id={menuId}
+              ref={refs.setFloating}
+              style={floatingStyles}
+              className="chat-voice-speed-menu"
+              aria-label="Playback speed"
+              {...getFloatingProps({
+                onKeyDown(event) {
+                  const radios = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+                  );
+                  const current = radios.indexOf(document.activeElement as HTMLButtonElement);
+                  const index =
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? radios.length - 1
+                        : event.key === "ArrowDown" || event.key === "ArrowRight"
+                          ? (current + 1) % radios.length
+                          : event.key === "ArrowUp" || event.key === "ArrowLeft"
+                            ? (current - 1 + radios.length) % radios.length
+                            : -1;
+                  if (index >= 0) {
+                    event.preventDefault();
+                    radios[index]?.focus();
+                  }
+                },
+              })}
+            >
+              {PLAYBACK_SPEEDS.map((option) => {
+                const selected = option === speed;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
+                    className="chat-voice-speed-option"
+                    onClick={() => {
+                      haptics.tap();
+                      onSelect(option);
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="chat-voice-speed-check" aria-hidden="true">
+                      {selected && <Check size={13} strokeWidth={2.4} />}
+                    </span>
+                    <span>{option}×</span>
+                  </button>
+                );
+              })}
+            </div>
+          </FloatingFocusManager>
+        </FloatingPortal>
+      )}
+    </>
   );
 }
 

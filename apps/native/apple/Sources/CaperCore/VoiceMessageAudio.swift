@@ -921,18 +921,18 @@ final class VoiceMessagePlayer {
         return "1×"
     }
 
-    nonisolated static func nextPlaybackSpeed(after current: Float) -> Float {
-        let index = playbackSpeeds.firstIndex { abs($0 - current) < 0.01 } ?? 2
-        return playbackSpeeds[(index + 1) % playbackSpeeds.count]
+    nonisolated static func normalizedSpeed(_ speed: Float) -> Float {
+        playbackSpeeds.first { abs($0 - speed) < 0.01 } ?? 1.0
     }
 
     var playbackSpeedLabel: String {
         Self.speedLabel(for: playbackSpeed)
     }
 
-    func cyclePlaybackSpeed() {
+    func setPlaybackSpeed(_ speed: Float) {
+        let resolved = Self.normalizedSpeed(speed)
         CaperHaptics.tap()
-        playbackSpeed = Self.nextPlaybackSpeed(after: playbackSpeed)
+        playbackSpeed = resolved
         if playing { player?.rate = playbackSpeed }
     }
 

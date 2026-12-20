@@ -128,8 +128,8 @@ impl Voice {
         }
     }
 
-    pub fn cycle_speed(&self) {
-        let next = caper_client::player::next_speed(self.speed.get());
+    pub fn set_speed(&self, speed: f32) {
+        let next = caper_client::player::normalize_speed(speed);
         self.speed.set(next);
         if let Some(player) = self
             .current
@@ -434,10 +434,41 @@ pub fn card(images: &Images, attachment: &Attachment) -> gtk::Box {
     speed.set_size_request(44, -1);
     {
         let voice_ref = Rc::downgrade(&voice);
-        speed.connect_clicked(move |_| {
-            if let Some(voice) = voice_ref.upgrade() {
-                voice.cycle_speed();
+        speed.connect_clicked(move |button| {
+            let Some(voice) = voice_ref.upgrade() else {
+                return;
+            };
+            let current = voice.speed.get();
+            let menu = gtk::gio::Menu::new();
+            for (idx, &rate) in caper_client::player::PLAYBACK_SPEEDS.iter().enumerate() {
+                let label = caper_client::player::speed_label(rate);
+                let text = if (current - rate).abs() < 0.01 {
+                    format!("✓  {label}")
+                } else {
+                    format!("    {label}")
+                };
+                let item = gtk::gio::MenuItem::new(Some(&text), None);
+                item.set_action_and_target_value(
+                    Some("voice-speed.choose"),
+                    Some(&(idx as u32).to_variant()),
+                );
+                menu.append_item(&item);
             }
+            let popover = gtk::PopoverMenu::from_model(Some(&menu));
+            let action = gtk::gio::SimpleAction::new("choose", Some(glib::VariantTy::UINT32));
+            let voice_for_action = Rc::downgrade(&voice);
+            action.connect_activate(move |_, param| {
+                if let Some(idx) = param.and_then(|v| v.get::<u32>())
+                    && let Some(&rate) = caper_client::player::PLAYBACK_SPEEDS.get(idx as usize)
+                    && let Some(voice) = voice_for_action.upgrade()
+                {
+                    voice.set_speed(rate);
+                }
+            });
+            let group = gtk::gio::SimpleActionGroup::new();
+            group.add_action(&action);
+            popover.insert_action_group("voice-speed", Some(&group));
+            crate::app::popup(&popover, button.upcast_ref());
         });
     }
     bar.append(&speed);

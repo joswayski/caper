@@ -13,7 +13,13 @@ import {
   type ChatMessage,
 } from "../chat/types.ts";
 import { AttachmentUpload, voicePreparedFile, type UploadTransport } from "../chat/uploads.ts";
-import { nextPlaybackSpeed, PLAYBACK_SPEEDS, VOICE_BARS, VoiceTranscript } from "../chat/VoiceMessage.tsx";
+import {
+  getPreferredSpeed,
+  PLAYBACK_SPEEDS,
+  setPreferredSpeed,
+  VOICE_BARS,
+  VoiceTranscript,
+} from "../chat/VoiceMessage.tsx";
 import {
   createStrataSeed,
   createStrataSeedFromWaveform,
@@ -342,16 +348,17 @@ test("voice attachments validate, keep their fields and render the voice player;
   assert.match(html, /<canvas class="chat-voice-wave-canvas"/, "prismatic waveform canvas");
   assert.match(
     html,
-    /class="chat-voice-speed"/,
-    "playback speed pill is rendered inline at rest to avoid layout shift",
+    /class="chat-voice-speed"[^>]*aria-haspopup="menu"/,
+    "playback speed pill opens a speed selector menu instead of one-click cycling",
   );
   assert.doesNotMatch(html, /data-active/, "playback speed pill does not highlight non-1x speeds");
   assert.deepEqual(PLAYBACK_SPEEDS, [0.5, 0.75, 1, 1.5, 2]);
-  assert.equal(nextPlaybackSpeed(1), 1.5);
-  assert.equal(nextPlaybackSpeed(1.5), 2);
-  assert.equal(nextPlaybackSpeed(2), 0.5);
-  assert.equal(nextPlaybackSpeed(0.5), 0.75);
-  assert.equal(nextPlaybackSpeed(0.75), 1);
+  setPreferredSpeed(1.5);
+  assert.equal(getPreferredSpeed(), 1.5);
+  setPreferredSpeed(0.5);
+  assert.equal(getPreferredSpeed(), 0.5);
+  setPreferredSpeed(1);
+  assert.equal(getPreferredSpeed(), 1);
   assert.match(html, />0:04</, "idle shows the total duration");
   assert.match(html, /Transcribing…/);
   assert.doesNotMatch(html, /Voice message\.m4a/, "the filename is not shown");

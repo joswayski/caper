@@ -33,6 +33,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,6 +127,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
@@ -163,6 +167,7 @@ import chat.caper.android.voice.VoiceState
 import chat.caper.android.voice.startWithFallback
 import java.io.File
 import java.util.UUID
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -230,8 +235,8 @@ internal object VoicePlayback {
 
     fun speedLabel(speed: Float = status.speed): String = VoiceMessages.playbackSpeedLabel(speed)
 
-    fun cycleSpeed() {
-        val next = VoiceMessages.nextPlaybackSpeed(status.speed)
+    fun setSpeed(speed: Float) {
+        val next = VoiceMessages.normalizePlaybackSpeed(speed)
         status = status.copy(speed = next)
         player?.setPlaybackSpeed(next)
     }
@@ -528,27 +533,70 @@ private fun Modifier.waveform(
         if (enabled) {
             val view = LocalView.current
             val label = VoicePlayback.speedLabel(status.speed)
-            Box(
-                Modifier
-                    .width(46.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .border(1.dp, Border, RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Change playback speed") {
-                        Haptics.tap(view)
-                        VoicePlayback.cycleSpeed()
+            var speedMenuOpen by remember(attachment.id) { mutableStateOf(false) }
+            Box {
+                Box(
+                    Modifier
+                        .width(46.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .border(1.dp, Border, RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Choose playback speed") {
+                            Haptics.tap(view)
+                            speedMenuOpen = true
+                        }
+                        .padding(vertical = 3.dp)
+                        .semantics { contentDescription = "Playback speed $label" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TabularNumbers,
+                        maxLines = 1,
+                    )
+                }
+                DropdownMenu(
+                    expanded = speedMenuOpen,
+                    onDismissRequest = { speedMenuOpen = false },
+                    containerColor = SurfaceRaised,
+                    shape = PopoverShape,
+                    border = BorderStroke(1.dp, Border),
+                ) {
+                    VoiceMessages.PLAYBACK_SPEEDS.forEach { rate ->
+                        val activeSpeed = abs(status.speed - rate) < 0.01f
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    VoiceMessages.playbackSpeedLabel(rate),
+                                    color = if (activeSpeed) chat.caper.android.ui.Text else TextMuted,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (activeSpeed) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = TabularNumbers,
+                                )
+                            },
+                            leadingIcon = {
+                                if (activeSpeed) {
+                                    Icon(
+                                        painterResource(R.drawable.lucide_check),
+                                        null,
+                                        Modifier.size(16.dp),
+                                        tint = Terracotta,
+                                    )
+                                } else {
+                                    Spacer(Modifier.size(16.dp))
+                                }
+                            },
+                            onClick = {
+                                Haptics.tap(view)
+                                VoicePlayback.setSpeed(rate)
+                                speedMenuOpen = false
+                            },
+                            modifier = Modifier.semantics { selected = activeSpeed },
+                        )
                     }
-                    .padding(vertical = 3.dp)
-                    .semantics { contentDescription = "Playback speed $label" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    label,
-                    color = TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TabularNumbers,
-                    maxLines = 1,
-                )
+                }
             }
         }
     }

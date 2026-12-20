@@ -29,8 +29,8 @@ import AppKit
         play = AppKitKitButton("", kind: .primary) { [weak self] in
             guard let self, available?() != false else { return }; VoiceMessagePlayer.shared.toggle(self.file, chat: self.chat)
         }
-        speed = AppKitKitButton("1×", kind: .secondary) {
-            VoiceMessagePlayer.shared.cyclePlaybackSpeed()
+        speed = AppKitKitButton("1×", kind: .secondary) { [weak self] in
+            self?.openSpeedMenu()
         }
         expand = AppKitKitButton("", kind: .plain) { [weak self] in
             guard let self else { return }; expanded.toggle(); render(); heightChanged?()
@@ -75,6 +75,20 @@ import AppKit
                   !Self.rows.allObjects.contains(where: { $0.window != nil && $0.file.id == id }) else { return }
             VoiceMessagePlayer.shared.stop()
         }
+    }
+    private func openSpeedMenu() {
+        let current = VoiceMessagePlayer.shared.playbackSpeed
+        let items = VoiceMessagePlayer.playbackSpeeds.map { rate in
+            let label = VoiceMessagePlayer.speedLabel(for: rate)
+            return CaperMenuItem.action(
+                label,
+                selected: abs(current - rate) < 0.01,
+                identifier: "voice-speed-\(label)"
+            ) {
+                VoiceMessagePlayer.shared.setPlaybackSpeed(rate)
+            }
+        }
+        CaperMenu.show(items, below: speed)
     }
     private func render() {
         let player = VoiceMessagePlayer.shared, elapsed = player.elapsed(for: file)
@@ -185,6 +199,7 @@ import UIKit
     private let transcript = UITextView()
     private let panel = CALayer(), rule = CALayer()
     private var expanded = false, generation = 0
+    private var lastSpeedMenuValue: Float?
     init(file: ChatAttachment, chat: ChatModel?, available: (() -> Bool)?) {
         self.file = file; self.chat = chat; self.available = available; super.init(frame: .zero); Self.rows.add(self)
         panel.cornerRadius = CaperTheme.Radius.card; panel.backgroundColor = UIColor(CaperTheme.surface).cgColor
@@ -199,10 +214,7 @@ import UIKit
         speed.layer.borderWidth = 1
         speed.layer.borderColor = UIColor(CaperTheme.border).cgColor
         speed.layer.cornerRadius = 11
-        speed.addAction(UIAction { _ in
-            guard !SwipeTapGuard.swiping else { return }
-            VoiceMessagePlayer.shared.cyclePlaybackSpeed()
-        }, for: .touchUpInside)
+        speed.showsMenuAsPrimaryAction = true
         expand.titleLabel?.font = UIFont(name: "Figtree-Bold", size: 12); expand.contentHorizontalAlignment = .leading
         expand.tintColor = UIColor(CaperTheme.text)
         expand.addAction(UIAction { [weak self] _ in
@@ -255,6 +267,20 @@ import UIKit
         speed.setTitle(player.playbackSpeedLabel, for: .normal)
         speed.tintColor = UIColor(CaperTheme.muted)
         speed.accessibilityLabel = "Playback speed \(player.playbackSpeedLabel)"
+        if lastSpeedMenuValue != player.playbackSpeed {
+            lastSpeedMenuValue = player.playbackSpeed
+            speed.menu = UIMenu(
+                title: "Playback speed",
+                children: VoiceMessagePlayer.playbackSpeeds.map { rate in
+                    UIAction(
+                        title: VoiceMessagePlayer.speedLabel(for: rate),
+                        state: abs(player.playbackSpeed - rate) < 0.01 ? .on : .off
+                    ) { _ in
+                        VoiceMessagePlayer.shared.setPlaybackSpeed(rate)
+                    }
+                }
+            )
+        }
         waveform.file = file
         let text: String
         switch file.transcript?.display ?? .hidden {

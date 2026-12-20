@@ -179,10 +179,8 @@ object VoiceMessages {
         else -> "1×"
     }
 
-    fun nextPlaybackSpeed(current: Float): Float {
-        val index = PLAYBACK_SPEEDS.indexOfFirst { abs(it - current) < 0.01f }.let { if (it >= 0) it else 2 }
-        return PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.size]
-    }
+    fun normalizePlaybackSpeed(speed: Float): Float =
+        PLAYBACK_SPEEDS.firstOrNull { abs(it - speed) < 0.01f } ?: 1f
 
     /** What the player shows: the whole duration while idle, the time left while it plays or is paused part way. */
     fun playerClock(durationMs: Long?, positionMs: Long?, active: Boolean): String {

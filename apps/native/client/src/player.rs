@@ -38,12 +38,12 @@ const MAX_FPS: f32 = 60.0;
 /// Voice playback speeds offered across desktop clients, matching web/mobile.
 pub const PLAYBACK_SPEEDS: [f32; 5] = [0.5, 0.75, 1.0, 1.5, 2.0];
 
-pub fn next_speed(current: f32) -> f32 {
-    let index = PLAYBACK_SPEEDS
+pub fn normalize_speed(speed: f32) -> f32 {
+    PLAYBACK_SPEEDS
         .iter()
-        .position(|&s| (s - current).abs() < 0.01)
-        .unwrap_or(2);
-    PLAYBACK_SPEEDS[(index + 1) % PLAYBACK_SPEEDS.len()]
+        .copied()
+        .find(|&s| (s - speed).abs() < 0.01)
+        .unwrap_or(1.0)
 }
 
 pub fn speed_label(speed: f32) -> &'static str {
@@ -915,12 +915,13 @@ mod tests {
     }
 
     #[test]
-    fn voice_playback_speeds_cycle_and_label() {
-        assert_eq!(next_speed(1.0), 1.5);
-        assert_eq!(next_speed(1.5), 2.0);
-        assert_eq!(next_speed(2.0), 0.5);
-        assert_eq!(next_speed(0.5), 0.75);
-        assert_eq!(next_speed(0.75), 1.0);
+    fn voice_playback_speeds_normalize_and_label() {
+        assert_eq!(normalize_speed(0.5), 0.5);
+        assert_eq!(normalize_speed(0.75), 0.75);
+        assert_eq!(normalize_speed(1.0), 1.0);
+        assert_eq!(normalize_speed(1.5), 1.5);
+        assert_eq!(normalize_speed(2.0), 2.0);
+        assert_eq!(normalize_speed(3.0), 1.0);
         assert_eq!(speed_label(0.5), "0.5×");
         assert_eq!(speed_label(0.75), "0.75×");
         assert_eq!(speed_label(1.0), "1×");

@@ -155,11 +155,11 @@ fn play_rect(r: D2D_RECT_F) -> D2D_RECT_F {
     rect(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0)
 }
 
-/// Compact speed toggle pill (`0.5×` / `0.75×` / `1×` / `1.5×` / `2×`) at the right end of the bar.
+/// Compact speed selector pill (`0.5×` / `0.75×` / `1×` / `1.5×` / `2×`) at the right end of the bar.
 const SPEED_W: f32 = 44.0;
 const SPEED_H: f32 = 22.0;
 
-fn speed_rect(r: D2D_RECT_F) -> D2D_RECT_F {
+pub(crate) fn speed_rect(r: D2D_RECT_F) -> D2D_RECT_F {
     let right = r.right - 10.0;
     let top = r.top + (BAR_H - SPEED_H) / 2.0;
     rect(right - SPEED_W, top, right, top + SPEED_H)
@@ -434,8 +434,12 @@ impl Default for Playback {
 }
 
 impl Playback {
-    pub fn cycle_speed(&mut self) {
-        self.speed = caper_client::player::next_speed(self.speed);
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = caper_client::player::normalize_speed(speed);
         if let Some(player) = self.current.as_mut().and_then(|c| c.player.as_mut()) {
             player.set_speed(self.speed);
         }
@@ -724,7 +728,17 @@ impl App {
                 self.need = true;
             }
             Part::Play => self.play_attachment(&a, None),
-            Part::Speed => self.cycle_voice_speed(),
+            Part::Speed => {
+                if let Some((rx, ry, rw, rh)) = self.file_rect(i, k) {
+                    let sb = speed_rect(rect(rx, ry, rx + rw, ry + rh));
+                    self.open_voice_speed_menu((
+                        sb.left,
+                        sb.top,
+                        sb.right - sb.left,
+                        sb.bottom - sb.top,
+                    ));
+                }
+            }
             Part::Seek(at) => {
                 let duration = a.duration_ms.unwrap_or(0);
                 if duration == 0 {
@@ -735,9 +749,9 @@ impl App {
         }
     }
 
-    /// Cycles voice message playback speed (`0.5×`, `0.75×`, `1×`, `1.5×`, `2×`) across cards.
-    pub fn cycle_voice_speed(&mut self) {
-        self.playback.cycle_speed();
+    /// Updates voice message playback speed (`0.5×`, `0.75×`, `1×`, `1.5×`, `2×`) across cards.
+    pub fn set_voice_speed(&mut self, speed: f32) {
+        self.playback.set_speed(speed);
         self.drawn = None;
         self.dirty.thread = true;
         self.events |= EV_ROWS;

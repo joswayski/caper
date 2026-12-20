@@ -46,15 +46,31 @@ struct VoiceMessageView: View {
                 Text(label).font(CaperTheme.font(12)).monospacedDigit().foregroundStyle(CaperTheme.muted)
                     .fixedSize()
                     .accessibilityLabel(elapsed == nil ? "Duration \(label)" : "\(label) remaining")
-                Button(action: SwipeTapGuard.unlessSwiping { player.cyclePlaybackSpeed() }) {
+                Menu {
+                    ForEach(VoiceMessagePlayer.playbackSpeeds, id: \.self) { rate in
+                        Button {
+                            player.setPlaybackSpeed(rate)
+                        } label: {
+                            if abs(player.playbackSpeed - rate) < 0.01 {
+                                Label(VoiceMessagePlayer.speedLabel(for: rate), systemImage: "checkmark")
+                            } else {
+                                Text(VoiceMessagePlayer.speedLabel(for: rate))
+                            }
+                        }
+                    }
+                } label: {
                     Text(player.playbackSpeedLabel)
                         .font(CaperTheme.font(11, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(CaperTheme.muted)
                         .frame(width: 44, height: 22)
                         .overlay(Capsule().stroke(CaperTheme.border))
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
                 .modifier(ControlPointer())
+                .help("Playback speed")
                 .accessibilityLabel("Playback speed \(player.playbackSpeedLabel)")
             }
             .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 6)

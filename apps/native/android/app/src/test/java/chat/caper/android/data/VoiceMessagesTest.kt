@@ -296,11 +296,12 @@ class VoiceMessagesTest {
 
     @Test fun `voice playback speeds include slower steps and label cleanly`() {
         assertArrayEquals(floatArrayOf(0.5f, 0.75f, 1f, 1.5f, 2f), VoiceMessages.PLAYBACK_SPEEDS, 0f)
-        assertEquals(1.5f, VoiceMessages.nextPlaybackSpeed(1f), 0f)
-        assertEquals(2f, VoiceMessages.nextPlaybackSpeed(1.5f), 0f)
-        assertEquals(0.5f, VoiceMessages.nextPlaybackSpeed(2f), 0f)
-        assertEquals(0.75f, VoiceMessages.nextPlaybackSpeed(0.5f), 0f)
-        assertEquals(1f, VoiceMessages.nextPlaybackSpeed(0.75f), 0f)
+        assertEquals(0.5f, VoiceMessages.normalizePlaybackSpeed(0.5f), 0f)
+        assertEquals(0.75f, VoiceMessages.normalizePlaybackSpeed(0.75f), 0f)
+        assertEquals(1f, VoiceMessages.normalizePlaybackSpeed(1f), 0f)
+        assertEquals(1.5f, VoiceMessages.normalizePlaybackSpeed(1.5f), 0f)
+        assertEquals(2f, VoiceMessages.normalizePlaybackSpeed(2f), 0f)
+        assertEquals(1f, VoiceMessages.normalizePlaybackSpeed(3f), 0f)
         assertEquals("0.5×", VoiceMessages.playbackSpeedLabel(0.5f))
         assertEquals("0.75×", VoiceMessages.playbackSpeedLabel(0.75f))
         assertEquals("1×", VoiceMessages.playbackSpeedLabel(1f))
