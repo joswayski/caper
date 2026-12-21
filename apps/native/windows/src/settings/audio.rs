@@ -313,14 +313,16 @@ impl Builder<'_> {
             } else {
                 SPart::Output(k)
             };
+            let row_h = (self.measure(name, Style::Label, (card_w - 26.0).max(60.0))? + 8.0)
+                .max(super::ROW_H);
             self.items.push(Item {
                 part,
-                rect: (card_x, self.y, card_w, super::ROW_H),
+                rect: (card_x, self.y, card_w, row_h),
                 text: name.into(),
                 style: Style::Label,
                 face: None,
             });
-            self.y += super::ROW_H;
+            self.y += row_h;
         }
         if chosen.is_none() {
             let msg = "Saved device (unavailable)";

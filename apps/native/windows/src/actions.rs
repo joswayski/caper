@@ -1972,6 +1972,9 @@ impl App {
     /// else the hovered one. A thread row's or a composer's picker belongs
     /// to no channel row.
     pub fn bar_row(&self) -> Option<usize> {
+        if self.modal_open() {
+            return None;
+        }
         self.menu
             .as_ref()
             .filter(|m| !m.in_thread)

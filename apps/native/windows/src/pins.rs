@@ -601,6 +601,7 @@ impl App {
         let mut pins = Pins::new(c, about);
         pins.focus = Some(Part::Close);
         self.pins = Some(pins);
+        self.clear_hover_under_modal();
         self.pins_hover = false;
         self.dirty.header = true;
         self.pins_changed();

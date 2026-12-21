@@ -3457,13 +3457,24 @@ impl App {
             && !self.covered(x, y)
     }
 
-    /// Whether a floating panel (the GIF or emoji picker, a menu, the
-    /// composer's suggestions, a profile card) is at (x, y). They let
-    /// pointer moves through to the window, but what they cover is not
-    /// hovered or clicked there, as web's :hover and AppKit's rows
-    /// (`MessageRow.isFrontmost`).
+    /// True while a full-window modal (dimmed scrim or full-window takeover)
+    /// covers the workspace, blocking pointer hover on anything underneath.
+    pub(crate) fn modal_open(&self) -> bool {
+        self.settings.is_some()
+            || self.dialog.is_some()
+            || self.viewer.is_some()
+            || self.attachment_editor.is_some()
+            || self.share_picker.is_some()
+            || self.pins.is_some()
+            || self.signin.is_some()
+    }
+
+    /// Whether a full-window modal or floating panel (the GIF or emoji picker,
+    /// a menu, the composer's suggestions, a profile card) covers (x, y). What
+    /// they cover is not hovered or clicked there, as web's :hover and AppKit's
+    /// rows (`MessageRow.isFrontmost`).
     pub(crate) fn covered(&self, x: f32, y: f32) -> bool {
-        self.share_picker.is_some()
+        self.modal_open()
             || [
                 self.gifs.as_ref().map(gifs::Picker::rect),
                 self.picker.as_ref().map(actions::Picker::rect),
@@ -3746,16 +3757,8 @@ impl App {
 
     fn history_hover(&self) -> Option<usize> {
         let (x, y) = self.pointer?;
-        // Settings, dialogs, the viewer and the attachment editor cover the
-        // history, and the toast floats over it.
-        if !self.in_history(x, y)
-            || self.settings.is_some()
-            || self.dialog.is_some()
-            || self.viewer.is_some()
-            || self.attachment_editor.is_some()
-            || self.share_picker.is_some()
-            || self.jump_at(x, y)
-            || self.unread_at(x, y)
+        // Modals cover the history, and the jump/unread banners float over it.
+        if !self.in_history(x, y) || self.modal_open() || self.jump_at(x, y) || self.unread_at(x, y)
         {
             return None;
         }

@@ -2840,6 +2840,7 @@ impl App {
                 | Kind::InboxReply
         );
         self.dialog = Some(d);
+        self.clear_hover_under_modal();
         if editing {
             unsafe {
                 SetTimer(

@@ -193,6 +193,7 @@ impl App {
             page,
             ..Settings::new(false, None)
         });
+        self.clear_hover_under_modal();
         if page == Page::Feedback
             && let Some(live) = &mut self.live
         {

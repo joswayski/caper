@@ -791,6 +791,7 @@ impl App {
         self.close_dialog();
         self.send_waiting = None;
         self.attachment_editor = Some(editor);
+        self.clear_hover_under_modal();
         self.attachment_editor_changed();
         self.events |= EV_SCREEN | EV_FOCUS;
         true
@@ -828,6 +829,7 @@ impl App {
         );
         editor.profile_picture = Some(scratch);
         self.attachment_editor = Some(editor);
+        self.clear_hover_under_modal();
         self.attachment_editor_changed();
         self.events |= EV_SCREEN | EV_FOCUS;
     }
@@ -845,6 +847,7 @@ impl App {
         );
         editor.space_icon = Some((space, picked));
         self.attachment_editor = Some(editor);
+        self.clear_hover_under_modal();
         self.attachment_editor_changed();
         self.events |= EV_SCREEN | EV_FOCUS;
     }

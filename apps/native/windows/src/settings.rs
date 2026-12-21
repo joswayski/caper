@@ -3035,6 +3035,7 @@ impl App {
             (false, None)
         };
         self.settings = Some(Settings::new(launch, error));
+        self.clear_hover_under_modal();
         if refresh_all && let Some(live) = &mut self.live {
             live.load_settings();
         }
@@ -3079,6 +3080,7 @@ impl App {
         self.set_composer_focus(false);
         self.clear_side_focus();
         self.settings = Some(Settings::inbox());
+        self.clear_hover_under_modal();
         if let Some(live) = &mut self.live {
             live.open_activity();
         }

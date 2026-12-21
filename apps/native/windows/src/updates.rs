@@ -475,6 +475,7 @@ impl App {
         let mut settings = crate::settings::Settings::new(false, None);
         settings.page = crate::settings::Page::WhatsNew;
         self.settings = Some(settings);
+        self.clear_hover_under_modal();
         self.settings_changed();
     }
 

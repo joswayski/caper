@@ -1124,6 +1124,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), crate::video::TIMER_VIDEO);
         }
         self.viewer = Some(viewer);
+        self.clear_hover_under_modal();
         self.viewer_changed();
         if let Some((h, poster)) = handoff
             && let Some(v) = &mut self.viewer
