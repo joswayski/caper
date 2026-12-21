@@ -228,13 +228,10 @@ CalVer build is larger, and clients read both formats in update history.
 **Phone betas.** The homepage's phone buttons are the supported installs; their
 links live in `apps/web/src/downloads.ts` and stay hidden until set.
 
-- Android: each release goes to Play's internal track and its closed testing
-  track (`alpha`, reviewed by Google first) via `scripts/play-upload.py`
-  (`PLAY_TRACK`). Testers join an open Google Group, opt in at
-  https://play.google.com/apps/testing/chat.caper.android, and install from
-  Google Play. Play re-signs bundles with Google's app signing key, so the
-  GitHub APK (upload key) cannot update to or from a Play install and never
-  updates itself.
+- Android: each release goes to Play's internal track and its production track
+  (reviewed by Google first) via `scripts/play-upload.py` (`PLAY_TRACK`). Play
+  re-signs bundles with Google's app signing key, so the GitHub APK (upload key)
+  cannot update to or from a Play install and never updates itself.
 - iPhone: the run archives `chat.caper.ios` and uploads it with
   `apps/native/apple/upload-testflight.sh`. Signing is cloud-managed through the
   App Store Connect API key; no certificate or profile is stored. Build numbers

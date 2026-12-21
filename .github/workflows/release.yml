@@ -605,9 +605,8 @@ jobs:
         if: env.GOOGLE_PLAY_SERVICE_ACCOUNT != ''
         with:
           working-directory: ${{ runner.temp }}/python-tooling
-      # Internal testing reaches the owner within minutes; closed testing
-      # ("alpha") is the public beta behind the homepage's Android button, and
-      # Google reviews each of its releases first.
+      # Internal testing reaches the owner within minutes; production rolls out
+      # to Google Play after Google's review.
       - name: Wait for the servers these apps need
         uses: ./.github/actions/wait-for-servers
         with:
@@ -624,12 +623,12 @@ jobs:
         with:
           name: whats-new-answer-native
           path: ${{ runner.temp }}/whats-new-answer
-      - name: Roll out to Google Play internal and closed testers
+      - name: Roll out to Google Play internal and production
         if: env.GOOGLE_PLAY_SERVICE_ACCOUNT != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
-          PLAY_TRACK: internal,alpha
+          PLAY_TRACK: internal,production
         run: |
           set -euo pipefail
           export PLAY_RELEASE_NAME="$CAPER_VERSION"
