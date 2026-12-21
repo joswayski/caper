@@ -1,5 +1,6 @@
 //! AI provider calls through one OpenAI-compatible gateway (OpenRouter by
-//! default). Features ask for a task; which models serve it is configuration,
+//! default), or directly to the Gemini API for model names without a vendor
+//! prefix. Features ask for a task; which models serve it is configuration,
 //! so trying a newer model is an environment change, not a code change.
 //! Every attempt is returned as a [`Call`] so callers can record it.
 use crate::environment::RuntimeEnvironment;
@@ -487,6 +488,8 @@ pub(crate) struct Ai {
     http: reqwest::Client,
     base_url: String,
     api_key: String,
+    /// Gemini API base URL and key, used for models without a vendor prefix.
+    google: Option<(String, String)>,
     transcribe_models: Vec<String>,
 }
 
@@ -536,7 +539,8 @@ async fn read_body_limited(
 impl Ai {
     /// Enabled by `OPENROUTER_API_KEY`. `AI_BASE_URL` points at another
     /// OpenAI-compatible gateway; `AI_TRANSCRIBE_MODELS` is a comma-separated
-    /// list in fallback order.
+    /// list in fallback order. Models without a vendor prefix (such as
+    /// `gemini-transcribe-1`) call the Gemini API with `GEMINI_API_KEY`.
     pub(crate) fn from_env(environment: &RuntimeEnvironment) -> Result<Option<Self>, String> {
         let Some(api_key) = environment
             .get("OPENROUTER_API_KEY")
@@ -555,7 +559,20 @@ impl Ai {
         }
         let transcribe_models =
             models(&environment.get("AI_TRANSCRIBE_MODELS").unwrap_or_default());
-        Ok(Some(Self::new(base_url, api_key, transcribe_models)))
+        let mut ai = Self::new(base_url, api_key, transcribe_models);
+        if let Some(key) = environment
+            .get("GEMINI_API_KEY")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            ai = ai.with_google(DEFAULT_GOOGLE_BASE_URL.into(), key);
+        }
+        Ok(Some(ai))
+    }
+
+    pub(crate) fn with_google(mut self, base_url: String, api_key: String) -> Self {
+        self.google = Some((base_url, api_key));
+        self
     }
 
     pub(crate) fn new(base_url: String, api_key: String, transcribe_models: Vec<String>) -> Self {
@@ -572,6 +589,7 @@ impl Ai {
                 .expect("valid AI HTTP client"),
             base_url,
             api_key,
+            google: None,
             transcribe_models,
         }
     }
@@ -587,29 +605,65 @@ impl Ai {
         let data = base64::engine::general_purpose::STANDARD.encode(audio);
         let mut calls = Vec::new();
         for model in &self.transcribe_models {
-            let body = TranscribeBody {
-                model,
-                input_audio: TranscribeAudio {
-                    data: &data,
-                    format,
-                },
-            };
             let logged = json!({
                 "model": model,
                 "input_audio": {"format": format, "bytes": audio.len(), "source": source},
             });
-            let call = self
-                .post("/audio/transcriptions", model, &body, logged)
-                .await;
+            let call = if model.contains('/') {
+                let body = TranscribeBody {
+                    model,
+                    input_audio: TranscribeAudio {
+                        data: &data,
+                        format,
+                    },
+                };
+                let request = self
+                    .http
+                    .post(format!("{}/audio/transcriptions", self.base_url))
+                    .bearer_auth(&self.api_key)
+                    .header("X-Title", "Caper");
+                self.post(request, model, &body, logged).await
+            } else if let Some((base_url, key)) = &self.google {
+                // Gemini Transcribe takes the audio as inline data and answers
+                // in candidate parts; the default VERBATIM mode never applies
+                // spoken edits to the words.
+                let body = json!({
+                    "contents": [{"parts": [{"inlineData": {
+                        "mimeType": format!("audio/{format}"),
+                        "data": data,
+                    }}]}],
+                });
+                let request = self
+                    .http
+                    .post(format!("{base_url}/models/{model}:generateContent"))
+                    .header("x-goog-api-key", key);
+                let mut call = self.post(request, model, &body, logged).await;
+                // Keep the OpenAI-compatible `{"text": …}` shape, so call logs
+                // read alike and dictation can replace the words with their length.
+                if call.succeeded
+                    && let Some(output) = &call.output
+                {
+                    call.output = Some(json!({
+                        "text": transcript_text(output),
+                        "usage": output.get("usageMetadata"),
+                    }));
+                }
+                call
+            } else {
+                Call {
+                    model: model.clone(),
+                    succeeded: false,
+                    http_status: None,
+                    latency_ms: 0,
+                    input: logged,
+                    output: None,
+                    error: Some("GEMINI_API_KEY is not set".into()),
+                    cost_usd: None,
+                }
+            };
             let text = call
                 .succeeded
-                .then(|| {
-                    call.output
-                        .as_ref()?
-                        .get("text")?
-                        .as_str()
-                        .map(str::to_owned)
-                })
+                .then(|| transcript_text(call.output.as_ref()?))
                 .flatten();
             calls.push(call);
             if let Some(text) = text {
@@ -628,20 +682,13 @@ impl Ai {
 
     async fn post<B: serde::Serialize + ?Sized>(
         &self,
-        path: &str,
+        request: reqwest::RequestBuilder,
         model: &str,
         body: &B,
         input: Value,
     ) -> Call {
         let started = Instant::now();
-        let response = self
-            .http
-            .post(format!("{}{path}", self.base_url))
-            .bearer_auth(&self.api_key)
-            .header("X-Title", "Caper")
-            .json(body)
-            .send()
-            .await;
+        let response = request.json(body).send().await;
         let mut call = Call {
             model: model.into(),
             succeeded: false,
@@ -700,6 +747,28 @@ impl Ai {
         call.latency_ms = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
         call
     }
+}
+
+/// The transcript from an OpenAI-compatible `{"text": …}` body, or from the
+/// Gemini API's candidate parts, which split speaker turns and language
+/// switches without spaces between them.
+fn transcript_text(output: &Value) -> Option<String> {
+    if let Some(text) = output.get("text").and_then(Value::as_str) {
+        return Some(text.to_owned());
+    }
+    let parts = output.pointer("/candidates/0/content/parts")?.as_array()?;
+    let text = parts
+        .iter()
+        .filter_map(|part| {
+            part.pointer("/audioTranscription/text")
+                .or_else(|| part.get("text"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 fn models(value: &str) -> Vec<String> {
@@ -779,6 +848,55 @@ mod tests {
         assert_eq!(calls[1].input["input_audio"]["bytes"], 3);
         assert_eq!(calls[1].input["input_audio"]["source"]["asset"], "abc");
         assert!(calls[1].input["input_audio"].get("data").is_none());
+    }
+
+    #[tokio::test]
+    async fn models_without_a_vendor_go_to_gemini_and_fall_back_to_the_gateway() {
+        let base = serve(
+            Router::new()
+                .route(
+                    "/models/gemini-transcribe-1:generateContent",
+                    post(
+                        |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                            assert_eq!(headers["x-goog-api-key"], "goog");
+                            let audio = &body["contents"][0]["parts"][0]["inlineData"];
+                            assert_eq!(audio["mimeType"], "audio/wav");
+                            assert_eq!(audio["data"], "AQID");
+                            // Code-switched speech comes back as parts with no space between.
+                            Json(json!({
+                                "candidates": [{"content": {"parts": [
+                                    {"text": "Hola,", "audioTranscription": {"text": "Hola,", "languageCode": "es"}},
+                                    {"text": "how are you", "audioTranscription": {"text": "how are you", "languageCode": "en"}},
+                                ]}}],
+                                "usageMetadata": {"promptTokenCount": 25},
+                            }))
+                        },
+                    ),
+                )
+                .route(
+                    "/audio/transcriptions",
+                    post(|| async { Json(json!({"text": "from the gateway"})) }),
+                ),
+        )
+        .await;
+        let models = vec!["gemini-transcribe-1".into(), "second/model".into()];
+
+        let ai = Ai::new(base.clone(), "key".into(), models.clone())
+            .with_google(base.clone(), "goog".into());
+        let (text, calls) = ai.transcribe(&[1, 2, 3], "wav", Value::Null).await;
+        assert_eq!(text.as_deref(), Some("Hola, how are you"));
+        assert_eq!(calls.len(), 1);
+        // Logged like a gateway answer, so dictation can replace the words.
+        assert_eq!(
+            calls[0].output,
+            Some(json!({"text": "Hola, how are you", "usage": {"promptTokenCount": 25}}))
+        );
+
+        let without_key = Ai::new(base, "key".into(), models);
+        let (text, calls) = without_key.transcribe(&[1, 2, 3], "wav", Value::Null).await;
+        assert_eq!(text.as_deref(), Some("from the gateway"));
+        assert_eq!(calls[0].error.as_deref(), Some("GEMINI_API_KEY is not set"));
+        assert!(calls[1].succeeded);
     }
 
     #[tokio::test]

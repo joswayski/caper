@@ -2587,8 +2587,10 @@ message".
 
 ### AI layer
 
-`apps/api/src/ai.rs` calls one OpenAI-compatible gateway (OpenRouter by default).
-Features ask for a task; the models serving it are configuration. Every provider
+`apps/api/src/ai.rs` calls one OpenAI-compatible gateway (OpenRouter by default)
+for vendor-prefixed models such as `microsoft/mai-transcribe-2.5`, and the Gemini
+API directly for models without a prefix, such as `gemini-transcribe-1`, using
+`GEMINI_API_KEY`. Features ask for a task; the models serving it are configuration. Every provider
 attempt is stored in `ai_calls` with its model, outcome, HTTP status, latency,
 cost (as reported by the gateway), full request (inline audio replaced by its size
 and asset) and full response, for comparing models on real traffic:
@@ -2605,9 +2607,10 @@ Spending limits live on the OpenRouter key itself.
 | --- | --- | --- |
 | `OPENROUTER_API_KEY` | API | Enables transcripts. Without it voice messages still work, with no transcript. |
 | `AI_BASE_URL` | API | OpenAI-compatible gateway, default `https://openrouter.ai/api/v1`. HTTPS only (loopback HTTP for tests). |
-| `AI_TRANSCRIBE_MODELS` | API | Comma-separated models in fallback order, default `microsoft/mai-transcribe-2.5,elevenlabs/scribe-v2`. |
+| `AI_TRANSCRIBE_MODELS` | API | Comma-separated models in fallback order, default `microsoft/mai-transcribe-2.5,elevenlabs/scribe-v2`. A model without a vendor prefix (`gemini-transcribe-1`) calls the Gemini API and fails over to the next model when `GEMINI_API_KEY` is unset. |
+| `GEMINI_API_KEY` | API | Gemini API key for unprefixed transcription models and for `AI_EMBED_PROVIDER=google`. A Prepay AI Studio billing account must keep a positive balance, or every Gemini call fails with 402. |
 
-All three are read from `production/apps/caper` like other API settings;
+All of these are read from `production/apps/caper` like other API settings;
 changing them needs only an API restart.
 
 ### Recording and sending
