@@ -640,7 +640,7 @@ class HighlightsTests(unittest.TestCase):
         ):
             feeds = self.generate(newest)
         self.assertEqual(feeds["web"]["releases"][-1]["highlights"][0]["title"], "Written by Claude")
-        self.assertEqual((claude[0]["model"], claude[0]["output_config"]["effort"]), ("claude-opus-5-5", "medium"))
+        self.assertEqual((claude[0]["model"], claude[0]["output_config"]["effort"]), ("claude-opus-5-6", "low"))
         self.assertEqual(self.requests, [])
 
         # A truncated answer, or an exhausted balance, hands the same request to Gemini.

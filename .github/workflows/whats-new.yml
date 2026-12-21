@@ -94,8 +94,8 @@ jobs:
           # Claude writes the notes when its key is set; Gemini, then OpenRouter, step in when it cannot.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          # Empty variables fall back to the generator defaults (Claude Opus 5.5 at
-          # medium effort, Gemini 4 Hydrogen at medium thinking, and the free
+          # Empty variables fall back to the generator defaults (Claude Opus 5.6 at
+          # low effort, Gemini 4 Hydrogen at medium thinking, and the free
           # OpenRouter fallback models).
           CLAUDE_MODEL: ${{ vars.CAPER_RELEASE_NOTES_CLAUDE_MODEL }}
           CLAUDE_EFFORT: ${{ vars.CAPER_RELEASE_NOTES_CLAUDE_EFFORT }}

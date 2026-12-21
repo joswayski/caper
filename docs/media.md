@@ -6180,7 +6180,7 @@ flight.
 - Ship's dispatch identity is stored in infrastructure with
   `./scripts/store-ship-dispatch-secrets.sh --profile production` (from the
   infrastructure checkout).
-- The generator defaults to `claude-opus-5-5` at `medium` effort, then
+- The generator defaults to `claude-opus-5-6` at `low` effort, then
   `gemini-4-hydrogen` at the `medium` thinking level, with free OpenRouter models
   (`nvidia/nemotron-3.5-super-vl:free`, `baidu/ernie-5.5-flash-preview:free`,
   `openrouter/free`) tried in order as the OpenRouter fallback. Optional Actions
