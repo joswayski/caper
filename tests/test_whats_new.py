@@ -951,8 +951,29 @@ class HighlightsTests(unittest.TestCase):
         self.assertTrue(all(item["diffTruncated"] for item in commits.values()))
         client = [commits["Improve channel controls"]["diff"], commits["Improve voice controls"]["diff"]]
         self.assertEqual(len(client[0]), len(client[1]))
-        self.assertGreater(len(client[0]), 100_000)
+        self.assertGreater(len(client[0]), notes.MAX_INPUT_CHARS // 4)
         self.assertEqual(len(result["releases"][-1]["highlights"]), 1)
+
+    def test_diffs_hold_only_the_feeds_code_and_server_context(self):
+        self.seed()
+        newest = self.commit(
+            "Add search everywhere",
+            {
+                "apps/web/src/search.ts": "webSearch();\n",
+                "apps/api/src/search.rs": "fn api_search() {}\n",
+                "apps/native/apple/Sources/CaperUIKit/Search.swift": "func iosSearch() {}\n",
+                "apps/native/android/app/src/main/java/Search.kt": "fun androidSearch() {}\n",
+                "shared/emoji/catalog.json": '{"generated": true}\n',
+            },
+        )
+        self.generate(newest)
+        commit = json.loads(prompt_of(self.requests[0]))["commits"][0]
+        self.assertIn("+webSearch();", commit["diff"])
+        self.assertIn("+fn api_search() {}", commit["diff"])
+        for skipped in ("iosSearch", "androidSearch", "generated"):
+            self.assertNotIn(skipped, commit["diff"])
+        # Every changed path is still named.
+        self.assertIn("apps/native/apple/Sources/CaperUIKit/Search.swift", commit["paths"])
 
     def test_small_releases_send_whole_diffs(self):
         self.seed()
@@ -1011,11 +1032,27 @@ class HighlightsTests(unittest.TestCase):
         self.assertEqual(len(evidence["commits"]), 50)
         self.assertTrue(all(len(item["paths"]) < 20 for item in evidence["commits"]))
 
-    def test_commit_messages_over_budget_fail_without_provider_or_publish(self):
+    def test_commit_bodies_over_budget_are_shortened_so_the_release_still_publishes(self):
         self.seed()
         (self.repo / "apps/web/src/chat.ts").write_text("changed\n")
         message = self.repo / "message.txt"  # not staged; only apps/ is added
         message.write_text("Improve channel controls\n\n" + "b" * (notes.MAX_INPUT_CHARS + 1))
+        self.git("add", "apps")
+        self.git("commit", "-qF", str(message))
+        newest = self.git("rev-parse", "HEAD")
+        self.response = {"highlights": [highlight([newest])]}
+        self.generate(newest)
+        self.assertEqual(len(self.requests), 1)
+        commit = json.loads(prompt_of(self.requests[0]))["commits"][0]
+        self.assertEqual(commit["subject"], "Improve channel controls")
+        self.assertTrue(commit["bodyTruncated"])
+        self.assertTrue(commit["body"].startswith("bbb"))
+
+    def test_commit_subjects_over_budget_fail_without_provider_or_publish(self):
+        self.seed()
+        (self.repo / "apps/web/src/chat.ts").write_text("changed\n")
+        message = self.repo / "message.txt"  # not staged; only apps/ is added
+        message.write_text("Improve " + "b" * (notes.MAX_INPUT_CHARS + 1))
         self.git("add", "apps")
         self.git("commit", "-qF", str(message))
         newest = self.git("rev-parse", "HEAD")

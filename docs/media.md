@@ -6106,9 +6106,13 @@ selecting at most five highlights. Output must cite commits in
 range, have client/shared runtime evidence and pass schema/text/claim checks; an
 empty list is valid. When Claude fails (for example, its credits run out) or its
 answer fails those checks, the same request goes to Gemini, then to an OpenRouter fallback model
-with the same schema and checks. Only repository evidence is sent, never user data. One request
-sends at most 400,000 characters; over that, server-only diffs drop and client diffs
-shorten (`diffTruncated`), keeping every commit's subject, body and paths.
+with the same schema and checks. Only repository evidence is sent, never user data. Each
+commit's diff holds only the code the feed's clients ship plus server code; other clients'
+code and generated files (SVGs, asset catalogs, `generated/` and `.gen.` files, and the
+emoji, avatar, emoji-label and OpenAPI JSON) appear by path only. One request sends at
+most 100,000 characters; over that, server-only diffs drop, client diffs shorten
+(`diffTruncated`), then path lists summarize and, last, commit bodies shorten
+(`bodyTruncated`), keeping every commit's subject.
 Highlights describe behavior reachable in the released client, not native migration
 progress. The retired SwiftUI apps (`CaperIOS`, `CaperMacOS`) are excluded from
 product paths; `CaperUIKit` and `CaperAppKit` are the released iOS and macOS
