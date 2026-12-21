@@ -3787,13 +3787,18 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
     val keyboard = LocalSoftwareKeyboardController.current
     val view = LocalView.current
     val displacement = remember(listState, state.selectedChannel?.id, if (inThread) state.thread?.rootId else null) { TimelineDisplacement() }
+    // The most fingers down in the current touch. A multi-finger swipe (some phones' screenshot
+    // gesture) scrolls but isn't reading, so it keeps the keyboard, as on web.
+    val fingers = remember { intArrayOf(0) }
     // Drag interactions exclude automatic following, paging and viewport changes.
     LaunchedEffect(listState, focus, keyboard, displacement) {
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
                 displacement.clear()
-                focus.clearFocus()
-                keyboard?.hide()
+                if (fingers[0] <= 1) {
+                    focus.clearFocus()
+                    keyboard?.hide()
+                }
             }
         }
     }
@@ -4033,7 +4038,15 @@ internal fun presenceLabel(status: String?, live: Boolean): String =
             else -> "Only you and $name can read this conversation."
         }
     }
-    CompositionLocalProvider(LocalMediaViewerHost provides viewerHost) { Box(modifier.fillMaxWidth()) { LazyColumn(Modifier.fillMaxSize().displacementViewport(displacement), state = listState, reverseLayout = false,
+    CompositionLocalProvider(LocalMediaViewerHost provides viewerHost) { Box(modifier.fillMaxWidth()) { LazyColumn(Modifier.fillMaxSize().displacementViewport(displacement)
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val down = awaitPointerEvent(PointerEventPass.Initial).changes.count { it.pressed }
+                    fingers[0] = if (down == 0) 0 else maxOf(fingers[0], down)
+                }
+            }
+        }, state = listState, reverseLayout = false,
         // The composer (including its reserved typing row) floats over the list's end: keep 6dp clear of the typing fade.
         contentPadding = PaddingValues(top = 8.dp, bottom = if (overlap > 0.dp) overlap + 6.dp else 8.dp),
         // As web: a short conversation rests on the composer rather than the header.
