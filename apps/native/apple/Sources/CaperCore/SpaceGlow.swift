@@ -2573,11 +2573,12 @@ public typealias SpaceGlowColor = UIColor
             if still && !drewSync { driver.drawStill() }
         }
         if !visible {
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            metal.contents = nil
-            spill.contents = nil
-            CATransaction.commit()
-            driver.releaseNow(markStale: true)
+            // Never set `CAMetalLayer.contents = nil`: Core Animation owns the
+            // layer's backing CAImageQueue, and clearing `contents` detaches it
+            // so subsequent `drawable.present()` frames never appear on screen.
+            // Shrinking `drawableSize` via `releaseNow()` frees the spare
+            // drawables safely.
+            driver.releaseNow()
         }
     }
 
@@ -2595,15 +2596,7 @@ public typealias SpaceGlowColor = UIColor
     @objc private func visibilityChanged() { refresh() }
     #if os(macOS) || os(iOS)
     @objc private func memoryTrimmed() {
-        if !onScreen {
-            CATransaction.begin(); CATransaction.setDisableActions(true)
-            metal.contents = nil
-            spill.contents = nil
-            CATransaction.commit()
-            driver.releaseNow(markStale: true)
-        } else {
-            driver.releaseNow(markStale: false)
-        }
+        driver.releaseNow()
     }
     #endif
     @objc private func themeChanged() {
@@ -2919,9 +2912,8 @@ private final class SpaceGlowDriver: @unchecked Sendable {
         }
     }
 
-    func releaseNow(markStale: Bool) {
+    func releaseNow() {
         SpaceGlowRenderer.shared?.perform { [self] in
-            if markStale { mutate { $0.stale = true } }
             releaseTimer?.invalidate()
             releaseDrawables()
         }

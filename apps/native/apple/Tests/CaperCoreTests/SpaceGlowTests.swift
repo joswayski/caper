@@ -1,4 +1,8 @@
 import XCTest
+#if os(macOS)
+import AppKit
+import QuartzCore
+#endif
 @testable import CaperCore
 
 /// The Rust reference's tests (apps/native/client/src/space_glow.rs), against the Swift port.
@@ -371,4 +375,65 @@ final class SpaceGlowTests: XCTestCase {
         XCTAssertLessThan(state.navRowPres.value, 0.5)
         XCTAssertLessThan(state.navRowHW.value, 50)
     }
+
+    #if os(macOS)
+    @MainActor
+    func testMetalLayersKeepPresentingAfterHiddenAndMemoryTrim() throws {
+        guard SpaceGlowView.available else { throw XCTSkip("Metal unavailable") }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 480))
+        host.wantsLayer = true
+        let glow = SpaceGlowView()
+        glow.frame = NSRect(x: 0, y: 0, width: 60, height: 480)
+        glow.sidebarView.frame = NSRect(x: 60, y: 0, width: 260, height: 480)
+        host.addSubview(glow)
+        host.addSubview(glow.sidebarView)
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+
+        // Mounting while no space is selected exercises the `!visible` startup path.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        NotificationCenter.default.post(name: BackgroundMemoryTrim.notification, object: nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let railMetal = try XCTUnwrap(glow.layer?.sublayers?.compactMap { $0 as? CAMetalLayer }.first)
+        let sideMetal = try XCTUnwrap(glow.sidebarView.layer?.sublayers?.compactMap { $0 as? CAMetalLayer }.first)
+
+        // Selecting a space after startup/trim must still attach and present on both Metal layers.
+        glow.updateNav(
+            railWidth: 60,
+            sidebarWidth: 260,
+            stageHeight: 480,
+            headerHeight: 50,
+            tileSide: 40,
+            tileRadius: 13,
+            tiles: [SpaceGlowTile(id: "s1", center: 75, picture: nil)],
+            selectedSpace: "s1",
+            activeRow: SpaceGlowRow(key: "ch:c1", rect: CGRect(x: 12, y: 120, width: 220, height: 32), radius: 10),
+            inDirect: false,
+            activeDirectPicture: nil
+        )
+        let deadline = Date(timeIntervalSinceNow: 2.0)
+        while (railMetal.contents == nil || sideMetal.contents == nil) && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertNotNil(railMetal.contents, "rail CAMetalLayer lost its CAImageQueue")
+        XCTAssertNotNil(sideMetal.contents, "sidebar CAMetalLayer lost its CAImageQueue")
+
+        // Hiding, trimming memory, and unhiding must keep both Metal layers able to present.
+        glow.isHidden = true
+        NotificationCenter.default.post(name: BackgroundMemoryTrim.notification, object: nil)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        glow.isHidden = false
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        XCTAssertNotNil(railMetal.contents, "rail CAMetalLayer lost its CAImageQueue after hide/trim")
+        XCTAssertNotNil(sideMetal.contents, "sidebar CAMetalLayer lost its CAImageQueue after hide/trim")
+    }
+    #endif
 }
