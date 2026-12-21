@@ -332,7 +332,7 @@ function sampleIcon(url: string, done: () => void) {
 
 const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }";
 const FRAGMENT = `precision highp float;
-uniform float uBuffer, uScale, uTop, uLeft, uRailW, uTotalW, uHeaderH, uStageH, uRailTop, uRailBot, uHalf, uRadius;
+uniform float uBuffer, uScale, uTop, uLeft, uRailW, uTotalW, uHeaderH, uRowBot, uStageH, uRailTop, uRailBot, uHalf, uRadius;
 uniform vec2 uSpacePos, uRowPos, uRowHalf;
 uniform float uSpaceUpper, uSpaceLower, uSpaceRound, uSpaceLean, uSpacePres;
 uniform float uRowUpper, uRowLower, uRowRound, uRowLean, uRowPres, uRowRadius;
@@ -404,7 +404,7 @@ void main() {
   float yC = uRowPos.y;
 
   // Off-screen progression relative to each element's actual scroll viewport:
-  // space tiles live in [uRailTop, railBot]; channel/DM rows live in [uHeaderH, uStageH].
+  // space tiles live in [uRailTop, railBot]; channel/DM rows live in their list, [uHeaderH, uRowBot].
   float offTop = max(0.0, (uRailTop + uHalf * 0.25) - yS);
   float offBot = max(0.0, yS - (railBot - uHalf * 0.25));
   float spOff = max(offTop, offBot);
@@ -424,7 +424,7 @@ void main() {
   float railViewMask = railTopMask * railBotMask;
 
   float rOffTop = max(0.0, (uHeaderH + 8.0) - yC);
-  float rOffBot = max(0.0, yC - (uStageH - 8.0));
+  float rOffBot = max(0.0, yC - (uRowBot - 8.0));
   float rowOff = max(rOffTop, rOffBot);
   bool rowOffBot = rOffBot > rOffTop;
   float rowOffFrac = ss(0.0, 44.0, rowOff);
@@ -494,8 +494,8 @@ void main() {
         float yVeinA = spOffFrac > 0.001 ? mix(yClampedMidS, yMidC + spTailDir * spAvail, spOffFrac) : yMidS;
         float spRoom = spOffFrac > 0.001 ? mix(1.0, ss(4.0, 28.0, spAvail), spOffFrac) : 1.0;
 
-        // Channel end: strictly bounded inside [uHeaderH + 2, uStageH - 2].
-        float rowEdgeY = rowOffBot ? (uStageH - 2.0) : (uHeaderH + 2.0);
+        // Channel end: strictly bounded inside [uHeaderH + 2, uRowBot - 2].
+        float rowEdgeY = rowOffBot ? (uRowBot - 2.0) : (uHeaderH + 2.0);
         float rowTailDir = rowOffBot ? 1.0 : -1.0;
         float rowAvail = max(0.0, (rowEdgeY - yMidS) * rowTailDir);
         float yClampedMidC = rowOffBot ? min(yMidC, rowEdgeY) : max(yMidC, rowEdgeY);
@@ -526,8 +526,8 @@ void main() {
 
         float rowElbowTuck = ss(0.05, 0.65, rowOffFrac);
         float xRight = mix(xRightRaw, seamX, rowElbowTuck);
-        float yElbowC = rowOffBot ? min(yC, uStageH - 3.0) : max(yC, uHeaderH + 3.0);
-        float yElbowMidC = rowOffBot ? min(yMidC, uStageH - 3.0) : max(yMidC, uHeaderH + 3.0);
+        float yElbowC = rowOffBot ? min(yC, uRowBot - 3.0) : max(yC, uHeaderH + 3.0);
+        float yElbowMidC = rowOffBot ? min(yMidC, uRowBot - 3.0) : max(yMidC, uHeaderH + 3.0);
 
         if (spBodyVis > 0.01 && elbowTuck < 0.99 && rowRoom > 0.01) {
           dPath = min(dPath, sdQuadCurve(p, vec2(xLeft, yElbowS), vec2(seamX, yElbowS), vec2(seamX, yElbowMidS)));
@@ -560,7 +560,7 @@ void main() {
           float tCurve = 1.0 - ss(fadeStart, 1.0, rowAlong);
           float featherSpan = mix(18.0, 52.0, rowFar);
           float edgeFeather = rowOffBot
-            ? (1.0 - ss(uStageH - featherSpan, uStageH - 1.0, p.y))
+            ? (1.0 - ss(uRowBot - featherSpan, uRowBot - 1.0, p.y))
             : ss(uHeaderH + 1.0, uHeaderH + featherSpan, p.y);
           float distGain = mix(1.0, mix(1.0, 0.58, rowFar), ss(0.0, 0.35, rowAlong));
           rowFade = mix(1.0, pow(max(0.0, tCurve), mix(0.82, 1.65, rowFar)) * distGain, rowOffFrac) * edgeFeather * rowRoom;
@@ -663,11 +663,14 @@ void main() {
       : 0.0;
     railMask = mix(railViewMask, 1.0, max(keepRow, keepDownConduit));
   }
-  if (p.y < uHeaderH + 4.0) {
+  // Rows stay inside their own list: nothing glows over the header or a neighbouring list.
+  // Beside the rail, a space keeps its seam to the row; a DM, with no seam, clips there too.
+  if (p.y < uHeaderH + 4.0 || p.y > uRowBot - 4.0) {
     float dSeam = min(dSpace, dPath);
     float rowDominates = 1.0 - ss(dSeam - 6.0, dSeam + 6.0, dRow);
     float inSidebar = ss(uRailW + 2.5, uRailW + 7.0, p.x);
-    sidebarMask = mix(1.0, ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y), inSidebar * rowDominates);
+    float inList = ss(uHeaderH - 1.0, uHeaderH + 4.0, p.y) * (1.0 - ss(uRowBot - 4.0, uRowBot + 1.0, p.y));
+    sidebarMask = mix(1.0, inList, mix(1.0, inSidebar, spPres) * rowDominates);
   }
   float mask = sidebarMask * bridgeMask * railMask;
   if (mask < 0.002) { gl_FragColor = vec4(0.); return; }
@@ -683,6 +686,7 @@ const UNIFORMS = [
   "uRailW",
   "uTotalW",
   "uHeaderH",
+  "uRowBot",
   "uStageH",
   "uRailTop",
   "uRailBot",
@@ -862,7 +866,9 @@ const SpaceGlow = memo(function SpaceGlow({
     let sideLeft = 60;
     let sideTopOffset = 0;
     let sideH = 600;
+    // The active row's list: rows clip to it so none glows over the header or the other list.
     let headerH = 54;
+    let rowBottom = 600;
     let railTilesY: number[] = [];
     let railColors: Glow[] = [];
     let dmRowsY: number[] = [];
@@ -967,6 +973,9 @@ const SpaceGlow = memo(function SpaceGlow({
             dmColors.push((url && iconCache.get(url)) || DEFAULT_COLORS);
           }
         }
+        const list = currentBtn?.closest<HTMLElement>(".sidebar-section-scroll")?.getBoundingClientRect();
+        rowBottom = list && list.height > 0 ? list.bottom - originY : stageH;
+        if (list && list.height > 0) headerH = Math.max(headerH, list.top - originY);
         if (currentBtn) {
           const host = currentBtn.closest<HTMLElement>(".channel-line, .direct-line") ?? currentBtn;
           const rb = host.getBoundingClientRect();
@@ -1165,7 +1174,7 @@ const SpaceGlow = memo(function SpaceGlow({
         const botAnchor = railBottom > 0 && railBottom < stageH - 1 ? railBottom : stageH;
         if (spaceY.y > botAnchor) maxY = Math.max(maxY, botAnchor);
         else if (spaceY.y < railTop) minY = Math.min(minY, railTop);
-        if (rowY.y > stageH) maxY = stageH;
+        if (rowY.y > rowBottom) maxY = Math.max(maxY, rowBottom);
         else if (rowY.y < headerH) minY = Math.min(minY, headerH);
       }
       const clampedMin = Math.max(0, Math.floor(minY / 64) * 64);
@@ -1209,6 +1218,7 @@ const SpaceGlow = memo(function SpaceGlow({
         gl.uniform1f(u.uRailW, railW);
         gl.uniform1f(u.uTotalW, sideLeft + panelW);
         gl.uniform1f(u.uHeaderH, headerH);
+        gl.uniform1f(u.uRowBot, rowBottom);
         gl.uniform1f(u.uStageH, stageH);
         gl.uniform1f(u.uRailTop, railTop);
         gl.uniform1f(u.uRailBot, railBottom);

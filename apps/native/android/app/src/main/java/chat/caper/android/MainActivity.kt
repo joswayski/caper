@@ -1777,7 +1777,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                 }
             }
             Column(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(if (state.account == null) 1f else clampedShare).verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(if (state.account == null) 1f else clampedShare).onGloballyPositioned { if (navGlow != null) navGlow.channelsListInRoot = it.boundsInRoot() }.verticalScroll(rememberScrollState())) {
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             // Visited feedback channel's live room sits above Channels when it has no row here.
             // Your active call always lives in the attached voice drawer inside AccountBar.
@@ -1958,7 +1958,7 @@ private class RailDrag(val id: String, val index: Int, val tops: List<Float>, va
                         },
                     contentAlignment = Alignment.Center,
                 ) { HorizontalDivider(Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Border) }
-                Column(Modifier.weight(1f - clampedShare).verticalScroll(rememberScrollState())) {
+                Column(Modifier.weight(1f - clampedShare).onGloballyPositioned { if (navGlow != null) navGlow.directsListInRoot = it.boundsInRoot() }.verticalScroll(rememberScrollState())) {
                 Spacer(Modifier.height(6.dp))
                 // The heading starts on the avatars' left edge (row 16dp + inset 9dp + avatar margin 3dp).
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 28.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {

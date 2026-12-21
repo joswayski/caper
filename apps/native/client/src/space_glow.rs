@@ -934,8 +934,12 @@ pub struct NavFrame<'a> {
     pub rail_width: f32,
     pub total_width: f32,
     pub stage_height: f32,
-    /// Bottom of the sticky space header on the sidebar side: rows scroll under it.
+    /// Top of the active row's scroll viewport: the bottom of the sticky space header,
+    /// or the top of the direct-message list when it scrolls apart from the channels.
     pub header_height: f32,
+    /// Bottom of the active row's scroll viewport (`stage_height` when rows scroll to
+    /// the sidebar's bottom), so a row scrolled out of its list never glows over another.
+    pub row_bottom: f32,
     /// Top of the scrollable space-rail viewport in stage points (usually 0; negative when the rail extends above the sidebar card).
     pub rail_top: f32,
     /// Bottom of the scrollable space-rail viewport in stage points (top of a pinned rail footer, or `stage_height` when none is shown).
@@ -1110,6 +1114,7 @@ struct NavScene<'a> {
     is_light: f32,
     rail_top: f32,
     rail_bottom: f32,
+    row_bottom: f32,
     has_footer: bool,
     sp_pres: f32,
     sp_vanish: f32,
@@ -1209,6 +1214,11 @@ impl<'a> NavScene<'a> {
             f.stage_height
         };
         let has_footer = rail_bottom < f.stage_height - 1.0;
+        let row_bottom = if f.row_bottom > 0.0 {
+            f.row_bottom.min(f.stage_height)
+        } else {
+            f.stage_height
+        };
         let sp_pres = f.space_presence.clamp(0.0, 1.0);
         let row_pres = f.row_presence.clamp(0.0, 1.0);
 
@@ -1216,7 +1226,7 @@ impl<'a> NavScene<'a> {
         let y_c = f.row_y;
 
         // Off-screen progression relative to each element's actual scroll viewport:
-        // space tiles live in [rail_top, rail_bottom]; channel/DM rows live in [header_height, stage_height].
+        // space tiles live in [rail_top, rail_bottom]; channel/DM rows live in [header_height, row_bottom].
         let off_top = (rail_top + f.tile_half * 0.25 - y_s).max(0.0);
         let off_bot = (y_s - (rail_bottom - f.tile_half * 0.25)).max(0.0);
         let sp_off = off_top.max(off_bot);
@@ -1231,7 +1241,7 @@ impl<'a> NavScene<'a> {
         };
 
         let r_off_top = (f.header_height + 8.0 - y_c).max(0.0);
-        let r_off_bot = (y_c - (f.stage_height - 8.0)).max(0.0);
+        let r_off_bot = (y_c - (row_bottom - 8.0)).max(0.0);
         let row_off = r_off_top.max(r_off_bot);
         let row_off_bot = r_off_bot > r_off_top;
         let row_off_frac = smoothstep(0.0, 44.0, row_off);
@@ -1332,9 +1342,9 @@ impl<'a> NavScene<'a> {
             1.0
         };
 
-        // Channel end: strictly bounded inside [header_height + 2, stage_height - 2].
+        // Channel end: strictly bounded inside [header_height + 2, row_bottom - 2].
         let row_edge_y = if row_off_bot {
-            f.stage_height - 2.0
+            row_bottom - 2.0
         } else {
             f.header_height + 2.0
         };
@@ -1376,12 +1386,12 @@ impl<'a> NavScene<'a> {
         let row_elbow_tuck = smoothstep(0.05, 0.65, row_off_frac);
         let x_right = mix(x_right_raw, seam_x, row_elbow_tuck);
         let y_elbow_c = if row_off_bot {
-            y_c.min(f.stage_height - 3.0)
+            y_c.min(row_bottom - 3.0)
         } else {
             y_c.max(f.header_height + 3.0)
         };
         let y_elbow_mid_c = if row_off_bot {
-            y_mid_c.min(f.stage_height - 3.0)
+            y_mid_c.min(row_bottom - 3.0)
         } else {
             y_mid_c.max(f.header_height + 3.0)
         };
@@ -1418,6 +1428,7 @@ impl<'a> NavScene<'a> {
             is_light,
             rail_top,
             rail_bottom,
+            row_bottom,
             has_footer,
             sp_pres,
             sp_vanish,
@@ -1511,7 +1522,11 @@ impl<'a> NavScene<'a> {
                 include(self.space_body.cx - reach_x, self.space_body.cx + reach_x);
             }
         }
-        if self.row_pres > 0.005 && self.row_body_vis > 0.005 && py >= self.f.header_height - 4.0 {
+        if self.row_pres > 0.005
+            && self.row_body_vis > 0.005
+            && py >= self.f.header_height - 4.0
+            && py <= self.row_bottom + 4.0
+        {
             let reach_y = self.row_body.half_h + self.row_body.bulge + NAV_MARGIN;
             if (py - self.row_body.by).abs() <= reach_y {
                 let reach_x = self.row_body.half_w + self.row_body.bulge + NAV_MARGIN;
@@ -1556,7 +1571,8 @@ impl<'a> NavScene<'a> {
             0.0
         };
         line.sidebar_mask_y =
-            smoothstep(self.f.header_height - 1.0, self.f.header_height + 4.0, py);
+            smoothstep(self.f.header_height - 1.0, self.f.header_height + 4.0, py)
+                * (1.0 - smoothstep(self.row_bottom - 4.0, self.row_bottom + 1.0, py));
 
         // Directional comet taper along the vein when either end is scrolled off-screen.
         line.sp_along = if self.sp_off_frac > 0.001 && self.row_body_vis > 0.01 {
@@ -1621,11 +1637,7 @@ impl<'a> NavScene<'a> {
             let t_curve = 1.0 - smoothstep(fade_start, 1.0, line.row_along);
             let feather_span = mix(18.0, 52.0, self.row_far);
             let edge_feather = if self.row_off_bot {
-                1.0 - smoothstep(
-                    self.f.stage_height - feather_span,
-                    self.f.stage_height - 1.0,
-                    py,
-                )
+                1.0 - smoothstep(self.row_bottom - feather_span, self.row_bottom - 1.0, py)
             } else {
                 smoothstep(
                     self.f.header_height + 1.0,
@@ -1913,11 +1925,17 @@ impl<'a> NavScene<'a> {
         } else {
             1.0
         };
-        let sidebar_mask = if py < f.header_height + 4.0 {
+        // Rows stay inside their own list: nothing glows over the header or a neighbouring list.
+        // Beside the rail, a space keeps its seam to the row; a DM, with no seam, clips there too.
+        let sidebar_mask = if py < f.header_height + 4.0 || py > self.row_bottom - 4.0 {
             let d_seam = d_space.min(d_path);
             let row_dominates = 1.0 - smoothstep(d_seam - 6.0, d_seam + 6.0, d_row);
             let in_sidebar = smoothstep(f.rail_width + 2.5, f.rail_width + 7.0, px);
-            mix(1.0, l.sidebar_mask_y, in_sidebar * row_dominates)
+            mix(
+                1.0,
+                l.sidebar_mask_y,
+                mix(1.0, in_sidebar, self.sp_pres) * row_dominates,
+            )
         } else {
             1.0
         };
@@ -1964,7 +1982,7 @@ pub fn nav_band(frame: &NavFrame, x_start: f32, x_end: f32) -> Option<(f32, f32)
         let rx = scene.row_body.half_w + scene.row_body.bulge + NAV_MARGIN;
         include(
             (scene.row_body.by - ry).max(frame.header_height - 4.0),
-            scene.row_body.by + ry,
+            (scene.row_body.by + ry).min(scene.row_bottom + 4.0),
             scene.row_body.cx - rx,
             scene.row_body.cx + rx,
         );
@@ -2375,6 +2393,7 @@ mod tests {
             total_width: 280.0,
             stage_height: 600.0,
             header_height: 54.0,
+            row_bottom: 600.0,
             rail_top: 0.0,
             rail_bottom: 600.0,
             tile_half: 20.0,
@@ -2425,6 +2444,34 @@ mod tests {
         assert!(nav_band(&dm, 0.0, 42.0).is_none());
         assert!(shade_nav(&dm, 25.0, 260.0, 0.5)[3] < 0.01);
         assert!(shade_nav(&dm, 170.0, 260.0, 0.5)[3] > 0.85);
+    }
+
+    #[test]
+    fn rows_never_glow_over_a_neighbouring_list() {
+        let max_alpha = |f: &NavFrame, ys: std::ops::Range<i32>| {
+            (40..=270)
+                .step_by(2)
+                .flat_map(|x| ys.clone().map(move |y| (x as f32, y as f32)))
+                .map(|(x, y)| shade_nav(f, x, y, 0.5)[3])
+                .fold(0.0, f32::max)
+        };
+        // Direct messages scroll in their own list below the channels, from y = 240.
+        let mut dm = nav_frame(170.0, 170.0, 0.0, 1.0);
+        dm.header_height = 240.0;
+        // Scrolled above the list, the DM's row leaves the channels clear.
+        assert!(max_alpha(&dm, 54..240) < 0.01);
+        // Half under the list's top edge, it glows only inside the list.
+        (dm.row_y, dm.row_upper, dm.row_lower) = (245.0, 245.0, 245.0);
+        assert!(max_alpha(&dm, 54..236) < 0.01);
+        assert!(shade_nav(&dm, 170.0, 252.0, 0.5)[3] > 0.85);
+
+        // A channel scrolled below its list, which ends at y = 300, leaves the DMs clear.
+        let mut channel = nav_frame(27.0, 290.0, 1.0, 1.0);
+        channel.row_bottom = 300.0;
+        assert!(shade_nav(&channel, 170.0, 280.0, 0.5)[3] > 0.85);
+        assert!(max_alpha(&channel, 308..600) < 0.01);
+        // The seam conduit still connects the space to the channel's list.
+        assert!(shade_nav(&channel, 59.5, 160.0, 0.5)[3] > 0.7);
     }
 
     #[test]

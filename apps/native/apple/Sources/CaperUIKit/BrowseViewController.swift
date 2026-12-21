@@ -595,11 +595,15 @@ final class BrowseViewController: UIViewController, UICollectionViewDelegate {
             }
         }
 
+        // The row's glow stays inside its own list, never over the other one.
+        let listView: UIView = inDirect ? directs : channels
+        let list = listView.convert(listView.bounds, to: card)
         glow.updateNav(
             railWidth: railScroll.bounds.width,
             sidebarWidth: card.bounds.width,
             stageHeight: stageHeight,
-            headerHeight: headerRule.frame.maxY,
+            headerHeight: max(headerRule.frame.maxY, list.minY),
+            rowBottom: list.height > 0 ? list.maxY : nil,
             tileSide: NativeSpaceTile.side,
             tileRadius: NativeSpaceTile.corner,
             tiles: tiles,

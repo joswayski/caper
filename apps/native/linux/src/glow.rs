@@ -390,7 +390,7 @@ struct DrawnKey {
     rail_h: i32,
     sidebar_w: i32,
     sidebar_h: i32,
-    floats: [u32; 40],
+    floats: [u32; 41],
     tiles: Vec<u32>,
 }
 
@@ -414,6 +414,7 @@ impl DrawnKey {
                 frame.total_width.to_bits(),
                 frame.stage_height.to_bits(),
                 frame.header_height.to_bits(),
+                frame.row_bottom.to_bits(),
                 frame.rail_top.to_bits(),
                 frame.rail_bottom.to_bits(),
                 frame.tile_half.to_bits(),
@@ -809,7 +810,7 @@ impl RailGlow {
         let rail_wf = rail_w.max(0) as f32;
         let sidebar_wf = sidebar_w.max(0) as f32;
         let stage_h = rail_h.max(sidebar_h).max(1) as f32;
-        let header_h = self
+        let mut header_h = self
             .space_row
             .compute_bounds(&self.sidebar_host)
             .map_or(46.0, |b| (b.y() + b.height()).max(0.0));
@@ -841,7 +842,8 @@ impl RailGlow {
         };
 
         // Active channel or DM row bounds in unified stage coordinates (x >= rail_w).
-        let mut pane_vis = 1.0f32;
+        // The row clips to its own list, so it never glows over the other one.
+        let mut row_bottom = stage_h;
         let row_rect = if let (Some(row), Some(_)) = (&state.active_row, &state.active_row_key)
             && self.sidebar_host.is_mapped()
             && sidebar_w > 0
@@ -855,21 +857,11 @@ impl RailGlow {
                 } else {
                     &self.channels_scroll
                 };
-                if let Some(sc_bounds) = scroller.compute_bounds(&self.sidebar_host) {
-                    let top_over = if state.in_direct {
-                        (sc_bounds.y() - bounds.y()).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    let bot_over = ((bounds.y() + bounds.height())
-                        - (sc_bounds.y() + sc_bounds.height()))
-                    .max(0.0);
-                    let over = top_over.max(bot_over);
-                    if over > 0.0 {
-                        let span = (bounds.height() + 10.0).max(16.0);
-                        let t = (over / span).clamp(0.0, 1.0);
-                        pane_vis = 1.0 - t * t * (3.0 - 2.0 * t);
-                    }
+                if let Some(list) = scroller.compute_bounds(&self.sidebar_host)
+                    && list.height() > 0.0
+                {
+                    header_h = header_h.max(list.y());
+                    row_bottom = (list.y() + list.height()).min(stage_h);
                 }
                 Some((
                     rail_wf + bounds.x(),
@@ -944,7 +936,7 @@ impl RailGlow {
             return Some(pace);
         };
         let sp_pres = state.motion.space_pres.value;
-        let row_pres = state.motion.row_pres.value * pane_vis;
+        let row_pres = state.motion.row_pres.value;
         if sp_pres <= 0.005 && row_pres <= 0.005 {
             state.drawn = None;
             self.hide_all();
@@ -975,6 +967,7 @@ impl RailGlow {
             total_width: rail_wf + sidebar_wf,
             stage_height: stage_h,
             header_height: header_h,
+            row_bottom,
             rail_top: 0.0,
             rail_bottom,
             tile_half,

@@ -546,11 +546,14 @@ import CaperCore
             }
         }
 
+        // The row's glow stays inside its own list, never over the other one.
+        let list = inDirect ? directs.frame : channels.frame
         glow.updateNav(
             railWidth: Self.railWidth,
             sidebarWidth: sidebar.bounds.width,
             stageHeight: stageHeight,
-            headerHeight: channels.frame.minY,
+            headerHeight: list.minY,
+            rowBottom: list.height > 0 ? list.maxY : nil,
             tileSide: NativeRailFace.side,
             tileRadius: NativeRailFace.corner,
             tiles: tiles,

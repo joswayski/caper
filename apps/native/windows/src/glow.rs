@@ -564,6 +564,8 @@ fn nav_frame<'a>(p: &'a Paint, tile_half: f32, tile_radius: f32) -> NavFrame<'a>
         total_width: p.rail_w + p.sidebar_w,
         stage_height: p.stage_h,
         header_height: p.header_h,
+        // The sidebar does not scroll, so rows never pass under another list.
+        row_bottom: p.stage_h,
         rail_top: 0.0,
         rail_bottom: p.rail_bottom,
         tile_half,
