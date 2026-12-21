@@ -170,6 +170,7 @@ export default function Home({ account, initialNow, latestChanges, downloadPlatf
           >
             All downloads
           </a>
+          <span className="ml-auto">Valerio Group LLC</span>
         </footer>
       </section>
     </main>

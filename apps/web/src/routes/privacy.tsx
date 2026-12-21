@@ -4,7 +4,8 @@ import Wordmark from "../components/Wordmark";
 
 // Mailbox that answers privacy and account-deletion requests.
 const CONTACT = "privacy@caper.chat";
-const UPDATED = "December 16, 2026";
+const COMPANY = "Valerio Group LLC";
+const UPDATED = "December 20, 2026";
 const LINK =
   "rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
 
@@ -85,8 +86,9 @@ function Privacy() {
         </h1>
         <p className="mb-6 text-[.85rem] text-content-muted">Updated {UPDATED}</p>
         <p>
-          Caper is a place to text and talk with your people. This page explains what we collect to run it, and what we
-          don’t. It applies to caper.chat and the Caper apps for Mac, Windows, Linux, iPhone, and Android. See also our{" "}
+          Caper is operated by {COMPANY} and is a place to text and talk with your people. This page explains what we
+          collect to run it, and what we don’t. It applies to caper.chat and the Caper apps for Mac, Windows, Linux,
+          iPhone, and Android. See also our{" "}
           <Link className={LINK} to="/terms">
             Terms of Service
           </Link>

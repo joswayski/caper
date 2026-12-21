@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import Wordmark from "../components/Wordmark";
 
 const CONTACT = "jose@caper.chat";
-const UPDATED = "December 16, 2026";
+const COMPANY = "Valerio Group LLC";
+const UPDATED = "December 20, 2026";
 const REPOSITORY_URL = "https://github.com/joswayski/caper";
 const LINK =
   "rounded-[var(--radius-small)] text-content underline underline-offset-4 transition-colors hover:text-terracotta-bright focus-visible:outline-2 focus-visible:outline-terracotta focus-visible:outline-offset-4";
@@ -31,8 +32,9 @@ function Terms() {
         </h1>
         <p className="mb-6 text-[.85rem] text-content-muted">Updated {UPDATED}</p>
         <p>
-          These terms cover using the hosted Caper service at caper.chat and the official Caper apps for Mac, Windows,
-          Linux, iPhone, and Android. By creating an account or using Caper, you agree to these terms and our{" "}
+          These terms are between you and {COMPANY} and cover using the hosted Caper service at caper.chat and the
+          official Caper apps for Mac, Windows, Linux, iPhone, and Android. By creating an account or using Caper, you
+          agree to these terms and our{" "}
           <Link className={LINK} to="/privacy">
             Privacy Policy
           </Link>
@@ -134,7 +136,7 @@ function Terms() {
 
         <Section title="Contact">
           <p>
-            Questions about these terms, abuse reports, or copyright notices: email{" "}
+            Questions about these terms, abuse reports, or copyright notices: contact {COMPANY} at{" "}
             <a className={LINK} href={`mailto:${CONTACT}`}>
               {CONTACT}
             </a>
