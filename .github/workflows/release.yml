@@ -918,19 +918,19 @@ jobs:
           assets=(Caper-macOS-Apple-Silicon.dmg Caper-macOS-Apple-Silicon.zip
             Caper-Windows-x64-Setup.exe Caper-Windows-x64.zip Caper-Linux-x64.deb Caper-Linux-x64.tar.gz)
           for asset in "${assets[@]}"; do test -s "$asset"; done
-          apk_note="No direct Android APK is available in this release."
+          apk_note=""
           apk_link="[Caper-Android.apk](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Android.apk)"
           if test -s Caper-Android.apk; then
-            apk_note="$apk_link is from this commit."
+            apk_note="No Google Play? Use $apk_link."
           elif gh release download "$RELEASE_TAG" --pattern Caper-Android.apk 2>/dev/null \
             && test -s Caper-Android.apk; then
-            apk_note="$apk_link is the **previous published Android build**, not from this commit."
+            apk_note="No Google Play? Use $apk_link (an earlier build)."
           else
             rm -f Caper-Android.apk
           fi
           if test -s Caper-Android.apk; then
             assets+=(Caper-Android.apk)
-            apk_note+=" It is only for phones without Google Play: it never updates itself, and it must be uninstalled before installing from Google Play."
+            apk_note+=" It never updates itself; uninstall it before installing from Google Play."
           fi
           # macos-intel finishes later (publish-intel). Keep the current Intel
           # downloads working meanwhile; latest.json does not list them.
@@ -942,15 +942,27 @@ jobs:
           fi
           sha256sum "${assets[@]}" >SHA256SUMS
           cat >notes.md <<EOF
-          Desktop test builds from \`${RELEASE_SHA::7}\`. They use your caper.chat account. Mobile availability is independent of this desktop release.
+          | Platform | Download |
+          | --- | --- |
+          | macOS (Apple silicon) | [Caper-macOS-Apple-Silicon.dmg](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-macOS-Apple-Silicon.dmg) |
+          | macOS (Intel) | [Caper-macOS-Intel.dmg](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-macOS-Intel.dmg) |
+          | Windows (x64) | [Caper-Windows-x64-Setup.exe](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Windows-x64-Setup.exe) |
+          | Ubuntu / Debian (x64) | [Caper-Linux-x64.deb](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Linux-x64.deb) |
+          | Other Linux (x64, portable .tar.gz) | [Caper-Linux-x64.tar.gz](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Linux-x64.tar.gz) |
 
-          **Mac:** open the [Apple Silicon](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-macOS-Apple-Silicon.dmg) (M1 or newer) or [Intel](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-macOS-Intel.dmg) disk image, drag Caper onto Applications, then eject the image and open Caper from Applications. The app and disk image are signed and notarized by Apple. If you cannot write to /Applications, drag Caper to ~/Applications instead. Running a release directly from the download or image shows installation instructions and quits. ZIPs are retained for existing self-updaters.
+          **iPhone and Android:** open [caper.chat](https://caper.chat) on your phone to join the TestFlight or Google Play beta. ${apk_note}
 
-          **iPhone and Android:** open [caper.chat](https://caper.chat) on the phone and tap **Get the iOS beta** (TestFlight) or **Get the Android beta** (Google Play). Both update automatically when store builds are available; this desktop release does not confirm a new store build. ${apk_note}
+          **Mac:** needs macOS 14 or later. Open the .dmg, drag Caper onto Applications (or ~/Applications), then open Caper from there.
 
-          **Windows:** run [Caper-Windows-x64-Setup.exe](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Windows-x64-Setup.exe), then open Caper from Start or the desktop shortcut. No extraction or administrator access needed. Close any old Caper copy before installing. It is not code-signed yet, so Windows may warn first: choose **More info → Run anyway**. The ZIP is retained for self-updates and optional portable use.
+          **Windows:** run Setup, then open Caper from Start. Setup isn't code-signed yet, so if Windows warns, choose **More info → Run anyway**.
 
-          **Linux:** on Ubuntu 24.04 or a compatible Debian-based system, open [Caper-Linux-x64.deb](https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Caper-Linux-x64.deb) in the software installer, then launch Caper from the application menu (no extraction or terminal window). The tarball is for self-updates and advanced portable use, not a universal Linux installer.
+          **Ubuntu / Debian:** needs Ubuntu 24.04 or a compatible Debian-based system. Open the .deb in your software installer, then launch Caper from the app menu.
+
+          **Other Linux:** extract the .tar.gz and run \`caper-desktop\`. It needs GTK 4.8 or later on a system about as recent as Ubuntu 24.04.
+
+          The other files below are for automatic updates and checksums, not manual downloads.
+
+          Built from \`${RELEASE_SHA::7}\`.
           EOF
           echo "RELEASE_ASSETS=${assets[*]} SHA256SUMS" >>"$GITHUB_ENV"
       - uses: aws-actions/configure-aws-credentials@v6.2.3
