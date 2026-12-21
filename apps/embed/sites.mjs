@@ -66,6 +66,34 @@ export function xToken(id) {
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "");
 }
 
+// Since December 2026 the endpoint also wants these id-derived query
+// parameters, generated the way X's widget does (as in vercel/react-tweet#229),
+// and the widget's Origin; without them it answers 403 for every post.
+export function xSignature(id) {
+  let seed = 9;
+  for (const char of id) seed = Math.imul(seed ^ char.charCodeAt(0), 9 ** 9);
+  seed ^= seed >>> 9;
+  const random = () => {
+    let h = (seed += 0x6d2b79f5);
+    h = Math.imul(h ^ (h >>> 15), h | 1);
+    h ^= h + Math.imul(h ^ (h >>> 7), h | 61);
+    return ((h ^ (h >>> 14)) >>> 0) / 2 ** 32;
+  };
+  const byte = () => Math.floor(random() * 256);
+  const range = (low, high) => Number(((byte() * (high - low)) / 255 + low).toFixed(2));
+  const params = new URLSearchParams();
+  for (let i = 0; i < range(4, 10); i++) {
+    const name = random().toString(36).slice(2, 8);
+    const digits =
+      String(Number(id) * byte())
+        .slice(-range(7, 15))
+        .split("e")[0] || "-1";
+    const reversed = [...digits].reverse().join("").replace(/0/g, "");
+    params.set(name, (Number(reversed) * Math.PI).toString(36).replace(".", "8"));
+  }
+  return params;
+}
+
 function tweetText(tweet) {
   const points = [...(tweet.text ?? "")];
   const [start, end] = Array.isArray(tweet.display_text_range) ? tweet.display_text_range : [0, points.length];
@@ -137,9 +165,10 @@ export function tweetBlocks(tweet) {
 
 async function readX(url, match) {
   const id = match[1];
-  const data = await json(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xToken(id)}&lang=en`, {
-    "user-agent": BROWSER_UA,
-  });
+  const data = await json(
+    `https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xToken(id)}&lang=en&${xSignature(id)}`,
+    { "user-agent": BROWSER_UA, origin: "https://platform.twitter.com" },
+  );
   const tweet = data?.__typename === "TweetWithVisibilityResults" ? data.tweet : data;
   if (tweet?.__typename !== "Tweet") return null;
   return embed(url.href, site(url, "X"), tweetBlocks(tweet));

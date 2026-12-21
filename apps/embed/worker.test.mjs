@@ -351,7 +351,8 @@ test("X posts read from the syndication endpoint with the widget token", async (
   assert.equal(xToken("20"), "6dq1a2xwd93");
   const seen = serve({ "https://cdn.syndication.twimg.com/tweet-result": jsonResponse(fixture("tweet-video.json")) });
   const embed = await unfurl(new URL("https://twitter.com/DivineDropbear/status/1841206275088290279?s=20"));
-  assert.match(seen[0].url, /id=1841206275088290279&token=[0-9a-z]+&lang=en$/);
+  assert.match(seen[0].url, /id=1841206275088290279&token=[0-9a-z]+&lang=en&[0-9a-z]{1,6}=[0-9a-z]+/);
+  assert.equal(new Headers(seen[0].init.headers).get("origin"), "https://platform.twitter.com");
   assert.deepEqual(embed.site, { name: "X", domain: "twitter.com" });
   const [person, body, video, foot] = embed.blocks;
   assert.deepEqual(person, {
