@@ -789,6 +789,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let editing = editingWhenAway; editingWhenAway = false
         if drawer != nil { restoreDrawer() }
         else if editing {
+            SoftwareKeyboard.forget()
             restoreUntil = CACurrentMediaTime() + 2.5
             DispatchQueue.main.async { [weak self] in self?.restoreKeyboard() }
         }
@@ -1491,17 +1492,14 @@ private final class SuggestionRow: UIControl {
 /// any keyboard shows, it counts as no software keyboard.
 @MainActor enum SoftwareKeyboard {
     private(set) static var lastShownWasFull = false
-    /// Whether Caper's own keyboard last ended on screen, and when that last
-    /// changed. Another process's keyboard (the screenshot editor's) counts as
-    /// none: it took the keyboard away, and only Caper's showing again
-    /// brings it back.
+    /// Whether any keyboard (another process's too, such as the screenshot
+    /// editor's) last ended on screen, and when that last changed.
     private(set) static var onScreen = false
     private(set) static var changed: CFTimeInterval = -.infinity
     static let observer: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
     ) { notification in
         guard let end = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
-        let local = (notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? NSNumber)?.boolValue ?? true
         let object = notification.object as? UIScreen
         MainActor.assumeIsolated {
             // Frames are in the screen's coordinates; a hidden keyboard ends off it.
@@ -1509,8 +1507,11 @@ private final class SuggestionRow: UIControl {
                 .compactMap({ ($0 as? UIWindowScene)?.screen.bounds }).first else { return }
             let shown = end.intersection(screen).height
             if shown > 0 { lastShownWasFull = shown > 100 }
-            let ours = shown > 0 && local
-            if ours != onScreen { onScreen = ours; changed = CACurrentMediaTime() }
+            if (shown > 0) != onScreen { onScreen = shown > 0; changed = CACurrentMediaTime() }
         }
     }
+    /// Back in the foreground: while Caper was away, the screenshot editor
+    /// could take the keyboard without any notification, so it counts as gone
+    /// until a frame shows it again.
+    static func forget() { onScreen = false; changed = CACurrentMediaTime() }
 }
