@@ -308,6 +308,9 @@ struct State {
     request: u64,
     busy: bool,
     error: Option<String>,
+    /// A failed message action's `error`, cleared after a few seconds unless
+    /// something replaced it.
+    fading_error: Option<String>,
     email: String,
     challenge: Option<String>,
     code_sent_at: Option<Instant>,
@@ -3780,7 +3783,10 @@ impl App {
                         Some(card) => card.error = Some(error),
                         // The request or blocked bar shows its own.
                         None if open => state.requests.error = Some(error),
-                        None => state.error = Some(error),
+                        None => {
+                            state.fading_error = Some(error.clone());
+                            state.error = Some(error);
+                        }
                     }
                     return;
                 }
@@ -4158,6 +4164,23 @@ impl App {
             typing,
         });
         state.typing_sent = typing.then(Instant::now);
+    }
+
+    /// Clears a failed message action's error after as long as Apple's, unless
+    /// another error or a new screen replaced it.
+    fn fade_error(self: &Rc<Self>, error: String) {
+        let app = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(8), move || {
+            let Some(app) = app.upgrade() else { return };
+            {
+                let mut state = app.state.borrow_mut();
+                if state.error.as_deref() != Some(error.as_str()) {
+                    return;
+                }
+                state.error = None;
+            }
+            app.render();
+        });
     }
 
     /// While anyone types: expire typing indicators, and end your own after
@@ -6397,6 +6420,9 @@ impl App {
                 }
             }
             self.sync_thread_unread(&mut state);
+            if let Some(error) = state.fading_error.take() {
+                self.fade_error(error);
+            }
         }
         // Who is typing, who is online, and voice sidebar state have their own
         // panels; rebuilding every message row for them is wasted work.

@@ -447,7 +447,7 @@ final class ConversationViewController: UIViewController, UICollectionViewDelega
                             guard let self else { return }
                             Task {
                                 do { try await self.model.addSpaceMember(username: peer.username, spaceID: space.id) }
-                                catch { self.model.chat.error = NativePresentation.errorMessage(error) }
+                                catch { self.model.chat.showActionError(NativePresentation.errorMessage(error)) }
                             }
                         }
                     }

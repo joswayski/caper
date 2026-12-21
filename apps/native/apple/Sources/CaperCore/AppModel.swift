@@ -5854,15 +5854,27 @@ public final class ChatModel {
         refreshTypers()
     }
 
-    /// Blocks from a message action; a failure shows as the conversation error.
+    /// Blocks from a message action; a failure briefly shows as the conversation error.
     public func block(_ target: BlockTarget) async {
-        do { try await blockAccount?(target) } catch { self.error = FriendlyError.message(for: error) }
+        do { try await blockAccount?(target) } catch { showActionError(FriendlyError.message(for: error)) }
     }
 
-    /// Unblocks a message's author; a failure shows web's wording as the conversation error.
+    /// Unblocks a message's author; a failure briefly shows web's wording as the conversation error.
     public func unblock(_ author: ChatAuthor) {
         Task {
-            do { try await unblockAccount?(author.id) } catch { self.error = "Couldn’t unblock \(author.name). Try again." }
+            do { try await unblockAccount?(author.id) } catch { showActionError("Couldn’t unblock \(author.name). Try again.") }
+        }
+    }
+
+    /// Shows a failed message action as the conversation error for as long as a
+    /// space notice, unless something else replaces it first. Send failures keep
+    /// their error until the person acts on the unsent message.
+    public func showActionError(_ message: String) {
+        error = message
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, self.error == message, self.pendingMessage == nil else { return }
+            self.error = nil
         }
     }
 

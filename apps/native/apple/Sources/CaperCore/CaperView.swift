@@ -4119,7 +4119,7 @@ private struct ChatView: View {
                         Button(space.name) {
                             Task {
                                 do { try await model.addSpaceMember(username: peer.username, spaceID: space.id) }
-                                catch { chat.error = FriendlyError.message(for: error) }
+                                catch { chat.showActionError(FriendlyError.message(for: error)) }
                             }
                         }
                     }
@@ -4145,7 +4145,7 @@ private struct ChatView: View {
     private func unblock(_ accountID: String) {
         Task {
             do { try await model.unblock(accountID: accountID) }
-            catch { chat.error = FriendlyError.message(for: error) }
+            catch { chat.showActionError(FriendlyError.message(for: error)) }
         }
     }
 
@@ -4775,7 +4775,7 @@ private struct ChatView: View {
                 PinnedMessagesView(chat: chat, model: model, close: { showingPins = false })
             }
             .modifier(BlockConfirmation(target: $blockTarget) { target in
-                do { try await model.block(target) } catch { chat.error = FriendlyError.message(for: error) }
+                do { try await model.block(target) } catch { chat.showActionError(FriendlyError.message(for: error)) }
             })
             .onChange(of: chat.isPreview) { _, preview in
                 if preview { reactionMessage = nil; showingEmojiPicker = false }
