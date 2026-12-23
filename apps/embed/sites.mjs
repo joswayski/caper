@@ -163,12 +163,35 @@ export function tweetBlocks(tweet) {
   return blocks;
 }
 
+// A site failed in a way that may pass (an error answer, a timeout), as
+// opposed to a link with no preview; the API asks again instead of storing a
+// bare link.
+export class Unavailable extends Error {}
+
 async function readX(url, match) {
   const id = match[1];
-  const data = await json(
+  const response = await safeFetch(
     `https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xToken(id)}&lang=en&${xSignature(id)}`,
-    { "user-agent": BROWSER_UA, origin: "https://platform.twitter.com" },
+    { headers: { accept: "application/json", "user-agent": BROWSER_UA, origin: "https://platform.twitter.com" } },
+  ).then(
+    (result) => result.response,
+    () => null,
   );
+  // A post that never existed is a 404; a deleted or protected one a tombstone.
+  if (response?.status === 404) {
+    discard(response);
+    return null;
+  }
+  if (!response?.ok) {
+    discard(response);
+    throw new Unavailable(`X answered ${response?.status ?? "nothing"}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(await readText(response, PAGE_DATA_LIMIT));
+  } catch {
+    throw new Unavailable("X answered unreadably");
+  }
   const tweet = data?.__typename === "TweetWithVisibilityResults" ? data.tweet : data;
   if (tweet?.__typename !== "Tweet") return null;
   return embed(url.href, site(url, "X"), tweetBlocks(tweet));
@@ -842,7 +865,8 @@ const READERS = [
   { domains: ["truthsocial.com"], read: readTruthSocial },
 ];
 
-// Never throws: a site that fails or refuses simply gets no preview.
+// Throws only Unavailable, when asking again later may give a preview; any
+// other failure or refusal simply gets no preview.
 export async function unfurl(url, options) {
   const host = hostOf(url);
   const reader = READERS.find((candidate) => onDomain(host, candidate.domains));
@@ -851,7 +875,8 @@ export async function unfurl(url, options) {
     // X pages carry no preview tags, so a missing or deleted post stays bare.
     if (result || reader?.domains === X_DOMAINS) return result || null;
     return await generic(url);
-  } catch {
+  } catch (error) {
+    if (error instanceof Unavailable) throw error;
     return null;
   }
 }

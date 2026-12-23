@@ -3701,7 +3701,10 @@ and nothing is reposted. Previews are built by Caper itself.
    rules (`embeds/links.rs`). A link written `<https://like.this>` stays
    clickable but gets no card.
 3. Each link goes to the embed Worker (`apps/embed`, `POST /v1/unfurl`, Bearer
-   `EMBED_API_SECRET`). The API checks the answer's shape and size again.
+   `EMBED_API_SECRET`). The API checks the answer's shape and size again. When
+   the Worker can't reach the site (it answers 503, for example when X errors
+   instead of returning the post or a 404/tombstone) or answers 429, the API asks
+   again after 2 s and 10 s; the Worker never caches those failures.
 4. In one transaction the API stores the cards as `content.embeds` on the message,
    if it is still at the revision the job read (a newer edit runs its own job; a
    deleted message gets none), and on the outbox event replays read for that
@@ -3717,14 +3720,15 @@ Deleting a message removes its cards.
 
 **Composer preview.** `POST /api/embeds/preview {url}` (signed-in accounts, 30 a
 minute) returns `{embed}` for one link so the composer can show the card before
-sending. The Worker caches answers for 30 minutes. Removing the card (×) sends the
-message with `suppressEmbeds: true`, stored as `content.suppressEmbeds`; no job
-runs and edits keep it. A card already shown at send goes with the pending row and
-stays (locally) until `message.embeds` replaces or removes it, so the row has its
-final height from the start. Cards that load while a row is on screen fade in
-(`--motion-fast`, opacity only; none with reduced motion) and the timeline carries
-the rows they push. A thread's reply composer previews its first link the same
-way, with its own card and its own removal.
+sending. The Worker caches cards for 30 minutes and links without one for 5.
+Removing the card (×) sends the message with `suppressEmbeds: true`, stored as
+`content.suppressEmbeds`; no job runs and edits keep it. A card already shown at
+send goes with the pending row and stays (locally) until `message.embeds`
+replaces or removes it, so the row has its final height from the start. Cards
+that load while a row is on screen fade in (`--motion-fast`, opacity only; none
+with reduced motion) and the timeline carries the rows they push. A thread's
+reply composer previews its first link the same way, with its own card and its
+own removal.
 
 **Compatibility.** Older clients ignore `content.embeds`. Older desktop builds
 treat any unknown chat event as a broken stream, so the gateway sends

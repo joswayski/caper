@@ -146,9 +146,10 @@ impl Embeds {
         self.try_unfurl(url).await.ok().flatten()
     }
 
-    /// Background unfurl with bounded retries on transient network / 5xx errors.
+    /// Background unfurl with bounded retries on transient network / 5xx errors,
+    /// spread over about 12 s so a site's brief outage still ends in a card.
     async fn unfurl_with_retry(&self, url: &str) -> Option<Value> {
-        for (attempt, delay_ms) in [500u64, 2_000, 0].into_iter().enumerate() {
+        for (attempt, delay_ms) in [2_000u64, 10_000, 0].into_iter().enumerate() {
             match self.try_unfurl(url).await {
                 Ok(card) => return card,
                 Err(()) if attempt < 2 => {

@@ -392,6 +392,49 @@ test("deleted or missing X posts get no embed and no generic fallback", async ()
   const seen = serve({ "https://cdn.syndication.twimg.com/": jsonResponse('{"__typename":"TweetTombstone"}') });
   assert.equal(await unfurl(new URL("https://x.com/a/status/123")), null);
   assert.equal(seen.length, 1);
+  serve({ "https://cdn.syndication.twimg.com/": new Response("<!DOCTYPE html>", { status: 404 }) });
+  assert.equal(await unfurl(new URL("https://x.com/a/status/124")), null);
+});
+
+test("an X error answers 503 and caches no miss, so the API asks again", async () => {
+  const puts = [];
+  const waiting = [];
+  vi.stubGlobal("caches", {
+    default: {
+      async match() {
+        return null;
+      },
+      async put(key, value) {
+        puts.push(value.headers.get("cache-control"));
+      },
+    },
+  });
+  const ctx = { waitUntil: (promise) => waiting.push(promise) };
+  const request = () =>
+    worker.fetch(
+      new Request("https://embed.test/v1/unfurl", {
+        method: "POST",
+        headers: { authorization: `Bearer ${env.EMBED_API_SECRET}`, "content-type": "application/json" },
+        body: JSON.stringify({ url: "https://x.com/a/status/1848831595014459513" }),
+      }),
+      env,
+      ctx,
+    );
+  for (const failure of [
+    new Response('{"error":"Forbidden."}', { status: 403, headers: { "content-type": "application/json" } }),
+    () => Promise.reject(new TypeError("network connection lost")),
+    jsonResponse('{"__typename":"Tw'),
+  ]) {
+    serve({ "https://cdn.syndication.twimg.com/": failure });
+    assert.equal((await request()).status, 503);
+  }
+  await Promise.all(waiting);
+  assert.deepEqual(puts, []);
+
+  serve({ "https://cdn.syndication.twimg.com/": jsonResponse(fixture("tweet-photos.json")) });
+  const response = await request();
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).embed.site.name, "X");
 });
 
 test("TikTok posts use the page's own data and point video at this Worker", async () => {

@@ -208,9 +208,16 @@ async function handleUnfurl(request, env, ctx, origin) {
       });
     }
   }
-  const raw = await unfurl(url, {
-    onMediaCache: (kind, id, data) => seedCache(origin, kind, id, data, TIKTOK_TTL, ctx),
-  });
+  let raw;
+  try {
+    raw = await unfurl(url, {
+      onMediaCache: (kind, id, data) => seedCache(origin, kind, id, data, TIKTOK_TTL, ctx),
+    });
+  } catch {
+    // The site may answer soon (see Unavailable): no cached miss, and a 5xx
+    // the API retries.
+    return respond(503, { error: "unavailable" });
+  }
   const signed = raw ? await signMedia(raw, origin, env.EMBED_MEDIA_SECRET) : null;
   const payload = JSON.stringify({ embed: signed });
   if (cache) {
